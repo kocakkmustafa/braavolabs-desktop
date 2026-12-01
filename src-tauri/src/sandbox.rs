@@ -560,9 +560,34 @@ pub fn resolve_policy(p: &SandboxPolicy) -> Result<SandboxPolicy, String> {
                 read_only_subpaths.push(real);
             }
         }
-        let literal = match (ro.parent().and_then(|d| fs::canonicalize(d).ok()), ro.file_name()) {
-            (Some(parent), Some(name)) => parent.join(name),
-            _ => ro.clone(),
+        // Resolve the NEAREST EXISTING ancestor (cwd may be a symlink and `.git` may not exist yet), then re-append the rest:
+        // seatbelt matches the kernel's resolved path, so the denied spelling must start from the real directory.
+        let literal = {
+            let mut rest: Vec<std::ffi::OsString> = Vec::new();
+            let mut cur: &Path = ro.as_path();
+            let mut resolved: Option<PathBuf> = None;
+            loop {
+                if let Ok(real) = fs::canonicalize(cur) {
+                    resolved = Some(real);
+                    break;
+                }
+                match (cur.parent(), cur.file_name()) {
+                    (Some(parent), Some(name)) => {
+                        rest.push(name.to_os_string());
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            match resolved {
+                Some(mut base) => {
+                    for part in rest.iter().rev() {
+                        base.push(part);
+                    }
+                    base
+                }
+                None => ro.clone(),
+            }
         };
         if !read_only_subpaths.contains(&literal) {
             read_only_subpaths.push(literal);
@@ -1147,6 +1172,21 @@ mod tests {
         assert!(r.read_only_subpaths.contains(&real.join(".git").join("hooks")),
             "a not-yet-existing carve-out is kept under its resolved parent: {:?}", r.read_only_subpaths);
         let _ = fs::remove_dir_all(&cwd);
+    }
+
+    #[cfg(all(unix, target_os = "macos"))]
+    #[test]
+    fn carve_out_below_a_symlinked_write_root_is_resolved_even_when_git_does_not_exist() {
+        let real_dir = home_test_dir();
+        let link = real_dir.parent().unwrap().join(format!("braavo-link-{}", std::process::id()));
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+        let p = SandboxPolicy { read_only_subpaths: vec![link.join(".git").join("hooks")], ..default_policy(&link) };
+        let r = resolve_policy(&p).expect("symlinked home-anchored write root resolves");
+        let want = fs::canonicalize(&real_dir).unwrap().join(".git").join("hooks");
+        assert!(r.read_only_subpaths.contains(&want), "denied spelling starts from the real directory: {:?}", r.read_only_subpaths);
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&real_dir);
     }
 
     #[cfg(target_os = "macos")]
