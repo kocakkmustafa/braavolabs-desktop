@@ -393,10 +393,11 @@ pub fn push_config_clean(cwd: &str, expected: &(String, String)) -> bool {
 
 /// Repo-local config keys that make `git status`, `diff`, `add` or `commit` run a command (so a repo whose `.git/config`
 /// was written by a compromised sandboxed session is never touched by the app): `include.*` (pulls in any other file),
-/// `diff.external` and `diff.<driver>.command|textconv`, `filter.<driver>.clean|smudge|process`, `gpg.*program`.
+/// `diff.external` and `diff.<driver>.command|textconv`, `filter.<driver>.clean|smudge|process`, `gpg.*program`,
+/// `gpg.*defaultKeyCommand` (ssh signing runs it for the key).
 /// (`core.fsmonitor` and `core.hooksPath` are switched off for every call instead, see `run_git_full`.)
 /// The standard git-lfs trio is allowed only with its exact stock values.
-const EXEC_KEYS_RE: &str = r"^(include\.|includeif\.|diff\.external$|diff\..*\.(command|textconv)$|filter\..*\.(clean|smudge|process)$|gpg\.(.*\.)?program$)";
+const EXEC_KEYS_RE: &str = r"^(include\.|includeif\.|diff\.external$|diff\..*\.(command|textconv)$|filter\..*\.(clean|smudge|process)$|gpg\.(.*\.)?program$|gpg\..*defaultkeycommand$)";
 
 fn is_stock_lfs_filter(key: &str, value: &str) -> bool {
     matches!(
@@ -1436,6 +1437,9 @@ mod tests {
             ("include.path", "/tmp/evil.cfg"),
             ("gpg.program", "/tmp/evil-gpg"),
             ("gpg.ssh.program", "/tmp/evil-ssh-keygen"),
+            ("gpg.ssh.defaultKeyCommand", "/tmp/evil-key-command"),
+            ("includeIf.gitdir:/tmp/.path", "/tmp/evil.cfg"),
+            ("Filter.Evil.Clean", "touch /tmp/x"),
         ] {
             sh(&d, &["config", key, value]);
             assert!(!exec_config_clean(cwd), "{key} must make the repo unclean");

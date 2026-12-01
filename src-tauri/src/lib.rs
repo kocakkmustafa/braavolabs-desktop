@@ -802,7 +802,7 @@ fn changed_files_in(cwd: &str) -> Result<Vec<GitChange>, String> {
 
     // Status first: it is the set of paths that changed at all (including
     // untracked ones, which have no numstat line).
-    let status_out = run(&["-c", "core.quotepath=off", "status", "--porcelain=v1", "--untracked-files=all"])?;
+    let status_out = run(&["-c", "core.quotepath=off", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=all"])?;
     let mut changes: Vec<GitChange> = Vec::new();
     for line in status_out.lines().take(GIT_MAX_ENTRIES) {
         if line.len() < 4 {
@@ -821,7 +821,7 @@ fn changed_files_in(cwd: &str) -> Result<Vec<GitChange>, String> {
     // Then numstat for the +/- counts on TRACKED changes (HEAD..worktree,
     // staged included). Untracked files simply keep 0/0 — honest: git has no
     // diff for a file it has never seen.
-    if let Ok(numstat) = run(&["diff", "--numstat", "HEAD"]) {
+    if let Ok(numstat) = run(&["diff", "--numstat", "--ignore-submodules=all", "HEAD"]) {
         for line in numstat.lines() {
             let mut parts = line.split('\t');
             let a = parts.next().unwrap_or("");
@@ -1643,7 +1643,9 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
     // append the sandbox scope the host will actually enforce so the human
     // approves the isolation too (R6 P3-8). An action whose dialog cannot show
     // the COMPLETE bound values is refused before any state is touched (BRA-090).
-    let dialog_text = build_dialog_text(&detail, &kind)?;
+    // Only an action that will actually be SHOWN needs to fit: a deny / auto-allow never opens the dialog, so an over-long one
+    // is still recorded as such instead of failing before the audit line.
+    let dialog_text = if decision != "deny" && decision != "auto-allow" { build_dialog_text(&detail, &kind)? } else { build_dialog_text(&detail, &kind).unwrap_or_default() };
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
     let scope = gate.scope;
     gate.pending.retain(|_, rec| scope.current(rec.stamp, rec.kind.starts_with("mcp.")));

@@ -1135,20 +1135,18 @@ mod tests {
         }
     }
 
+    // cwd under $HOME: resolve_policy validates, and a /var/folders temp dir is (correctly) refused as a write root.
+    #[cfg(target_os = "macos")]
     #[test]
     fn resolve_policy_keeps_a_carve_out_that_does_not_exist_yet() {
         // `git init` inside a session creates `.git`: the deny must already cover the path.
-        let tmp = std::env::temp_dir().join(format!("bv-ro-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
-        let real = fs::canonicalize(&tmp).unwrap();
-        let p = SandboxPolicy { read_only_subpaths: vec![tmp.join(".git").join("hooks")], ..default_policy(&tmp) };
-        // resolve_policy may refuse a temp-dir write root on this OS (validate is not run by it); only the carve-out is checked.
-        if let Ok(r) = resolve_policy(&p) {
-            assert!(r.read_only_subpaths.contains(&real.join(".git").join("hooks")) || r.read_only_subpaths.iter().any(|x| x.ends_with(".git/hooks")),
-                "a not-yet-existing carve-out is kept under its resolved parent: {:?}", r.read_only_subpaths);
-        }
-        let _ = fs::remove_dir_all(&tmp);
+        let cwd = home_test_dir();
+        let real = fs::canonicalize(&cwd).unwrap();
+        let p = SandboxPolicy { read_only_subpaths: vec![cwd.join(".git").join("hooks")], ..default_policy(&cwd) };
+        let r = resolve_policy(&p).expect("home-anchored write root resolves");
+        assert!(r.read_only_subpaths.contains(&real.join(".git").join("hooks")),
+            "a not-yet-existing carve-out is kept under its resolved parent: {:?}", r.read_only_subpaths);
+        let _ = fs::remove_dir_all(&cwd);
     }
 
     #[cfg(target_os = "macos")]
