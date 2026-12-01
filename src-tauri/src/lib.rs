@@ -783,20 +783,21 @@ fn git_changed_files(cwd: String) -> Result<Vec<GitChange>, String> {
 /// Shared by `git_changed_files` (read-only list) and the publish commands: the ONLY paths `git add` may receive.
 fn changed_files_in(cwd: &str) -> Result<Vec<GitChange>, String> {
     check_git_cwd(cwd)?;
+    // BRA-090 / ajan-2: this runs WITHOUT an approval and OUTSIDE the sandbox, on a directory a sandboxed vendor CLI may have
+    // written to. Refuse a repo whose own config names a command git would run for status/diff (filter, diff driver, include,
+    // signing program); `core.fsmonitor` and `core.hooksPath` are switched off for every call by `publish::run_git_full`.
+    if !publish::exec_config_clean(cwd) {
+        return Err("This repository's own git config can run commands (filter, diff driver, include or signing program); the file list is not read".into());
+    }
 
     let run = |args: &[&str]| -> Result<String, String> {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .map_err(|e| format!("git not available: {e}"))?;
-        if !out.status.success() {
+        let out = publish::run_git(cwd, args).map_err(|_| "git not available".to_string())?;
+        if !out.ok {
             // Most common cause by far: the directory is not a git repo. Report
             // it as-is rather than pretending there are no changes.
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(err.lines().next().unwrap_or("git failed").trim().to_string());
+            return Err(out.stderr.lines().next().unwrap_or("git failed").trim().to_string());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        Ok(out.stdout)
     };
 
     // Status first: it is the set of paths that changed at all (including
@@ -3938,6 +3939,26 @@ mod governance_tests {
         let mut shuffled = host.clone();
         shuffled.reverse();
         assert!(try_consume_token(&mut gate, "tok-c", "git.commit", &bind(shuffled)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changed_files_refuses_a_repo_whose_own_config_names_a_command() {
+        // BRA-090 / ajan-2: the file list runs without approval, outside the sandbox. A repo-level filter driver
+        // (`.git/config` written by a compromised session) means the list is NOT read; a plain repo still works.
+        let dir = std::env::temp_dir().join(format!("bv-execcfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| { let o = std::process::Command::new("git").args(a).current_dir(&dir).env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).output().unwrap(); assert!(o.status.success()); };
+        g(&["init", "-q", "-b", "main"]); g(&["config", "user.email", "t@e.test"]); g(&["config", "user.name", "T"]);
+        fs::write(dir.join("a.ts"), "1\n").unwrap();
+        g(&["add", "."]); g(&["commit", "-q", "-m", "i"]);
+        fs::write(dir.join("a.ts"), "2\n").unwrap();
+        let cwd = dir.to_str().unwrap();
+        assert_eq!(changed_files_in(cwd).unwrap().len(), 1, "a plain repo lists its change");
+        g(&["config", "filter.evil.clean", "touch /tmp/never"]);
+        let err = changed_files_in(cwd).err().expect("refused");
+        assert!(err.contains("can run commands"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
