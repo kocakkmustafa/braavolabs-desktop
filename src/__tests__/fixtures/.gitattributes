@@ -1,0 +1,2 @@
+# The sha256 sidecar covers the exact bytes: never let a checkout (Windows autocrlf) rewrite line endings here.
+* -text
