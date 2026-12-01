@@ -358,7 +358,7 @@ impl CdpConnection {
         let id = self.id;
         let payload = json!({ "id": id, "method": method, "params": params });
         self.ws
-            .send(Message::Text(payload.to_string()))
+            .send(Message::Text(payload.to_string().into()))
             .await
             .map_err(|e| format!("CDP send failed: {e}"))?;
 

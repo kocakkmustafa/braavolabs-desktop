@@ -35,7 +35,7 @@ portable-pty = "0.9"
 # injects. tokio-tungstenite is the async WebSocket client to a Chrome DevTools
 # page target (ws:// only — no TLS feature pulled in, DevTools is loopback);
 # futures-util gives the Sink/Stream (send/next) extension traits it needs.
-tokio-tungstenite = "0.21"
+tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
