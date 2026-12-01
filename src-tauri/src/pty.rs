@@ -289,28 +289,60 @@ pub fn vendor_state_dir(vendor: &str, home: &Path) -> Option<PathBuf> {
 /// This stays FAITHFUL to the least-privilege spirit: still no $HOME, no /var,
 /// no /tmp, no secrets dirs — `validate` (run on the resolved paths) rejects any.
 ///
-/// KNOWN RESIDUAL RISK — temporal escape via the vendor state dir (P2-3, ACCEPTED
-/// + DOCUMENTED, not yet mitigated): granting WRITE to $HOME/.claude|.codex lets a
-/// compromised in-session step drop a hook/config/settings file that the vendor
-/// CLI will later execute on the user's NEXT run — including in the user's own,
-/// UNSANDBOXED terminal, OUTSIDE this moat. The write is time-bounded to the
-/// session only in that we don't hold it open, but its EFFECT persists on disk.
-/// Why accepted for now: the CLI genuinely needs to persist its own session
-/// history/config there, and distinguishing "history" (safe) from "hook/settings"
-/// (dangerous) is vendor-internal knowledge that changes across CLI versions —
-/// a wrong split silently breaks the CLI. FOLLOW-UP (headed session): narrow write
-/// to a per-vendor session-history SUBDIR (e.g. .claude/history) once the vendor's
-/// on-disk layout is pinned, leaving config/hooks read-only. Until then the
-/// human's session-open approval + the dangerous-flag hard-deny are the guards.
+/// RESIDUAL RISK — temporal escape via the vendor state dir (P2-3), NARROWED in BRA-090:
+/// the vendor CLI genuinely needs to persist its own session history and OAuth
+/// refresh under $HOME/.claude|.codex, so that dir stays writable. But a
+/// compromised in-session step used to be able to drop a hook/config/settings
+/// file the vendor CLI would later execute on the user's NEXT run — including in
+/// the user's own, UNSANDBOXED terminal, OUTSIDE this moat. The files and
+/// directories that carry such a command (`vendor_read_only_names`: settings,
+/// hooks, commands, agents, skills, plugins, instruction files) are therefore
+/// carved out of the write root as READ-ONLY (`read_only_subpaths`; a denylist,
+/// because the vendor's on-disk layout is not pinned — a full narrowing to a
+/// history subdir stays a follow-up). The same carve-out protects the project's
+/// own git control files (`git_read_only_paths`): `.git/config`, `.git/hooks`,
+/// `.git/info`, which a later git run — the host's own (also pinned, see
+/// `publish::run_git_full`) or the user's terminal — would act on. Ordinary
+/// `.git` writes (index, objects, refs) stay allowed so the CLI can still commit.
+///
+/// STILL OPEN (documented, not mitigated): network stays ON with no host filter —
+/// seatbelt/bwrap cannot filter by DNS name, so "only the provider API" needs a
+/// proxy design — and the vendor's own OAuth files must stay readable for the CLI
+/// to work. A replaced `.git` directory (rename + recreate) is not prevented here;
+/// the host's git calls are protected independently of what `.git` contains.
 pub fn pty_policy(cwd: &Path, vendor_state_dir: Option<&Path>) -> SandboxPolicy {
     let mut read_roots: Vec<PathBuf> = SYSTEM_READ_ROOTS.iter().map(PathBuf::from).collect();
     read_roots.push(cwd.to_path_buf());
     let mut write_roots = vec![cwd.to_path_buf()];
+    let mut read_only_subpaths = git_read_only_paths(cwd);
     if let Some(vdir) = vendor_state_dir {
         read_roots.push(vdir.to_path_buf());
         write_roots.push(vdir.to_path_buf());
+        read_only_subpaths.extend(vendor_read_only_paths(vdir));
     }
-    SandboxPolicy { read_roots, write_roots, allow_network: true }
+    SandboxPolicy { read_roots, write_roots, allow_network: true, read_only_subpaths }
+}
+
+/// The git control paths of the project that a sandboxed session may not write.
+pub fn git_read_only_paths(cwd: &Path) -> Vec<PathBuf> {
+    let git = cwd.join(".git");
+    ["config", "config.worktree", "hooks", "info"].iter().map(|n| git.join(n)).collect()
+}
+
+/// Names inside a vendor state dir that carry a command or standing instruction
+/// the CLI would act on at its next start. Matched by the dir's own name.
+fn vendor_read_only_names(vendor_dir_name: &str) -> &'static [&'static str] {
+    match vendor_dir_name {
+        ".claude" => &["settings.json", "settings.local.json", "hooks", "commands", "agents", "skills", "plugins", "CLAUDE.md"],
+        ".codex" => &["config.toml", "hooks", "prompts", "rules", "AGENTS.md", "instructions.md"],
+        _ => &[],
+    }
+}
+
+/// The read-only carve-outs inside the vendor state dir `vdir` (see `pty_policy`).
+pub fn vendor_read_only_paths(vdir: &Path) -> Vec<PathBuf> {
+    let name = vdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    vendor_read_only_names(&name).iter().map(|n| vdir.join(n)).collect()
 }
 
 // ── low-level PTY open ────────────────────────────────────────────────────────
@@ -491,6 +523,36 @@ mod tests {
         let pol2 = pty_policy(&cwd, None);
         assert_eq!(pol2.write_roots, vec![cwd]);
         assert!(super::super::sandbox::validate(&pol2).is_ok());
+    }
+
+    // ── BRA-090: git control paths and vendor config/hooks are read-only inside the write roots ──
+
+    #[cfg(unix)]
+    #[test]
+    fn pty_policy_carves_git_control_files_and_vendor_hooks_out_of_the_write_roots() {
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME set on unix"));
+        let cwd = home.join("braavo-proj-ro");
+        for (vname, expect) in [(".claude", ["settings.json", "hooks", "commands", "CLAUDE.md"]), (".codex", ["config.toml", "hooks", "prompts", "AGENTS.md"])] {
+            let vdir = home.join(vname);
+            let pol = pty_policy(&cwd, Some(&vdir));
+            for n in ["config", "config.worktree", "hooks", "info"] {
+                assert!(pol.read_only_subpaths.contains(&cwd.join(".git").join(n)), ".git/{n} is read-only");
+            }
+            for n in expect {
+                assert!(pol.read_only_subpaths.contains(&vdir.join(n)), "{vname}/{n} is read-only");
+            }
+            // every carve-out sits inside a write root, and the policy still validates
+            for ro in &pol.read_only_subpaths {
+                assert!(pol.write_roots.iter().any(|w| ro.starts_with(w)), "{ro:?} is under a write root");
+            }
+            assert!(super::super::sandbox::validate(&pol).is_ok());
+        }
+        // history/credential files of the vendor dir are NOT carved out (the CLI must keep writing them)
+        let pol = pty_policy(&cwd, Some(&home.join(".claude")));
+        assert!(!pol.read_only_subpaths.iter().any(|p| p.ends_with("projects") || p.ends_with(".credentials.json")));
+        // an unknown vendor dir adds nothing but the git paths; no vendor dir → only the git paths
+        assert_eq!(pty_policy(&cwd, Some(&home.join(".other"))).read_only_subpaths.len(), 4);
+        assert_eq!(pty_policy(&cwd, None).read_only_subpaths.len(), 4);
     }
 
     // ── base64: known RFC 4648 vectors ──

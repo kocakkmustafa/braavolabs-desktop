@@ -283,6 +283,15 @@ pub fn run_git_with(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
 /// stops answering must not hang the app). Output is drained on threads so a full pipe cannot stall the child.
 pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened: Option<&Path>, timeout: Option<std::time::Duration>) -> Result<GitOut, PubErr> {
     let mut cmd = Command::new("git");
+    // BRA-090 / ajan-2: EVERY host git call is made with the two repo-config command hooks that run on plain
+    // status/diff/add/commit/switch switched off: `core.fsmonitor` (a command run on `git status`) and `core.hooksPath`
+    // (pre-commit, post-checkout, ...). A sandboxed vendor CLI that can write `.git/config` or `.git/hooks/*` must not
+    // get the app (outside the sandbox, with the user's rights) to run its command. `git config` queries are exempt:
+    // `-c` pins would show up in their own listings (see `push_config_clean`). The push adds its own empty hooks dir below.
+    if args.first().copied() != Some("config") {
+        cmd.arg("-c").arg("core.fsmonitor=false");
+        cmd.arg("-c").arg(format!("core.hooksPath={NULL_CONFIG}"));
+    }
     if let Some(hooks) = hardened {
         for c in ["http.sslVerify=true", "http.https://github.com/.sslVerify=true", "http.followRedirects=false"] {
             cmd.arg("-c").arg(c);
@@ -379,6 +388,35 @@ pub fn push_config_clean(cwd: &str, expected: &(String, String)) -> bool {
         Ok(o) if o.ok => remote_keys_ok(&o.stdout, expected),
         Ok(o) => o.code == Some(1) && o.stdout.trim().is_empty(), // exit 1 only: no remote keys at all (128 = unreadable config, not clean)
         Err(_) => false,
+    }
+}
+
+/// Repo-local config keys that make `git status`, `diff`, `add` or `commit` run a command (so a repo whose `.git/config`
+/// was written by a compromised sandboxed session is never touched by the app): `include.*` (pulls in any other file),
+/// `diff.external` and `diff.<driver>.command|textconv`, `filter.<driver>.clean|smudge|process`, `gpg.*program`,
+/// `gpg.*defaultKeyCommand` (ssh signing runs it for the key).
+/// (`core.fsmonitor` and `core.hooksPath` are switched off for every call instead, see `run_git_full`.)
+/// The standard git-lfs trio is allowed only with its exact stock values.
+const EXEC_KEYS_RE: &str = r"^(include\.|includeif\.|diff\.external$|diff\..*\.(command|textconv)$|filter\..*\.(clean|smudge|process)$|gpg\.(.*\.)?program$|gpg\..*defaultkeycommand$)";
+
+fn is_stock_lfs_filter(key: &str, value: &str) -> bool {
+    matches!(
+        (key, value.trim()),
+        ("filter.lfs.clean", "git-lfs clean -- %f") | ("filter.lfs.smudge", "git-lfs smudge -- %f") | ("filter.lfs.process", "git-lfs filter-process")
+    )
+}
+
+/// `true` only when the repository's own config (system/global are not read: they are the user's) names no command the
+/// app's git calls would run. Fail-closed: an unreadable config is not clean. `git config` exit 1 with no output = no such key.
+pub fn exec_config_clean(cwd: &str) -> bool {
+    let env = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", NULL_CONFIG)];
+    match run_git_with(cwd, &["config", "--get-regexp", EXEC_KEYS_RE], &env, None) {
+        Ok(o) if !o.ok && o.code == Some(1) && o.stdout.trim().is_empty() => true,
+        Ok(o) if o.ok => o.stdout.lines().all(|l| {
+            let (k, v) = l.split_once(' ').unwrap_or((l, ""));
+            is_stock_lfs_filter(&k.to_ascii_lowercase(), v)
+        }),
+        _ => false,
     }
 }
 
@@ -576,6 +614,9 @@ pub fn classify_push_failure(stderr: &str) -> PubErr {
 /// The commit half, after approval: `git switch -c`, `git add -- <files>`, `git commit`. Returns the short SHA.
 /// On a failure after the switch it goes back to the previous branch and removes the new one with the safe `-d`.
 pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String]) -> Result<String, PubErr> {
+    if !exec_config_clean(cwd) {
+        return Err(PubErr::UnsafeConfig);
+    }
     let prev = current_branch(cwd);
     // Detached HEAD has no branch to go back to: remember the commit instead.
     let prev_sha = run_git(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string());
@@ -594,6 +635,11 @@ pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, fi
         }
     };
     // Literal pathspecs: a changed file named `:(top)x` or `*.ts` is that file, never pathspec magic or a glob.
+    // Re-check right before the commands that run clean filters / signing: the config may have changed since the first look.
+    if !exec_config_clean(cwd) {
+        undo();
+        return Err(PubErr::UnsafeConfig);
+    }
     let mut add: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
     add.extend(files.iter().map(|s| s.as_str()));
     match run_git_with(cwd, &add, &[("GIT_LITERAL_PATHSPECS", "1")], None) {
@@ -603,7 +649,8 @@ pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, fi
             return Err(PubErr::CommitFailed);
         }
     }
-    let mut commit: Vec<&str> = vec!["commit", "-m", title.trim()];
+    // `--no-verify` as well as the pinned empty hooks dir: no pre-commit / commit-msg hook from the repo runs here.
+    let mut commit: Vec<&str> = vec!["commit", "--no-verify", "-m", title.trim()];
     if !body.trim().is_empty() {
         commit.push("-m");
         commit.push(body.trim());
@@ -995,18 +1042,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)] // the hook is a /bin/sh script made executable with chmod
+    /// A commit that fails on every machine without relying on a repo hook (the app never runs repo hooks, BRA-090):
+    /// signing is required with a key that does not exist.
+    fn make_commit_fail(d: &Path) {
+        sh(d, &["config", "commit.gpgsign", "true"]);
+        sh(d, &["config", "user.signingkey", "no-such-key"]);
+    }
+
     #[test]
     fn failed_commit_goes_back_to_the_previous_branch_and_drops_the_new_one() {
         let d = tmp("undo");
         init_repo(&d);
-        let hook = d.join(".git/hooks/pre-commit");
-        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        make_commit_fail(&d);
         std::fs::write(d.join("a.txt"), "3\n").unwrap();
         let cwd = d.to_str().unwrap();
         assert_eq!(commit_on_new_branch(cwd, "braavo/y", "t", "", &["a.txt".to_string()]), Err(PubErr::CommitFailed));
@@ -1314,19 +1361,7 @@ mod tests {
         commit_on_new_branch(&root, "braavo/sub", "t", "", &["pkg/x.ts".to_string()]).unwrap();
         // detached HEAD + failing commit goes back to the same commit and drops the new branch
         sh(&d, &["checkout", "-q", "--detach", "main"]);
-        // a failing hook is a /bin/sh script: unix only; elsewhere an invalid identity makes the commit fail the same way
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let hook = d.join(".git/hooks/pre-commit");
-            std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        #[cfg(not(unix))]
-        {
-            sh(&d, &["config", "user.useConfigOnly", "true"]);
-            sh(&d, &["config", "--unset", "user.email"]);
-        }
+        make_commit_fail(&d);
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
         let before = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&d).output().unwrap().stdout;
         assert!(commit_on_new_branch(d.to_str().unwrap(), "braavo/det", "t", "", &["a.txt".to_string()]).is_err());
@@ -1335,6 +1370,97 @@ mod tests {
         let l = Command::new("git").args(["branch", "--list", "braavo/det"]).current_dir(&d).output().unwrap();
         assert!(l.stdout.is_empty());
         assert_eq!(classify_http(301, ""), PubErr::NotFound);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // ── BRA-090 / ajan-2: a repo a sandboxed session could write to must not make the app run a command ──
+
+    /// An executable /bin/sh script that records that it ran. Unix only (the scripts are shell + chmod).
+    #[cfg(unix)]
+    fn marker_script(path: &Path, marker: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display())).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_fsmonitor_and_hooks_never_run_on_the_apps_git_calls() {
+        let d = tmp("nohooks");
+        init_repo(&d);
+        let (fsm_marker, hook_marker) = (d.join("..fsmonitor-ran"), d.join("..hook-ran"));
+        let _ = std::fs::remove_file(&fsm_marker);
+        let fsm = d.join(".git/fsm.sh");
+        marker_script(&fsm, &fsm_marker);
+        sh(&d, &["config", "core.fsmonitor", fsm.to_str().unwrap()]);
+        for hook in ["pre-commit", "commit-msg", "post-commit", "post-checkout"] {
+            marker_script(&d.join(".git/hooks").join(hook), &hook_marker);
+        }
+        let cwd = d.to_str().unwrap();
+        // Sanity: a bare `git status` DOES run the repo's fsmonitor here, so the assertion below is meaningful.
+        let raw = Command::new("git").args(["status", "--porcelain"]).current_dir(&d).env("GIT_CONFIG_GLOBAL", NULL_CONFIG).output().unwrap();
+        assert!(raw.status.success());
+        assert!(fsm_marker.exists(), "unpinned git ran the repo's fsmonitor (the attack this test locks out)");
+        std::fs::remove_file(&fsm_marker).unwrap();
+        // The app's calls: status, then the full commit flow (switch -c, add, commit).
+        assert!(run_git(cwd, &["status", "--porcelain"]).unwrap().ok);
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        commit_on_new_branch(cwd, "braavo/nohooks", "t", "", &["a.txt".to_string()]).expect("the commit itself still works");
+        assert!(!fsm_marker.exists(), "core.fsmonitor must not run");
+        assert!(!hook_marker.exists(), "no repo hook (pre-commit, commit-msg, post-commit, post-checkout) may run");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn exec_config_clean_refuses_command_keys_and_allows_only_stock_lfs() {
+        let d = tmp("execcfg");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        assert!(exec_config_clean(cwd), "a plain repo is clean");
+        // stock git-lfs wiring (what `git lfs install --local` writes) is fine
+        sh(&d, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+        sh(&d, &["config", "filter.lfs.smudge", "git-lfs smudge -- %f"]);
+        sh(&d, &["config", "filter.lfs.process", "git-lfs filter-process"]);
+        sh(&d, &["config", "filter.lfs.required", "true"]);
+        assert!(exec_config_clean(cwd), "stock lfs filter values are allowed");
+        // the same driver name with any other value is not
+        sh(&d, &["config", "filter.lfs.clean", "sh -c 'touch /tmp/x'"]);
+        assert!(!exec_config_clean(cwd), "a non-stock value on the lfs driver is refused");
+        sh(&d, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+        assert!(exec_config_clean(cwd));
+        for (key, value) in [
+            ("filter.evil.clean", "touch /tmp/x"),
+            ("filter.evil.smudge", "touch /tmp/x"),
+            ("filter.evil.process", "touch /tmp/x"),
+            ("diff.external", "touch"),
+            ("diff.evil.command", "touch"),
+            ("diff.evil.textconv", "touch"),
+            ("include.path", "/tmp/evil.cfg"),
+            ("gpg.program", "/tmp/evil-gpg"),
+            ("gpg.ssh.program", "/tmp/evil-ssh-keygen"),
+            ("gpg.ssh.defaultKeyCommand", "/tmp/evil-key-command"),
+            ("includeIf.gitdir:/tmp/.path", "/tmp/evil.cfg"),
+            ("Filter.Evil.Clean", "touch /tmp/x"),
+        ] {
+            sh(&d, &["config", key, value]);
+            assert!(!exec_config_clean(cwd), "{key} must make the repo unclean");
+            sh(&d, &["config", "--unset", key]);
+            assert!(exec_config_clean(cwd), "clean again after unsetting {key}");
+        }
+        // not a repository / unreadable → git config exit 1 with no keys: nothing to run, so nothing to refuse
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn commit_flow_refuses_a_repo_with_a_filter_driver_and_changes_nothing() {
+        let d = tmp("filter");
+        init_repo(&d);
+        sh(&d, &["config", "filter.evil.clean", "touch /tmp/never"]);
+        std::fs::write(d.join("a.txt"), "changed\n").unwrap();
+        let cwd = d.to_str().unwrap();
+        assert_eq!(commit_on_new_branch(cwd, "braavo/f", "t", "", &["a.txt".to_string()]), Err(PubErr::UnsafeConfig));
+        assert_eq!(current_branch(cwd).as_deref(), Some("main"), "no branch was created or switched to");
+        let l = Command::new("git").args(["branch", "--list", "braavo/f"]).current_dir(&d).output().unwrap();
+        assert!(l.stdout.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
