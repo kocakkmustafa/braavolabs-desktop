@@ -41,6 +41,12 @@ pub struct SandboxPolicy {
     pub write_roots: Vec<PathBuf>,
     /// Outbound network. Default DENY — a sandboxed build/agent step shouldn't exfil.
     pub allow_network: bool,
+    /// Paths INSIDE a write root that stay READ-ONLY (BRA-090): e.g. `<cwd>/.git`, so a
+    /// sandboxed session cannot plant `core.fsmonitor`/hooks that the host's own git
+    /// later runs outside the sandbox. Carve-outs only ever REMOVE write authority.
+    /// A path that does not exist yet is still denied on macOS (path-based profile);
+    /// bubblewrap can only bind what exists, so there it applies to existing paths.
+    pub read_only_subpaths: Vec<PathBuf>,
 }
 
 /// Read-only system roots a typical CLI needs (shared libs, interpreters, TLS
@@ -63,6 +69,7 @@ pub fn default_policy(cwd: &Path) -> SandboxPolicy {
         read_roots,
         write_roots: vec![cwd.to_path_buf()],
         allow_network: false,
+        read_only_subpaths: vec![],
     }
 }
 
@@ -292,6 +299,14 @@ pub fn validate(p: &SandboxPolicy) -> Result<(), String> {
             }
         }
     }
+    // Read-only carve-outs end up inside an SBPL string / a bwrap argv: absolute,
+    // clean, no control characters.
+    for ro in &p.read_only_subpaths {
+        let rs = path_str(ro);
+        if !is_absolute_path(&rs) || is_traversal(&rs) || has_control_chars(&rs) {
+            return Err(format!("read-only path not absolute/clean: {rs}"));
+        }
+    }
     Ok(())
 }
 
@@ -344,6 +359,14 @@ pub fn to_seatbelt_profile(p: &SandboxPolicy) -> Result<String, String> {
     if !write.is_empty() {
         let subs: Vec<String> = write.iter().map(|w| format!("(subpath {})", sbpl_quote(w))).collect();
         lines.push(format!("(allow file-write* {})", subs.join(" ")));
+    }
+    // Read-only carve-outs AFTER the write allow: in SBPL the last matching rule wins,
+    // so this denies writes (create, modify, unlink) below each path even though it
+    // sits inside a write root. Path-based, so a path that does not exist yet is
+    // denied as well.
+    if !p.read_only_subpaths.is_empty() {
+        let subs: Vec<String> = p.read_only_subpaths.iter().map(|r| format!("(subpath {})", sbpl_quote(&path_str(r)))).collect();
+        lines.push(format!("(deny file-write* {})", subs.join(" ")));
     }
     // Network + socket creation are covered by (deny default); only opened on grant.
     if p.allow_network {
@@ -418,6 +441,15 @@ pub fn to_bubblewrap_args(p: &SandboxPolicy) -> Result<Vec<String>, String> {
     for w in &p.write_roots {
         let c = path_str(w);
         args.push("--bind-try".to_string());
+        args.push(c.clone());
+        args.push(c);
+    }
+    // Read-only carve-outs: a later ro-bind of the same path over the rw bind of its
+    // parent makes it read-only inside the sandbox (bwrap applies binds in order).
+    // `-try`: bubblewrap can only bind what exists.
+    for ro in &p.read_only_subpaths {
+        let c = path_str(ro);
+        args.push("--ro-bind-try".to_string());
         args.push(c.clone());
         args.push(c);
     }
@@ -512,10 +544,35 @@ pub fn resolve_policy(p: &SandboxPolicy) -> Result<SandboxPolicy, String> {
             read_roots.push(real);
         }
     }
+    // Read-only carve-outs: the real inode path when it exists (a symlinked `.git` →
+    // its target), and ALWAYS the literal spelling under its resolved parent so a
+    // path that does not exist yet (`git init` inside the session) is denied too.
+    // A carve-out only removes write authority, so an unresolvable one is kept
+    // literally rather than dropped (never fails open).
+    let mut read_only_subpaths: Vec<PathBuf> = Vec::new();
+    for ro in &p.read_only_subpaths {
+        let raw = ro.to_string_lossy();
+        if has_control_chars(&raw) {
+            return Err(format!("read-only path has control characters: {raw}"));
+        }
+        if let Ok(real) = fs::canonicalize(ro) {
+            if !read_only_subpaths.contains(&real) {
+                read_only_subpaths.push(real);
+            }
+        }
+        let literal = match (ro.parent().and_then(|d| fs::canonicalize(d).ok()), ro.file_name()) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => ro.clone(),
+        };
+        if !read_only_subpaths.contains(&literal) {
+            read_only_subpaths.push(literal);
+        }
+    }
     Ok(SandboxPolicy {
         read_roots,
         write_roots,
         allow_network: p.allow_network,
+        read_only_subpaths,
     })
 }
 
@@ -646,6 +703,7 @@ mod tests {
             read_roots: vec![PathBuf::from("/usr"), PathBuf::from(CWD)],
             write_roots: vec![PathBuf::from(CWD)],
             allow_network: false,
+            read_only_subpaths: vec![],
         }
     }
 
@@ -791,6 +849,7 @@ mod tests {
             write_roots: vec![PathBuf::from("/Users/me/proj")],
             read_roots: vec![PathBuf::from("/Users/me/proj/vendor")],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         let err = validate(&p).unwrap_err();
         assert!(err.contains("ancestor"), "{err}");
@@ -837,6 +896,7 @@ mod tests {
             write_roots: vec![PathBuf::from(evil)],
             read_roots: vec![PathBuf::from("/usr")],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         let prof = to_seatbelt_profile(&p).unwrap();
         assert!(prof.contains("\\\""), "embedded quote must be escaped");
@@ -876,6 +936,7 @@ mod tests {
             read_roots: vec![PathBuf::from("/usr"), PathBuf::from("/dev")],
             write_roots: vec![PathBuf::from(CWD)],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         let args = to_bubblewrap_args(&p).unwrap();
         // The minimal --dev mount survives, but the host /dev is NOT ro-bound over it.
@@ -894,6 +955,7 @@ mod tests {
             write_roots: vec![PathBuf::from(evil)],
             read_roots: vec![],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         let args = to_bubblewrap_args(&p).unwrap();
         // Appears verbatim as discrete argv elements (setenv HOME + the bind pair),
@@ -914,6 +976,7 @@ mod tests {
             read_roots: SYSTEM_READ_ROOTS.iter().map(PathBuf::from).collect(),
             write_roots: vec![PathBuf::from(CWD)],
             allow_network: true,
+            read_only_subpaths: vec![],
         };
         assert_eq!(
             describe_sandbox(&sys_only),
@@ -927,6 +990,7 @@ mod tests {
             read_roots: vec![PathBuf::from("/usr"), PathBuf::from("/Users/me/secrets-cache")],
             write_roots: vec![PathBuf::from(CWD)],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         assert!(describe_sandbox(&p).contains("/Users/me/secrets-cache"));
     }
@@ -951,6 +1015,7 @@ mod tests {
             read_roots: vec![proj.clone()],
             write_roots: vec![link.clone()],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         let resolved = resolve_policy(&p).expect("roots exist → resolves");
         // The symlink was followed to its REAL target (BR-003) — the string-only
@@ -969,6 +1034,7 @@ mod tests {
             read_roots: vec![],
             write_roots: vec![base.join("does-not-exist")],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         assert!(resolve_policy(&p).is_err(), "an unresolvable write root must fail closed");
         let _ = fs::remove_dir_all(&base);
@@ -984,6 +1050,7 @@ mod tests {
             read_roots: vec![present.clone(), base.join("absent")],
             write_roots: vec![present.clone()],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         let resolved = resolve_policy(&p).expect("present roots resolve");
         assert_eq!(resolved.read_roots, vec![fs::canonicalize(&present).unwrap()]);
@@ -997,6 +1064,7 @@ mod tests {
             read_roots: vec![],
             write_roots: vec![PathBuf::from("/tmp/pr\noj")],
             allow_network: false,
+            read_only_subpaths: vec![],
         };
         assert!(resolve_policy(&p).is_err());
     }
@@ -1024,6 +1092,99 @@ mod tests {
     fn wrap_command_macos_fails_closed_on_unsafe_policy() {
         let bad = SandboxPolicy { write_roots: vec![PathBuf::from("/etc")], ..policy() };
         assert!(wrap_command(&["ls".to_string()], &bad).is_err());
+    }
+
+    // ── BRA-090: read-only carve-outs inside a write root ──
+
+    fn policy_with_ro() -> SandboxPolicy {
+        SandboxPolicy {
+            read_only_subpaths: vec![PathBuf::from("/Users/me/project/.git/hooks"), PathBuf::from("/Users/me/project/.git/config")],
+            ..policy()
+        }
+    }
+
+    #[test]
+    fn seatbelt_denies_writes_to_carve_outs_after_the_write_allow() {
+        let prof = to_seatbelt_profile(&policy_with_ro()).unwrap();
+        let allow = prof.find("(allow file-write*").expect("write allow");
+        let deny = prof.find("(deny file-write*").expect("carve-out deny");
+        assert!(deny > allow, "the deny must come AFTER the allow (SBPL: last matching rule wins)");
+        assert!(prof.contains("(subpath \"/Users/me/project/.git/hooks\")"));
+        assert!(prof.contains("(subpath \"/Users/me/project/.git/config\")"));
+        // no carve-outs → no deny line at all (profile unchanged for every other caller)
+        assert!(!to_seatbelt_profile(&policy()).unwrap().contains("(deny file-write*"));
+    }
+
+    #[test]
+    fn bubblewrap_ro_binds_carve_outs_after_the_rw_binds() {
+        let args = to_bubblewrap_args(&policy_with_ro()).unwrap();
+        let rw = args.iter().position(|a| a == "--bind-try").expect("rw bind");
+        let ro = args.iter().rposition(|a| a == "--ro-bind-try").expect("ro bind");
+        assert!(ro > rw, "carve-out binds come after the rw bind they sit under");
+        assert_eq!(args[ro + 1], "/Users/me/project/.git/config");
+        assert_eq!(args[ro + 2], "/Users/me/project/.git/config");
+        assert!(args.contains(&"/Users/me/project/.git/hooks".to_string()));
+    }
+
+    #[test]
+    fn carve_outs_must_be_absolute_and_clean() {
+        for bad in ["relative/.git", "/Users/me/project/../.git", "/Users/me/pro\nject/.git"] {
+            let p = SandboxPolicy { read_only_subpaths: vec![PathBuf::from(bad)], ..policy() };
+            assert!(validate(&p).is_err(), "{bad:?} must be refused");
+            assert!(to_seatbelt_profile(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn resolve_policy_keeps_a_carve_out_that_does_not_exist_yet() {
+        // `git init` inside a session creates `.git`: the deny must already cover the path.
+        let tmp = std::env::temp_dir().join(format!("bv-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let real = fs::canonicalize(&tmp).unwrap();
+        let p = SandboxPolicy { read_only_subpaths: vec![tmp.join(".git").join("hooks")], ..default_policy(&tmp) };
+        // resolve_policy may refuse a temp-dir write root on this OS (validate is not run by it); only the carve-out is checked.
+        if let Ok(r) = resolve_policy(&p) {
+            assert!(r.read_only_subpaths.contains(&real.join(".git").join("hooks")) || r.read_only_subpaths.iter().any(|x| x.ends_with(".git/hooks")),
+                "a not-yet-existing carve-out is kept under its resolved parent: {:?}", r.read_only_subpaths);
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_real_spawn_carve_out_is_read_only_but_the_rest_of_the_write_root_is_not() {
+        use std::process::Command;
+        if !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+        let cwd = home_test_dir();
+        fs::create_dir_all(cwd.join(".git/hooks")).unwrap();
+        fs::write(cwd.join(".git/config"), "[core]\n").unwrap();
+        let pol = SandboxPolicy {
+            read_only_subpaths: vec![cwd.join(".git/hooks"), cwd.join(".git/config"), cwd.join(".git/future")],
+            ..default_policy(&cwd)
+        };
+        let resolved = resolve_policy(&pol).expect("resolves");
+        let touch = |path: &Path| -> bool {
+            let w = wrap_command(&["/usr/bin/touch".to_string(), path.to_string_lossy().into_owned()], &resolved).unwrap();
+            Command::new(&w[0]).args(&w[1..]).current_dir(&cwd).status().unwrap().success()
+        };
+        // ordinary writes inside the write root, including the rest of `.git` (so the CLI can still commit), stay allowed
+        assert!(touch(&cwd.join("work.txt")), "plain file in cwd");
+        assert!(touch(&cwd.join(".git/index")), "git index stays writable");
+        // the carve-outs are not writable: existing file, new file in an existing dir, and a path that does not exist yet
+        assert!(!touch(&cwd.join(".git/hooks/pre-commit")), "no hook may be planted");
+        assert!(!cwd.join(".git/hooks/pre-commit").exists());
+        let before = fs::read_to_string(cwd.join(".git/config")).unwrap();
+        let w = wrap_command(&["/bin/sh".to_string(), "-c".to_string(), format!("echo '[core]\nfsmonitor=evil' >> '{}'", cwd.join(".git/config").display())], &resolved).unwrap();
+        let st = Command::new(&w[0]).args(&w[1..]).current_dir(&cwd).status().unwrap();
+        assert!(!st.success(), "appending to .git/config is denied");
+        assert_eq!(fs::read_to_string(cwd.join(".git/config")).unwrap(), before, ".git/config is unchanged");
+        let mk = wrap_command(&["/bin/mkdir".to_string(), cwd.join(".git/future").to_string_lossy().into_owned()], &resolved).unwrap();
+        assert!(!Command::new(&mk[0]).args(&mk[1..]).current_dir(&cwd).status().unwrap().success(), "a not-yet-existing carve-out is denied as well");
+        assert!(!cwd.join(".git/future").exists());
+        let _ = fs::remove_dir_all(&cwd);
     }
 
     // ── macOS REAL-SPAWN regression (P2-1): the generated profile must let a
