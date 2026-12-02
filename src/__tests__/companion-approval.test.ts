@@ -25,8 +25,10 @@ function rig(over: { gov?: Governance; clock?: { now: number } } = {}) {
   const mirror = bridgeGovernance(base, fakeBridge(), () => clock.now);
   const open = new Map<string, (o: CompanionOutcome) => void>();
   const audits: string[] = [];
+  const owner = { live: true };
   const env = (): CompanionDecisionEnv => ({
     gov: mirror, ageMs: id => mirror.mirroredAgeMs(id), forget: id => mirror.forgetMirrored(id), open, audit: s => audits.push(s), t: T,
+    claim: id => mirror.claimApproval(id), release: id => mirror.releaseApproval(id), owns: () => owner.live,
   });
   /** A governed action waiting in the "modal": the map entry is what the local approval dialog registers. */
   const waiting = async (kind = "command.run", detail = { argv: ["ls"], summary: "list files" }) => {
@@ -36,7 +38,7 @@ function rig(over: { gov?: Governance; clock?: { now: number } } = {}) {
     open.set(res.actionId, o => { settled.push(o); open.delete(res.actionId); });
     return { id: res.actionId, settled, detail };
   };
-  return { clock, base, mirror, open, audits, env, waiting };
+  return { clock, base, mirror, open, audits, env, waiting, owner };
 }
 
 describe("companion approve (desktop)", () => {
@@ -110,6 +112,52 @@ describe("companion approve (desktop)", () => {
     expect(await companionReject(r.env(), id)).toBe("rejected");
     expect(settled).toEqual([{ approved: false }]);
     expect(await companionApprove(r.env(), id)).toBe("refused"); // nothing left to approve afterwards
+  });
+
+  /** The host's native confirm, held open by the test until `answer()` (Rust `approve_action` blocks on the dialog). */
+  function heldNativeConfirm(gov: Governance) {
+    let answer!: (token: string) => void;
+    const approve = vi.spyOn(gov, "approve").mockImplementation(() => new Promise(res => { answer = token => res({ token }); }));
+    return { approve, answer: (token: string) => answer(token) };
+  }
+
+  it("a second phone approve while the first native confirm is open is idempotent: nothing changes, the request stays answerable", async () => {
+    const gov = createMemoryGovernance(); const held = heldNativeConfirm(gov); const reject = vi.spyOn(gov, "reject");
+    const r = rig({ gov }); const { id, settled } = await r.waiting();
+    const first = companionApprove(r.env(), id);
+    expect(await companionApprove(r.env(), id)).toBe("waiting"); // double tap / re-delivered command
+    expect(held.approve).toHaveBeenCalledTimes(1);
+    expect(reject).not.toHaveBeenCalled(); expect(settled).toHaveLength(0);
+    expect(r.mirror.mirroredAgeMs(id)).not.toBeNull(); // still decidable: a phone reject can still reach it
+    held.answer("tok_grant"); // the human allows at the desk
+    expect(await first).toBe("approved");
+    expect(settled).toEqual([{ approved: true, token: "tok_grant" }]);
+  });
+
+  it("negative (O1): approve, approve, then a phone REJECT rejects the request and closes the local window; a late allow at the desk hands out nothing", async () => {
+    const gov = createMemoryGovernance(); const held = heldNativeConfirm(gov); const reject = vi.spyOn(gov, "reject");
+    const r = rig({ gov }); const { id, settled } = await r.waiting();
+    const first = companionApprove(r.env(), id);
+    expect(await companionApprove(r.env(), id)).toBe("waiting");
+    expect(await companionReject(r.env(), id)).toBe("rejected"); // not "unknown request"
+    expect(reject).toHaveBeenCalledWith(id);
+    expect(settled).toEqual([{ approved: false }]); // the local window is closed and rejected
+    expect(r.audits).not.toContain("companion.refusedUnknown");
+    held.answer("tok_late"); // the native confirm still answers afterwards
+    expect(await first).toBe("rejected");
+    expect(settled).toEqual([{ approved: false }]); // no grant was handed to anyone
+    expect(r.audits).not.toContain("companion.approvedHere");
+  });
+
+  it("negative (D1): the companion was switched off while the native confirm was open → the grant is not handed to the local window", async () => {
+    const gov = createMemoryGovernance(); const held = heldNativeConfirm(gov);
+    const r = rig({ gov }); const { id, settled } = await r.waiting();
+    const first = companionApprove(r.env(), id);
+    r.owner.live = false;
+    held.answer("tok_grant");
+    expect(await first).toBe("refused");
+    expect(settled).toHaveLength(0);
+    expect(r.audits).not.toContain("companion.approvedHere");
   });
 
   it("a request mirrored by an OLD bridge cannot be decided through a new one", async () => {

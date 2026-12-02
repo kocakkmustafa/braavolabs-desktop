@@ -431,6 +431,7 @@ function toBase64(s: string): string {
 export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () => number = Date.now): MirroringGovernance {
   // actionId → when it was mirrored (BRA-228: a companion decision may only touch a request THIS bridge showed, and only while it can still be approved).
   const mirrored = new Map<string, number>();
+  const inFlight = new Set<string>(); // approves whose native confirm is open
   const observePrepared: NonNullable<Governance["observePrepared"]> = (result, detail) => {
     if (result.decision !== "require-approval" || mirrored.has(result.actionId)) return;
     mirrored.set(result.actionId, now());
@@ -448,6 +449,8 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
     },
     /** Stop treating a request as answerable from the companion (settled). */
     forgetMirrored(actionId: string): void { mirrored.delete(actionId); },
+    claimApproval(actionId: string): boolean { if (inFlight.has(actionId)) return false; inFlight.add(actionId); return true; },
+    releaseApproval(actionId: string): void { inFlight.delete(actionId); },
     observePrepared(result, detail) {
       try { gov.observePrepared?.(result, detail); } catch { /* observation cannot block local authority */ }
       observePrepared(result, detail);
@@ -508,6 +511,9 @@ export async function resolveRejection(gov: Governance, actionId: string): Promi
 export type MirroringGovernance = Governance & {
   mirroredAgeMs(actionId: string): number | null;
   forgetMirrored(actionId: string): void;
+  /** One approve at a time per request: true if this call took the slot. */
+  claimApproval(actionId: string): boolean;
+  releaseApproval(actionId: string): void;
 };
 
 /** How long a governed action waits for a human: the Rust host's `APPROVAL_DIALOG_TIMEOUT` (120 s). */
@@ -521,13 +527,18 @@ export interface CompanionDecisionEnv {
   /** Age of a request this bridge mirrored (see `MirroringGovernance`), null = never mirrored / already settled. */
   ageMs(actionId: string): number | null;
   forget(actionId: string): void;
+  /** Mark an approve as in flight (its native confirm is open); false when one already is. */
+  claim(actionId: string): boolean;
+  release(actionId: string): void;
+  /** Is this bridge still the live companion (not switched off / replaced)? */
+  owns(): boolean;
   open: Map<string, (o: CompanionOutcome) => void>;
   /** A redacted line for the phone; failures are swallowed by the caller. */
   audit(text: string): void;
   t(key: string): string;
 }
 
-export type CompanionDecisionResult = "approved" | "rejected" | "refused" | "expired" | "not-confirmed";
+export type CompanionDecisionResult = "approved" | "rejected" | "refused" | "expired" | "not-confirmed" | "waiting";
 
 /**
  * A companion `approve` (MOB-01, desktop). It never replaces the local approval: it only STARTS the
@@ -549,20 +560,29 @@ export async function companionApprove(env: CompanionDecisionEnv, actionId: stri
     env.audit(env.t("companion.refusedExpired"));
     return "expired";
   }
-  env.audit(env.t("companion.waitingHere"));
-  const r = await resolveApproval(env.gov, actionId);
-  env.forget(actionId);
-  if (!r.resolved) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
-  if (!r.token) {
-    env.open.get(actionId)?.({ approved: false, notConfirmed: true });
-    env.audit(env.t("companion.notConfirmed"));
-    return "not-confirmed";
-  }
-  const settle = env.open.get(actionId);
-  if (!settle) { env.audit(env.t("companion.noLocalRequest")); return "refused"; }
-  settle({ approved: true, token: r.token });
-  env.audit(env.t("companion.approvedHere"));
-  return "approved";
+  // Idempotent: a second approve (double tap, re-delivered command) while the native confirm for the first is
+  // still open changes nothing; the request stays answerable (a phone reject must still reach it).
+  if (!env.claim(actionId)) { env.audit(env.t("companion.waitingHere")); return "waiting"; }
+  try {
+    env.audit(env.t("companion.waitingHere"));
+    const r = await resolveApproval(env.gov, actionId);
+    // The companion was switched off while the native confirm was open: the request is no longer ours to answer.
+    if (!env.owns()) return "refused";
+    // A reject (phone or local) settled it while the native confirm was open: nothing to hand out.
+    if (env.ageMs(actionId) === null) return "rejected";
+    env.forget(actionId);
+    if (!r.resolved) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
+    if (!r.token) {
+      env.open.get(actionId)?.({ approved: false, notConfirmed: true });
+      env.audit(env.t("companion.notConfirmed"));
+      return "not-confirmed";
+    }
+    const settle = env.open.get(actionId);
+    if (!settle) { env.audit(env.t("companion.noLocalRequest")); return "refused"; }
+    settle({ approved: true, token: r.token });
+    env.audit(env.t("companion.approvedHere"));
+    return "approved";
+  } finally { env.release(actionId); }
 }
 
 /** A companion `reject`: the safe direction, but still only for a request this bridge showed. */

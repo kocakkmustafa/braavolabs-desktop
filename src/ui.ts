@@ -1347,10 +1347,13 @@ export function renderWorkspace(deps: UiDeps): void {
   let compBridge: RelayBridge | null = null;
   let startingCompanion: RelayBridge | null = null;
   let compMirror: MirroringGovernance | null = null;
-  const companionEnv = (b: RelayBridge | null): CompanionDecisionEnv => ({
+  const companionEnv = (b: RelayBridge | null, owns: () => boolean): CompanionDecisionEnv => ({
     gov: deps.gov,
     ageMs: id => compMirror?.mirroredAgeMs(id) ?? null,
     forget: id => compMirror?.forgetMirrored(id),
+    claim: id => compMirror?.claimApproval(id) ?? false,
+    release: id => compMirror?.releaseApproval(id),
+    owns,
     open: openApprovals,
     audit: text => { void b?.emitAudit(text.slice(0, 4000)).catch(() => {}); },
     t: key => t(key),
@@ -1409,11 +1412,11 @@ export function renderWorkspace(deps: UiDeps): void {
         // told to the phone. See companionApprove in relay-bridge.ts.
         onApprove: async (id) => {
           if (!ownsBridge()) return;
-          await companionApprove(companionEnv(b), id);
+          await companionApprove(companionEnv(b, ownsBridge), id);
         },
         onReject: async (id) => {
           if (!ownsBridge()) return;
-          await companionReject(companionEnv(b), id);
+          await companionReject(companionEnv(b, ownsBridge), id);
         },
         onKill: async () => {
           if (!ownsBridge()) return;

@@ -20,7 +20,7 @@ const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStop
 function delayed<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 function fixture() {
   const cfg: Config = { apiUrl: "https://synthetic.invalid/api/v1", token: "A-token" };
-  const baseGov = { synthetic: "base" }, decorated = { synthetic: "decorated", mirroredAgeMs: vi.fn((_id: string) => 5 as number | null), forgetMirrored: vi.fn() };
+  const baseGov = { synthetic: "base" }, decorated = { synthetic: "decorated", mirroredAgeMs: vi.fn((_id: string) => 5 as number | null), forgetMirrored: vi.fn(), claimApproval: vi.fn((_id: string) => true), releaseApproval: vi.fn() };
   const deps = { gov: baseGov };
   const toggle = { disabled: false, classList: { toggle: vi.fn() } }, status = { textContent: "off" };
   const bridges: { handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
@@ -91,6 +91,13 @@ describe("actual companion startup, stop and error feedback", () => {
     approveEnv.audit("hello phone"); expect(f.bridges[0].emitAudit).toHaveBeenCalledWith("hello phone");
     expect(approveEnv.t("companion.waitingHere")).toBe("companion.waitingHere");
     expect(rejectEnv.ageMs("act_2")).toBe(5);
+    // one approve at a time per request, and the env knows whether this bridge is still the live companion
+    expect(approveEnv.claim("act_1")).toBe(true); approveEnv.release("act_1");
+    expect(f.decorated.claimApproval).toHaveBeenCalledWith("act_1"); expect(f.decorated.releaseApproval).toHaveBeenCalledWith("act_1");
+    expect(approveEnv.owns()).toBe(true);
+    await f.stop();
+    expect(approveEnv.owns()).toBe(false); // switched off while a native confirm was open (Codex P2 ui.ts:1412)
+    expect(approveEnv.claim("act_1")).toBe(false); // and nothing can be claimed any more
   });
   it("after the companion stops, no request is answerable from it any more (the mirror is dropped)", async () => {
     const f = fixture(); await f.start();
