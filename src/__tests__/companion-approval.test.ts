@@ -1,0 +1,163 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMemoryGovernance, type Governance } from "../governance";
+import {
+  APPROVAL_LIFETIME_MS,
+  bridgeGovernance,
+  companionApprove,
+  companionReject,
+  type CompanionDecisionEnv,
+  type CompanionOutcome,
+  type RelayBridge,
+} from "../relay-bridge";
+
+// BRA-228: a phone approve/reject only starts the host's native confirm for a request THIS bridge showed.
+// Every negative case below is "nothing ran / the phone is told".
+
+const fakeBridge = () => ({ emitApprovalRequest: vi.fn(async () => {}), emitAudit: vi.fn(async () => {}) }) as unknown as RelayBridge;
+const T = (key: string) => key;
+
+function rig(over: { gov?: Governance; clock?: { now: number } } = {}) {
+  const clock = over.clock ?? { now: 1_000 };
+  const base = over.gov ?? createMemoryGovernance();
+  const mirror = bridgeGovernance(base, fakeBridge(), () => clock.now);
+  const open = new Map<string, (o: CompanionOutcome) => void>();
+  const audits: string[] = [];
+  const env = (): CompanionDecisionEnv => ({
+    gov: mirror, ageMs: id => mirror.mirroredAgeMs(id), forget: id => mirror.forgetMirrored(id), open, audit: s => audits.push(s), t: T,
+  });
+  /** A governed action waiting in the "modal": the map entry is what the local approval dialog registers. */
+  const waiting = async (kind = "command.run", detail = { argv: ["ls"], summary: "list files" }) => {
+    const res = await mirror.request(kind, detail);
+    expect(res.decision).toBe("require-approval");
+    const settled: CompanionOutcome[] = [];
+    open.set(res.actionId, o => { settled.push(o); open.delete(res.actionId); });
+    return { id: res.actionId, settled, detail };
+  };
+  return { clock, base, mirror, open, audits, env, waiting };
+}
+
+describe("companion approve (desktop)", () => {
+  it("approve → native confirm via governance → the waiting modal gets the grant once; the phone is told", async () => {
+    const r = rig(); const { id, settled } = await r.waiting();
+    r.clock.now += 5_000;
+    expect(await companionApprove(r.env(), id)).toBe("approved");
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toMatchObject({ approved: true, token: expect.stringMatching(/^tok_/) });
+    expect(r.audits).toEqual(["companion.waitingHere", "companion.approvedHere"]);
+  });
+
+  it("negative: an id this bridge never mirrored (made up, from before the companion started, or another session) is refused and governance is not touched", async () => {
+    const gov = createMemoryGovernance(); const approve = vi.spyOn(gov, "approve"); const reject = vi.spyOn(gov, "reject");
+    const r = rig({ gov });
+    const pendingElsewhere = await r.base.request("command.run", { argv: ["rm"], summary: "elsewhere" }); // never went through the mirroring gate
+    for (const id of ["act_made_up", pendingElsewhere.actionId]) {
+      expect(await companionApprove(r.env(), id)).toBe("refused");
+      expect(await companionReject(r.env(), id)).toBe("refused");
+    }
+    expect(approve).not.toHaveBeenCalled(); expect(reject).not.toHaveBeenCalled();
+    expect(r.audits).toEqual(Array(4).fill("companion.refusedUnknown"));
+  });
+
+  it("negative: a replayed approve cannot approve twice and cannot approve a different action", async () => {
+    const r = rig(); const a = await r.waiting("command.run", { argv: ["ls"], summary: "A" }); const b = await r.waiting("command.run", { argv: ["touch", "y"], summary: "B" });
+    expect(await companionApprove(r.env(), a.id)).toBe("approved");
+    expect(await companionApprove(r.env(), a.id)).toBe("refused"); // replay
+    expect(a.settled).toHaveLength(1); expect(b.settled).toHaveLength(0);
+    // the grant minted for A is bound to A's action: it cannot be spent on B
+    const grant = a.settled[0].token!;
+    expect(await r.base.consume(grant, "command.run", { argv: ["touch", "y"], summary: "B" })).toBe(false);
+  });
+
+  it("negative: after the approval lifetime the phone's approve is rejected as expired and the native dialog never opens", async () => {
+    const gov = createMemoryGovernance(); const approve = vi.spyOn(gov, "approve"); const reject = vi.spyOn(gov, "reject");
+    const r = rig({ gov });
+    const { id, settled } = await r.waiting();
+    r.clock.now += APPROVAL_LIFETIME_MS;
+    expect(await companionApprove(r.env(), id)).toBe("expired");
+    expect(approve).not.toHaveBeenCalled(); expect(reject).toHaveBeenCalledWith(id);
+    expect(settled).toEqual([{ approved: false, expired: true }]);
+    expect(r.audits).toEqual(["companion.refusedExpired"]);
+    expect(await companionApprove(r.env(), id)).toBe("refused"); // and nothing is left to approve
+  });
+
+  it("negative: the native dialog denied/dismissed/timed out (no token) → not confirmed, nothing runs, the modal is rejected", async () => {
+    const gov = createMemoryGovernance(); vi.spyOn(gov, "approve").mockResolvedValue({ token: "" }); // the Rust host returns token null → ""
+    const r = rig({ gov });
+    const { id, settled } = await r.waiting();
+    expect(await companionApprove(r.env(), id)).toBe("not-confirmed");
+    expect(settled).toEqual([{ approved: false, notConfirmed: true }]);
+    expect(r.audits).toEqual(["companion.waitingHere", "companion.notConfirmed"]);
+  });
+
+  it("negative: the local user already decided → the phone's approve is refused, not turned into a second grant", async () => {
+    const r = rig(); const { id } = await r.waiting();
+    await r.base.reject(id); // local click settled it first
+    expect(await companionApprove(r.env(), id)).toBe("refused");
+    expect(r.audits.at(-1)).toBe("companion.refusedUnknown");
+  });
+
+  it("negative: nothing waits for the grant (modal gone) → refused, no dangling token is reported as approved", async () => {
+    const r = rig(); const { id } = await r.waiting(); r.open.delete(id);
+    expect(await companionApprove(r.env(), id)).toBe("refused");
+    expect(r.audits.at(-1)).toBe("companion.noLocalRequest");
+  });
+
+  it("a phone reject of a mirrored request rejects it and closes the modal", async () => {
+    const r = rig(); const { id, settled } = await r.waiting();
+    expect(await companionReject(r.env(), id)).toBe("rejected");
+    expect(settled).toEqual([{ approved: false }]);
+    expect(await companionApprove(r.env(), id)).toBe("refused"); // nothing left to approve afterwards
+  });
+
+  it("a request mirrored by an OLD bridge cannot be decided through a new one", async () => {
+    const r1 = rig(); const { id } = await r1.waiting();
+    const newMirror = bridgeGovernance(r1.base, fakeBridge()); // companion toggled off and on
+    expect(newMirror.mirroredAgeMs(id)).toBeNull();
+  });
+});
+
+describe("approval modal lifetime and decline reasons (actual ui.ts code)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const pick = (name: string) => source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source);
+  const code = (...names: string[]) => ts.transpileModule(names.map(pick).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+  function stubDom() {
+    const mk = (text = ""): any => ({ textContent: text, children: [] as unknown[], append(...a: unknown[]) { this.children.push(...a); }, addEventListener() {}, setAttribute() {}, remove: vi.fn(), focus() {} });
+    return mk;
+  }
+
+  it("the modal rejects itself when the lifetime runs out and counts down", async () => {
+    vi.useFakeTimers();
+    const mk = stubDom(); const openApprovals = new Map<string, (o: unknown) => void>(); const root = mk();
+    const modal = runInNewContext(`${code("showApprovalModal")};showApprovalModal`, {
+      el: (_tag: string, _cls?: string, text?: string) => mk(text), createBrandMotion: () => ({ element: mk(), dispose() {} }),
+      containDialog: () => () => {}, openApprovals, APPROVAL_LIFETIME_MS, Date, setInterval, clearInterval, setTimeout, clearTimeout,
+    }) as (...a: any[]) => Promise<unknown>;
+    const t = (key: string, vars?: { s: number }) => (vars ? `${key}:${vars.s}` : key);
+    const outcome = modal({ t, root }, "act_1", { summary: "list files" }, "why");
+    expect(openApprovals.has("act_1")).toBe(true);
+    let done = false; void outcome.then(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(APPROVAL_LIFETIME_MS - 1);
+    expect(done).toBe(false); expect(openApprovals.has("act_1")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toEqual({ approved: false, expired: true });
+    expect(openApprovals.has("act_1")).toBe(false);
+  });
+
+  it.each([
+    [{ approved: false, expired: true }, "gov.expired"],
+    [{ approved: false, notConfirmed: true }, "gov.notConfirmedHere"],
+    [{ approved: false }, "gov.rejectedByUser"],
+  ])("a declined approval says why (%j → %s) and never runs the action", async (outcome, reason) => {
+    const gov = { ...createMemoryGovernance(), request: vi.fn(async () => ({ actionId: "a1", kind: "command.run", decision: "require-approval", reason: "r" })), reject: vi.fn(async () => {}), approve: vi.fn(), consume: vi.fn() };
+    const gate = runInNewContext(`${code("declineReason", "gateAction", "gateForToken")};[gateAction, gateForToken]`, { showApprovalModal: vi.fn(async () => outcome) }) as Array<(...a: any[]) => Promise<any>>;
+    for (const fn of gate) {
+      expect(await fn({ gov, t: (k: string) => k }, "command.run", { summary: "x" })).toEqual({ ok: false, reason });
+    }
+    expect(gov.reject).toHaveBeenCalledTimes(2); expect(gov.approve).not.toHaveBeenCalled(); expect(gov.consume).not.toHaveBeenCalled();
+  });
+});

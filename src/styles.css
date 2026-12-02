@@ -998,6 +998,12 @@ textarea {
   color: var(--text-1);
   flex: 1;
 }
+.approve-remaining {
+  color: var(--text-sub);
+  font-size: 0.75rem;
+  text-align: center;
+  margin: -6px 0 12px;
+}
 .approve-btns {
   display: flex;
   gap: 10px;

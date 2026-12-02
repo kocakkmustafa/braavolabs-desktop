@@ -428,18 +428,26 @@ function toBase64(s: string): string {
  * mirror event is an acceptable, silent degradation; a frozen approval gate
  * is not.
  */
-export function bridgeGovernance(gov: Governance, bridge: RelayBridge): Governance {
-  const mirrored = new Set<string>();
+export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () => number = Date.now): MirroringGovernance {
+  // actionId → when it was mirrored (BRA-228: a companion decision may only touch a request THIS bridge showed, and only while it can still be approved).
+  const mirrored = new Map<string, number>();
   const observePrepared: NonNullable<Governance["observePrepared"]> = (result, detail) => {
     if (result.decision !== "require-approval" || mirrored.has(result.actionId)) return;
-    mirrored.add(result.actionId);
-    if (mirrored.size > 512) mirrored.delete(mirrored.values().next().value!);
+    mirrored.set(result.actionId, now());
+    if (mirrored.size > 512) mirrored.delete(mirrored.keys().next().value!);
     // Only action identity/kind and the existing sanitized summary are mirrored.
     // No renderer args/environment and no second governance request or grant.
     void bridge.emitApprovalRequest(result.actionId, result.kind, detail?.summary ?? `${result.kind} requires approval`).catch(() => {});
   };
   return {
     ...gov,
+    /** Age in ms of a request this bridge mirrored, or null when it never mirrored it (or it was settled/forgotten). */
+    mirroredAgeMs(actionId: string): number | null {
+      const at = mirrored.get(actionId);
+      return at === undefined ? null : Math.max(0, now() - at);
+    },
+    /** Stop treating a request as answerable from the companion (settled). */
+    forgetMirrored(actionId: string): void { mirrored.delete(actionId); },
     observePrepared(result, detail) {
       try { gov.observePrepared?.(result, detail); } catch { /* observation cannot block local authority */ }
       observePrepared(result, detail);
@@ -492,4 +500,76 @@ export async function resolveApproval(
  */
 export async function resolveRejection(gov: Governance, actionId: string): Promise<void> {
   await gov.reject(actionId);
+}
+
+// ── BRA-228: companion decisions bound to the request they answer ────────────
+
+/** A governance gate that remembers which approvals it showed to the companion. */
+export type MirroringGovernance = Governance & {
+  mirroredAgeMs(actionId: string): number | null;
+  forgetMirrored(actionId: string): void;
+};
+
+/** How long a governed action waits for a human: the Rust host's `APPROVAL_DIALOG_TIMEOUT` (120 s). */
+export const APPROVAL_LIFETIME_MS = 120_000;
+
+/** What a waiting approval modal is told when the companion (or a timer) decides for it. */
+export interface CompanionOutcome { approved: boolean; token?: string; expired?: boolean; notConfirmed?: boolean }
+
+export interface CompanionDecisionEnv {
+  gov: Governance;
+  /** Age of a request this bridge mirrored (see `MirroringGovernance`), null = never mirrored / already settled. */
+  ageMs(actionId: string): number | null;
+  forget(actionId: string): void;
+  open: Map<string, (o: CompanionOutcome) => void>;
+  /** A redacted line for the phone; failures are swallowed by the caller. */
+  audit(text: string): void;
+  t(key: string): string;
+}
+
+export type CompanionDecisionResult = "approved" | "rejected" | "refused" | "expired" | "not-confirmed";
+
+/**
+ * A companion `approve` (MOB-01, desktop). It never replaces the local approval: it only STARTS the
+ * host's native confirm dialog for a request this bridge showed (the human still has to click Allow there —
+ * "Phone approval alone is enough" is a D3 decision, signed and device-bound). Every refusal is told to the
+ * phone, nothing is silent, and nothing ran unless the native dialog returned a token:
+ * - unknown / already settled / replayed id → refused;
+ * - older than the host's approval lifetime → rejected as expired, no dialog opens;
+ * - native dialog denied, dismissed or timed out (no token) → "not confirmed", the waiting modal is rejected;
+ * - approved but nothing is waiting for the grant → refused (an unusable grant is never left dangling).
+ */
+export async function companionApprove(env: CompanionDecisionEnv, actionId: string): Promise<CompanionDecisionResult> {
+  const age = env.ageMs(actionId);
+  if (age === null) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
+  if (age >= APPROVAL_LIFETIME_MS) {
+    env.forget(actionId);
+    try { await env.gov.reject(actionId); } catch { /* already gone */ }
+    env.open.get(actionId)?.({ approved: false, expired: true });
+    env.audit(env.t("companion.refusedExpired"));
+    return "expired";
+  }
+  env.audit(env.t("companion.waitingHere"));
+  const r = await resolveApproval(env.gov, actionId);
+  env.forget(actionId);
+  if (!r.resolved) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
+  if (!r.token) {
+    env.open.get(actionId)?.({ approved: false, notConfirmed: true });
+    env.audit(env.t("companion.notConfirmed"));
+    return "not-confirmed";
+  }
+  const settle = env.open.get(actionId);
+  if (!settle) { env.audit(env.t("companion.noLocalRequest")); return "refused"; }
+  settle({ approved: true, token: r.token });
+  env.audit(env.t("companion.approvedHere"));
+  return "approved";
+}
+
+/** A companion `reject`: the safe direction, but still only for a request this bridge showed. */
+export async function companionReject(env: CompanionDecisionEnv, actionId: string): Promise<CompanionDecisionResult> {
+  if (env.ageMs(actionId) === null) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
+  env.forget(actionId);
+  await resolveRejection(env.gov, actionId);
+  env.open.get(actionId)?.({ approved: false });
+  return "rejected";
 }

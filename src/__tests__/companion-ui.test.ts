@@ -16,17 +16,17 @@ function local(name: string) {
   };
   visit(workspace); if (!found) throw Error(`Missing actual companion closure ${name}`); return found;
 }
-const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStopper=null;\n${["compBridge", "startingCompanion", "baseGov", "syncComp", "stopCompanion", "startCompanion"].map(local).join("\n")}\n({start:startCompanion,stop:stopCompanion,dispose:()=>{workspaceDisposed=true;return stopCompanion()},bridge:()=>compBridge,stopper:()=>activeRelayStopper});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStopper=null;\n${["compBridge", "startingCompanion", "compMirror", "companionEnv", "baseGov", "syncComp", "stopCompanion", "startCompanion"].map(local).join("\n")}\n({start:startCompanion,stop:stopCompanion,dispose:()=>{workspaceDisposed=true;return stopCompanion()},bridge:()=>compBridge,stopper:()=>activeRelayStopper});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 function fixture() {
   const cfg: Config = { apiUrl: "https://synthetic.invalid/api/v1", token: "A-token" };
-  const baseGov = { synthetic: "base" }, decorated = { synthetic: "decorated" };
+  const baseGov = { synthetic: "base" }, decorated = { synthetic: "decorated", mirroredAgeMs: vi.fn((_id: string) => 5 as number | null), forgetMirrored: vi.fn() };
   const deps = { gov: baseGov };
   const toggle = { disabled: false, classList: { toggle: vi.fn() } }, status = { textContent: "off" };
-  const bridges: { handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = [];
+  const bridges: { handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
   const register = vi.fn(async () => ({ sessionId: "synthetic-session" }));
-  const resolveApproval = vi.fn(async () => ({ resolved: true, token: "synthetic-grant" }));
-  const resolveRejection = vi.fn(async () => {}), killEverything = vi.fn(async () => {}), run = vi.fn(), record = vi.fn();
+  const companionApprove = vi.fn(async (_env: any, _id: string) => "approved"), companionReject = vi.fn(async (_env: any, _id: string) => "rejected");
+  const openApprovals = new Map(), killEverything = vi.fn(async () => {}), run = vi.fn(), record = vi.fn();
   class Bridge {
     handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {});
     constructor(_transport: unknown, handlers: any) { this.handlers = handlers; bridges.push(this); }
@@ -34,9 +34,9 @@ function fixture() {
   const ui = runInNewContext(compiled, { cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
     activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" },
-    record, run, resolveApproval, resolveRejection, openApprovals: new Map(), killEverything,
+    record, run, companionApprove, companionReject, openApprovals, killEverything,
   }) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
-  return { ...ui, cfg, deps, baseGov, decorated, toggle, status, bridges, register, resolveApproval, resolveRejection, killEverything, run, record };
+  return { ...ui, cfg, deps, baseGov, decorated, toggle, status, bridges, register, companionApprove, companionReject, openApprovals, killEverything, run, record };
 }
 
 describe("actual companion startup, stop and error feedback", () => {
@@ -71,7 +71,7 @@ describe("actual companion startup, stop and error feedback", () => {
     handlers.onSteer("old prompt"); await handlers.onApprove("old action"); await handlers.onReject("old action"); await handlers.onKill();
     expect(f.bridge()).toBeNull(); expect(f.stopper()).toBeNull(); expect(f.deps.gov).toBe(f.baseGov);
     expect(f.bridges[0].stop).toHaveBeenCalled(); expect(f.run).not.toHaveBeenCalled(); expect(f.record).not.toHaveBeenCalled();
-    expect(f.resolveApproval).not.toHaveBeenCalled(); expect(f.resolveRejection).not.toHaveBeenCalled(); expect(f.killEverything).not.toHaveBeenCalled();
+    expect(f.companionApprove).not.toHaveBeenCalled(); expect(f.companionReject).not.toHaveBeenCalled(); expect(f.killEverything).not.toHaveBeenCalled();
   });
   it("does not let an old registration replace a newer pending start", async () => {
     const f = fixture(), first = delayed<{ sessionId: string }>(), second = delayed<{ sessionId: string }>();
@@ -79,5 +79,24 @@ describe("actual companion startup, stop and error feedback", () => {
     const old = f.start(); await f.stop(); const current = f.start();
     first.resolve({ sessionId: "old" }); await old; expect(f.toggle.disabled).toBe(true); expect(f.bridge()).toBeNull(); expect(f.stopper()).not.toBeNull();
     second.resolve({ sessionId: "new" }); await current; expect(f.bridge()).toBe(f.bridges[1]); expect(f.toggle.disabled).toBe(false);
+  });
+  it("hands a live companion approve/reject to the bound decision helpers with an env limited to THIS bridge's mirrored requests", async () => {
+    const f = fixture(); await f.start();
+    const handlers = f.bridges[0].handlers;
+    await handlers.onApprove("act_1"); await handlers.onReject("act_2");
+    const [approveEnv, approveId] = f.companionApprove.mock.calls[0]; const [rejectEnv, rejectId] = f.companionReject.mock.calls[0];
+    expect([approveId, rejectId]).toEqual(["act_1", "act_2"]);
+    expect(approveEnv.gov).toBe(f.decorated); expect(approveEnv.open).toBe(f.openApprovals);
+    expect(approveEnv.ageMs("act_1")).toBe(5); approveEnv.forget("act_1"); expect(f.decorated.forgetMirrored).toHaveBeenCalledWith("act_1");
+    approveEnv.audit("hello phone"); expect(f.bridges[0].emitAudit).toHaveBeenCalledWith("hello phone");
+    expect(approveEnv.t("companion.waitingHere")).toBe("companion.waitingHere");
+    expect(rejectEnv.ageMs("act_2")).toBe(5);
+  });
+  it("after the companion stops, no request is answerable from it any more (the mirror is dropped)", async () => {
+    const f = fixture(); await f.start();
+    const handlers = f.bridges[0].handlers;
+    await f.stop();
+    await handlers.onApprove("act_1");
+    expect(f.companionApprove).not.toHaveBeenCalled(); // the stale bridge no longer owns anything
   });
 });

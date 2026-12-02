@@ -126,8 +126,11 @@ import {
 import {
   RelayBridge,
   bridgeGovernance,
-  resolveApproval,
-  resolveRejection,
+  companionApprove,
+  companionReject,
+  APPROVAL_LIFETIME_MS,
+  type CompanionDecisionEnv,
+  type MirroringGovernance,
 } from "./relay-bridge";
 import { createRelayTransport } from "./relay-transport";
 import {
@@ -156,6 +159,15 @@ import { ltr } from "./bidi";
 export interface ApprovalOutcome {
   approved: boolean;
   token?: string;
+  /** Rejected because the approval lifetime ran out (BRA-228). */
+  expired?: boolean;
+  /** The phone approved but the native confirm on this computer did not (BRA-228). */
+  notConfirmed?: boolean;
+}
+
+/** Why an approval did not go ahead, in words the user can act on. */
+function declineReason(outcome: ApprovalOutcome, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  return outcome.expired ? t("gov.expired") : outcome.notConfirmed ? t("gov.notConfirmedHere") : t("gov.rejectedByUser");
 }
 
 /**
@@ -1334,6 +1346,15 @@ export function renderWorkspace(deps: UiDeps): void {
   // (R4) — remote approval without the native confirm is a founder decision.
   let compBridge: RelayBridge | null = null;
   let startingCompanion: RelayBridge | null = null;
+  let compMirror: MirroringGovernance | null = null;
+  const companionEnv = (b: RelayBridge | null): CompanionDecisionEnv => ({
+    gov: deps.gov,
+    ageMs: id => compMirror?.mirroredAgeMs(id) ?? null,
+    forget: id => compMirror?.forgetMirrored(id),
+    open: openApprovals,
+    audit: text => { void b?.emitAudit(text.slice(0, 4000)).catch(() => {}); },
+    t: key => t(key),
+  });
   const baseGov = deps.gov;
   const compToggle = el("button", "toggle");
   const compStatus = el("div", "set-sub mono", t("settings.companionOff"));
@@ -1342,6 +1363,7 @@ export function renderWorkspace(deps: UiDeps): void {
   syncComp();
   const stopCompanion = async () => {
     deps.gov = baseGov;
+    compMirror = null;
     activeRelayStopper = null;
     const b = compBridge;
     const pending = startingCompanion;
@@ -1382,27 +1404,16 @@ export function renderWorkspace(deps: UiDeps): void {
           ta.value = m;
           void run();
         },
+        // BRA-228: a companion decision only touches a request THIS bridge showed, once, while it can still be
+        // approved; approve starts the host's native confirm (the human still clicks there); every refusal is
+        // told to the phone. See companionApprove in relay-bridge.ts.
         onApprove: async (id) => {
           if (!ownsBridge()) return;
-          // Hand the minted token to the modal that is still waiting locally,
-          // otherwise the phone's "Allow" burns the pending record and the
-          // local flow fails with "resolved elsewhere" — approving would
-          // cancel the very action the user approved.
-          const r = await resolveApproval(deps.gov, id);
-          if (!ownsBridge()) return;
-          const settle = openApprovals.get(id);
-          if (r.resolved && settle) settle({ approved: true, token: r.token });
-          else if (r.resolved) {
-            // No modal waiting (app re-rendered): the grant is unusable, so
-            // say so rather than leaving a silent dangling token.
-            void b?.emitAudit(`approve: no local request waiting for ${id}`).catch(() => {});
-          }
+          await companionApprove(companionEnv(b), id);
         },
         onReject: async (id) => {
           if (!ownsBridge()) return;
-          await resolveRejection(deps.gov, id);
-          if (!ownsBridge()) return;
-          openApprovals.get(id)?.({ approved: false });
+          await companionReject(companionEnv(b), id);
         },
         onKill: async () => {
           if (!ownsBridge()) return;
@@ -1427,7 +1438,8 @@ export function renderWorkspace(deps: UiDeps): void {
       }
       startingCompanion = null;
       compBridge = b;
-      deps.gov = bridgeGovernance(baseGov, b);
+      compMirror = bridgeGovernance(baseGov, b);
+      deps.gov = compMirror;
       activeRelayStopper = stopCompanion;
       compStatus.textContent = t("settings.companionOn", { id: sessionId.slice(0, 12) });
     } catch {
@@ -2890,7 +2902,7 @@ async function gateAction(
     const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason);
     if (!outcome.approved) {
       await gov.reject(res.actionId);
-      return { ok: false, reason: t("gov.rejectedByUser") };
+      return { ok: false, reason: declineReason(outcome, t) };
     }
     if (outcome.token) {
       // Approved on the companion: the token was minted THERE. Reusing it is
@@ -2937,7 +2949,7 @@ async function gateForToken(
     const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason);
     if (!outcome.approved) {
       await gov.reject(res.actionId);
-      return { ok: false, reason: t("gov.rejectedByUser") };
+      return { ok: false, reason: declineReason(outcome, t) };
     }
     if (outcome.token) {
       token = outcome.token; // companion-minted (see gateAction)
@@ -2982,6 +2994,13 @@ function showApprovalModal(
     reasonRow.append(el("span", "approve-k", t("gov.approveReason")), el("span", "approve-v mono", reason));
     detailBox.append(actionRow, reasonRow);
     card.append(detailBox);
+    // BRA-228: the request is only good for the host's approval lifetime; say so and reject on time (fail-closed).
+    const deadline = Date.now() + APPROVAL_LIFETIME_MS;
+    const remaining = el("div", "approve-remaining mono");
+    remaining.setAttribute("role", "timer");
+    const tick = () => { remaining.textContent = t("gov.remaining", { s: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) }); };
+    tick();
+    card.append(remaining);
 
     const btns = el("div", "approve-btns");
     const rejectBtn = el("button", "approve-reject", t("gov.rejectBtn"));
@@ -2990,7 +3009,11 @@ function showApprovalModal(
     card.append(btns);
 
     let releaseFocus: (() => void) | undefined;
+    const ticker = setInterval(tick, 1000);
+    const expiry = setTimeout(() => close({ approved: false, expired: true }), APPROVAL_LIFETIME_MS);
     const close = (o: ApprovalOutcome) => {
+      clearInterval(ticker);
+      clearTimeout(expiry);
       releaseFocus?.();
       approvalMotion.dispose();
       openApprovals.delete(actionId);

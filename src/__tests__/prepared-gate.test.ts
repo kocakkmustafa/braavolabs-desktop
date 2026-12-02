@@ -6,8 +6,8 @@ import { createMemoryGovernance } from "../governance";
 
 it("actual prepared UI gate observes the host action without issuing a second request", async () => {
   const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-  const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "gateForToken")!;
-  const code = ts.transpileModule(fn.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const text = ["declineReason", "gateForToken"].map(name => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(source)).join("\n");
+  const code = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const gov = createMemoryGovernance(); const request = vi.spyOn(gov, "request"), observePrepared = vi.fn();
   const deps = { gov: { ...gov, observePrepared }, t: (key: string) => key };
   const modal = vi.fn(async () => ({ approved: false }));
