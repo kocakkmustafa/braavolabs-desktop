@@ -11,6 +11,9 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 
 ## [Unreleased]
 
+### Fixed
+- A phone reject (or approve) that arrives AFTER the desk already approved and got its grant is now refused with a visible line on the phone ("unknown or old request"), instead of being answered as a fresh "rejected" while the action had already run (review D1 of #54).
+
 ### Changed
 - **Phone approvals are bound to the request they answer (BRA-228, partial MOB-01).**
   A companion approve/reject only touches an approval this window showed to the

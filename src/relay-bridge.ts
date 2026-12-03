@@ -459,7 +459,14 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
     async approve(actionId: string) {
       // The companion path claims `inFlight` first and then lands here too; a count keeps overlapping approves apart.
       approving.set(actionId, (approving.get(actionId) ?? 0) + 1);
-      try { return await gov.approve(actionId); } finally {
+      try {
+        const grant = await gov.approve(actionId);
+        // The desk's own approve got its grant: the request is settled. Forget it so a LATE phone reply is refused with a
+        // visible line instead of being answered as a fresh reject (#54 review D1). A companion approve holds `inFlight`
+        // and settles the request itself in companionApprove, so it is left alone here; a failed approve forgets nothing.
+        if (!inFlight.has(actionId)) mirrored.delete(actionId);
+        return grant;
+      } finally {
         const left = (approving.get(actionId) ?? 1) - 1;
         if (left <= 0) approving.delete(actionId); else approving.set(actionId, left);
       }
