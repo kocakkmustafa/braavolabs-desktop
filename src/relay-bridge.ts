@@ -410,7 +410,8 @@ function toBase64(s: string): string {
  * reject, consume, recent, policy) passes straight through to `gov`
  * unchanged — this is an OBSERVATION layer, not a new decision surface.
  *
- * approve()/reject() are intentionally NOT overridden here: when a
+ * reject() is intentionally NOT overridden here, and approve() only COUNTS who is awaiting it (BRA-228: a
+ * companion approve must not run while a locally started confirm is open); it never decides anything. When a
  * companion `approve`/`reject` ControlCommand arrives, RelayBridge calls
  * `handlers.onApprove`/`onReject` (see BridgeHandlers), and THAT wiring
  * (headed, out of this slice) is what calls `gov.approve`/`gov.reject` —
@@ -431,7 +432,12 @@ function toBase64(s: string): string {
 export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () => number = Date.now): MirroringGovernance {
   // actionId → when it was mirrored (BRA-228: a companion decision may only touch a request THIS bridge showed, and only while it can still be approved).
   const mirrored = new Map<string, number>();
-  const inFlight = new Set<string>(); // approves whose native confirm is open
+  const inFlight = new Set<string>(); // companion approves whose native confirm is open
+  // approves (any caller: the desk's own click goes through deps.gov = this decorator) still awaiting governance. The
+  // Rust host drops the pending record BEFORE it awaits the native confirm, so while a locally started confirm is
+  // open a companion approve would throw "no pending action" and, once forgotten, leave a phone reject with nothing
+  // to reach (Codex P2). Such an approve is "waiting" instead: the request stays answerable and a reject lands.
+  const approving = new Map<string, number>();
   const observePrepared: NonNullable<Governance["observePrepared"]> = (result, detail) => {
     if (result.decision !== "require-approval" || mirrored.has(result.actionId)) return;
     mirrored.set(result.actionId, now());
@@ -449,7 +455,15 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
     },
     /** Stop treating a request as answerable from the companion (settled). */
     forgetMirrored(actionId: string): void { mirrored.delete(actionId); },
-    claimApproval(actionId: string): boolean { if (inFlight.has(actionId)) return false; inFlight.add(actionId); return true; },
+    claimApproval(actionId: string): boolean { if (inFlight.has(actionId) || approving.has(actionId)) return false; inFlight.add(actionId); return true; },
+    async approve(actionId: string) {
+      // The companion path claims `inFlight` first and then lands here too; a count keeps overlapping approves apart.
+      approving.set(actionId, (approving.get(actionId) ?? 0) + 1);
+      try { return await gov.approve(actionId); } finally {
+        const left = (approving.get(actionId) ?? 1) - 1;
+        if (left <= 0) approving.delete(actionId); else approving.set(actionId, left);
+      }
+    },
     releaseApproval(actionId: string): void { inFlight.delete(actionId); },
     observePrepared(result, detail) {
       try { gov.observePrepared?.(result, detail); } catch { /* observation cannot block local authority */ }

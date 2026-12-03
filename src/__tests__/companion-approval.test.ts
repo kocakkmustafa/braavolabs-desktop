@@ -149,6 +149,38 @@ describe("companion approve (desktop)", () => {
     expect(r.audits).not.toContain("companion.approvedHere");
   });
 
+  it("negative (Codex P2, locally started confirm): the desk clicked Allow first, the phone approves then REJECTS: the reject reaches the open native confirm and nothing is granted", async () => {
+    // The Rust host drops the pending record BEFORE it awaits the native confirm: while the desk's confirm is open a
+    // second approve for the same id throws "no pending action". That must not make the request unanswerable.
+    const gov = createMemoryGovernance();
+    let answerLocal!: (token: string) => void;
+    const approve = vi.spyOn(gov, "approve")
+      .mockImplementationOnce(() => new Promise(res => { answerLocal = token => res({ token }); }))
+      .mockRejectedValue(new Error("no pending action for that id"));
+    const reject = vi.spyOn(gov, "reject");
+    const r = rig({ gov }); const { id, settled } = await r.waiting();
+    const local = r.mirror.approve(id); // what ui.ts gateAction/gateForToken do after the desk's click (deps.gov is the mirror)
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(await companionApprove(r.env(), id)).toBe("waiting"); // refused as a SECOND approve, but the request stays answerable
+    expect(approve).toHaveBeenCalledTimes(1); // the phone's approve never reached governance
+    expect(r.mirror.mirroredAgeMs(id)).not.toBeNull();
+    expect(await companionReject(r.env(), id)).toBe("rejected"); // not "unknown request"
+    expect(reject).toHaveBeenCalledWith(id);
+    expect(r.audits).not.toContain("companion.refusedUnknown");
+    answerLocal("tok_late"); await local;
+    expect(settled).toEqual([{ approved: false }]); // the phone's reject closed the window as a rejection; no grant went to anyone
+    expect(r.audits).not.toContain("companion.approvedHere");
+  });
+
+  it("a local approve that finished (or failed) no longer blocks the slot", async () => {
+    const r = rig(); const { id } = await r.waiting();
+    await r.mirror.approve(id); // desk approved and the confirm completed
+    expect(r.mirror.claimApproval(id)).toBe(true); // nothing local is in flight any more
+    r.mirror.releaseApproval(id);
+    await expect(r.mirror.approve(id)).rejects.toThrow(); // a second approve of a spent record throws
+    expect(r.mirror.claimApproval(id)).toBe(true); // and the failed attempt did not leave the slot taken
+  });
+
   it("negative (D1): the companion was switched off while the native confirm was open → the grant is not handed to the local window", async () => {
     const gov = createMemoryGovernance(); const held = heldNativeConfirm(gov);
     const r = rig({ gov }); const { id, settled } = await r.waiting();
