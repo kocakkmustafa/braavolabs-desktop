@@ -11,6 +11,18 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 
 ## [Unreleased]
 
+### Changed
+- **Phone approvals are bound to the request they answer (BRA-228, partial MOB-01).**
+  A companion approve/reject only touches an approval this window showed to the
+  phone, once; an unknown, replayed or already-settled one is refused and the
+  phone is told. Approve still opens the native confirm on this computer and
+  nothing runs unless you allow it there; if it is denied, dismissed or times out
+  the waiting dialog says "not confirmed" and the phone is told. An approval now
+  expires after 120 s (a countdown shows in the dialog); an expired one is
+  rejected without opening the native dialog. A second phone approve while the
+  native confirm is open changes nothing, and a phone reject always reaches the
+  request and closes the waiting dialog.
+
 ### Added
 - **Computer control (macOS, plan 5.8).** Off until you start a session (at most
   15 minutes and 50 actions; Stop ends it). The agent reads the screen and uses
