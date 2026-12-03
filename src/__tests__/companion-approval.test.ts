@@ -172,6 +172,25 @@ describe("companion approve (desktop)", () => {
     expect(r.audits).not.toContain("companion.approvedHere");
   });
 
+  it("negative (review D1 of #54): the desk approved and got its grant → a LATE phone reject/approve is refused with a visible line, not answered as a fresh 'rejected'", async () => {
+    // Before: the request stayed "mirrored" after a local approve, so a phone RET got "rejected" although the action had run.
+    const r = rig(); const { id } = await r.waiting();
+    const grant = await r.mirror.approve(id); // the desk's own click (deps.gov is the mirror)
+    expect(grant.token).toMatch(/^tok_/);
+    expect(r.mirror.mirroredAgeMs(id)).toBeNull(); // settled: no longer answerable from the phone
+    expect(await companionReject(r.env(), id)).toBe("refused");
+    expect(await companionApprove(r.env(), id)).toBe("refused");
+    expect(r.audits).toEqual(["companion.refusedUnknown", "companion.refusedUnknown"]);
+  });
+
+  it("a local approve that FAILS keeps the request answerable (the desk may retry, the phone may still reject)", async () => {
+    const gov = createMemoryGovernance();
+    vi.spyOn(gov, "approve").mockRejectedValueOnce(new Error("native confirm failed"));
+    const r = rig({ gov }); const { id } = await r.waiting();
+    await expect(r.mirror.approve(id)).rejects.toThrow();
+    expect(r.mirror.mirroredAgeMs(id)).not.toBeNull();
+  });
+
   it("a local approve that finished (or failed) no longer blocks the slot", async () => {
     const r = rig(); const { id } = await r.waiting();
     await r.mirror.approve(id); // desk approved and the confirm completed
