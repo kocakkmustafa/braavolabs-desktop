@@ -76,7 +76,7 @@
   "kill.daemonFailed": "der lokale Daemon war nicht erreichbar — Hintergrundarbeit läuft möglicherweise weiter",
   "kill.daemonNoAnswer": "keine Antwort vom lokalen Daemon — er hat möglicherweise trotzdem gestoppt; prüfe das, bevor du dich darauf verlässt",
   "kill.daemonResumeHint": "Es startet nichts Neues, bis du fortsetzt: führe in einem Terminal ‘braavo company resume’ aus.",
-  "kill.daemonResumeHintMaybe": "Falls er angehalten hat, startet nichts Neues, bis du fortsetzt: fÃ¼hre in einem Terminal âbraavo company resumeâ aus.",
+  "kill.daemonResumeHintMaybe": "Falls er angehalten hat, startet nichts Neues, bis du fortsetzt: führe in einem Terminal ‘braavo company resume’ aus.",
   "app.name": "Braavolabs",
   "app.tagline": "Mehrere Modelle, ein Workspace.",
   "login.title": "Bei Braavolabs anmelden",

@@ -76,7 +76,7 @@
   "kill.daemonFailed": "daemon lokal tidak dapat dijangkau — pekerjaan latar belakang mungkin berlanjut",
   "kill.daemonNoAnswer": "tidak ada jawaban dari daemon lokal — mungkin sudah berhenti; periksa dulu sebelum mengandalkannya",
   "kill.daemonResumeHint": "Tidak ada yang baru dimulai sampai Anda melanjutkan: jalankan ‘braavo company resume’ di terminal.",
-  "kill.daemonResumeHintMaybe": "Jika memang berhenti, tidak ada yang baru dimulai sampai Anda melanjutkan: jalankan âbraavo company resumeâ di terminal.",
+  "kill.daemonResumeHintMaybe": "Jika memang berhenti, tidak ada yang baru dimulai sampai Anda melanjutkan: jalankan ‘braavo company resume’ di terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Chat multimodel, satu ruang kerja.",
   "login.title": "Masuk ke Braavolabs",

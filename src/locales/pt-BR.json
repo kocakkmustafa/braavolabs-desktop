@@ -76,7 +76,7 @@
   "kill.daemonFailed": "não foi possível alcançar o daemon local — o trabalho em segundo plano pode continuar",
   "kill.daemonNoAnswer": "o daemon local não respondeu — ele pode ter parado mesmo assim; confira antes de confiar nisso",
   "kill.daemonResumeHint": "Nada novo começa até você retomar: execute ‘braavo company resume’ em um terminal.",
-  "kill.daemonResumeHintMaybe": "Se ele realmente parou, nada novo comeÃ§a atÃ© vocÃª retomar: execute âbraavo company resumeâ em um terminal.",
+  "kill.daemonResumeHintMaybe": "Se ele realmente parou, nada novo começa até você retomar: execute ‘braavo company resume’ em um terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Vários modelos, um espaço de trabalho.",
   "login.title": "Entrar no Braavolabs",
