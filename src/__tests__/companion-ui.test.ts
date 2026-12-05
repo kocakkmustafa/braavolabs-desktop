@@ -31,12 +31,14 @@ function fixture() {
     handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {});
     constructor(_transport: unknown, handlers: any) { this.handlers = handlers; bridges.push(this); }
   }
-  const ui = runInNewContext(compiled, { cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
+  // The vm sandbox object: its properties are the script's globals, so a test can flip `stopInProgress` while a handler is live.
+  const sandbox: Record<string, unknown> = { cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
-    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" },
+    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopInProgress: false,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
-  }) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
-  return { ...ui, cfg, deps, baseGov, decorated, toggle, status, bridges, register, companionApprove, companionReject, openApprovals, killEverything, run, record };
+  };
+  const ui = runInNewContext(compiled, sandbox) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
+  return { ...ui, sandbox, cfg, deps, baseGov, decorated, toggle, status, bridges, register, companionApprove, companionReject, openApprovals, killEverything, run, record };
 }
 
 describe("actual companion startup, stop and error feedback", () => {
@@ -79,6 +81,17 @@ describe("actual companion startup, stop and error feedback", () => {
     const old = f.start(); await f.stop(); const current = f.start();
     first.resolve({ sessionId: "old" }); await old; expect(f.toggle.disabled).toBe(true); expect(f.bridge()).toBeNull(); expect(f.stopper()).not.toBeNull();
     second.resolve({ sessionId: "new" }); await current; expect(f.bridge()).toBe(f.bridges[1]); expect(f.toggle.disabled).toBe(false);
+  });
+  it("negative (BRA-231 PR-3 review Ş1): while Stop is in progress the phone's prompt and approval are refused with a visible line; after it, a prompt is accepted again", async () => {
+    const f = fixture(); await f.start();
+    const handlers = f.bridges[0].handlers, audit = f.bridges[0].emitAudit;
+    f.sandbox.stopInProgress = true;
+    handlers.onSteer("do the thing"); await handlers.onApprove("act_9");
+    expect(f.run).not.toHaveBeenCalled(); expect(f.companionApprove).not.toHaveBeenCalled();
+    expect(audit).toHaveBeenCalledWith("steer: refused — Stop is in progress on this computer");
+    expect(audit).toHaveBeenCalledWith("approve: refused — Stop is in progress on this computer");
+    f.sandbox.stopInProgress = false;
+    handlers.onSteer("later prompt"); expect(f.run).toHaveBeenCalledTimes(1);
   });
   it("hands a live companion approve/reject to the bound decision helpers with an env limited to THIS bridge's mirrored requests", async () => {
     const f = fixture(); await f.start();

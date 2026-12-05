@@ -18,19 +18,22 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: { phone?: 
     settleAllApprovals: () => { order.push("approvals"); return 2; },
     activeDispatchStopper: () => { order.push("fence"); },
     activeRelayStopper: async () => { order.push("relay"); },
-    activeDaemonStopper: daemon && (async () => { order.push("daemon"); return daemon(); }),
+    stopInProgress: false,
+    activeDaemonStopper: daemon && (async () => { order.push(ctx.stopInProgress ? "daemon(flag on)" : "daemon(flag OFF)"); return daemon(); }),
     activeAuditSender: opts.phone === false ? null : async (text: string) => { order.push(`phone:${text.split(":")[0]}:${text.includes("WARNING") ? "warn" : "info"}`); },
     stopDaemonWork, globalThis: {},
   };
   const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void> }) => Promise<{ approvals: number; native: boolean; relay: string; daemon: DaemonStopOutcome }>;
-  return { order, result: killEverything({ invalidate: async () => { order.push("native"); } }) };
+  return { order, ctx, result: killEverything({ invalidate: async () => { order.push("native"); } }) };
 }
 
 describe("killEverything + daemon (actual ui.ts function)", () => {
   it("rejects approvals, fences the native dialog, tells the phone, stops the daemon, tells the phone the result, THEN tears the relay down", async () => {
-    const { order, result } = run(async () => ({ kind: "stopped", runs: 3, approvals: 1 }));
+    const { order, ctx, result } = run(async () => ({ kind: "stopped", runs: 3, approvals: 1 }));
+    expect(ctx.stopInProgress).toBe(true);                                    // set before the first await: the phone is refused from the first moment
     expect(await result).toMatchObject({ approvals: 2, native: true, relay: "stopped", daemon: { kind: "stopped", runs: 3, approvals: 1 } });
-    expect(order).toEqual(["approvals", "fence", "native", "phone:stop:info", "daemon", "phone:stop:info", "relay"]);
+    expect(ctx.stopInProgress).toBe(false);                                   // and released when the stop is over
+    expect(order).toEqual(["approvals", "fence", "native", "phone:stop:info", "daemon(flag on)", "phone:stop:info", "relay"]);
   });
 
   it("a host without the stop route (no Rust step yet): everything else still runs and the result says 'unsupported'", async () => {
