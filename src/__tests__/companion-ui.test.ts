@@ -31,10 +31,10 @@ function fixture() {
     handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {});
     constructor(_transport: unknown, handlers: any) { this.handlers = handlers; bridges.push(this); }
   }
-  // The vm sandbox object: its properties are the script's globals, so a test can flip `stopInProgress` while a handler is live.
+  // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
   const sandbox: Record<string, unknown> = { cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
-    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopInProgress: false,
+    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
   };
   const ui = runInNewContext(compiled, sandbox) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
@@ -85,12 +85,12 @@ describe("actual companion startup, stop and error feedback", () => {
   it("negative (BRA-231 PR-3 review Ş1): while Stop is in progress the phone's prompt and approval are refused with a visible line; after it, a prompt is accepted again", async () => {
     const f = fixture(); await f.start();
     const handlers = f.bridges[0].handlers, audit = f.bridges[0].emitAudit;
-    f.sandbox.stopInProgress = true;
+    f.sandbox.stopsRunning = 1;
     handlers.onSteer("do the thing"); await handlers.onApprove("act_9");
     expect(f.run).not.toHaveBeenCalled(); expect(f.companionApprove).not.toHaveBeenCalled();
     expect(audit).toHaveBeenCalledWith("steer: refused — Stop is in progress on this computer");
     expect(audit).toHaveBeenCalledWith("approve: refused — Stop is in progress on this computer");
-    f.sandbox.stopInProgress = false;
+    f.sandbox.stopsRunning = 0;
     handlers.onSteer("later prompt"); expect(f.run).toHaveBeenCalledTimes(1);
   });
   it("hands a live companion approve/reject to the bound decision helpers with an env limited to THIS bridge's mirrored requests", async () => {
