@@ -217,9 +217,17 @@ impl PtyHostState {
     /// reaps the child and marks the session `Killed`; the record is KEPT (not
     /// removed) so its audit summary survives and the reader thread's later EOF
     /// leaves the terminal state alone.
+    ///
+    /// Only a `Running` session is signalled. A `Killed` or `Exited` one has had its child reaped, and from that
+    /// moment its pid is free: the OS may have given it to an unrelated process that leads its own group, which
+    /// `getpgid(pid) == pid` cannot tell apart. A repeated Kill is therefore a no-op that still answers Ok.
+    /// (While a session is `Running` nobody has waited for its child, so the pid cannot have been reused.)
     pub fn kill(&self, id: &str) -> Result<(), String> {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let s = map.get_mut(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
+        if s.state != PtyState::Running {
+            return Ok(());
+        }
         kill_tree(&mut s.child);
         s.state = PtyState::Killed;
         Ok(())
