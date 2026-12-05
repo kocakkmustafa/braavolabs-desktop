@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { stopDaemonWork, daemonStopLine, daemonStopAudit, PHONE_AUDIT_TIMEOUT_MS, DAEMON_STOP_TIMEOUT_MS } from "../hard-stop";
+import { stopDaemonWork, daemonStopLine, daemonStopAudit, settleWithin, PHONE_AUDIT_TIMEOUT_MS, DAEMON_STOP_TIMEOUT_MS } from "../hard-stop";
 import type { DaemonStopOutcome } from "../daemon-client";
 
 // BRA-231 PR-3: the desktop's Stop also stops the daemon, and the phone is told BEFORE the daemon step, then again with its result.
@@ -39,14 +39,25 @@ describe("stopDaemonWork", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("a daemon step that never answers is cut off after DAEMON_STOP_TIMEOUT_MS and reported as unreachable — Stop never hangs on it", async () => {
+  it("a daemon step that never answers is cut off after DAEMON_STOP_TIMEOUT_MS and reported as 'no answer — it may have stopped' (NOT 'unreachable'); the phone is told too", async () => {
     vi.useFakeTimers();
     try {
       const lines: string[] = [];
       const pending = stopDaemonWork({ approvals: 0, stop: () => new Promise<DaemonStopOutcome>(() => {}), audit: async t => { lines.push(t); } });
       await vi.advanceTimersByTimeAsync(DAEMON_STOP_TIMEOUT_MS + 100);
-      expect(await pending).toEqual({ kind: "unreachable", message: "no answer from the daemon" });
-      expect(lines.at(-1)).toBe("WARNING stop: daemon could not be reached — background work may continue");   // the phone is told too
+      expect(await pending).toEqual({ kind: "no-answer" });
+      expect(lines.at(-1)).toBe("WARNING stop: no answer from the daemon — it may have stopped anyway; check, and run ‘braavo company resume’ when you want work to start again");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("settleWithin: a value, a rejection and a call that never ends are told apart, and it never throws", async () => {
+    vi.useFakeTimers();
+    try {
+      expect(await settleWithin(Promise.resolve(7), 1_000)).toEqual({ ok: true, value: 7 });
+      expect(await settleWithin(Promise.reject(new Error("boom")), 1_000)).toEqual({ ok: false, reason: "error" });
+      const hung = settleWithin(new Promise<number>(() => {}), 1_000);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(await hung).toEqual({ ok: false, reason: "timeout" });
     } finally { vi.useRealTimers(); }
   });
 
@@ -75,8 +86,9 @@ describe("what the dialog says", () => {
     const { hintKey: _hint, ...line } = daemonStopLine(outcome);
     expect(line).toEqual({ mark, key, ...(params ? { params } : {}) });
   });
-  it("only a successful stop carries the resume hint (the gate stays closed until someone reopens it); the warnings and non-events do not", () => {
+  it("a stop that MAY have closed the gate (success, or no answer) carries the resume hint; the warnings and non-events do not", () => {
     expect(daemonStopLine({ kind: "stopped", runs: 0, approvals: 0 }).hintKey).toBe("kill.daemonResumeHint");
+    expect(daemonStopLine({ kind: "no-answer" })).toEqual({ mark: "!", key: "kill.daemonNoAnswer", hintKey: "kill.daemonResumeHintMaybe" }); // a maybe, not "nothing new starts": the daemon may not have stopped
     for (const o of [{ kind: "unsupported" }, { kind: "not-running" }, { kind: "not-blocking", message: "x" }, { kind: "unreachable", message: "x" }] as DaemonStopOutcome[]) expect(daemonStopLine(o).hintKey).toBeUndefined();
   });
   it("every audit line is one short line with no daemon-internal detail beyond the daemon's own message", () => {

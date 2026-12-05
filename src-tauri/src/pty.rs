@@ -115,6 +115,28 @@ impl Session {
 #[derive(Default)]
 pub struct PtyHostState(pub Mutex<HashMap<String, Session>>);
 
+/// Kill the vendor CLI AND everything it started (BRA-231 / BRA-260), then reap the child.
+///
+/// `portable-pty` starts the child as a session leader (it takes the PTY as its controlling terminal),
+/// so on unix the child's pid is also its process-group id and `killpg` reaches every descendant that did
+/// not leave the group. Guards: the pid must be a real process (> 1) AND the group it leads must be its own
+/// (`getpgid(pid) == pid`), so this can never signal the app's own group. A descendant that called `setsid`
+/// itself escapes (known limit, stated in the PR). Windows: ConPTY owns its tree; `kill()` stays as before.
+fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
+    #[cfg(unix)]
+    if let Some(pid) = child.process_id() {
+        let pid = pid as libc::pid_t;
+        // SAFETY: plain libc calls on integers; no pointers, no shared state.
+        unsafe {
+            if pid > 1 && libc::getpgid(pid) == pid {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// The pre-consume admission decision, split out so the "cap is enforced BEFORE
 /// the token is spent" ordering is unit-testable without a live gate/AppHandle.
 /// A poisoned-lock caller passes `usize::MAX` (fail-closed → refuse).
@@ -145,13 +167,11 @@ impl PtyHostState {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let running = map.values().filter(|s| s.state == PtyState::Running).count();
         if running >= MAX_PTY_SESSIONS {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            kill_tree(&mut session.child);
             return Err(format!("session cap reached ({MAX_PTY_SESSIONS})"));
         }
         if map.contains_key(&id) {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            kill_tree(&mut session.child);
             return Err("duplicate session id".into());
         }
         map.insert(id, session);
@@ -197,11 +217,18 @@ impl PtyHostState {
     /// reaps the child and marks the session `Killed`; the record is KEPT (not
     /// removed) so its audit summary survives and the reader thread's later EOF
     /// leaves the terminal state alone.
+    ///
+    /// Only a `Running` session is signalled. A `Killed` or `Exited` one has had its child reaped, and from that
+    /// moment its pid is free: the OS may have given it to an unrelated process that leads its own group, which
+    /// `getpgid(pid) == pid` cannot tell apart. A repeated Kill is therefore a no-op that still answers Ok.
+    /// (While a session is `Running` nobody has waited for its child, so the pid cannot have been reused.)
     pub fn kill(&self, id: &str) -> Result<(), String> {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let s = map.get_mut(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
-        let _ = s.child.kill();
-        let _ = s.child.wait();
+        if s.state != PtyState::Running {
+            return Ok(());
+        }
+        kill_tree(&mut s.child);
         s.state = PtyState::Killed;
         Ok(())
     }
@@ -214,8 +241,7 @@ impl PtyHostState {
         if let Ok(mut map) = self.0.lock() {
             for s in map.values_mut() {
                 if s.state == PtyState::Running {
-                    let _ = s.child.kill();
-                    let _ = s.child.wait();
+                    kill_tree(&mut s.child);
                     s.state = PtyState::Killed;
                 }
             }
@@ -631,6 +657,156 @@ mod tests {
             .map(|s| s.success())
             .unwrap_or(false);
         assert!(!alive, "the vendor child must be dead after kill_all");
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
+    // ── BRA-260: Kill takes the vendor CLI's whole process group, not just the child ──
+
+    /// Spawn `sh -c 'nohup sleep 300 & echo CHILD:$!; wait'` in a PTY: the shell is the vendor-CLI stand-in and the
+    /// background `sleep` is its descendant. `nohup` matters: without it the terminal hang-up that follows the death of
+    /// the session leader would kill the descendant by itself and the test could not tell killpg from a plain kill.
+    /// Returns the descendant's pid with the parent's.
+    #[cfg(unix)]
+    fn spawn_with_descendant(state: &PtyHostState, id: &str, cwd: &Path) -> (u32, u32) {
+        let mut bundle = open_pty_child(
+            &["/bin/sh".to_string(), "-c".to_string(), "nohup sleep 300 >/dev/null 2>&1 & echo CHILD:$!; wait".to_string()],
+            cwd,
+            &[],
+            24,
+            80,
+        )
+        .expect("open sh pty");
+        let parent = bundle.child.process_id().expect("sh has a pid");
+        // Read until the descendant's pid line shows up (the PTY echoes it as one line).
+        let mut seen = String::new();
+        let mut chunk = [0u8; 256];
+        let descendant = loop {
+            let n = bundle.reader.read(&mut chunk).expect("read pty");
+            assert!(n > 0, "pty closed before the descendant pid was printed: {seen:?}");
+            seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            if let Some(pid) = seen
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("CHILD:").and_then(|p| p.trim().parse::<u32>().ok()))
+            {
+                break pid;
+            }
+        };
+        let PtyChild { child, master, writer, .. } = bundle;
+        let sess = Session::new(child, master, writer, "claude".into(), cwd.to_string_lossy().into());
+        state.register(id.into(), sess).unwrap();
+        (parent, descendant)
+    }
+
+    #[cfg(unix)]
+    fn pid_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// Wait (bounded) for a pid to disappear; a killed process may need a moment to be reaped by init.
+    #[cfg(unix)]
+    fn gone_within(pid: u32, ms: u64) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        !pid_alive(pid)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_takes_the_descendants_of_the_vendor_cli_too() {
+        let state = PtyHostState::default();
+        let cwd = unique_tmpdir();
+        let (_parent, descendant) = spawn_with_descendant(&state, "s", &cwd);
+        assert!(pid_alive(descendant), "the descendant runs before Kill");
+        state.kill("s").unwrap();
+        assert!(gone_within(descendant, 3_000), "the vendor CLI's descendant must die with it (process group kill)");
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
+    /// A child that is already reaped, whose pid the OS has since handed to somebody else: the fake reports `pid`
+    /// (that of a live bystander leading its own process group) and does nothing when asked to die or be waited for.
+    #[cfg(unix)]
+    #[derive(Debug, Clone)]
+    struct ReapedChild(u32);
+
+    #[cfg(unix)]
+    impl portable_pty::ChildKiller for ReapedChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Child for ReapedChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(Some(portable_pty::ExitStatus::with_exit_code(0)))
+        }
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+        fn process_id(&self) -> Option<u32> {
+            Some(self.0)
+        }
+    }
+
+    /// Codex P2 / teyit B1: a Kill that arrives after the session already ended (killed earlier, or exited by itself and
+    /// reaped by `mark_exited`) must not signal anything: the pid may belong to an unrelated process group by now and
+    /// `getpgid(pid) == pid` would not notice. Pid reuse itself cannot be forced, so the bystander stands in for it.
+    #[cfg(unix)]
+    #[test]
+    fn kill_of_an_ended_session_never_signals_the_group_its_old_pid_now_leads() {
+        use std::os::unix::process::CommandExt;
+        for ended in [PtyState::Killed, PtyState::Exited] {
+            let state = PtyHostState::default();
+            let cwd = unique_tmpdir();
+            let mut bystander = std::process::Command::new("/bin/sleep")
+                .arg("300")
+                .process_group(0) // leads its own group, exactly what a reused pid would look like
+                .spawn()
+                .expect("spawn bystander");
+            let pid = bystander.id();
+            // Any live PTY pair supplies the master/writer halves; only the child is the fake.
+            let real = open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80).unwrap();
+            let PtyChild { child: mut real_child, master, writer, .. } = real;
+            let mut session = Session::new(Box::new(ReapedChild(pid)), master, writer, "claude".into(), cwd.to_string_lossy().into());
+            session.state = ended;
+            state.0.lock().unwrap().insert("s".into(), session);
+            state.kill("s").expect("kill of an ended session is still Ok for the caller");
+            // A signal lands a moment later: give a wrongly sent SIGKILL up to a second to show.
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
+            while std::time::Instant::now() < end && bystander.try_wait().unwrap().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let still_alive = bystander.try_wait().unwrap().is_none();
+            let _ = bystander.kill();
+            let _ = bystander.wait();
+            let _ = real_child.kill();
+            let _ = real_child.wait();
+            assert!(still_alive, "state {ended:?}: Kill must not signal the group a reaped pid now leads");
+            let _ = fs::remove_dir_all(&cwd);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_all_takes_the_descendants_on_shutdown_too() {
+        let state = PtyHostState::default();
+        let cwd = unique_tmpdir();
+        let (_parent, descendant) = spawn_with_descendant(&state, "s", &cwd);
+        assert!(pid_alive(descendant));
+        state.kill_all();
+        assert!(gone_within(descendant, 3_000), "shutdown must not leave a vendor descendant running");
         let _ = fs::remove_dir_all(&cwd);
     }
 

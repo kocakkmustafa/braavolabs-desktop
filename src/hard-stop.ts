@@ -4,6 +4,19 @@ import type { DaemonStopOutcome } from "./daemon-client";
 export const PHONE_AUDIT_TIMEOUT_MS = 1_500;
 /** How long Stop waits for the daemon's own answer. Once the host allows the route (BRA-260) a stop that has to abort live runs can take tens of seconds; Stop must not hang on it. */
 export const DAEMON_STOP_TIMEOUT_MS = 8_000;
+/** The limit of each of the other calls of "Stop everything" (authority invalidation, phone teardown, browser disconnect). */
+export const STOP_STEP_TIMEOUT_MS = 4_000;
+
+/** Wait for a promise at most `ms`: its value, a rejection, or a timeout — never a throw and never an unbounded wait. */
+export async function settleWithin<T>(p: Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: "error" | "timeout" }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p.then((value): { ok: true; value: T } => ({ ok: true, value }), (): { ok: false; reason: "error" } => ({ ok: false, reason: "error" })),
+      new Promise<{ ok: false; reason: "timeout" }>(resolve => { timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), ms); }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); }
+}
 
 /** The one-line phone audit text for a daemon step result. Warnings start with "WARNING" so the phone can show them apart. */
 export function daemonStopAudit(outcome: DaemonStopOutcome): string {
@@ -13,6 +26,7 @@ export function daemonStopAudit(outcome: DaemonStopOutcome): string {
     case "not-running": return "stop: daemon not running";
     case "not-blocking": return `WARNING stop: ${outcome.message.replace(/\s+/g, " ").slice(0, 300)}`;
     case "unreachable": return "WARNING stop: daemon could not be reached — background work may continue";
+    case "no-answer": return "WARNING stop: no answer from the daemon — it may have stopped anyway; check, and run ‘braavo company resume’ when you want work to start again";
   }
 }
 
@@ -25,6 +39,8 @@ export function daemonStopLine(outcome: DaemonStopOutcome): { mark: string; key:
     case "not-running": return { mark: "—", key: "kill.daemonNotRunning" };
     case "not-blocking": return { mark: "!", key: "kill.daemonNotBlocking" };
     case "unreachable": return { mark: "!", key: "kill.daemonFailed" };
+    // It may have closed the gate before the answer was lost, so the hint on how to reopen it belongs here too, worded as a maybe.
+    case "no-answer": return { mark: "!", key: "kill.daemonNoAnswer", hintKey: "kill.daemonResumeHintMaybe" };
   }
 }
 
@@ -59,7 +75,7 @@ export async function stopDaemonWork(o: {
     outcome = o.stop
       ? await Promise.race([
           o.stop(),
-          new Promise<DaemonStopOutcome>(resolve => { timer = setTimeout(() => resolve({ kind: "unreachable", message: "no answer from the daemon" }), DAEMON_STOP_TIMEOUT_MS); }),
+          new Promise<DaemonStopOutcome>(resolve => { timer = setTimeout(() => resolve({ kind: "no-answer" }), DAEMON_STOP_TIMEOUT_MS); }),
         ])
       : { kind: "unsupported" };
   } catch (error) { outcome = { kind: "unreachable", message: (error instanceof Error ? error.message : String(error)).slice(0, 300) }; }
