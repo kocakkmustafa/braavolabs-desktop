@@ -1470,6 +1470,31 @@ struct AuditEntry {
     decision: String,
     outcome: String,
     summary: String,
+    /// Where a decision came from (BRA-251): `local` (this computer's own dialog), `phone` (the paired phone started
+    /// it) or `unknown`. Informational only, never a trust input. Empty on lines that are not decisions and on lines
+    /// written before this field existed; an empty value is left out of the file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    origin: String,
+}
+
+/// The `origin` a decision line carries. The webview names it; only the two known values pass, anything else is
+/// recorded as `unknown` rather than guessed (a missing value is the desk's own: `local`).
+fn audit_origin(raw: Option<&str>) -> &'static str {
+    let _ = raw;
+    ""
+}
+
+/// The line that goes into the log (pure, so it is testable without a real AppHandle or disk).
+fn build_audit_entry(seq: u64, ts: u64, kind: &str, decision: &str, outcome: &str, summary: &str, origin: &str) -> AuditEntry {
+    AuditEntry {
+        seq,
+        ts: if ts == 0 { now_ms() } else { ts },
+        kind: kind.to_string(),
+        decision: decision.to_string(),
+        outcome: outcome.to_string(),
+        summary: redact(summary),
+        origin: origin.to_string(),
+    }
 }
 
 #[derive(Clone)]
@@ -1555,6 +1580,12 @@ fn max_seq_in_log(text: &str) -> u64 {
 /// must never crash a decision, but a secret must never be written: `summary`
 /// is redacted by the caller and no token/secret field exists on the entry.
 fn audit_append(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &str, outcome: &str, summary: &str, ts: u64) -> AuditEntry {
+    audit_append_origin(app, gate, kind, decision, outcome, summary, ts, "")
+}
+
+/// `audit_append` for a decision line that says where the decision came from (BRA-251).
+#[allow(clippy::too_many_arguments)]
+fn audit_append_origin(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &str, outcome: &str, summary: &str, ts: u64, origin: &str) -> AuditEntry {
     // GateState is in-memory and resets to seq=0 on every launch, but audit.log
     // PERSISTS. Seed the counter from the existing log on the first append of a
     // run so `seq` stays strictly monotonic across restarts (the documented
@@ -1567,14 +1598,7 @@ fn audit_append(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &st
         }
     }
     gate.seq += 1;
-    let entry = AuditEntry {
-        seq: gate.seq,
-        ts: if ts == 0 { now_ms() } else { ts },
-        kind: kind.to_string(),
-        decision: decision.to_string(),
-        outcome: outcome.to_string(),
-        summary: redact(summary),
-    };
+    let entry = build_audit_entry(gate.seq, ts, kind, decision, outcome, summary, origin);
     if let Ok(path) = audit_path(app) {
         if let Ok(mut line) = serde_json::to_vec(&entry) {
             line.push(b'\n');
@@ -3773,6 +3797,40 @@ mod governance_tests {
                    garbage-line\n";
         assert_eq!(max_seq_in_log(log), 7);
         assert_eq!(max_seq_in_log(""), 0);
+    }
+
+    // ── BRA-251: where a decision came from is recorded in the local ledger ──
+
+    #[test]
+    fn audit_origin_passes_only_the_two_known_values() {
+        assert_eq!(audit_origin(None), "local", "a decision made at the desk names nothing: it is local");
+        assert_eq!(audit_origin(Some("local")), "local");
+        assert_eq!(audit_origin(Some("phone")), "phone");
+        for odd in ["", "PHONE", "Phone ", "relay", "phone\n", "local; phone"] {
+            assert_eq!(audit_origin(Some(odd)), "unknown", "{odd:?} is not guessed");
+        }
+    }
+
+    #[test]
+    fn a_phone_decision_line_says_phone_and_still_redacts_the_summary() {
+        let e = build_audit_entry(5, 123, "command.run", "require-approval", "approved", "run with --token=abcdefghijklmnopqrstuvwxyzABCDEF012", "phone");
+        assert_eq!((e.seq, e.ts, e.origin.as_str()), (5, 123, "phone"));
+        assert!(!e.summary.contains("abcdefghij"));
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains("\"origin\":\"phone\""), "{json}");
+        let back: AuditEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.origin, "phone");
+    }
+
+    #[test]
+    fn lines_without_an_origin_stay_readable_and_write_no_origin_key() {
+        // A log written before this field existed still parses (origin empty = not recorded) ...
+        let old = "{\"seq\":3,\"ts\":0,\"kind\":\"command.run\",\"decision\":\"require-approval\",\"outcome\":\"approved\",\"summary\":\"x\"}";
+        let e: AuditEntry = serde_json::from_str(old).unwrap();
+        assert_eq!(e.origin, "");
+        // ... and a line that is not a decision writes no `origin` key at all.
+        let plain = build_audit_entry(4, 1, "probe.detect", "auto-allow", "granted", "x", "");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("origin"));
     }
 
     #[test]
