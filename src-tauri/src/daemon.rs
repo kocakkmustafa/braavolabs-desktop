@@ -948,6 +948,8 @@ mod tests {
             ("GET", "/v1/companies/co_1/approvals?status=pending"),
             ("POST", "/v1/approvals/ap_1"),
             ("GET", "/v1/tasks/tk_1/events?after=3"),
+            // Hard Stop (BRA-231 / BRA-260): the desktop kill button reaches the daemon's stop.
+            ("POST", "/v1/stop"),
         ] {
             assert!(validate_route(m, p).is_ok(), "{m} {p}");
         }
@@ -994,6 +996,13 @@ mod tests {
             ("PUT", "/v1/conversations/cv"),
             ("GET", "/v1//models"),
             ("GET", "/v2/models"),
+            // Only the stop itself: opening the gate again (resume) and any variant stay closed.
+            ("POST", "/v1/resume"),
+            ("GET", "/v1/stop"),
+            ("DELETE", "/v1/stop"),
+            ("POST", "/v1/stop?force=1"),
+            ("POST", "/v1/stop/"),
+            ("POST", "/v1/stop/now"),
         ] {
             assert!(validate_route(m, p).is_err(), "{m} {p}");
         }

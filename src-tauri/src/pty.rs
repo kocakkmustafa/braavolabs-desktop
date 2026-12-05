@@ -634,6 +634,87 @@ mod tests {
         let _ = fs::remove_dir_all(&cwd);
     }
 
+    // ── BRA-260: Kill takes the vendor CLI's whole process group, not just the child ──
+
+    /// Spawn `sh -c 'sleep 300 & echo CHILD:$!; wait'` in a PTY: the shell is the vendor-CLI stand-in and the
+    /// background `sleep` is its descendant. Returns the registered state and the descendant's pid.
+    #[cfg(unix)]
+    fn spawn_with_descendant(state: &PtyHostState, id: &str, cwd: &Path) -> (u32, u32) {
+        let mut bundle = open_pty_child(
+            &["/bin/sh".to_string(), "-c".to_string(), "sleep 300 & echo CHILD:$!; wait".to_string()],
+            cwd,
+            &[],
+            24,
+            80,
+        )
+        .expect("open sh pty");
+        let parent = bundle.child.process_id().expect("sh has a pid");
+        // Read until the descendant's pid line shows up (the PTY echoes it as one line).
+        let mut seen = String::new();
+        let mut chunk = [0u8; 256];
+        let descendant = loop {
+            let n = bundle.reader.read(&mut chunk).expect("read pty");
+            assert!(n > 0, "pty closed before the descendant pid was printed: {seen:?}");
+            seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            if let Some(pid) = seen
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("CHILD:").and_then(|p| p.trim().parse::<u32>().ok()))
+            {
+                break pid;
+            }
+        };
+        let PtyChild { child, master, writer, .. } = bundle;
+        let sess = Session::new(child, master, writer, "claude".into(), cwd.to_string_lossy().into());
+        state.register(id.into(), sess).unwrap();
+        (parent, descendant)
+    }
+
+    #[cfg(unix)]
+    fn pid_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// Wait (bounded) for a pid to disappear; a killed process may need a moment to be reaped by init.
+    #[cfg(unix)]
+    fn gone_within(pid: u32, ms: u64) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        !pid_alive(pid)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_takes_the_descendants_of_the_vendor_cli_too() {
+        let state = PtyHostState::default();
+        let cwd = unique_tmpdir();
+        let (_parent, descendant) = spawn_with_descendant(&state, "s", &cwd);
+        assert!(pid_alive(descendant), "the descendant runs before Kill");
+        state.kill("s").unwrap();
+        assert!(gone_within(descendant, 3_000), "the vendor CLI's descendant must die with it (process group kill)");
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_all_takes_the_descendants_on_shutdown_too() {
+        let state = PtyHostState::default();
+        let cwd = unique_tmpdir();
+        let (_parent, descendant) = spawn_with_descendant(&state, "s", &cwd);
+        assert!(pid_alive(descendant));
+        state.kill_all();
+        assert!(gone_within(descendant, 3_000), "shutdown must not leave a vendor descendant running");
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
     // ── real-PTY smoke: /bin/echo runs in a PTY, output is read, exit captured ──
 
     #[cfg(unix)]
