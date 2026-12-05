@@ -136,6 +136,18 @@ export interface TurnResult {
   error?: DaemonError;
 }
 
+/**
+ * What the daemon's hard Stop (POST /v1/stop, BRA-231) did, as the UI shows it.
+ * `unsupported`: the Rust host does not allow the route yet (BRA-260) — skipped safely, said so.
+ * `not-blocking`: the daemon stopped what was running but could not save its stop gate, so NEW work is NOT blocked.
+ */
+export type DaemonStopOutcome =
+  | { kind: "stopped"; runs: number; approvals: number }
+  | { kind: "unsupported" }
+  | { kind: "not-running" }
+  | { kind: "not-blocking"; message: string }
+  | { kind: "unreachable"; message: string };
+
 const MAX_CONTENT_CHARS = 100_000;
 
 export function createDaemonClient(transport: DaemonTransport) {
@@ -173,6 +185,22 @@ export function createDaemonClient(transport: DaemonTransport) {
       return (await call<{ aborted: boolean }>("POST", `/v1/conversations/${id(conversationId)}/abort`)).aborted;
     },
     cancelStream: (conversationId: string) => transport.cancelStream(conversationId).catch(() => false),
+    /** Hard Stop of the daemon's own work (goals, routines, tasks, approvals). Never throws: a failure is an outcome the UI reports honestly. */
+    async stop(): Promise<DaemonStopOutcome> {
+      let reply: DaemonReply;
+      try { reply = await transport.request("POST", "/v1/stop"); }
+      catch (error) {
+        const e = errorFromHost(error);
+        if (e.code === "not-running") return { kind: "not-running" };
+        if (e.message.startsWith("daemon-route-refused")) return { kind: "unsupported" };
+        return { kind: "unreachable", message: e.message };
+      }
+      const body = (reply.body && typeof reply.body === "object" ? reply.body : {}) as Record<string, unknown>;
+      if (reply.status === 503) return { kind: "not-blocking", message: typeof body.error === "string" ? body.error.slice(0, 500) : "the stop gate could not be saved; new work is NOT blocked" };
+      if (reply.status < 200 || reply.status >= 300) return { kind: "unreachable", message: errorFromReply(reply).message };
+      if (typeof body.gateError === "string") return { kind: "not-blocking", message: `stop gate could not be saved (${body.gateError.slice(0, 200)}); new work is NOT blocked` };
+      return { kind: "stopped", runs: typeof body.runs === "number" ? body.runs : 0, approvals: typeof body.approvals === "number" ? body.approvals : 0 };
+    },
     importConversations: (source: string, conversations: ImportConversation[]) =>
       call<ImportResult>("POST", "/v1/conversations/import", { source, conversations }),
     async search(q: string, limit = 20): Promise<SearchResult[]> {
