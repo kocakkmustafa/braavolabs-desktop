@@ -1522,6 +1522,9 @@ struct Bound {
 #[derive(Default)]
 struct GateState {
     dialogs: HashSet<String>,
+    /// Who rejected a request while its native dialog was still open (BRA-251, Codex P2): `approve_action` already took the
+    /// record out of `pending`, so the rejecting side leaves its origin here for the dialog's own ledger line.
+    dialog_reject_origin: HashMap<String, &'static str>,
     pending: HashMap<String, Bound>, // actionId → awaiting approval
     tokens: HashMap<String, Bound>,  // token → bound action (spent on consume)
     seq: u64,
@@ -1543,8 +1546,20 @@ impl GateState {
         self.scope.revoke();
         self.pending.clear();
         self.dialogs.clear();
+        self.dialog_reject_origin.clear();
         self.tokens.clear();
         self.mcp_plans.clear();
+    }
+    /// A reject for a request whose native dialog is open: close the dialog's claim and remember who rejected.
+    fn reject_while_dialog_open(&mut self, action_id: &str, origin: &'static str) {
+        if self.dialogs.remove(action_id) {
+            self.dialog_reject_origin.insert(action_id.to_string(), origin);
+        }
+    }
+    /// The origin the dialog's own ledger line should carry: a rejection that came in while it was open wins over the
+    /// origin that started the dialog. Always consumed, so nothing is left behind.
+    fn take_dialog_origin(&mut self, action_id: &str, own: &'static str) -> &'static str {
+        self.dialog_reject_origin.remove(action_id).unwrap_or(own)
     }
     fn invalidate_mcp(&mut self) {
         self.scope.registry_changed();
@@ -1747,6 +1762,8 @@ async fn approve_action(
 
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
     let dialog_current = gate.dialogs.remove(&action_id);
+    // A reject that arrived while the dialog was open (Codex P2): its origin tells the line, not the approve that opened it.
+    let origin = gate.take_dialog_origin(&action_id, origin);
     let current = dialog_current && gate.scope.current(rec.stamp, rec.kind.starts_with("mcp."))
         && (!rec.kind.starts_with("mcp.") || gate.mcp_plans.contains_key(&rec.action_id));
     if !approved || !current {
@@ -1840,7 +1857,7 @@ fn reject_action(app: AppHandle, gov: State<'_, Governance>, action_id: String, 
     let origin = audit_origin(origin.as_deref()); // BRA-251: a reject from the phone is told as such in the ledger
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
     gate.mcp_plans.remove(&action_id);
-    gate.dialogs.remove(&action_id);
+    gate.reject_while_dialog_open(&action_id, origin); // the dialog's own ledger line will carry this origin
     if let Some(rec) = gate.pending.remove(&action_id) {
         audit_append_origin(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts, origin);
     }
@@ -3839,6 +3856,39 @@ mod governance_tests {
         // ... and a line that is not a decision writes no `origin` key at all.
         let plain = build_audit_entry(4, 1, "probe.detect", "auto-allow", "granted", "x", "");
         assert!(!serde_json::to_string(&plain).unwrap().contains("origin"));
+    }
+
+    #[test]
+    fn a_phone_reject_while_the_local_dialog_is_open_keeps_its_origin_for_the_dialogs_ledger_line() {
+        // Codex P2 on #58: the desk's `approve_action` opened a dialog (record already out of `pending`), then the phone rejects.
+        let mut gate = GateState::default();
+        gate.dialogs.insert("act_1".into());
+        gate.reject_while_dialog_open("act_1", "phone");
+        assert!(!gate.dialogs.contains("act_1"), "the dialog's claim is closed (the existing behaviour)");
+        // The dialog resolves later and writes its line: the phone's origin wins over the `local` that started it.
+        assert_eq!(gate.take_dialog_origin("act_1", "local"), "phone");
+        assert!(gate.dialog_reject_origin.is_empty(), "consumed: nothing left behind");
+        // A dialog nobody rejected keeps the origin that started it.
+        gate.dialogs.insert("act_2".into());
+        assert_eq!(gate.take_dialog_origin("act_2", "local"), "local");
+    }
+
+    #[test]
+    fn a_reject_for_a_request_with_no_open_dialog_records_nothing() {
+        let mut gate = GateState::default();
+        gate.reject_while_dialog_open("act_unknown", "phone"); // nothing open: not recorded, so it cannot leak into a later request
+        assert!(gate.dialog_reject_origin.is_empty());
+        gate.dialogs.insert("act_9".into());
+        assert_eq!(gate.take_dialog_origin("act_9", "local"), "local");
+    }
+
+    #[test]
+    fn invalidate_all_forgets_the_remembered_reject_origins() {
+        let mut gate = GateState::default();
+        gate.dialogs.insert("act_3".into());
+        gate.reject_while_dialog_open("act_3", "phone");
+        gate.invalidate_all();
+        assert!(gate.dialog_reject_origin.is_empty());
     }
 
     #[test]
