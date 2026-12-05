@@ -218,6 +218,7 @@
   "gov.decisionApproval": "chiede conferma",
   "gov.decisionDeny": "bloccata",
   "gov.approveTitle": "Approvazione necessaria",
+  "audit.fromPhone": "dal telefono",
   "gov.approveBody": "Braavolabs chiede conferma prima di eseguire questa azione. Non viene eseguita finché non approvi.",
   "gov.approveAction": "Azione",
   "gov.approveReason": "Motivo",

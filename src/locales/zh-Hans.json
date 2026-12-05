@@ -218,6 +218,7 @@
   "gov.decisionApproval": "征求您的同意",
   "gov.decisionDeny": "已阻止",
   "gov.approveTitle": "需要审批",
+  "audit.fromPhone": "æ¥èªææº",
   "gov.approveBody": "Braavolabs 在执行此操作前征求您的同意。批准前不会执行。",
   "gov.approveAction": "操作",
   "gov.approveReason": "原因",

@@ -218,6 +218,7 @@
   "gov.decisionApproval": "आपसे पूछता है",
   "gov.decisionDeny": "अवरुद्ध",
   "gov.approveTitle": "अनुमोदन आवश्यक",
+  "audit.fromPhone": "à¤«à¤¼à¥à¤¨ à¤¸à¥",
   "gov.approveBody": "Braavolabs इस कार्रवाई को चलाने से पहले पूछ रहा है। आपके अनुमोदन के बिना यह नहीं चलेगी।",
   "gov.approveAction": "कार्रवाई",
   "gov.approveReason": "कारण",

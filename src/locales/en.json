@@ -218,6 +218,7 @@
   "gov.decisionApproval": "asks you",
   "gov.decisionDeny": "blocked",
   "gov.approveTitle": "Approval needed",
+  "audit.fromPhone": "from phone",
   "gov.approveBody": "Braavolabs is asking before it runs this action. Nothing runs until you approve.",
   "gov.approveAction": "Action",
   "gov.approveReason": "Why",

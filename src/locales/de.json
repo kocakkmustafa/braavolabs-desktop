@@ -218,6 +218,7 @@
   "gov.decisionApproval": "fragt nach",
   "gov.decisionDeny": "blockiert",
   "gov.approveTitle": "Freigabe erforderlich",
+  "audit.fromPhone": "vom Telefon",
   "gov.approveBody": "Braavolabs fragt vor der Ausführung dieser Aktion nach. Ohne Ihre Freigabe wird nichts ausgeführt.",
   "gov.approveAction": "Aktion",
   "gov.approveReason": "Grund",

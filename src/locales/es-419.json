@@ -218,6 +218,7 @@
   "gov.decisionApproval": "te pregunta",
   "gov.decisionDeny": "bloqueado",
   "gov.approveTitle": "Se requiere aprobación",
+  "audit.fromPhone": "desde el telÃ©fono",
   "gov.approveBody": "Braavolabs te consulta antes de ejecutar esta acción. Nada se ejecutará hasta que la apruebes.",
   "gov.approveAction": "Acción",
   "gov.approveReason": "Motivo",

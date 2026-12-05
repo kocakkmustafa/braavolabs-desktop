@@ -218,6 +218,7 @@
   "gov.decisionApproval": "meminta persetujuan",
   "gov.decisionDeny": "diblokir",
   "gov.approveTitle": "Persetujuan diperlukan",
+  "audit.fromPhone": "dari ponsel",
   "gov.approveBody": "Braavolabs meminta izin sebelum menjalankan tindakan ini. Tindakan tidak dijalankan sebelum Anda menyetujui.",
   "gov.approveAction": "Tindakan",
   "gov.approveReason": "Alasan",

@@ -218,6 +218,7 @@
   "gov.decisionApproval": "確認する",
   "gov.decisionDeny": "ブロック",
   "gov.approveTitle": "承認が必要です",
+  "audit.fromPhone": "ã¹ãããã",
   "gov.approveBody": "Braavolabsはこのアクションの実行前に確認しています。承認するまで実行されません。",
   "gov.approveAction": "アクション",
   "gov.approveReason": "理由",

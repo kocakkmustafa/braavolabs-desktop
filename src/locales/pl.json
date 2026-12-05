@@ -218,6 +218,7 @@
   "gov.decisionApproval": "pyta o zgodę",
   "gov.decisionDeny": "zablokowane",
   "gov.approveTitle": "Wymagana zgoda",
+  "audit.fromPhone": "z telefonu",
   "gov.approveBody": "Braavolabs prosi o zgodę przed wykonaniem tego działania. Nic nie zostanie wykonane bez Twojej zgody.",
   "gov.approveAction": "Działanie",
   "gov.approveReason": "Powód",

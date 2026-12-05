@@ -218,6 +218,7 @@
   "gov.decisionApproval": "승인 요청",
   "gov.decisionDeny": "차단됨",
   "gov.approveTitle": "승인 필요",
+  "audit.fromPhone": "í´ëí°ìì",
   "gov.approveBody": "Braavolabs가 이 작업을 실행하기 전에 승인을 요청합니다. 승인하기 전에는 실행되지 않습니다.",
   "gov.approveAction": "작업",
   "gov.approveReason": "이유",

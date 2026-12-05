@@ -366,6 +366,9 @@ export function policyRows(): PolicyRow[] {
  * counter (the reliable order key); `ts` is a wall-clock hint (frontend-supplied
  * or filled in), never trusted for ordering.
  */
+/** Who started a decision (BRA-251): the desk's own dialog, or the paired phone. Informational, never a trust input. */
+export type DecisionOrigin = "local" | "phone";
+
 export interface AuditEntry {
   seq: number;
   ts: number;
@@ -373,6 +376,8 @@ export interface AuditEntry {
   decision: Decision | "-";
   outcome: AuditOutcome;
   summary: string;
+  /** Only on approve/reject lines written since BRA-251; absent on every other line and on older ones. */
+  origin?: DecisionOrigin;
 }
 
 export type AuditOutcome =
@@ -399,7 +404,7 @@ export function redactSummary(s: string): string {
 }
 
 export interface AuditLedger {
-  append(e: { kind: string; decision: Decision | "-"; outcome: AuditOutcome; summary?: string; ts?: number }): void;
+  append(e: { kind: string; decision: Decision | "-"; outcome: AuditOutcome; summary?: string; ts?: number; origin?: DecisionOrigin }): void;
   recent(n: number): AuditEntry[];
 }
 
@@ -416,6 +421,7 @@ export function createMemoryLedger(): AuditLedger {
         decision: e.decision,
         outcome: e.outcome,
         summary: redactSummary(e.summary ?? ""),
+        ...(e.origin ? { origin: e.origin } : {}),
       });
     },
     recent(n) {
@@ -443,10 +449,10 @@ export interface Governance {
   request(kind: string, detail?: ActionDetail): Promise<GateResult>;
   /** Observe an existing host-prepared decision; must not create another grant. */
   observePrepared?(result: GateResult, detail?: ActionDetail): void;
-  /** Resolve a pending approval → mint a one-time token. */
-  approve(actionId: string): Promise<{ token: string }>;
+  /** Resolve a pending approval → mint a one-time token. `origin` (default `local`) is what the ledger line says started it. */
+  approve(actionId: string, origin?: DecisionOrigin): Promise<{ token: string }>;
   /** Resolve a pending approval as rejected — no token is ever minted. */
-  reject(actionId: string): Promise<void>;
+  reject(actionId: string, origin?: DecisionOrigin): Promise<void>;
   /** Spend a token EXACTLY once. Returns false for a replayed/forged/mismatched token. */
   consume(token: string, kind: string, detail?: ActionDetail): Promise<boolean>;
   /** Record the terminal outcome of an executed action (success/error). */
@@ -554,21 +560,21 @@ export function createMemoryGovernance(ledger: AuditLedger = createMemoryLedger(
       return { actionId, kind, decision, reason };
     },
 
-    async approve(actionId) {
+    async approve(actionId, origin = "local") {
       const rec = pending.get(actionId);
       if (!rec) throw new Error("no pending action for that id");
       pending.delete(actionId);
       const token = rid("tok");
       tokens.set(token, rec);
-      ledger.append({ kind: rec.kind, decision: "require-approval", outcome: "approved" });
+      ledger.append({ kind: rec.kind, decision: "require-approval", outcome: "approved", origin });
       return { token };
     },
 
-    async reject(actionId) {
+    async reject(actionId, origin = "local") {
       const rec = pending.get(actionId);
       if (!rec) return;
       pending.delete(actionId);
-      ledger.append({ kind: rec.kind, decision: "require-approval", outcome: "rejected" });
+      ledger.append({ kind: rec.kind, decision: "require-approval", outcome: "rejected", origin });
     },
 
     async consume(token, kind, detail = {}) {
@@ -616,6 +622,7 @@ interface RawAuditEntry {
   decision?: Decision | "-";
   outcome?: AuditOutcome;
   summary?: string;
+  origin?: string;
 }
 
 /**
@@ -643,14 +650,14 @@ export function createTauriGovernance(invoke: Invoke): Governance {
         token: raw?.token ?? undefined,
       };
     },
-    async approve(actionId) {
-      const raw = (await invoke("approve_action", { actionId, ts: Date.now() })) as
+    async approve(actionId, origin) {
+      const raw = (await invoke("approve_action", { actionId, ts: Date.now(), ...(origin ? { origin } : {}) })) as
         | { token?: string }
         | null;
       return { token: String(raw?.token ?? "") };
     },
-    async reject(actionId) {
-      await invoke("reject_action", { actionId, ts: Date.now() });
+    async reject(actionId, origin) {
+      await invoke("reject_action", { actionId, ts: Date.now(), ...(origin ? { origin } : {}) });
     },
     async consume(token, kind, detail = {}) {
       const ok = (await invoke("consume_action", { token, kind, detail, ts: Date.now() })) as
@@ -671,6 +678,8 @@ export function createTauriGovernance(invoke: Invoke): Governance {
             decision: (e?.decision ?? "-") as Decision | "-",
             outcome: (e?.outcome ?? "error") as AuditOutcome,
             summary: redactSummary(String(e?.summary ?? "")),
+            // Only the two values the app understands; "unknown", an older line and anything odd show nothing.
+            ...(e?.origin === "phone" || e?.origin === "local" ? { origin: e.origin } : {}),
           }))
         : [];
     },

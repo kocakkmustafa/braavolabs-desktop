@@ -218,6 +218,7 @@
   "gov.decisionApproval": "sana sorar",
   "gov.decisionDeny": "engelli",
   "gov.approveTitle": "Onay gerekli",
+  "audit.fromPhone": "telefondan",
   "gov.approveBody": "Braavolabs bu eylemi çalıştırmadan önce soruyor. Sen onaylamadan hiçbir şey çalışmaz.",
   "gov.approveAction": "Eylem",
   "gov.approveReason": "Neden",

@@ -1880,7 +1880,7 @@ export function renderWorkspace(deps: UiDeps): void {
     if (!entries.length) {
       aud.append(el("div", "inspector-empty", t("gov.auditEmpty")));
     } else {
-      for (const e of [...entries].reverse()) aud.append(renderAuditRow(e));
+      for (const e of [...entries].reverse()) aud.append(renderAuditRow(e, deps.t));
     }
     activityBody.append(aud);
   };
@@ -3134,13 +3134,14 @@ function showKillDialog(deps: UiDeps): Promise<void> {
 }
 
 /** One audit-log row: time · kind · outcome, molten when the outcome is a block. */
-function renderAuditRow(e: AuditEntry): HTMLElement {
+function renderAuditRow(e: AuditEntry, t: (key: string) => string): HTMLElement {
   const row = el("div", "audit-row");
   const localizedTime = formatTime(e.ts);
   row.append(el("span", "audit-ts mono", localizedTime));
   row.append(el("span", "audit-kind mono", e.kind));
   const blocked = e.outcome === "denied" || e.outcome === "rejected" || e.outcome === "replay-rejected" || e.outcome === "error";
-  row.append(el("span", blocked ? "audit-outcome bad" : "audit-outcome", e.outcome));
+  // BRA-251: a decision the phone started says so, inside the outcome cell (the row is a three-column grid).
+  row.append(el("span", blocked ? "audit-outcome bad" : "audit-outcome", e.origin === "phone" ? `${e.outcome} · ${t("audit.fromPhone")}` : e.outcome));
   return row;
 }
 

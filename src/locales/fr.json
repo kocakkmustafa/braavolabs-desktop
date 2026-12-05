@@ -218,6 +218,7 @@
   "gov.decisionApproval": "vous demande",
   "gov.decisionDeny": "bloqué",
   "gov.approveTitle": "Approbation nécessaire",
+  "audit.fromPhone": "depuis le tÃ©lÃ©phone",
   "gov.approveBody": "Braavolabs demande votre accord avant cette action. Rien ne s’exécute sans votre approbation.",
   "gov.approveAction": "Action",
   "gov.approveReason": "Raison",

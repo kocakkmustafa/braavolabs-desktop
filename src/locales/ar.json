@@ -218,6 +218,7 @@
   "gov.decisionApproval": "يسألك",
   "gov.decisionDeny": "محظور",
   "gov.approveTitle": "تلزم الموافقة",
+  "audit.fromPhone": "ÙÙ Ø§ÙÙØ§ØªÙ",
   "gov.approveBody": "يطلب Braavolabs موافقتك قبل تنفيذ هذا الإجراء. لن يُنفَّذ شيء حتى توافق.",
   "gov.approveAction": "الإجراء",
   "gov.approveReason": "السبب",
