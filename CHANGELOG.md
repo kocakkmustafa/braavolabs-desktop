@@ -15,6 +15,7 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 - **"Stop everything" also stops the local daemon (BRA-231 PR-3).** The kill dialog now asks the daemon to stop its goals, routines, tasks and approvals and says plainly what happened: stopped, not running, not supported by this version yet (the Rust host does not allow the route until BRA-260), unreachable, or — when the daemon could not save its stop gate — "NEW work is NOT blocked, press Stop again". The paired phone gets one audit line before the daemon step and one with its result, before the companion session is ended. New dialog texts in all 14 languages.
 
 ### Fixed
+- **"Stop everything" can no longer hang on one slow step (BRA-260).** Authority invalidation, phone teardown and browser disconnect are each cut off after 4 s and reported as failed while the rest of Stop still runs; two presses in a row keep the phone refusal until both are done; a daemon that does not answer within 8 s is reported as "no answer — it may have stopped anyway" (with the resume hint), not as "unreachable".
 - A phone reject (or approve) that arrives AFTER the desk already approved and got its grant is now refused with a visible line on the phone ("unknown or old request"), instead of being answered as a fresh "rejected" while the action had already run (review D1 of #54).
 
 ### Changed

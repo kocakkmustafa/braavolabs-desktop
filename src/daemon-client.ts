@@ -146,7 +146,9 @@ export type DaemonStopOutcome =
   | { kind: "unsupported" }
   | { kind: "not-running" }
   | { kind: "not-blocking"; message: string }
-  | { kind: "unreachable"; message: string };
+  | { kind: "unreachable"; message: string }
+  /** The daemon did not answer within the time limit: the stop may or may not have happened (set by the UI's time limit, not by the client). */
+  | { kind: "no-answer" };
 
 const MAX_CONTENT_CHARS = 100_000;
 

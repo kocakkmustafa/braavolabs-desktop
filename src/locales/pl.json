@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "lokalny demon nie działał",
   "kill.daemonNotBlocking": "demon zatrzymał to, co działało, ale nie udało się zapisać zatrzymania — NOWA praca NIE jest blokowana. Naciśnij Zatrzymaj ponownie.",
   "kill.daemonFailed": "nie można połączyć się z lokalnym demonem — praca w tle może trwać",
+  "kill.daemonNoAnswer": "brak odpowiedzi od lokalnego demona — mógł mimo to się zatrzymać; sprawdź, zanim na tym polegasz",
   "kill.daemonResumeHint": "Nic nowego nie ruszy, dopóki nie wznowisz: uruchom ‘braavo company resume’ w terminalu.",
   "app.name": "Braavolabs",
   "app.tagline": "Wiele modeli, jedna przestrzeń robocza.",

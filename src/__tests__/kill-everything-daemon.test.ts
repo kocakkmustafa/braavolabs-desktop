@@ -72,14 +72,16 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
   it("negative (BRA-260 review a): two Stops pressed in a row — the first one finishing does NOT lift the refusal while the second is still running", async () => {
     let releaseSecond!: () => void;
     const slow = new Promise<DaemonStopOutcome>(resolve => { releaseSecond = () => resolve({ kind: "stopped", runs: 0, approvals: 0 }); });
-    const a = run(async () => ({ kind: "stopped", runs: 0, approvals: 0 }));
+    let calls = 0;
+    // the first press gets its daemon answer at once, the second one's answer is held back until we release it
+    const a = run(async () => (++calls === 1 ? { kind: "stopped", runs: 0, approvals: 0 } : slow));
     const second = a.start();                                                  // same ctx, same counter: a second press
     expect(a.ctx.stopsRunning).toBe(2);
     await a.result;                                                            // the first finishes
     expect(a.ctx.stopsRunning).toBe(1);                                        // the second is still running → still refusing
+    releaseSecond();
     await second;
     expect(a.ctx.stopsRunning).toBe(0);
-    void slow; void releaseSecond;
   });
 
   it("negative (BRA-260 review a): a native-authority call that never returns is cut off; the rest of Stop still happens", async () => {

@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "el daemon local no estaba en ejecución",
   "kill.daemonNotBlocking": "el daemon detuvo lo que se ejecutaba, pero no se pudo guardar la detención: el trabajo NUEVO NO está bloqueado. Vuelve a presionar Detener.",
   "kill.daemonFailed": "no se pudo contactar con el daemon local: su trabajo en segundo plano puede continuar",
+  "kill.daemonNoAnswer": "el daemon local no respondió: puede que se haya detenido de todos modos; compruébalo antes de confiar en ello",
   "kill.daemonResumeHint": "No se inicia nada nuevo hasta que reanudes: ejecuta ‘braavo company resume’ en una terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Varios modelos, un espacio de trabajo.",

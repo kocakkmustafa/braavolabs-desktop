@@ -119,7 +119,7 @@ import {
   type ModelOption,
   type SearchResult,
 } from "./daemon-client";
-import { stopDaemonWork, daemonStopLine } from "./hard-stop";
+import { stopDaemonWork, daemonStopLine, settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import {
   resolvePrefs,
   applyReducedMotion,
@@ -195,8 +195,8 @@ let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
-/** True from the first moment of "Stop everything" until it is over: the phone's prompts and approvals are refused meanwhile (the relay is only closed at the end, the daemon step can take seconds). */
-let stopInProgress = false;
+/** How many "Stop everything" runs are in flight (a counter, not a flag: two presses in a row must not lift the refusal when the first one ends). While above 0 the phone's prompts and approvals are refused (the relay is only closed at the end, the daemon step can take seconds). */
+let stopsRunning = 0;
 
 /**
  * Teardown for the CURRENT workspace render. Registered by renderWorkspace and
@@ -241,13 +241,13 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * unknown, and each independent cleanup proceeds even if another fails.
  */
 async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
-  stopInProgress = true; // before the first await: from this moment the phone's prompts and approvals are refused
+  stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
     const approvals = settleAllApprovals({ approved: false });
     // This host fence also cancels a native dialog already awaiting Allow.
     activeDispatchStopper?.();
-    let native = true;
-    try { await gov.invalidate(); } catch { native = false; }
+    // Every call below has a time limit (BRA-260 review): a hung one is reported as failed, the rest of Stop still happens.
+    const native = (await settleWithin(gov.invalidate(), STOP_STEP_TIMEOUT_MS)).ok;
 
     // BRA-231 PR-3: the daemon's own work (goals, routines, tasks). The phone hears first, then the result, both
     // before the relay below is torn down. A host without the stop route (no Rust step yet) is reported, not hidden.
@@ -257,14 +257,9 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
     if (activeRelayStopper) {
       const stop = activeRelayStopper;
       activeRelayStopper = null;
-      try {
-        await stop();
-        relay = "stopped";
-      } catch {
-        // Local teardown still happened inside the stopper; the relay may not
-        // have received the `ended` event — report that difference honestly.
-        relay = "failed";
-      }
+      // A failed or timed-out stop: local teardown still happened inside the stopper; the relay may not
+      // have received the `ended` event — report that difference honestly.
+      relay = (await settleWithin(stop(), STOP_STEP_TIMEOUT_MS)).ok ? "stopped" : "failed";
     }
 
     // Belt-and-braces: ask the host to drop any governed browser connection.
@@ -276,14 +271,14 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
       const inv = g?.__TAURI__?.core?.invoke as
         | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
         | undefined;
-      await inv?.("browser_disconnect", { ts: Date.now() });
+      if (inv) await settleWithin(inv("browser_disconnect", { ts: Date.now() }), STOP_STEP_TIMEOUT_MS);
     } catch {
       /* no host / nothing connected */
     }
 
     return { approvals, native, relay, daemon };
   } finally {
-    stopInProgress = false;
+    stopsRunning -= 1;
   }
 }
 
@@ -1415,7 +1410,7 @@ export function renderWorkspace(deps: UiDeps): void {
          */
         onSteer: (m) => {
           if (!ownsBridge()) return;
-          if (stopInProgress) { // BRA-231 PR-3: Stop is closing this session; a prompt now would start paid work behind it
+          if (stopsRunning > 0) { // BRA-231 PR-3: Stop is closing this session; a prompt now would start paid work behind it
             void b?.emitAudit("steer: refused — Stop is in progress on this computer").catch(() => {});
             return;
           }
@@ -1434,7 +1429,7 @@ export function renderWorkspace(deps: UiDeps): void {
         // told to the phone. See companionApprove in relay-bridge.ts.
         onApprove: async (id) => {
           if (!ownsBridge()) return;
-          if (stopInProgress) { void b?.emitAudit("approve: refused — Stop is in progress on this computer").catch(() => {}); return; }
+          if (stopsRunning > 0) { void b?.emitAudit("approve: refused — Stop is in progress on this computer").catch(() => {}); return; }
           await companionApprove(companionEnv(b, ownsBridge), id);
         },
         onReject: async (id) => {

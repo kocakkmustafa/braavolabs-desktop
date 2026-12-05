@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "il daemon locale non era in esecuzione",
   "kill.daemonNotBlocking": "il daemon ha fermato ciò che era in corso, ma l'arresto non è stato salvato: il lavoro NUOVO NON è bloccato. Premi di nuovo Ferma.",
   "kill.daemonFailed": "impossibile raggiungere il daemon locale — il lavoro in background può continuare",
+  "kill.daemonNoAnswer": "nessuna risposta dal daemon locale — potrebbe essersi fermato comunque; verifica prima di fidarti",
   "kill.daemonResumeHint": "Non parte nulla di nuovo finché non riprendi: esegui ‘braavo company resume’ in un terminale.",
   "app.name": "Braavolabs",
   "app.tagline": "Più modelli, un solo spazio di lavoro.",

@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "ローカルデーモンは動作していませんでした",
   "kill.daemonNotBlocking": "デーモンは実行中の作業を止めましたが、停止状態を保存できませんでした — 新しい作業はブロックされていません。もう一度「停止」を押してください。",
   "kill.daemonFailed": "ローカルデーモンに接続できません — バックグラウンド作業は続く可能性があります",
+  "kill.daemonNoAnswer": "ローカルデーモンから応答がありません — 停止している可能性もあります。頼る前に確認してください",
   "kill.daemonResumeHint": "再開するまで新しい作業は始まりません。ターミナルで ‘braavo company resume’ を実行してください。",
   "app.name": "Braavolabs",
   "app.tagline": "複数モデルのチャットを、1つのワークスペースで。",
