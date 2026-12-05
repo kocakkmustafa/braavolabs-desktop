@@ -76,6 +76,7 @@
   "kill.daemonFailed": "ローカルデーモンに接続できません — バックグラウンド作業は続く可能性があります",
   "kill.daemonNoAnswer": "ローカルデーモンから応答がありません — 停止している可能性もあります。頼る前に確認してください",
   "kill.daemonResumeHint": "再開するまで新しい作業は始まりません。ターミナルで ‘braavo company resume’ を実行してください。",
+  "kill.daemonResumeHintMaybe": "åæ­¢ãã¦ããå ´åãåéããã¾ã§æ°ããä½æ¥­ã¯å§ã¾ãã¾ãããã¿ã¼ããã«ã§ âbraavo company resumeâ ãå®è¡ãã¦ãã ããã",
   "app.name": "Braavolabs",
   "app.tagline": "複数モデルのチャットを、1つのワークスペースで。",
   "login.title": "Braavolabsにログイン",

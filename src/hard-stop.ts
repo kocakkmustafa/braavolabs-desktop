@@ -39,8 +39,8 @@ export function daemonStopLine(outcome: DaemonStopOutcome): { mark: string; key:
     case "not-running": return { mark: "—", key: "kill.daemonNotRunning" };
     case "not-blocking": return { mark: "!", key: "kill.daemonNotBlocking" };
     case "unreachable": return { mark: "!", key: "kill.daemonFailed" };
-    // It may have closed the gate before the answer was lost, so the hint on how to reopen it belongs here too.
-    case "no-answer": return { mark: "!", key: "kill.daemonNoAnswer", hintKey: "kill.daemonResumeHint" };
+    // It may have closed the gate before the answer was lost, so the hint on how to reopen it belongs here too, worded as a maybe.
+    case "no-answer": return { mark: "!", key: "kill.daemonNoAnswer", hintKey: "kill.daemonResumeHintMaybe" };
   }
 }
 

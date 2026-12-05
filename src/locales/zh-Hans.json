@@ -76,6 +76,7 @@
   "kill.daemonFailed": "无法连接本地守护进程 — 后台工作可能继续",
   "kill.daemonNoAnswer": "本地守护进程没有响应 — 它可能已经停止;请先确认再依赖",
   "kill.daemonResumeHint": "在你恢复之前不会启动任何新工作:请在终端运行 ‘braavo company resume’。",
+  "kill.daemonResumeHintMaybe": "å¦æå®ç¡®å®å·²åæ­¢,å¨ä½ æ¢å¤ä¹åä¸ä¼å¯å¨ä»»ä½æ°å·¥ä½:è¯·å¨ç»ç«¯è¿è¡ âbraavo company resumeâã",
   "app.name": "Braavolabs",
   "app.tagline": "多模型对话，一个工作空间。",
   "login.title": "登录 Braavolabs",

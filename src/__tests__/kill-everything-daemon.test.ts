@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { stopDaemonWork, settleWithin, STOP_STEP_TIMEOUT_MS, DAEMON_STOP_TIMEOUT_MS } from "../hard-stop";
+import { stopDaemonWork, settleWithin, STOP_STEP_TIMEOUT_MS } from "../hard-stop";
 import type { DaemonStopOutcome } from "../daemon-client";
 
 // BRA-231 PR-3: the ACTUAL killEverything of ui.ts (extracted like companion-ui.test.ts does) runs the daemon step
@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { phone?: boolean; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
+interface Opts { phone?: boolean; audit?: () => Promise<never>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
@@ -24,7 +24,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0,
     activeDaemonStopper: daemon && (async () => { order.push((ctx.stopsRunning as number) > 0 ? "daemon(flag on)" : "daemon(flag OFF)"); return daemon(); }),
-    activeAuditSender: opts.phone === false ? null : async (text: string) => { order.push(`phone:${text.split(":")[0]}:${text.includes("WARNING") ? "warn" : "info"}`); },
+    activeAuditSender: opts.phone === false ? null : opts.audit ?? (async (text: string) => { order.push(`phone:${text.split(":")[0]}:${text.includes("WARNING") ? "warn" : "info"}`); }),
     stopDaemonWork, settleWithin, STOP_STEP_TIMEOUT_MS,
     setTimeout: (...a: Parameters<typeof setTimeout>) => setTimeout(...a), clearTimeout: (...a: Parameters<typeof clearTimeout>) => clearTimeout(...a),
     Date, Promise,
@@ -106,7 +106,21 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     await vi.advanceTimersByTimeAsync(STOP_STEP_TIMEOUT_MS + 100);
     expect(await result).toMatchObject({ daemon: { kind: "stopped" } });
     expect(ctx.stopsRunning).toBe(0);
-    // bound documented in the PR: native + phone lines + daemon + relay + browser, each limited
-    expect(2 * STOP_STEP_TIMEOUT_MS + DAEMON_STOP_TIMEOUT_MS + STOP_STEP_TIMEOUT_MS).toBeLessThanOrEqual(25_000);
+  });
+
+  it("the worst case is measured, not added up: with EVERY step hanging (native, both phone lines, daemon, relay, browser) Stop still ends within 25 s of virtual time", async () => {
+    vi.useFakeTimers();
+    const never = () => new Promise<never>(() => {});
+    const { ctx, result } = run(never, { invalidate: never, relay: never, browser: never, audit: never });
+    let settled = false;
+    void result.then(() => { settled = true; });
+    const t0 = Date.now();
+    while (!settled && Date.now() - t0 < 60_000) await vi.advanceTimersByTimeAsync(100);
+    const elapsed = Date.now() - t0;
+    expect(settled).toBe(true);
+    expect(elapsed).toBeLessThanOrEqual(25_000);
+    // 4 s native + 1.5 s phone + 8 s daemon + 1.5 s phone + 4 s relay + 4 s browser = 23 s: a step that lost its limit would show here
+    expect(elapsed).toBeGreaterThanOrEqual(23_000);
+    expect(ctx.stopsRunning).toBe(0);
   });
 });

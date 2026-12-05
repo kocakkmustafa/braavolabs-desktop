@@ -76,6 +76,7 @@
   "kill.daemonFailed": "로컬 데몬에 연결할 수 없음 — 백그라운드 작업이 계속될 수 있음",
   "kill.daemonNoAnswer": "로컬 데몬의 응답이 없음 — 이미 멈췄을 수도 있음; 믿기 전에 확인하세요",
   "kill.daemonResumeHint": "재개하기 전에는 새 작업이 시작되지 않습니다. 터미널에서 ‘braavo company resume’을 실행하세요.",
+  "kill.daemonResumeHintMaybe": "ì¤ì§ë ê²½ì° ì¬ê°íê¸° ì ìë ì ììì´ ììëì§ ììµëë¤. í°ë¯¸ëìì âbraavo company resumeâì ì¤ííì¸ì.",
   "app.name": "Braavolabs",
   "app.tagline": "여러 모델과 채팅, 하나의 작업 공간.",
   "login.title": "Braavolabs 로그인",

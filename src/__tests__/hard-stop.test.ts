@@ -88,7 +88,7 @@ describe("what the dialog says", () => {
   });
   it("a stop that MAY have closed the gate (success, or no answer) carries the resume hint; the warnings and non-events do not", () => {
     expect(daemonStopLine({ kind: "stopped", runs: 0, approvals: 0 }).hintKey).toBe("kill.daemonResumeHint");
-    expect(daemonStopLine({ kind: "no-answer" })).toEqual({ mark: "!", key: "kill.daemonNoAnswer", hintKey: "kill.daemonResumeHint" });
+    expect(daemonStopLine({ kind: "no-answer" })).toEqual({ mark: "!", key: "kill.daemonNoAnswer", hintKey: "kill.daemonResumeHintMaybe" }); // a maybe, not "nothing new starts": the daemon may not have stopped
     for (const o of [{ kind: "unsupported" }, { kind: "not-running" }, { kind: "not-blocking", message: "x" }, { kind: "unreachable", message: "x" }] as DaemonStopOutcome[]) expect(daemonStopLine(o).hintKey).toBeUndefined();
   });
   it("every audit line is one short line with no daemon-internal detail beyond the daemon's own message", () => {

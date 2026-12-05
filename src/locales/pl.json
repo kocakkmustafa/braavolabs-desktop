@@ -76,6 +76,7 @@
   "kill.daemonFailed": "nie można połączyć się z lokalnym demonem — praca w tle może trwać",
   "kill.daemonNoAnswer": "brak odpowiedzi od lokalnego demona — mógł mimo to się zatrzymać; sprawdź, zanim na tym polegasz",
   "kill.daemonResumeHint": "Nic nowego nie ruszy, dopóki nie wznowisz: uruchom ‘braavo company resume’ w terminalu.",
+  "kill.daemonResumeHintMaybe": "JeÅli siÄ zatrzymaÅ, nic nowego nie ruszy, dopÃ³ki nie wznowisz: uruchom âbraavo company resumeâ w terminalu.",
   "app.name": "Braavolabs",
   "app.tagline": "Wiele modeli, jedna przestrzeń robocza.",
   "login.title": "Zaloguj się do Braavolabs",

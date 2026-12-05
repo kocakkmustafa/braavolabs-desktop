@@ -76,6 +76,7 @@
   "kill.daemonFailed": "تعذّر الوصول إلى الـ daemon المحلي — قد تستمر أعمال الخلفية",
   "kill.daemonNoAnswer": "لا استجابة من الـ daemon المحلي — ربما توقف رغم ذلك؛ تحقّق قبل أن تعتمد على ذلك",
   "kill.daemonResumeHint": "لن يبدأ أي عمل جديد حتى تستأنف: نفّذ ‘braavo company resume’ في الطرفية.",
+  "kill.daemonResumeHintMaybe": "Ø¥Ø°Ø§ ÙØ§Ù ÙØ¯ ØªÙÙÙÙ ÙØ¹ÙÙØ§Ø ÙÙÙ ÙØ¨Ø¯Ø£ Ø£Ù Ø¹ÙÙ Ø¬Ø¯ÙØ¯ Ø­ØªÙ ØªØ³ØªØ£ÙÙ: ÙÙÙØ° âbraavo company resumeâ ÙÙ Ø§ÙØ·Ø±ÙÙØ©.",
   "app.name": "Braavolabs",
   "app.tagline": "محادثة متعدّدة النماذج، في مساحة عمل واحدة.",
   "login.title": "تسجيل الدخول إلى Braavolabs",
