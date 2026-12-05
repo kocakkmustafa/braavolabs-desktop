@@ -1480,8 +1480,11 @@ struct AuditEntry {
 /// The `origin` a decision line carries. The webview names it; only the two known values pass, anything else is
 /// recorded as `unknown` rather than guessed (a missing value is the desk's own: `local`).
 fn audit_origin(raw: Option<&str>) -> &'static str {
-    let _ = raw;
-    ""
+    match raw {
+        None | Some("local") => "local",
+        Some("phone") => "phone",
+        Some(_) => "unknown",
+    }
 }
 
 /// The line that goes into the log (pure, so it is testable without a real AppHandle or disk).
@@ -1721,8 +1724,12 @@ async fn approve_action(
     gov: State<'_, Governance>,
     action_id: String,
     ts: Option<u64>,
+    origin: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let ts = ts.unwrap_or(0);
+    // BRA-251: who started this decision (the desk itself, or the paired phone) goes into the ledger line. The native
+    // dialog is still the desk's own click either way; this only says what asked for it.
+    let origin = audit_origin(origin.as_deref());
 
     // Take the pending record out first (also proves it exists). Hold the lock
     // only for this quick lookup — NOT across the (slow, human-paced) dialog.
@@ -1745,12 +1752,12 @@ async fn approve_action(
     if !approved || !current {
         gate.mcp_plans.remove(&rec.action_id);
         // Deny / dismiss / timeout → fail-closed: no token, honest audit.
-        audit_append(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts);
+        audit_append_origin(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts, origin);
         return Ok(serde_json::json!({ "token": serde_json::Value::Null }));
     }
     let token = mint_id("tok", gate.seq + 1);
     gate.tokens.insert(token.clone(), rec.clone());
-    audit_append(&app, &mut gate, &rec.kind, "require-approval", "approved", &rec.summary, ts);
+    audit_append_origin(&app, &mut gate, &rec.kind, "require-approval", "approved", &rec.summary, ts, origin);
     Ok(serde_json::json!({ "token": token }))
 }
 
@@ -1828,13 +1835,14 @@ async fn native_confirm(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, 
 }
 
 #[tauri::command]
-fn reject_action(app: AppHandle, gov: State<'_, Governance>, action_id: String, ts: Option<u64>) -> Result<(), String> {
+fn reject_action(app: AppHandle, gov: State<'_, Governance>, action_id: String, ts: Option<u64>, origin: Option<String>) -> Result<(), String> {
     let ts = ts.unwrap_or(0);
+    let origin = audit_origin(origin.as_deref()); // BRA-251: a reject from the phone is told as such in the ledger
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
     gate.mcp_plans.remove(&action_id);
     gate.dialogs.remove(&action_id);
     if let Some(rec) = gate.pending.remove(&action_id) {
-        audit_append(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts);
+        audit_append_origin(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts, origin);
     }
     Ok(())
 }
