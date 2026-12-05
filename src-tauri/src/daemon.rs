@@ -169,6 +169,9 @@ pub fn validate_route(method: &str, path_and_query: &str) -> Result<(), String> 
         ("GET", ["v1", "companies", id, "approvals"]) => valid_id(id) && query_ok(&["status"]),
         ("POST", ["v1", "approvals", id]) => valid_id(id) && query.is_none(),
         ("GET", ["v1", "tasks", id, "events"]) => valid_id(id) && query_ok(&["after"]),
+        // Hard Stop (BRA-231 / BRA-260): the desktop kill button reaches the daemon's stop. Only the stop itself:
+        // "resume" (which reopens the gate) is deliberately NOT here — a compromised webview must not reopen it.
+        ("POST", ["v1", "stop"]) => query.is_none(),
         _ => false,
     };
     if ok {

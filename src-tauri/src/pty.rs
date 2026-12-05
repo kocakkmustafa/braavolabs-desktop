@@ -115,6 +115,28 @@ impl Session {
 #[derive(Default)]
 pub struct PtyHostState(pub Mutex<HashMap<String, Session>>);
 
+/// Kill the vendor CLI AND everything it started (BRA-231 / BRA-260), then reap the child.
+///
+/// `portable-pty` starts the child as a session leader (it takes the PTY as its controlling terminal),
+/// so on unix the child's pid is also its process-group id and `killpg` reaches every descendant that did
+/// not leave the group. Guards: the pid must be a real process (> 1) AND the group it leads must be its own
+/// (`getpgid(pid) == pid`), so this can never signal the app's own group. A descendant that called `setsid`
+/// itself escapes (known limit, stated in the PR). Windows: ConPTY owns its tree; `kill()` stays as before.
+fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
+    #[cfg(unix)]
+    if let Some(pid) = child.process_id() {
+        let pid = pid as libc::pid_t;
+        // SAFETY: plain libc calls on integers; no pointers, no shared state.
+        unsafe {
+            if pid > 1 && libc::getpgid(pid) == pid {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// The pre-consume admission decision, split out so the "cap is enforced BEFORE
 /// the token is spent" ordering is unit-testable without a live gate/AppHandle.
 /// A poisoned-lock caller passes `usize::MAX` (fail-closed → refuse).
@@ -145,13 +167,11 @@ impl PtyHostState {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let running = map.values().filter(|s| s.state == PtyState::Running).count();
         if running >= MAX_PTY_SESSIONS {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            kill_tree(&mut session.child);
             return Err(format!("session cap reached ({MAX_PTY_SESSIONS})"));
         }
         if map.contains_key(&id) {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            kill_tree(&mut session.child);
             return Err("duplicate session id".into());
         }
         map.insert(id, session);
@@ -200,8 +220,7 @@ impl PtyHostState {
     pub fn kill(&self, id: &str) -> Result<(), String> {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let s = map.get_mut(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
-        let _ = s.child.kill();
-        let _ = s.child.wait();
+        kill_tree(&mut s.child);
         s.state = PtyState::Killed;
         Ok(())
     }
@@ -214,8 +233,7 @@ impl PtyHostState {
         if let Ok(mut map) = self.0.lock() {
             for s in map.values_mut() {
                 if s.state == PtyState::Running {
-                    let _ = s.child.kill();
-                    let _ = s.child.wait();
+                    kill_tree(&mut s.child);
                     s.state = PtyState::Killed;
                 }
             }
@@ -636,12 +654,14 @@ mod tests {
 
     // ── BRA-260: Kill takes the vendor CLI's whole process group, not just the child ──
 
-    /// Spawn `sh -c 'sleep 300 & echo CHILD:$!; wait'` in a PTY: the shell is the vendor-CLI stand-in and the
-    /// background `sleep` is its descendant. Returns the registered state and the descendant's pid.
+    /// Spawn `sh -c 'nohup sleep 300 & echo CHILD:$!; wait'` in a PTY: the shell is the vendor-CLI stand-in and the
+    /// background `sleep` is its descendant. `nohup` matters: without it the terminal hang-up that follows the death of
+    /// the session leader would kill the descendant by itself and the test could not tell killpg from a plain kill.
+    /// Returns the descendant's pid with the parent's.
     #[cfg(unix)]
     fn spawn_with_descendant(state: &PtyHostState, id: &str, cwd: &Path) -> (u32, u32) {
         let mut bundle = open_pty_child(
-            &["/bin/sh".to_string(), "-c".to_string(), "sleep 300 & echo CHILD:$!; wait".to_string()],
+            &["/bin/sh".to_string(), "-c".to_string(), "nohup sleep 300 >/dev/null 2>&1 & echo CHILD:$!; wait".to_string()],
             cwd,
             &[],
             24,
