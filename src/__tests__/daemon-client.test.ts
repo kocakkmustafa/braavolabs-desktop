@@ -113,6 +113,39 @@ describe("daemon client — requests", () => {
   });
 });
 
+describe("daemon client — hard Stop (BRA-231 PR-3)", () => {
+  const stopOf = (opts: Parameters<typeof fakeTransport>[0]) => { const f = fakeTransport(opts); return { ...f, outcome: createDaemonClient(f.transport).stop() }; };
+
+  it("posts to the stop route and reports what was stopped", async () => {
+    const { calls, outcome } = stopOf({ replies: { "POST /v1/stop": { status: 200, body: { stopped: true, stoppedAt: "2026-12-05T07:00:00.000Z", runs: 2, approvals: 1 } } } });
+    expect(await outcome).toEqual({ kind: "stopped", runs: 2, approvals: 1 });
+    expect(calls).toEqual([{ method: "POST", path: "/v1/stop", body: undefined }]);
+  });
+
+  it("a host that does not allow the route yet (no Rust step) is 'unsupported', never an error", async () => {
+    expect(await stopOf({ requestError: "daemon-route-refused" }).outcome).toEqual({ kind: "unsupported" });
+  });
+
+  it("a daemon that is not running has nothing to stop", async () => {
+    expect(await stopOf({ requestError: "daemon-not-running" }).outcome).toEqual({ kind: "not-running" });
+  });
+
+  it("503 (the gate could not be saved) means new work is NOT blocked, and says so with the daemon's own counts text", async () => {
+    const message = "stop gate could not be saved (disk full); 1 running and 0 approvals were stopped, but new work is NOT blocked. Run stop again.";
+    expect(await stopOf({ replies: { "POST /v1/stop": { status: 503, body: { error: message } } } }).outcome).toEqual({ kind: "not-blocking", message });
+  });
+
+  it("a 200 reply that carries gateError is the same warning (older daemons answered 200)", async () => {
+    const out = await stopOf({ replies: { "POST /v1/stop": { status: 200, body: { stopped: true, stoppedAt: null, runs: 1, approvals: 0, gateError: "disk full" } } } }).outcome;
+    expect(out).toMatchObject({ kind: "not-blocking" });
+  });
+
+  it("anything else (timeout, 500, unknown host failure) is 'unreachable' — and never throws", async () => {
+    expect(await stopOf({ requestError: "daemon-timeout" }).outcome).toEqual({ kind: "unreachable", message: expect.stringContaining("daemon-timeout") });
+    expect(await stopOf({ replies: { "POST /v1/stop": { status: 500, body: { error: "boom" } } } }).outcome).toMatchObject({ kind: "unreachable" });
+  });
+});
+
 describe("daemon client — streaming a turn", () => {
   it("accumulates deltas and reports usage + stop reason", async () => {
     const { transport } = fakeTransport({ streams: { cv_1: { events: [
