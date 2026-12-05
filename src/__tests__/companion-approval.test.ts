@@ -41,6 +41,40 @@ function rig(over: { gov?: Governance; clock?: { now: number } } = {}) {
   return { clock, base, mirror, open, audits, env, waiting, owner };
 }
 
+describe("BRA-251: the ledger tells which decisions the phone started", () => {
+  const decisions = async (r: ReturnType<typeof rig>) => (await r.base.recent(50)).filter(e => e.decision === "require-approval" && e.outcome !== "pending").map(e => [e.outcome, e.origin]);
+
+  it("a phone approve is recorded as 'phone'; the desk's own approve of another request stays 'local'", async () => {
+    const r = rig();
+    const phone = await r.waiting(); const desk = await r.waiting();
+    r.clock.now += 1_000;
+    expect(await companionApprove(r.env(), phone.id)).toBe("approved");
+    await r.mirror.approve(desk.id);
+    expect(await decisions(r)).toEqual([["approved", "phone"], ["approved", "local"]]);
+  });
+
+  it("a phone reject, and a phone approve that arrives too late, are recorded as 'phone'", async () => {
+    const r = rig();
+    const a = await r.waiting(); const b = await r.waiting();
+    expect(await companionReject(r.env(), a.id)).toBe("rejected");
+    r.clock.now += APPROVAL_LIFETIME_MS;
+    expect(await companionApprove(r.env(), b.id)).toBe("expired");
+    expect(await decisions(r)).toEqual([["rejected", "phone"], ["rejected", "phone"]]);
+  });
+
+  it("the mirroring decorator hands the origin to the real gate unchanged", async () => {
+    const base = createMemoryGovernance();
+    const approve = vi.spyOn(base, "approve"); const reject = vi.spyOn(base, "reject");
+    const mirror = bridgeGovernance(base, fakeBridge(), () => 1_000);
+    const a = await mirror.request("command.run", { argv: ["ls"], summary: "x" });
+    await mirror.approve(a.actionId, "phone");
+    const b = await mirror.request("command.run", { argv: ["ls"], summary: "x" });
+    await mirror.reject(b.actionId, "phone");
+    expect(approve).toHaveBeenCalledWith(a.actionId, "phone");
+    expect(reject).toHaveBeenCalledWith(b.actionId, "phone");
+  });
+});
+
 describe("companion approve (desktop)", () => {
   it("approve → native confirm via governance → the waiting modal gets the grant once; the phone is told", async () => {
     const r = rig(); const { id, settled } = await r.waiting();
