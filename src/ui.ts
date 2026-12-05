@@ -195,6 +195,8 @@ let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
+/** True from the first moment of "Stop everything" until it is over: the phone's prompts and approvals are refused meanwhile (the relay is only closed at the end, the daemon step can take seconds). */
+let stopInProgress = false;
 
 /**
  * Teardown for the CURRENT workspace render. Registered by renderWorkspace and
@@ -239,45 +241,50 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * unknown, and each independent cleanup proceeds even if another fails.
  */
 async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
-  const approvals = settleAllApprovals({ approved: false });
-  // This host fence also cancels a native dialog already awaiting Allow.
-  activeDispatchStopper?.();
-  let native = true;
-  try { await gov.invalidate(); } catch { native = false; }
-
-  // BRA-231 PR-3: the daemon's own work (goals, routines, tasks). The phone hears first, then the result, both
-  // before the relay below is torn down. A host without the stop route (no Rust step yet) is reported, not hidden.
-  const daemon = await stopDaemonWork({ approvals, stop: activeDaemonStopper, audit: activeAuditSender });
-
-  let relay: "stopped" | "failed" | "inactive" = "inactive";
-  if (activeRelayStopper) {
-    const stop = activeRelayStopper;
-    activeRelayStopper = null;
-    try {
-      await stop();
-      relay = "stopped";
-    } catch {
-      // Local teardown still happened inside the stopper; the relay may not
-      // have received the `ended` event — report that difference honestly.
-      relay = "failed";
-    }
-  }
-
-  // Belt-and-braces: ask the host to drop any governed browser connection.
-  // NOT reported to the user — the host returns Ok() whether or not anything
-  // was connected, and no surface in this UI opens one, so a "✓ disconnected"
-  // line would be a guaranteed false positive.
+  stopInProgress = true; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
-    const g = globalThis as Record<string, any>;
-    const inv = g?.__TAURI__?.core?.invoke as
-      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
-      | undefined;
-    await inv?.("browser_disconnect", { ts: Date.now() });
-  } catch {
-    /* no host / nothing connected */
-  }
+    const approvals = settleAllApprovals({ approved: false });
+    // This host fence also cancels a native dialog already awaiting Allow.
+    activeDispatchStopper?.();
+    let native = true;
+    try { await gov.invalidate(); } catch { native = false; }
 
-  return { approvals, native, relay, daemon };
+    // BRA-231 PR-3: the daemon's own work (goals, routines, tasks). The phone hears first, then the result, both
+    // before the relay below is torn down. A host without the stop route (no Rust step yet) is reported, not hidden.
+    const daemon = await stopDaemonWork({ approvals, stop: activeDaemonStopper, audit: activeAuditSender });
+
+    let relay: "stopped" | "failed" | "inactive" = "inactive";
+    if (activeRelayStopper) {
+      const stop = activeRelayStopper;
+      activeRelayStopper = null;
+      try {
+        await stop();
+        relay = "stopped";
+      } catch {
+        // Local teardown still happened inside the stopper; the relay may not
+        // have received the `ended` event — report that difference honestly.
+        relay = "failed";
+      }
+    }
+
+    // Belt-and-braces: ask the host to drop any governed browser connection.
+    // NOT reported to the user — the host returns Ok() whether or not anything
+    // was connected, and no surface in this UI opens one, so a "✓ disconnected"
+    // line would be a guaranteed false positive.
+    try {
+      const g = globalThis as Record<string, any>;
+      const inv = g?.__TAURI__?.core?.invoke as
+        | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+        | undefined;
+      await inv?.("browser_disconnect", { ts: Date.now() });
+    } catch {
+      /* no host / nothing connected */
+    }
+
+    return { approvals, native, relay, daemon };
+  } finally {
+    stopInProgress = false;
+  }
 }
 
 export interface UiDeps {
@@ -1408,6 +1415,10 @@ export function renderWorkspace(deps: UiDeps): void {
          */
         onSteer: (m) => {
           if (!ownsBridge()) return;
+          if (stopInProgress) { // BRA-231 PR-3: Stop is closing this session; a prompt now would start paid work behind it
+            void b?.emitAudit("steer: refused — Stop is in progress on this computer").catch(() => {});
+            return;
+          }
           if (dispatching) {
             void b?.emitAudit("steer: refused — a dispatch is already running").catch(() => {});
             return;
@@ -1423,6 +1434,7 @@ export function renderWorkspace(deps: UiDeps): void {
         // told to the phone. See companionApprove in relay-bridge.ts.
         onApprove: async (id) => {
           if (!ownsBridge()) return;
+          if (stopInProgress) { void b?.emitAudit("approve: refused — Stop is in progress on this computer").catch(() => {}); return; }
           await companionApprove(companionEnv(b, ownsBridge), id);
         },
         onReject: async (id) => {
