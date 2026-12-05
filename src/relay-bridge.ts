@@ -38,7 +38,7 @@ import {
   type SessionRegistration,
 } from "./relay-protocol";
 import { classifyRelayError, decideRelaySession } from "./relay-session";
-import type { Governance } from "./governance";
+import type { DecisionOrigin, Governance } from "./governance";
 
 // ── injected transport ──────────────────────────────────────────────────
 
@@ -456,11 +456,11 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
     /** Stop treating a request as answerable from the companion (settled). */
     forgetMirrored(actionId: string): void { mirrored.delete(actionId); },
     claimApproval(actionId: string): boolean { if (inFlight.has(actionId) || approving.has(actionId)) return false; inFlight.add(actionId); return true; },
-    async approve(actionId: string) {
+    async approve(actionId: string, origin?: DecisionOrigin) {
       // The companion path claims `inFlight` first and then lands here too; a count keeps overlapping approves apart.
       approving.set(actionId, (approving.get(actionId) ?? 0) + 1);
       try {
-        const grant = await gov.approve(actionId);
+        const grant = await gov.approve(actionId, origin);
         // The desk's own approve got its grant: the request is settled. Forget it so a LATE phone reply is refused with a
         // visible line instead of being answered as a fresh reject (#54 review D1). A companion approve holds `inFlight`
         // and settles the request itself in companionApprove, so it is left alone here; a failed approve forgets nothing.
@@ -507,9 +507,10 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
 export async function resolveApproval(
   gov: Governance,
   actionId: string,
+  origin?: DecisionOrigin,
 ): Promise<{ resolved: true; token: string } | { resolved: false }> {
   try {
-    const { token } = await gov.approve(actionId);
+    const { token } = await gov.approve(actionId, origin);
     return { resolved: true, token };
   } catch {
     return { resolved: false };
@@ -522,8 +523,8 @@ export async function resolveApproval(
  * wrapper exists only so BridgeHandlers wiring can treat approve/reject
  * identically (both return without throwing, first-resolver-wins).
  */
-export async function resolveRejection(gov: Governance, actionId: string): Promise<void> {
-  await gov.reject(actionId);
+export async function resolveRejection(gov: Governance, actionId: string, origin?: DecisionOrigin): Promise<void> {
+  await gov.reject(actionId, origin);
 }
 
 // ── BRA-228: companion decisions bound to the request they answer ────────────
@@ -576,7 +577,7 @@ export async function companionApprove(env: CompanionDecisionEnv, actionId: stri
   if (age === null) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
   if (age >= APPROVAL_LIFETIME_MS) {
     env.forget(actionId);
-    try { await env.gov.reject(actionId); } catch { /* already gone */ }
+    try { await env.gov.reject(actionId, "phone"); } catch { /* already gone */ } // the phone's approve is what ended it
     env.open.get(actionId)?.({ approved: false, expired: true });
     env.audit(env.t("companion.refusedExpired"));
     return "expired";
@@ -586,7 +587,7 @@ export async function companionApprove(env: CompanionDecisionEnv, actionId: stri
   if (!env.claim(actionId)) { env.audit(env.t("companion.waitingHere")); return "waiting"; }
   try {
     env.audit(env.t("companion.waitingHere"));
-    const r = await resolveApproval(env.gov, actionId);
+    const r = await resolveApproval(env.gov, actionId, "phone"); // BRA-251: the ledger line says the phone started it
     // The companion was switched off while the native confirm was open: the request is no longer ours to answer.
     if (!env.owns()) return "refused";
     // A reject (phone or local) settled it while the native confirm was open: nothing to hand out.
@@ -610,7 +611,7 @@ export async function companionApprove(env: CompanionDecisionEnv, actionId: stri
 export async function companionReject(env: CompanionDecisionEnv, actionId: string): Promise<CompanionDecisionResult> {
   if (env.ageMs(actionId) === null) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
   env.forget(actionId);
-  await resolveRejection(env.gov, actionId);
+  await resolveRejection(env.gov, actionId, "phone");
   env.open.get(actionId)?.({ approved: false });
   return "rejected";
 }

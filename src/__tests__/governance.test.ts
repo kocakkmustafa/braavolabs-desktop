@@ -217,6 +217,46 @@ describe("audit ledger — append-only, ordered, secret-free", () => {
   });
 });
 
+describe("BRA-251: a decision says where it came from in the ledger", () => {
+  it("memory governance: approve/reject name their origin (default local); lines that are not decisions name none", async () => {
+    const gov = createMemoryGovernance();
+    const a = await gov.request("command.run", { argv: ["ls"], summary: "list" });
+    await gov.approve(a.actionId, "phone");
+    const b = await gov.request("command.run", { argv: ["ls"], summary: "list" });
+    await gov.reject(b.actionId, "phone");
+    const c = await gov.request("command.run", { argv: ["ls"], summary: "list" });
+    await gov.approve(c.actionId);
+    const d = await gov.request("command.run", { argv: ["ls"], summary: "list" });
+    await gov.reject(d.actionId);
+    const rows = (await gov.recent(50)).filter(e => e.decision === "require-approval" && e.outcome !== "pending");
+    expect(rows.map(e => [e.outcome, e.origin])).toEqual([["approved", "phone"], ["rejected", "phone"], ["approved", "local"], ["rejected", "local"]]);
+    expect((await gov.recent(50)).filter(e => e.outcome === "pending").every(e => e.origin === undefined)).toBe(true);
+  });
+
+  it("tauri governance: the origin goes to the host on approve and reject, and comes back on recent(); an odd value from the host is dropped", async () => {
+    const seen: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      seen.push({ cmd, args });
+      if (cmd === "approve_action") return { token: "tok_1" };
+      if (cmd === "audit_recent") return [
+        { seq: 1, ts: 1, kind: "command.run", decision: "require-approval", outcome: "approved", summary: "x", origin: "phone" },
+        { seq: 2, ts: 2, kind: "command.run", decision: "require-approval", outcome: "approved", summary: "x", origin: "local" },
+        { seq: 3, ts: 3, kind: "command.run", decision: "require-approval", outcome: "rejected", summary: "x" },
+        { seq: 4, ts: 4, kind: "command.run", decision: "require-approval", outcome: "rejected", summary: "x", origin: "<b>phone</b>" },
+      ];
+      return null;
+    });
+    const gov = createTauriGovernance(invoke);
+    await gov.approve("act_1", "phone");
+    await gov.reject("act_2", "phone");
+    await gov.approve("act_3");
+    expect(seen[0].args).toMatchObject({ actionId: "act_1", origin: "phone" });
+    expect(seen[1].args).toMatchObject({ actionId: "act_2", origin: "phone" });
+    expect(seen[2].args?.origin).toBeUndefined();
+    expect((await gov.recent()).map(e => e.origin)).toEqual(["phone", "local", undefined, undefined]);
+  });
+});
+
 describe("createTauriGovernance — delegates to the host, policy stays local", () => {
   it("request/approve/consume call the Rust commands; policy() makes NO host call", async () => {
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];

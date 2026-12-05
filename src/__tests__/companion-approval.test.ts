@@ -41,6 +41,40 @@ function rig(over: { gov?: Governance; clock?: { now: number } } = {}) {
   return { clock, base, mirror, open, audits, env, waiting, owner };
 }
 
+describe("BRA-251: the ledger tells which decisions the phone started", () => {
+  const decisions = async (r: ReturnType<typeof rig>) => (await r.base.recent(50)).filter(e => e.decision === "require-approval" && e.outcome !== "pending").map(e => [e.outcome, e.origin]);
+
+  it("a phone approve is recorded as 'phone'; the desk's own approve of another request stays 'local'", async () => {
+    const r = rig();
+    const phone = await r.waiting(); const desk = await r.waiting();
+    r.clock.now += 1_000;
+    expect(await companionApprove(r.env(), phone.id)).toBe("approved");
+    await r.mirror.approve(desk.id);
+    expect(await decisions(r)).toEqual([["approved", "phone"], ["approved", "local"]]);
+  });
+
+  it("a phone reject, and a phone approve that arrives too late, are recorded as 'phone'", async () => {
+    const r = rig();
+    const a = await r.waiting(); const b = await r.waiting();
+    expect(await companionReject(r.env(), a.id)).toBe("rejected");
+    r.clock.now += APPROVAL_LIFETIME_MS;
+    expect(await companionApprove(r.env(), b.id)).toBe("expired");
+    expect(await decisions(r)).toEqual([["rejected", "phone"], ["rejected", "phone"]]);
+  });
+
+  it("the mirroring decorator hands the origin to the real gate unchanged", async () => {
+    const base = createMemoryGovernance();
+    const approve = vi.spyOn(base, "approve"); const reject = vi.spyOn(base, "reject");
+    const mirror = bridgeGovernance(base, fakeBridge(), () => 1_000);
+    const a = await mirror.request("command.run", { argv: ["ls"], summary: "x" });
+    await mirror.approve(a.actionId, "phone");
+    const b = await mirror.request("command.run", { argv: ["ls"], summary: "x" });
+    await mirror.reject(b.actionId, "phone");
+    expect(approve).toHaveBeenCalledWith(a.actionId, "phone");
+    expect(reject).toHaveBeenCalledWith(b.actionId, "phone");
+  });
+});
+
 describe("companion approve (desktop)", () => {
   it("approve → native confirm via governance → the waiting modal gets the grant once; the phone is told", async () => {
     const r = rig(); const { id, settled } = await r.waiting();
@@ -79,7 +113,7 @@ describe("companion approve (desktop)", () => {
     const { id, settled } = await r.waiting();
     r.clock.now += APPROVAL_LIFETIME_MS;
     expect(await companionApprove(r.env(), id)).toBe("expired");
-    expect(approve).not.toHaveBeenCalled(); expect(reject).toHaveBeenCalledWith(id);
+    expect(approve).not.toHaveBeenCalled(); expect(reject).toHaveBeenCalledWith(id, "phone");
     expect(settled).toEqual([{ approved: false, expired: true }]);
     expect(r.audits).toEqual(["companion.refusedExpired"]);
     expect(await companionApprove(r.env(), id)).toBe("refused"); // and nothing is left to approve
@@ -140,7 +174,7 @@ describe("companion approve (desktop)", () => {
     const first = companionApprove(r.env(), id);
     expect(await companionApprove(r.env(), id)).toBe("waiting");
     expect(await companionReject(r.env(), id)).toBe("rejected"); // not "unknown request"
-    expect(reject).toHaveBeenCalledWith(id);
+    expect(reject).toHaveBeenCalledWith(id, "phone");
     expect(settled).toEqual([{ approved: false }]); // the local window is closed and rejected
     expect(r.audits).not.toContain("companion.refusedUnknown");
     held.answer("tok_late"); // the native confirm still answers afterwards
@@ -165,7 +199,7 @@ describe("companion approve (desktop)", () => {
     expect(approve).toHaveBeenCalledTimes(1); // the phone's approve never reached governance
     expect(r.mirror.mirroredAgeMs(id)).not.toBeNull();
     expect(await companionReject(r.env(), id)).toBe("rejected"); // not "unknown request"
-    expect(reject).toHaveBeenCalledWith(id);
+    expect(reject).toHaveBeenCalledWith(id, "phone");
     expect(r.audits).not.toContain("companion.refusedUnknown");
     answerLocal("tok_late"); await local;
     expect(settled).toEqual([{ approved: false }]); // the phone's reject closed the window as a rejection; no grant went to anyone
@@ -215,6 +249,27 @@ describe("companion approve (desktop)", () => {
     const r1 = rig(); const { id } = await r1.waiting();
     const newMirror = bridgeGovernance(r1.base, fakeBridge()); // companion toggled off and on
     expect(newMirror.mirroredAgeMs(id)).toBeNull();
+  });
+});
+
+describe("BRA-251: the ledger view (actual ui.ts renderAuditRow)", () => {
+  const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const fn = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderAuditRow")!.getText(source);
+  const render = runInNewContext(`${ts.transpileModule(fn, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText};renderAuditRow`, {
+    el: (_tag: string, cls?: string, text?: string) => ({ cls, text, children: [] as unknown[], append(...a: unknown[]) { this.children.push(...a); } }),
+    formatTime: (ts: number) => `t${ts}`,
+  }) as (e: unknown, t: (k: string) => string) => { children: Array<{ cls: string; text: string }> };
+  const row = (e: object) => render({ seq: 1, ts: 5, kind: "command.run", decision: "require-approval", summary: "", ...e }, k => `<${k}>`);
+
+  it("a decision the phone started reads 'approved · from phone' in the outcome cell; the row keeps its three cells", () => {
+    const r = row({ outcome: "approved", origin: "phone" });
+    expect(r.children).toHaveLength(3);
+    expect(r.children[2]).toMatchObject({ cls: "audit-outcome", text: "approved · <audit.fromPhone>" });
+  });
+
+  it("a rejected one from the phone keeps the 'bad' styling; a local one, an old line and an odd origin show the outcome alone", () => {
+    expect(row({ outcome: "rejected", origin: "phone" }).children[2]).toMatchObject({ cls: "audit-outcome bad", text: "rejected · <audit.fromPhone>" });
+    for (const origin of ["local", undefined, "<b>phone</b>"]) expect(row({ outcome: "approved", origin }).children[2].text).toBe("approved");
   });
 });
 

@@ -17,6 +17,42 @@ describe("all fourteen desktop catalogues", () => {
       }
     }
   });
+  // Codex P2 on #58: a value whose UTF-8 bytes were read as Latin-1 ("teléfono" → "telÃ©fono", Japanese → "ã¹ãã…") passes every
+  // key/placeholder check above. A string is such mojibake when every character is below U+0100 and its bytes, taken as
+  // UTF-8, decode cleanly to something else; honest Latin text ("teléfono") is not valid UTF-8 that way.
+  const looksLikeMojibake = (text: string) => {
+    if ([...text].some(ch => ch.codePointAt(0)! > 0xff) || !/[^\x00-\x7f]/.test(text)) return false;
+    const decoded = Buffer.from(text, "latin1").toString("utf8");
+    return !decoded.includes("�") && decoded !== text;
+  };
+  it("detects the mojibake it is meant to catch (and leaves honest text alone)", () => {
+    const broken = (text: string) => Buffer.from(text, "utf8").toString("latin1"); // what a wrong read produces (incl. invisible C1 characters)
+    expect(looksLikeMojibake(broken("desde el teléfono"))).toBe(true);
+    expect(looksLikeMojibake(broken("run ‘braavo company resume’ in"))).toBe(true);
+    expect(looksLikeMojibake(broken("スマホから"))).toBe(true);
+    expect(looksLikeMojibake("desde el telÃ©fono")).toBe(true);
+    expect(looksLikeMojibake("desde el teléfono")).toBe(false);
+    expect(looksLikeMojibake("run ‘braavo company resume’ in a terminal")).toBe(false);
+    expect(looksLikeMojibake("スマホから")).toBe(false);
+    expect(looksLikeMojibake("plain ascii")).toBe(false);
+  });
+  it("every value of every catalogue is valid text: no replacement character, no Latin-1-read UTF-8 (mojibake)", () => {
+    for (const locale of LOCALES) {
+      for (const [key, value] of Object.entries(MESSAGES[locale])) {
+        expect(value.includes("�"), `${locale}:${key} has U+FFFD`).toBe(false);
+        expect(looksLikeMojibake(value), `${locale}:${key} is mojibake: ${value}`).toBe(false);
+      }
+    }
+  });
+  it("the two phone/resume texts of BRA-251 and BRA-260 are in each language's own script", () => {
+    const script: Record<string, RegExp> = { ja: /[぀-ヿ一-鿿]/, ko: /[가-힣]/, "zh-Hans": /[一-鿿]/, ar: /[؀-ۿ]/, hi: /[ऀ-ॿ]/ };
+    for (const [locale, re] of Object.entries(script)) {
+      for (const key of ["audit.fromPhone", "kill.daemonResumeHintMaybe"]) expect(MESSAGES[locale as typeof LOCALES[number]][key], `${locale}:${key}`).toMatch(re);
+    }
+    expect(MESSAGES["es-419"]["audit.fromPhone"]).toBe("desde el teléfono");
+    expect(MESSAGES.fr["audit.fromPhone"]).toBe("depuis le téléphone");
+    expect(MESSAGES.en["kill.daemonResumeHintMaybe"]).toContain("‘braavo company resume’");
+  });
   it("declares precisely the approved native bundle localizations", () => {
     const plist = readFileSync(new URL("../../src-tauri/Info.plist", import.meta.url), "utf8");
     const array = plist.match(/<array>([\s\S]*?)<\/array>/)![1];
