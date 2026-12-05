@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "o daemon local não estava em execução",
   "kill.daemonNotBlocking": "o daemon interrompeu o que estava rodando, mas a parada não pôde ser salva — o trabalho NOVO NÃO está bloqueado. Toque em Parar novamente.",
   "kill.daemonFailed": "não foi possível alcançar o daemon local — o trabalho em segundo plano pode continuar",
+  "kill.daemonResumeHint": "Nada novo começa até você retomar: execute ‘braavo company resume’ em um terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Vários modelos, um espaço de trabalho.",
   "login.title": "Entrar no Braavolabs",

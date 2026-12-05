@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "daemon lokal tidak berjalan",
   "kill.daemonNotBlocking": "daemon menghentikan yang sedang berjalan, tetapi penghentian tidak dapat disimpan — pekerjaan BARU TIDAK diblokir. Tekan Hentikan lagi.",
   "kill.daemonFailed": "daemon lokal tidak dapat dijangkau — pekerjaan latar belakang mungkin berlanjut",
+  "kill.daemonResumeHint": "Tidak ada yang baru dimulai sampai Anda melanjutkan: jalankan ‘braavo company resume’ di terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Chat multimodel, satu ruang kerja.",
   "login.title": "Masuk ke Braavolabs",

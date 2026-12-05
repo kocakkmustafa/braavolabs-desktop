@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "本地守护进程未在运行",
   "kill.daemonNotBlocking": "守护进程已停止正在运行的工作,但无法保存停止状态 — 新工作未被阻止。请再次按“停止”。",
   "kill.daemonFailed": "无法连接本地守护进程 — 后台工作可能继续",
+  "kill.daemonResumeHint": "在你恢复之前不会启动任何新工作:请在终端运行 ‘braavo company resume’。",
   "app.name": "Braavolabs",
   "app.tagline": "多模型对话，一个工作空间。",
   "login.title": "登录 Braavolabs",

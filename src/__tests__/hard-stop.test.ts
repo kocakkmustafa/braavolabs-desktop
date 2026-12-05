@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { stopDaemonWork, daemonStopLine, daemonStopAudit, PHONE_AUDIT_TIMEOUT_MS } from "../hard-stop";
+import { stopDaemonWork, daemonStopLine, daemonStopAudit, PHONE_AUDIT_TIMEOUT_MS, DAEMON_STOP_TIMEOUT_MS } from "../hard-stop";
 import type { DaemonStopOutcome } from "../daemon-client";
 
 // BRA-231 PR-3: the desktop's Stop also stops the daemon, and the phone is told BEFORE the daemon step, then again with its result.
@@ -39,6 +39,17 @@ describe("stopDaemonWork", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a daemon step that never answers is cut off after DAEMON_STOP_TIMEOUT_MS and reported as unreachable — Stop never hangs on it", async () => {
+    vi.useFakeTimers();
+    try {
+      const lines: string[] = [];
+      const pending = stopDaemonWork({ approvals: 0, stop: () => new Promise<DaemonStopOutcome>(() => {}), audit: async t => { lines.push(t); } });
+      await vi.advanceTimersByTimeAsync(DAEMON_STOP_TIMEOUT_MS + 100);
+      expect(await pending).toEqual({ kind: "unreachable", message: "no answer from the daemon" });
+      expect(lines.at(-1)).toBe("WARNING stop: daemon could not be reached — background work may continue");   // the phone is told too
+    } finally { vi.useRealTimers(); }
+  });
+
   it("a daemon step that throws (it should not) is reported as unreachable, not raised", async () => {
     const audit = vi.fn(async () => {});
     const out = await stopDaemonWork({ approvals: 0, stop: async () => { throw new Error("ipc gone"); }, audit });
@@ -61,7 +72,12 @@ describe("what the dialog says", () => {
     [{ kind: "unreachable", message: "x" }, "!", "kill.daemonFailed", undefined],
   ];
   it.each(cases)("%j", (outcome, mark, key, params) => {
-    expect(daemonStopLine(outcome)).toEqual({ mark, key, ...(params ? { params } : {}) });
+    const { hintKey: _hint, ...line } = daemonStopLine(outcome);
+    expect(line).toEqual({ mark, key, ...(params ? { params } : {}) });
+  });
+  it("only a successful stop carries the resume hint (the gate stays closed until someone reopens it); the warnings and non-events do not", () => {
+    expect(daemonStopLine({ kind: "stopped", runs: 0, approvals: 0 }).hintKey).toBe("kill.daemonResumeHint");
+    for (const o of [{ kind: "unsupported" }, { kind: "not-running" }, { kind: "not-blocking", message: "x" }, { kind: "unreachable", message: "x" }] as DaemonStopOutcome[]) expect(daemonStopLine(o).hintKey).toBeUndefined();
   });
   it("every audit line is one short line with no daemon-internal detail beyond the daemon's own message", () => {
     for (const [outcome] of cases) expect(daemonStopAudit(outcome)).not.toContain("\n");

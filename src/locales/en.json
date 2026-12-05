@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "the local daemon was not running",
   "kill.daemonNotBlocking": "the daemon stopped what was running, but the stop could not be saved — NEW work is NOT blocked. Press Stop again.",
   "kill.daemonFailed": "the local daemon could not be reached — its background work may continue",
+  "kill.daemonResumeHint": "Nothing new starts until you resume: run ‘braavo company resume’ in a terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Multi-model chat, one workspace.",
   "login.title": "Sign in to Braavolabs",

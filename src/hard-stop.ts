@@ -2,6 +2,8 @@ import type { DaemonStopOutcome } from "./daemon-client";
 
 /** How long a phone audit line may take before the stop moves on (the relay can be down; Stop must not wait for it). */
 export const PHONE_AUDIT_TIMEOUT_MS = 1_500;
+/** How long Stop waits for the daemon's own answer. Once the host allows the route (BRA-260) a stop that has to abort live runs can take tens of seconds; Stop must not hang on it. */
+export const DAEMON_STOP_TIMEOUT_MS = 8_000;
 
 /** The one-line phone audit text for a daemon step result. Warnings start with "WARNING" so the phone can show them apart. */
 export function daemonStopAudit(outcome: DaemonStopOutcome): string {
@@ -15,9 +17,10 @@ export function daemonStopAudit(outcome: DaemonStopOutcome): string {
 }
 
 /** The dialog line for a daemon step result: a mark, a locale key, optional numeric params. */
-export function daemonStopLine(outcome: DaemonStopOutcome): { mark: string; key: string; params?: Record<string, number> } {
+export function daemonStopLine(outcome: DaemonStopOutcome): { mark: string; key: string; params?: Record<string, number>; hintKey?: string } {
   switch (outcome.kind) {
-    case "stopped": return { mark: "✓", key: "kill.doneDaemon", params: { n: outcome.runs + outcome.approvals } };
+    // The daemon's gate stays closed after a stop until someone reopens it, so the success line says how.
+    case "stopped": return { mark: "✓", key: "kill.doneDaemon", params: { n: outcome.runs + outcome.approvals }, hintKey: "kill.daemonResumeHint" };
     case "unsupported": return { mark: "—", key: "kill.daemonUnsupported" };
     case "not-running": return { mark: "—", key: "kill.daemonNotRunning" };
     case "not-blocking": return { mark: "!", key: "kill.daemonNotBlocking" };
@@ -51,8 +54,16 @@ export async function stopDaemonWork(o: {
   };
   await tell(`stop: pressed on this computer — ${o.approvals} approval(s) rejected here; stopping the background daemon`);
   let outcome: DaemonStopOutcome;
-  try { outcome = o.stop ? await o.stop() : { kind: "unsupported" }; }
-  catch (error) { outcome = { kind: "unreachable", message: (error instanceof Error ? error.message : String(error)).slice(0, 300) }; }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    outcome = o.stop
+      ? await Promise.race([
+          o.stop(),
+          new Promise<DaemonStopOutcome>(resolve => { timer = setTimeout(() => resolve({ kind: "unreachable", message: "no answer from the daemon" }), DAEMON_STOP_TIMEOUT_MS); }),
+        ])
+      : { kind: "unsupported" };
+  } catch (error) { outcome = { kind: "unreachable", message: (error instanceof Error ? error.message : String(error)).slice(0, 300) }; }
+  finally { if (timer) clearTimeout(timer); }
   await tell(daemonStopAudit(outcome));
   return outcome;
 }

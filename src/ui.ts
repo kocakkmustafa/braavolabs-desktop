@@ -3123,6 +3123,8 @@ function showKillDialog(deps: UiDeps): Promise<void> {
           // The daemon's own work: said plainly, including "not supported" and "new work is NOT blocked" (BRA-231 PR-3).
           (() => { const d = daemonStopLine(r.daemon); return el("div", d.mark === "!" ? "kill-warn" : undefined, `${d.mark} ${t(d.key, d.params)}`); })(),
         );
+        const hint = daemonStopLine(r.daemon).hintKey;
+        if (hint) scope.append(el("div", "kill-scope-note", t(hint)));
         btns.replaceChildren(cancelBtn);
         cancelBtn.textContent = t("kill.closeBtn");
       });

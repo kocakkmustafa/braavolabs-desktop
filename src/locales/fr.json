@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "le daemon local n’était pas en cours d’exécution",
   "kill.daemonNotBlocking": "le daemon a arrêté ce qui tournait, mais l’arrêt n’a pas pu être enregistré : le NOUVEAU travail n’est PAS bloqué. Appuyez de nouveau sur Arrêter.",
   "kill.daemonFailed": "le daemon local est injoignable — ses travaux d’arrière-plan peuvent continuer",
+  "kill.daemonResumeHint": "Rien de nouveau ne démarre tant que vous n’avez pas repris : lancez ‘braavo company resume’ dans un terminal.",
   "app.name": "Braavolabs",
   "app.tagline": "Plusieurs modèles, un espace de travail.",
   "login.title": "Se connecter à Braavolabs",

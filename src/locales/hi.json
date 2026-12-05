@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "स्थानीय daemon चल नहीं रहा था",
   "kill.daemonNotBlocking": "daemon ने चल रहे काम रोक दिए, पर रोक सहेजी नहीं जा सकी — नए काम रुके नहीं हैं। दोबारा रोकें दबाएँ।",
   "kill.daemonFailed": "स्थानीय daemon तक पहुँचा नहीं जा सका — बैकग्राउंड काम जारी रह सकता है",
+  "kill.daemonResumeHint": "जब तक आप फिर शुरू नहीं करते, कुछ नया शुरू नहीं होगा: टर्मिनल में ‘braavo company resume’ चलाएँ।",
   "app.name": "Braavolabs",
   "app.tagline": "कई मॉडलों से चैट, एक कार्यक्षेत्र।",
   "login.title": "Braavolabs में साइन इन करें",

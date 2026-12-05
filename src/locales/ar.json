@@ -74,6 +74,7 @@
   "kill.daemonNotRunning": "لم يكن الـ daemon المحلي قيد التشغيل",
   "kill.daemonNotBlocking": "أوقف الـ daemon ما كان يعمل لكن تعذّر حفظ الإيقاف — الأعمال الجديدة غير محظورة. اضغط «إيقاف» مرة أخرى.",
   "kill.daemonFailed": "تعذّر الوصول إلى الـ daemon المحلي — قد تستمر أعمال الخلفية",
+  "kill.daemonResumeHint": "لن يبدأ أي عمل جديد حتى تستأنف: نفّذ ‘braavo company resume’ في الطرفية.",
   "app.name": "Braavolabs",
   "app.tagline": "محادثة متعدّدة النماذج، في مساحة عمل واحدة.",
   "login.title": "تسجيل الدخول إلى Braavolabs",
