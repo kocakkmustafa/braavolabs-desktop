@@ -114,10 +114,12 @@ import {
   DaemonError,
   type Conversation,
   type DaemonClient,
+  type DaemonStopOutcome,
   type HistoryItem,
   type ModelOption,
   type SearchResult,
 } from "./daemon-client";
+import { stopDaemonWork, daemonStopLine } from "./hard-stop";
 import {
   resolvePrefs,
   applyReducedMotion,
@@ -190,6 +192,9 @@ function settleAllApprovals(outcome: ApprovalOutcome): number {
 /** Set while the companion broadcast is live so the kill switch can stop it. */
 let activeDispatchStopper: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
+/** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
+let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
+let activeAuditSender: ((text: string) => Promise<void>) | null = null;
 
 /**
  * Teardown for the CURRENT workspace render. Registered by renderWorkspace and
@@ -233,12 +238,16 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * and governed browser connection. Remote completion and descendants remain
  * unknown, and each independent cleanup proceeds even if another fails.
  */
-async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; relay: "stopped" | "failed" | "inactive" }> {
+async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
   const approvals = settleAllApprovals({ approved: false });
   // This host fence also cancels a native dialog already awaiting Allow.
   activeDispatchStopper?.();
   let native = true;
   try { await gov.invalidate(); } catch { native = false; }
+
+  // BRA-231 PR-3: the daemon's own work (goals, routines, tasks). The phone hears first, then the result, both
+  // before the relay below is torn down. A host without the stop route (no Rust step yet) is reported, not hidden.
+  const daemon = await stopDaemonWork({ approvals, stop: activeDaemonStopper, audit: activeAuditSender });
 
   let relay: "stopped" | "failed" | "inactive" = "inactive";
   if (activeRelayStopper) {
@@ -268,7 +277,7 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
     /* no host / nothing connected */
   }
 
-  return { approvals, native, relay };
+  return { approvals, native, relay, daemon };
 }
 
 export interface UiDeps {
@@ -715,6 +724,7 @@ export function renderWorkspace(deps: UiDeps): void {
   // (daemon-client.ts); absent outside Tauri, offline until probed.
   const daemonTransport = resolveDaemonTransport();
   const daemon: DaemonClient | null = daemonTransport ? createDaemonClient(daemonTransport) : null;
+  activeDaemonStopper = daemon ? () => daemon.stop() : null;
   let daemonOnline = false;
   let daemonConversations: Conversation[] = [];
   let activeDaemonConv: Conversation | null = null;
@@ -1368,6 +1378,7 @@ export function renderWorkspace(deps: UiDeps): void {
     deps.gov = baseGov;
     compMirror = null;
     activeRelayStopper = null;
+    activeAuditSender = null;
     const b = compBridge;
     const pending = startingCompanion;
     compBridge = null;
@@ -1444,6 +1455,7 @@ export function renderWorkspace(deps: UiDeps): void {
       compMirror = bridgeGovernance(baseGov, b);
       deps.gov = compMirror;
       activeRelayStopper = stopCompanion;
+      activeAuditSender = text => b.emitAudit(text);
       compStatus.textContent = t("settings.companionOn", { id: sessionId.slice(0, 12) });
     } catch {
       if (pending && startingCompanion !== pending) return;
@@ -2727,6 +2739,7 @@ export function renderWorkspace(deps: UiDeps): void {
   disposeWorkspace = () => {
     stopDispatch();
     if (activeDispatchStopper === stopDispatch) activeDispatchStopper = null;
+    activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
     update?.dispose();
@@ -3058,6 +3071,7 @@ function showKillDialog(deps: UiDeps): Promise<void> {
     scope.append(
       el("div", undefined, `• ${t("kill.scopeApprovals")}`),
       el("div", undefined, `• ${t("kill.scopeRelay")}`),
+      ...(activeDaemonStopper ? [el("div", undefined, `• ${t("kill.scopeDaemon")}`)] : []),
       el("div", "kill-scope-note", t("kill.scopeNote")),
     );
     card.append(scope);
@@ -3094,6 +3108,8 @@ function showKillDialog(deps: UiDeps): Promise<void> {
                 ? `! ${t("kill.failedRelay")}`
                 : `— ${t("kill.doneNoRelay")}`,
           ),
+          // The daemon's own work: said plainly, including "not supported" and "new work is NOT blocked" (BRA-231 PR-3).
+          (() => { const d = daemonStopLine(r.daemon); return el("div", d.mark === "!" ? "kill-warn" : undefined, `${d.mark} ${t(d.key, d.params)}`); })(),
         );
         btns.replaceChildren(cancelBtn);
         cancelBtn.textContent = t("kill.closeBtn");

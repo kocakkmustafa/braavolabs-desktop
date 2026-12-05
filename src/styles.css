@@ -1498,6 +1498,9 @@ textarea {
   color: var(--text-sub);
   margin-top: 6px;
 }
+.kill-warn {
+  font-weight: 600;
+}
 .kill-confirm {
   font: inherit;
   font-size: 0.8125rem;
