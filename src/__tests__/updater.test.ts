@@ -78,7 +78,10 @@ describe("update engine state machine", () => {
     await e.check();
     expect(e.state()).toMatchObject({ phase: "failed", failure: "check" });
     expect(engineBannerVisible(e.state())).toBe(false); // silent in the banner; About says "Could not check"
-    expect(JSON.stringify(e.state())).not.toMatch(/github|404|latest\.json/); // the raw message is never kept
+    // the raw message is never kept: scan what the state SAYS, not the timestamp (a number is not a message)
+    const { lastCheck, ...said } = e.state();
+    expect(lastCheck).toBe(1_404_404_404_404);
+    expect(JSON.stringify(said)).not.toMatch(/github|404|latest\.json/);
   });
   it("refuses a release whose download link leaves the project's account", async () => {
     const raw = { platforms: { "darwin-aarch64": { url: "https://evil.example/x.tar.gz" } } };
