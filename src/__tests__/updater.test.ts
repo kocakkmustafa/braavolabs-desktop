@@ -72,7 +72,9 @@ describe("update engine state machine", () => {
       expect(e.state().phase).toBe("current");
       expect(engineBannerVisible(e.state())).toBe(false);
     }
-    const e = createUpdateEngine({ current: "1.1.0", backend: backend(new Error("404 https://github.com/x/latest.json")).b, storage: mem() });
+    // BRA-321: the real clock made this test depend on the time of day (a `lastCheck` that happens to contain "404" matched the scan
+    // below). A clock whose reading contains "404" is the worst case and now part of the test, not luck.
+    const e = createUpdateEngine({ current: "1.1.0", backend: backend(new Error("404 https://github.com/x/latest.json")).b, storage: mem(), now: () => 1_404_404_404_404 });
     await e.check();
     expect(e.state()).toMatchObject({ phase: "failed", failure: "check" });
     expect(engineBannerVisible(e.state())).toBe(false); // silent in the banner; About says "Could not check"
