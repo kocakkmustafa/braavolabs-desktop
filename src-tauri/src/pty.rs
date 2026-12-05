@@ -723,6 +723,73 @@ mod tests {
         let _ = fs::remove_dir_all(&cwd);
     }
 
+    /// A child that is already reaped, whose pid the OS has since handed to somebody else: the fake reports `pid`
+    /// (that of a live bystander leading its own process group) and does nothing when asked to die or be waited for.
+    #[cfg(unix)]
+    #[derive(Debug, Clone)]
+    struct ReapedChild(u32);
+
+    #[cfg(unix)]
+    impl portable_pty::ChildKiller for ReapedChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Child for ReapedChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(Some(portable_pty::ExitStatus::with_exit_code(0)))
+        }
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+        fn process_id(&self) -> Option<u32> {
+            Some(self.0)
+        }
+    }
+
+    /// Codex P2 / teyit B1: a Kill that arrives after the session already ended (killed earlier, or exited by itself and
+    /// reaped by `mark_exited`) must not signal anything: the pid may belong to an unrelated process group by now and
+    /// `getpgid(pid) == pid` would not notice. Pid reuse itself cannot be forced, so the bystander stands in for it.
+    #[cfg(unix)]
+    #[test]
+    fn kill_of_an_ended_session_never_signals_the_group_its_old_pid_now_leads() {
+        use std::os::unix::process::CommandExt;
+        for ended in [PtyState::Killed, PtyState::Exited] {
+            let state = PtyHostState::default();
+            let cwd = unique_tmpdir();
+            let mut bystander = std::process::Command::new("/bin/sleep")
+                .arg("300")
+                .process_group(0) // leads its own group, exactly what a reused pid would look like
+                .spawn()
+                .expect("spawn bystander");
+            let pid = bystander.id();
+            // Any live PTY pair supplies the master/writer halves; only the child is the fake.
+            let real = open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80).unwrap();
+            let PtyChild { child: mut real_child, master, writer, .. } = real;
+            let mut session = Session::new(Box::new(ReapedChild(pid)), master, writer, "claude".into(), cwd.to_string_lossy().into());
+            session.state = ended;
+            state.0.lock().unwrap().insert("s".into(), session);
+            state.kill("s").expect("kill of an ended session is still Ok for the caller");
+            // A signal lands a moment later: give a wrongly sent SIGKILL up to a second to show.
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
+            while std::time::Instant::now() < end && bystander.try_wait().unwrap().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let still_alive = bystander.try_wait().unwrap().is_none();
+            let _ = bystander.kill();
+            let _ = bystander.wait();
+            let _ = real_child.kill();
+            let _ = real_child.wait();
+            assert!(still_alive, "state {ended:?}: Kill must not signal the group a reaped pid now leads");
+            let _ = fs::remove_dir_all(&cwd);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_all_takes_the_descendants_on_shutdown_too() {
