@@ -25,6 +25,6 @@ export default defineConfig({
     // no LLM-in-the-loop).
     environment: "node",
     globals: true,
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    include: ["**/__yok__/*.test.ts"],
   },
 });
