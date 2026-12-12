@@ -18,6 +18,8 @@ export default defineConfig({
     sourcemap: true,
   },
   test: {
+    // BRA-549: test bulunamazsa kırmızı
+    passWithNoTests: false,
     // The tested modules (client/render/store) are pure — no DOM needed, so
     // the fast node environment keeps CI light (memory rule: scripted checks,
     // no LLM-in-the-loop).
