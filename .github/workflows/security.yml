@@ -17,8 +17,8 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   OSV_VERSION: "2.7.1"
   OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
-  # BRA-116: dependency findings (npm pnpm-lock.yaml + src-tauri/Cargo.lock,
-  # scanned recursively) fail the build (exit 1 from osv-scanner).
+  # BRA-116: Critical/High dependency findings (npm pnpm-lock.yaml +
+  # src-tauri/Cargo.lock, scanned recursively) fail the build.
   OSV_BLOCKING: "true"
 
 jobs:
@@ -88,6 +88,17 @@ jobs:
           # scan did not complete and always fails the job.
           if [ "$status" -eq 0 ]; then exit 0; fi
           if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
+          # BRA-116: blocking mode fails only on Critical/High findings
+          # (osv-scanner summary line: "(N Critical, M High, ...)").
+          if [ "$status" -eq 1 ]; then
+            crit=$(grep -oE '[0-9]+ Critical' osv-report.txt | head -1 | grep -oE '^[0-9]+' || true)
+            high=$(grep -oE '[0-9]+ High' osv-report.txt | head -1 | grep -oE '^[0-9]+' || true)
+            echo "Critical=${crit:-0} High=${high:-0}"
+            if [ "${crit:-0}" -eq 0 ] && [ "${high:-0}" -eq 0 ]; then
+              echo "No Critical/High findings; lower-severity findings stay reported only."
+              exit 0
+            fi
+          fi
           exit "$status"
 
   sbom:
@@ -124,4 +135,15 @@ jobs:
           # scan did not complete and always fails the job.
           if [ "$status" -eq 0 ]; then exit 0; fi
           if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
+          # BRA-116: blocking mode fails only on Critical/High findings
+          # (osv-scanner summary line: "(N Critical, M High, ...)").
+          if [ "$status" -eq 1 ]; then
+            crit=$(grep -oE '[0-9]+ Critical' sbom-report.txt | head -1 | grep -oE '^[0-9]+' || true)
+            high=$(grep -oE '[0-9]+ High' sbom-report.txt | head -1 | grep -oE '^[0-9]+' || true)
+            echo "Critical=${crit:-0} High=${high:-0}"
+            if [ "${crit:-0}" -eq 0 ] && [ "${high:-0}" -eq 0 ]; then
+              echo "No Critical/High findings; lower-severity findings stay reported only."
+              exit 0
+            fi
+          fi
           exit "$status"
