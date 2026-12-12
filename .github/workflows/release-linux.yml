@@ -47,6 +47,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       # Tauri v2 needs webkit2gtk 4.1 (v1 used 4.0 — a common copy-paste failure).
       # patchelf and libfuse2 are what the AppImage bundler itself shells out to.

@@ -6,7 +6,7 @@
 # NO severity information at all (Unknown). Medium/low (score < 7) only reported.
 # Exit 1 with unparsable/empty JSON. Triaged findings belong in osv-scanner.toml
 # ([[IgnoredVulns]] with reason + ignoreUntil); the scanner drops them upstream.
-set -u
+set -euo pipefail
 status="${1:?scanner exit status}"
 file="${2:?osv json file}"
 
@@ -23,12 +23,17 @@ fi
 
 rows=$(jq -c '
   [ .results[]?.packages[]? as $p
-    | $p.groups[]? as $g
-    | ($p.vulnerabilities // [] | map(select(.id as $i | ($g.ids // []) | index($i)))) as $vs
-    | ([ $vs[]?.database_specific.severity // empty | ascii_upcase ]) as $db
-    | (try ($g.max_severity | tonumber) catch null) as $score
-    | { pkg: $p.package.name, ver: $p.package.version, ids: $g.ids, score: $score, db: $db,
-        mal: ([ $g.ids[]? | select(startswith("MAL-")) ] | length > 0) }
+    | ( ( $p.groups[]? as $g
+          | ($p.vulnerabilities // [] | map(select(.id as $i | ($g.ids // []) | index($i)))) as $vs
+          | ([ $vs[]?.database_specific.severity // empty | ascii_upcase ]) as $db
+          | (try ($g.max_severity | tonumber) catch null) as $score
+          | { pkg: $p.package.name, ver: $p.package.version, ids: $g.ids, score: $score, db: $db,
+              mal: ([ $g.ids[]? | select(startswith("MAL-")) ] | length > 0) } ),
+        # findings that are in no group count as Unknown (fail-closed)
+        ( ([ $p.vulnerabilities[]?.id ] - [ $p.groups[]?.ids[]? ]) as $loose
+          | select($loose | length > 0)
+          | { pkg: $p.package.name, ver: $p.package.version, ids: $loose, score: null, db: [],
+              mal: ([ $loose[] | select(startswith("MAL-")) ] | length > 0) } ) )
     | .blocking = ( .mal
                     or (.score != null and .score >= 7)
                     or (.db | any(. == "HIGH" or . == "CRITICAL"))
@@ -40,8 +45,8 @@ if [ "$total" -eq 0 ]; then
   echo "Scanner exit 1 but no findings could be parsed: failing closed"
   exit 1
 fi
-blocking=$(printf '%s' "$rows" | jq '[.[]|select(.blocking)]|length')
-printf '%s' "$rows" | jq -r '.[] | "\(if .blocking then "BLOCK" else "pass " end) \(.pkg)@\(.ver) \(.ids|join(",")) score=\(.score // "none") db=\(.db|join("/"))"'
+blocking=$(printf '%s' "$rows" | jq '[.[]|select(.blocking)]|length') || { echo "jq failed: failing closed"; exit 1; }
+printf '%s' "$rows" | jq -r '.[] | "\(if .blocking then "BLOCK" else "pass " end) \(.pkg)@\(.ver) \(.ids|join(",")) score=\(.score // "none") db=\(.db|join("/"))"' || { echo "jq failed: failing closed"; exit 1; }
 if [ "$blocking" -gt 0 ]; then
   echo "$blocking blocking finding(s)"
   exit 1
