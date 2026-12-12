@@ -17,8 +17,9 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   OSV_VERSION: "2.7.1"
   OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
-  # BRA-116: Critical/High dependency findings (npm pnpm-lock.yaml +
-  # src-tauri/Cargo.lock, scanned recursively) fail the build.
+  # BRA-116: blocking gate (scripts/osv-gate.sh) over osv-scanner JSON for
+  # pnpm-lock.yaml + src-tauri/Cargo.lock: CVSS >= 7, HIGH/CRITICAL, MAL- or
+  # Unknown severity fail; fail-closed on unparsable output. Triage in osv-scanner.toml.
   OSV_BLOCKING: "true"
 
 jobs:
@@ -80,25 +81,16 @@ jobs:
       - name: Scan lockfiles
         run: |
           set +e
-          osv-scanner scan source -r --format table . | tee osv-report.txt
+          osv-scanner scan source --config=osv-scanner.toml -r --format table . | tee osv-report.txt
           status=${PIPESTATUS[0]}
           { echo '### OSV scan'; echo '```'; cat osv-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
-          # Any other non-zero code (127 general error, 128 no packages) means the
-          # scan did not complete and always fails the job.
-          if [ "$status" -eq 0 ]; then exit 0; fi
-          if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
-          # BRA-116: blocking mode fails only on Critical/High findings
-          # (osv-scanner summary line: "(N Critical, M High, ...)").
-          if [ "$status" -eq 1 ]; then
-            crit=$(grep -oE '[0-9]+ Critical' osv-report.txt | head -1 | grep -oE '^[0-9]+' || true)
-            high=$(grep -oE '[0-9]+ High' osv-report.txt | head -1 | grep -oE '^[0-9]+' || true)
-            echo "Critical=${crit:-0} High=${high:-0}"
-            if [ "${crit:-0}" -eq 0 ] && [ "${high:-0}" -eq 0 ]; then
-              echo "No Critical/High findings; lower-severity findings stay reported only."
-              exit 0
-            fi
+          if [ "$status" -ne 0 ] && [ "$OSV_BLOCKING" = "true" ]; then
+            osv-scanner scan source --config=osv-scanner.toml -r --format json . > osv.json 2> osv-json.err
+            bash scripts/osv-gate.sh "$status" osv.json | tee -a "$GITHUB_STEP_SUMMARY"
+            exit "${PIPESTATUS[0]}"
           fi
+          # Non-blocking mode: only an incomplete scan fails.
+          if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then exit 0; fi
           exit "$status"
 
   sbom:
@@ -127,23 +119,13 @@ jobs:
       - name: Scan SBOM
         run: |
           set +e
-          osv-scanner scan source --sbom sbom.spdx.json --format table | tee sbom-report.txt
+          osv-scanner scan source --config=osv-scanner.toml --sbom sbom.spdx.json --format table | tee sbom-report.txt
           status=${PIPESTATUS[0]}
           { echo '### SBOM scan'; echo '```'; cat sbom-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
-          # Any other non-zero code (127 general error, 128 no packages) means the
-          # scan did not complete and always fails the job.
-          if [ "$status" -eq 0 ]; then exit 0; fi
-          if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
-          # BRA-116: blocking mode fails only on Critical/High findings
-          # (osv-scanner summary line: "(N Critical, M High, ...)").
-          if [ "$status" -eq 1 ]; then
-            crit=$(grep -oE '[0-9]+ Critical' sbom-report.txt | head -1 | grep -oE '^[0-9]+' || true)
-            high=$(grep -oE '[0-9]+ High' sbom-report.txt | head -1 | grep -oE '^[0-9]+' || true)
-            echo "Critical=${crit:-0} High=${high:-0}"
-            if [ "${crit:-0}" -eq 0 ] && [ "${high:-0}" -eq 0 ]; then
-              echo "No Critical/High findings; lower-severity findings stay reported only."
-              exit 0
-            fi
+          if [ "$status" -ne 0 ] && [ "$OSV_BLOCKING" = "true" ]; then
+            osv-scanner scan source --config=osv-scanner.toml --sbom sbom.spdx.json --format json > sbom.json 2> sbom-json.err
+            bash scripts/osv-gate.sh "$status" sbom.json | tee -a "$GITHUB_STEP_SUMMARY"
+            exit "${PIPESTATUS[0]}"
           fi
+          if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then exit 0; fi
           exit "$status"
