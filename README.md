@@ -318,9 +318,16 @@ shell string — no injection seam), (5) optionally **clears the environment**
 ### OS sandbox — what is and is not isolated
 
 Every command run through `governed_command` and every vendor PTY session is
-wrapped by `src-tauri/src/sandbox.rs` in an OS sandbox built from a least-privilege
-policy (read roots, write roots limited to the working dir, network off by default,
-read-only carve-outs such as `<cwd>/.git`):
+wrapped by `src-tauri/src/sandbox.rs` in an OS sandbox. The two paths use
+different policies:
+
+| Path | Policy | Network | Write roots | Read-only carve-outs |
+|---|---|---|---|---|
+| `governed_command` | `default_policy` (`sandbox.rs:65`) | off | working dir only | none (no `.git` carve-out) |
+| vendor PTY session | `pty_policy` (`pty.rs:340`) | **on**, no host filter (code comment: "STILL OPEN") | working dir + the vendor's own state dir, if any | `<cwd>/.git` paths and vendor-state carve-outs |
+
+Both policies limit reads to system roots plus the working dir (and the vendor
+state dir for PTY):
 
 | OS | Mechanism | Detail |
 |---|---|---|
