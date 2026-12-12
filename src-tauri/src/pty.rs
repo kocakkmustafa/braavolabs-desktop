@@ -250,7 +250,7 @@ impl PtyHostState {
 
     /// The reader thread hit EOF: reap the child, transition Running→Exited (a
     /// session the user already killed stays Killed), and hand back the final code
-    /// + the REDACTED audit summary + whether it was killed, so the caller can
+    /// and the REDACTED audit summary and whether it was killed, so the caller can
     /// emit the exit event and append the settle line. Returns None if the session
     /// vanished.
     pub fn mark_exited(&self, id: &str) -> Option<(Option<i32>, String, bool)> {
@@ -311,6 +311,7 @@ pub fn vendor_state_dir(vendor: &str, home: &Path) -> Option<PathBuf> {
 ///     session history/config under $HOME/.claude|.codex, so it needs write there
 ///   * network = ON — a vendor CLI is an interactive agent that MUST reach its
 ///     provider API; a one-shot build step (default_policy) has no such need.
+///
 /// The vendor state dir is included only when present (see `vendor_state_dir`).
 /// This stays FAITHFUL to the least-privilege spirit: still no $HOME, no /var,
 /// no /tmp, no secrets dirs — `validate` (run on the resolved paths) rejects any.

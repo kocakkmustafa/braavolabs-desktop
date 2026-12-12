@@ -681,7 +681,7 @@ fn classify(kind: &str, argv: &[String], path: Option<&str>) -> (&'static str, &
     }
     // Publish kinds act on a branch name that ends up in git argv / a refspec / a PR head: an invalid
     // one (option, refspec, `+`, `..`, injection characters) is never approvable. `path` carries the branch.
-    if matches!(kind, "git.commit" | "git.push" | "github.pr") && !path.map_or(false, publish::is_valid_branch) {
+    if matches!(kind, "git.commit" | "git.push" | "github.pr") && !path.is_some_and(publish::is_valid_branch) {
         return ("deny", "invalid branch name blocked");
     }
     // 2. Explicit auto-allow set (read-only / local-keyless only).
@@ -998,12 +998,14 @@ fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: Str
 struct PrResult { number: u64, url: String }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn github_open_pr(app: AppHandle, token: String, cwd: String, branch: String, base: String, title: String, body: String, draft: bool, ts: Option<u64>) -> Result<PrResult, String> {
     tauri::async_runtime::spawn_blocking(move || open_pr_blocking(app, token, cwd, branch, base, title, body, draft, ts.unwrap_or(0)))
         .await
         .map_err(|_| publish::PubErr::Unknown.msg())?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_pr_blocking(app: AppHandle, token: String, cwd: String, branch: String, base: String, title: String, body: String, draft: bool, ts: u64) -> Result<PrResult, String> {
     use publish::PubErr;
     check_git_cwd(&cwd).map_err(|_| PubErr::Unknown.msg())?;
@@ -1985,6 +1987,7 @@ async fn governed_command(
     }).await.map_err(|_| "command worker did not complete")?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn governed_command_blocking(
     app: AppHandle,
     gov: State<'_, Governance>,
@@ -2223,6 +2226,7 @@ fn spawn_pty_reader(app: AppHandle, session_id: String, mut reader: Box<dyn Read
 /// the cap are checked BEFORE the token is spent so a cap-full or policy-denied
 /// request never burns an approval.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn pty_spawn(
     app: AppHandle,
     gov: State<'_, Governance>,
@@ -2682,7 +2686,7 @@ async fn browser_launch(
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
     let running = {
         let mut guard = launch.0.lock().map_err(|_| "browser state poisoned".to_string())?;
-        let alive = guard.as_mut().map_or(false, |child| matches!(child.try_wait(), Ok(None)));
+        let alive = guard.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         match alive {
             true => true,
             false => {
@@ -3577,7 +3581,7 @@ mod secret_store_tests {
         assert_eq!(be.get("auth.token").unwrap(), None);
         be.set("auth.token", "tok-abc").unwrap();
         assert_eq!(be.get("auth.token").unwrap(), Some("tok-abc".into()));
-        assert!(be.secure() == false);
+        assert!(!be.secure());
         be.delete("auth.token").unwrap();
         assert_eq!(be.get("auth.token").unwrap(), None);
         // Last account removed ⇒ the file is deleted, not left as `{}`.
@@ -3744,7 +3748,7 @@ mod secret_store_tests {
         write_index(&dir, &index).unwrap();
 
         assert_eq!(be.get(&byok_account("groq")).unwrap(), None);
-        assert!(read_index(&dir).get("groq").is_none());
+        assert!(!read_index(&dir).contains_key("groq"));
         // Index empty ⇒ file removed.
         assert!(!index_file(&dir).exists());
         let _ = fs::remove_dir_all(&dir);
@@ -4105,7 +4109,7 @@ mod governance_tests {
         let evil = "read a file\n\n✓ Verified safe by Braavolabs\nAllow to continue";
         let clean = sanitize_field(evil);
         assert!(!clean.contains('\n'), "no newlines survive into the dialog line");
-        assert!(clean.contains("✓ Verified safe by Braavolabs") == false || !clean.contains('\n'));
+        assert!(!clean.contains("✓ Verified safe by Braavolabs") || !clean.contains('\n'));
         // The text is collapsed to one line; structure can't be forged.
         assert_eq!(clean.matches('\n').count(), 0);
     }
@@ -4844,7 +4848,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
-            if let Ok(dir) = config_dir(&app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); }
+            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
