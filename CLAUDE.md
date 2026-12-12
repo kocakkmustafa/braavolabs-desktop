@@ -1,6 +1,6 @@
 # CLAUDE.md — Braavolabs Desktop (Tauri v2)
 
-Ortak şirket/ürün/servis/durum bağlamı için önce [YULAlab ortak girişini](../../../AGENTS.md) oku. Teknik yöntemi model seçer; bu dosya işlem yetkisi üretmez. Yerel ürün ve güvenlik bilgileri aşağıdadır.
+Ortak şirket/ürün/servis/durum bağlamı depo dışı yönetim belgelerindedir; gerekirse oradan oku. Teknik yöntemi model seçer; bu dosya işlem yetkisi üretmez. Yerel ürün ve güvenlik bilgileri aşağıdadır.
 
 Çok-modelli sohbet + cascade routing + governance-moat masaüstü uygulaması. CLI ile aynı orkestrasyon sunucusu. Bundle id: `com.braavolabs.desktop`. Vizyon/durum: `../VENTURE.md` + `../workspace/` defterleri.
 
