@@ -31,6 +31,8 @@ jobs:
         run: pnpm format:check
       - run: pnpm build
       - run: pnpm test
+      - name: Rust count gate self-test (BRA-549)
+        run: node --test scripts/require-rust-test-count.test.mjs
   rust:
     runs-on: macos-latest
     timeout-minutes: 12
@@ -50,7 +52,14 @@ jobs:
       - name: cargo fmt --check (warning mode, BRA-141)
         continue-on-error: true
         run: cargo fmt --check
-      - run: cargo test --locked
+      # BRA-549: cargo test exits 0 on a near-empty run; fail below the floor (fail-closed). CI counts: macOS 226, Windows 202.
+      - name: cargo test
+        shell: bash
+        run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+      - name: Rust test count floor (BRA-549)
+        shell: bash
+        working-directory: .
+        run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 215
   windows-build:
     name: Windows x64 native tests + NSIS
     runs-on: windows-2022
@@ -78,8 +87,12 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: src-tauri
       - name: Test Windows host code
-        run: cargo test --locked
+        shell: bash
+        run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
         working-directory: src-tauri
+      - name: Rust test count floor (BRA-549)
+        shell: bash
+        run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 190
       - name: Build Windows installer
         run: pnpm exec tauri build --bundles nsis
       - name: Verify installer and record signing state
