@@ -17,6 +17,10 @@ jobs:
           node-version: "26.9.0"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Contract vector digest
+        run: |
+          (cd src/__tests__/fixtures && sha256sum -c relay-contract.json.sha256)
+          grep -qxF 'export const SURFACES = ["desktop", "cli"] as const;' src/relay-protocol.ts
       - run: pnpm build
       - run: pnpm test
   rust:
