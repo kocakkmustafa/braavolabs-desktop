@@ -1,6 +1,6 @@
 /**
  * Platform job contract mirror (BRA-P0-04g).
- * Source of truth: ventures/braavolabs/platform/packages/core/src/types/job.ts
+ * Source of truth: platform repo, packages/core/src/types/job.ts
  * Platform commit: 34d05676b3014380c99dae249f0b8ffc867bdcbe (last commit touching job.ts)
  * Keep byte-for-byte semantically identical; update both together.
  */

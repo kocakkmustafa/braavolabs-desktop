@@ -1,6 +1,6 @@
 # YULAlab — yerel Codex girişi
 
-Önce [ortak bağlam girişini](../../../AGENTS.md), ardından [bu reponun tek yerel ürün/güvenlik kaynağını](CLAUDE.md) oku. CLAUDE.md içindeki yerel bilgiler Codex ve Claude için aynıdır; teknik yöntemi model seçer, dosya işlem yetkisi üretmez.
+Önce depo dışı yönetim belgelerindeki ortak bağlamı, ardından [bu reponun tek yerel ürün/güvenlik kaynağını](CLAUDE.md) oku. CLAUDE.md içindeki yerel bilgiler Codex ve Claude için aynıdır; teknik yöntemi model seçer, dosya işlem yetkisi üretmez.
 
 Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUDE.md`'dedir, çelişkide `CLAUDE.md` doğrudur.
 
@@ -20,5 +20,5 @@ Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUD
 ## Dokunulmaz
 - Governance çekirdeği: OS-keychain sır saklama, native onay-diyaloğu, server-lane spend-kanıtı (riskli sınıf; kurucu onayı).
 - Sürüm numarası (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`), imzalama ve yayın iş akışları (`.github/workflows/`) — yalnız açık talimatla.
-- `src-tauri/target/` çıktılarını silme; sır dosyaları (`.env*`, anahtarlar, `~/.secrets`).
-- Burun Farkı ve Iron Bank.
+- `src-tauri/target/` çıktılarını silme; sır dosyaları (`.env*`, anahtarlar, ev dizinindeki sır klasörleri).
+- Bu depo dışındaki diğer şirket depoları.

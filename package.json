@@ -13,7 +13,7 @@
     "test": "vitest run",
     "dev:ui": "vite",
     "tauri": "tauri",
-    "tauri:dev": "echo 'human gate: run `pnpm tauri dev` from ventures/braavolabs/desktop (needs a GUI session)'",
+    "tauri:dev": "echo 'human gate: run `pnpm tauri dev` from the desktop package directory (needs a GUI session)'",
     "tauri:build": "tauri build",
     "tauri:build:mac": "tauri build --target universal-apple-darwin",
     "tauri:build:mac:unsigned": "APPLE_SIGNING_IDENTITY=- tauri build --target universal-apple-darwin"
