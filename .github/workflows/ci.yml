@@ -21,6 +21,12 @@ jobs:
         run: |
           (cd src/__tests__/fixtures && sha256sum -c relay-contract.json.sha256)
           grep -qxF 'export const SURFACES = ["desktop", "cli"] as const;' src/relay-protocol.ts
+      - name: Biome lint (warning mode, BRA-141)
+        continue-on-error: true
+        run: pnpm lint:biome
+      - name: Biome format check (warning mode, BRA-141)
+        continue-on-error: true
+        run: pnpm format:check
       - run: pnpm build
       - run: pnpm test
   rust:
@@ -35,6 +41,11 @@ jobs:
         with:
           workspaces: src-tauri
       - run: cargo check --locked
+      - name: cargo clippy (BRA-141)
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: cargo fmt --check (warning mode, BRA-141)
+        continue-on-error: true
+        run: cargo fmt --check
       - run: cargo test --locked
   windows-build:
     name: Windows x64 native tests + NSIS

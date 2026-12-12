@@ -269,7 +269,7 @@ pub mod host {
             .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
             .filter_map(|a| Some((a.bundleIdentifier()?.to_string(), a.localizedName().map(|s| s.to_string()).unwrap_or_default())))
             .collect();
-        out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        out.sort_by_key(|a| a.1.to_lowercase());
         out.dedup_by(|a, b| a.0 == b.0);
         out
     }

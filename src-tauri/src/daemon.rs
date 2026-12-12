@@ -261,7 +261,7 @@ pub enum ChunkState {
 
 impl BodyDecoder {
     pub fn for_head(head: &ResponseHead) -> Self {
-        if head.header("transfer-encoding").map_or(false, |v| v.to_ascii_lowercase().contains("chunked")) {
+        if head.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
             BodyDecoder::Chunked { state: ChunkState::Size, pending: Vec::new() }
         } else if let Some(len) = head.header("content-length").and_then(|v| v.parse::<usize>().ok()) {
             BodyDecoder::Length { remaining: len }
@@ -412,7 +412,7 @@ pub async fn request_on<S: AsyncRead + AsyncWrite + Unpin>(
     body: Option<&Value>,
 ) -> Result<Reply, String> {
     let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
-    if bytes.as_ref().map_or(false, |b| b.len() > MAX_REQUEST_BODY_BYTES) {
+    if bytes.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY_BYTES) {
         return Err(format!("{ERR_PROTOCOL}: request body too large"));
     }
     let req = build_request(method, path, ep, "application/json", bytes.as_deref());
@@ -543,7 +543,7 @@ where
             Either::Right(_) => return Ok(cancelled_reply()),
         }
     };
-    let is_sse = head.header("content-type").map_or(false, |v| v.to_ascii_lowercase().starts_with("text/event-stream"));
+    let is_sse = head.header("content-type").is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
     if !(200..300).contains(&head.status) || !is_sse {
         let raw = read_body(stream, &head, initial).await?;
         return Ok(Reply { status: head.status, body: parse_json_body(&raw) });
@@ -599,7 +599,7 @@ impl DaemonStreams {
     }
     pub fn cancel(&self, id: &str) -> bool {
         let tx = self.0.lock().ok().and_then(|mut map| map.remove(id));
-        tx.map_or(false, |tx| tx.send(()).is_ok())
+        tx.is_some_and(|tx| tx.send(()).is_ok())
     }
     pub fn cancel_all(&self) -> usize {
         let drained: Vec<_> = match self.0.lock() {
@@ -657,7 +657,7 @@ where
             Either::Right(_) => return Ok(Reply { status: 499, body: Value::String(EVENTS_CANCELLED.into()) }),
         }
     };
-    let is_sse = head.header("content-type").map_or(false, |v| v.to_ascii_lowercase().starts_with("text/event-stream"));
+    let is_sse = head.header("content-type").is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
     if !(200..300).contains(&head.status) || !is_sse {
         let raw = read_body(stream, &head, initial).await?;
         return Ok(Reply { status: head.status, body: parse_json_body(&raw) });

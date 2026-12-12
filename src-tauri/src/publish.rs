@@ -108,7 +108,7 @@ pub fn is_valid_branch(b: &str) -> bool {
 /// PR/commit text: bounded, no NUL. Newlines are fine in the body only.
 pub fn valid_title(t: &str) -> bool {
     let n = t.trim().chars().count();
-    n >= 1 && n <= MAX_TITLE && !t.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
+    (1..=MAX_TITLE).contains(&n) && !t.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
 }
 pub fn valid_body(b: &str) -> bool {
     b.chars().count() <= MAX_BODY && !b.contains('\0')
@@ -225,10 +225,9 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String, bool)> {
         (path.to_string(), true)
     } else if let Some(r) = u.strip_prefix("git@github.com:") {
         (r.to_string(), false)
-    } else if let Some(r) = u.strip_prefix("ssh://git@github.com/") {
-        (r.to_string(), false)
     } else {
-        return None;
+        let r = u.strip_prefix("ssh://git@github.com/")?;
+        (r.to_string(), false)
     };
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
@@ -330,7 +329,7 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
-                if deadline.map_or(false, |d| std::time::Instant::now() >= d) {
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(PubErr::Network); // readers are left to end on their own (a grandchild may hold the pipe)
@@ -855,7 +854,7 @@ mod tests {
 
     #[test]
     fn remote_parsing_drops_credentials_and_rejects_other_hosts() {
-        let p = |u: &str| parse_github_remote(u).map(|(o, r, h)| (o, r, h));
+        let p = |u: &str| parse_github_remote(u);
         assert_eq!(p("https://github.com/aisirketim/satis-paneli.git"), Some(("aisirketim".into(), "satis-paneli".into(), true)));
         assert_eq!(p("https://user:SECRET@github.com/o/r"), Some(("o".into(), "r".into(), true)));
         assert_eq!(p("git@github.com:o/r.git"), Some(("o".into(), "r".into(), false)));

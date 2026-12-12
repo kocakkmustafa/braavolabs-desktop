@@ -594,7 +594,7 @@ fn is_private_host(host: &str) -> bool {
             let embedded = |hi: u16, lo: u16| std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
             ip.is_loopback() || ip.is_unspecified() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xff00) == 0xff00
                 // IPv4 hidden in IPv6: mapped ::ffff:, compatible ::, NAT64 64:ff9b::/96, 6to4 2002::/16.
-                || ip.to_ipv4_mapped().map_or(false, v4_private)
+                || ip.to_ipv4_mapped().is_some_and(v4_private)
                 || (s[..6].iter().all(|x| *x == 0) && v4_private(embedded(s[6], s[7])))
                 || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) && v4_private(embedded(s[6], s[7])))
                 || (s[0] == 0x2002 && v4_private(embedded(s[1], s[2])))
