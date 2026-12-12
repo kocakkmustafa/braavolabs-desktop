@@ -17,9 +17,9 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   OSV_VERSION: "2.7.1"
   OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
-  # Dependency findings are reported on every run. Flip to "true" once the
-  # first-run backlog is cleared so new advisories fail the build.
-  OSV_BLOCKING: "false"
+  # BRA-116: dependency findings (npm pnpm-lock.yaml + src-tauri/Cargo.lock,
+  # scanned recursively) fail the build (exit 1 from osv-scanner).
+  OSV_BLOCKING: "true"
 
 jobs:
   secrets:
