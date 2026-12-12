@@ -46,7 +46,9 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       # Tauri v2 needs webkit2gtk 4.1 (v1 used 4.0 — a common copy-paste failure).
       # patchelf and libfuse2 are what the AppImage bundler itself shells out to.
@@ -62,16 +64,18 @@ jobs:
             build-essential \
             curl wget file
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.9.0"
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (2026-12-12)
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -110,7 +114,7 @@ jobs:
           sudo apt-get install -y xvfb xdotool dbus-x11 "./$DEB"
           xvfb-run -a -s '-screen 0 1280x800x24' bash scripts/smoke-linux-desktop.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: braavolabs-linux-amd64
           if-no-files-found: error

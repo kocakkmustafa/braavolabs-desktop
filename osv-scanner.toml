@@ -1,0 +1,12 @@
+# BRA-116 triage. Only advisories with no fixed version and no exploitable
+# vulnerability (informational "unmaintained") are ignored; each entry expires.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-03-12
+reason = "chrono (transitive via tauri stack) is flagged unmaintained only; no fixed version and no vulnerability."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+ignoreUntil = 2027-03-12
+reason = "proc-macro-error (build-time proc-macro via gtk3/tauri stack) is flagged unmaintained only; no fixed version, no runtime code."
