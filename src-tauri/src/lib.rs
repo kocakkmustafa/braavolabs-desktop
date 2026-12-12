@@ -4941,3 +4941,10 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(windows)]
+#[allow(dead_code)]
+fn bra544_probe() {
+    let x = 1;
+    let _ = x.clone();
+}
