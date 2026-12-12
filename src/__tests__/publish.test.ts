@@ -258,7 +258,7 @@ describe("secrets and errors (criteria 4, 5, 6)", () => {
     for (const f of ["../publish.ts", "../publish-view.ts"]) for (const m of read(f).matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) hosts.add(m[1]);
     expect([...hosts].filter(h => !/^github\.com$/.test(h))).toEqual([]);
     const csp = JSON.parse(read("../../src-tauri/tauri.conf.json")).app.security.csp as string;
-    expect(csp).toContain("connect-src 'self' https:");
+    expect(csp.split(";").find(d => d.trim().startsWith("connect-src"))!.split(/\s+/)).not.toContain("https:");
   });
 });
 

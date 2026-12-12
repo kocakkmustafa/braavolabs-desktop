@@ -14,5 +14,5 @@ it('rejects endpoint escaping selected API path',async()=>{
 });
 it('native CSP supports selfhost without broad HTTP',()=>{
  const config=JSON.parse(readFileSync(new URL('../../src-tauri/tauri.conf.json',import.meta.url),'utf8'));const connect=config.app.security.csp.split(';').find((part:string)=>part.trim().startsWith('connect-src'));
- expect(connect).toContain('https:');expect(connect).toContain('http://127.0.0.1:*');expect(connect).toContain('http://localhost:*');expect(connect.split(/\s+/)).not.toContain('http:');
+ expect(connect.split(/\s+/)).not.toContain('https:');expect(connect).toContain('http://127.0.0.1:*');expect(connect).toContain('http://localhost:*');expect(connect.split(/\s+/)).not.toContain('http:');
 });

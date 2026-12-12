@@ -2,8 +2,8 @@
  * Platform-aware token storage for the desktop app.
  *
  * SECURITY NOTE: the bearer + refresh tokens are NEVER written to localStorage
- * or a plaintext file by this module. Under Tauri they are handed to a Rust
- * command (`secure_store_set`, src-tauri/src/lib.rs). On macOS/Windows the
+ * or a plaintext file by this module. Under Tauri they are held by the Rust
+ * host (src-tauri/src/api_proxy.rs); the webview never holds them. On macOS/Windows the
  * Rust backend uses the OS Keychain/Credential Manager and fails closed on
  * backend errors. Linux/other platforms use the explicitly insecure 0600-file
  * fallback; `secret_backend_secure` reports this distinction. Outside Tauri
@@ -57,17 +57,20 @@ export function createMemoryStore(): SecretStore {
   };
 }
 
-/** Tauri-backed backend — delegates to the Rust OS-scoped secret command. */
+/**
+ * Tauri-backed backend. The credential is host-held (YENI-17): `get` returns
+ * only a claims-only placeholder as the signed-in marker (never a usable
+ * token), `set` is a no-op because the host stores the pair itself when it
+ * performs login/refresh, and `clear` asks the host to delete it.
+ */
 export function createTauriStore(invoke: Invoke): SecretStore {
   return {
     async get() {
-      const raw = (await invoke("secure_store_get")) as
-        | { token?: string; refreshToken?: string }
-        | null;
-      return raw ?? {};
+      const raw = (await invoke("auth_session")) as { signedIn?: boolean; placeholder?: string | null } | null;
+      return raw?.signedIn && raw.placeholder ? { token: raw.placeholder } : {};
     },
-    async set(v) {
-      await invoke("secure_store_set", { token: v.token ?? null, refreshToken: v.refreshToken ?? null });
+    async set() {
+      /* host-held: nothing to write from the webview */
     },
     async clear() {
       await invoke("secure_store_clear");
