@@ -76,6 +76,7 @@ pub fn default_policy(cwd: &Path) -> SandboxPolicy {
 // ── local mirrors of governance.ts's path helpers (sandbox.ts imports these) ──
 
 /// Absolute path on either platform (`/…` posix, `C:\…`/`C:/…` windows).
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn is_absolute_path(path: &str) -> bool {
     let b = path.as_bytes();
     if b.first() == Some(&b'/') {
@@ -85,6 +86,7 @@ fn is_absolute_path(path: &str) -> bool {
 }
 
 /// True when a path tries to escape its base via a `..` segment.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn is_traversal(path: &str) -> bool {
     path.split(['/', '\\']).any(|seg| seg == "..")
 }
@@ -135,12 +137,14 @@ fn canonicalize_path(path: &str) -> String {
 
 /// A segment that is NEVER a legitimate WRITE target at any depth (writing under
 /// it = system tamper). Compared against the canonical, lowercased first segment.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 const SYSTEM_WRITE_TREES: &[&str] = &[
     "usr", "bin", "sbin", "lib", "opt", "etc", "dev", "proc", "sys", "system", "library", "boot",
     "root", "var", "windows",
 ];
 /// Home CONTAINERS: "/Users", "/home" (all users) and a bare "/Users/<name>" are
 /// too broad to grant — the secret dirs live directly inside.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 const HOME_CONTAINERS: &[&str] = &["users", "home"];
 
 /// pty/write sensitive-dir set (governance.ts `isSensitiveDir`). Narrower than the
@@ -177,6 +181,7 @@ pub(crate) fn is_sensitive_dir(cwd: &str) -> bool {
 /// system tree, a home root, or a bare top-level dir. Canonicalizes first so
 /// /private/etc, //etc, and trailing-slash spellings can't slip past. Mirror of
 /// TS `isSafeWriteRoot`.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn is_safe_write_root(root: &str) -> bool {
     if !is_absolute_path(root) || is_traversal(root) || has_control_chars(root) {
         return false;
@@ -205,6 +210,7 @@ fn is_safe_write_root(root: &str) -> bool {
 }
 
 /// A lowercased "c:"-style Windows drive-letter segment.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn is_drive_letter(seg: &str) -> bool {
     let b = seg.as_bytes();
     b.len() == 2 && b[0].is_ascii_lowercase() && b[1] == b':'
@@ -213,6 +219,7 @@ fn is_drive_letter(seg: &str) -> bool {
 /// A read root that is a whole home or all-homes container exposes every
 /// dotfile-secret — too broad. Home-specific (system roots are depth-1 but
 /// legitimate). Mirror of TS `isBroadHomeReadRoot`.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn is_broad_home_read_root(root: &str) -> bool {
     let lc = canonicalize_path(root).to_lowercase();
     let mut segs: Vec<&str> = lc.split('/').filter(|s| !s.is_empty()).collect();
@@ -224,6 +231,7 @@ fn is_broad_home_read_root(root: &str) -> bool {
 
 /// True when `anc` is a STRICT ancestor of `desc` (canonical, case-folded).
 /// Mirror of TS `isStrictAncestor`.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn is_strict_ancestor(anc: &str, desc: &str) -> bool {
     let a = canonicalize_path(anc).to_lowercase();
     let d = canonicalize_path(desc).to_lowercase();
@@ -234,6 +242,7 @@ fn is_strict_ancestor(anc: &str, desc: &str) -> bool {
 /// set (a read grant + the always-writable cwd is an exfil path even with network
 /// off). Manual, regex-free port of TS `SECRET_READ_SEGMENT`. Input is the
 /// canonicalized path; matching is case-insensitive.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 fn names_secret_read_segment(canon_path: &str) -> bool {
     let lc = canon_path.to_lowercase();
     let segs: Vec<&str> = lc.split('/').filter(|s| !s.is_empty()).collect();
@@ -269,6 +278,7 @@ fn names_secret_read_segment(canon_path: &str) -> bool {
 /// `validateSandboxPolicy`. Runs on the RESOLVED paths in the host flow, so it
 /// catches the "symlinked write root really points at ~/.ssh" class the TS
 /// string-check cannot see.
+#[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
 pub fn validate(p: &SandboxPolicy) -> Result<(), String> {
     for w in &p.write_roots {
         let ws = path_str(w);
@@ -732,6 +742,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))] // BRA-544: used only by the macOS/Linux paths
     fn unique_tmpdir() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{SystemTime, UNIX_EPOCH};

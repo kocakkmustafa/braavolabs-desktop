@@ -627,12 +627,13 @@ fn spawn_probe(app: AppHandle, vendor: String) -> Result<VendorProbe, String> {
 // single source of truth); if the two ever diverge, the TS tests + these Rust
 // tests are the tripwire.
 //
-// HONEST BOUNDARY: this layer is "governed + choke-point". It is NOT OS-level
-// sandbox isolation (container / seatbelt / AppContainer) — that is a documented
-// roadmap/human-gate (see README "Governance & sandbox"). What IS enforced here:
-// fail-closed policy, one-time approval tokens, an append-only 0600 audit log,
-// and a command choke point with a working-dir allowlist, argv arrays (no shell
-// string), optional env-clean, and a timeout.
+// HONEST BOUNDARY: this layer is "governed + choke-point" plus an OS sandbox
+// where one exists: seatbelt on macOS and bubblewrap on Linux wrap approved
+// commands (see `sandbox.rs`). Windows has no sandbox wrapper yet (AppContainer /
+// Job Object is roadmap), so there shell/exec is refused, fail-closed. Also
+// enforced here: fail-closed policy, one-time approval tokens, an append-only
+// 0600 audit log, and a command choke point with a working-dir allowlist, argv
+// arrays (no shell string), optional env-clean, and a timeout.
 
 /// Policy decision, mirroring the TS `Decision` union. `&'static str` values are
 /// serialized to the webview verbatim.

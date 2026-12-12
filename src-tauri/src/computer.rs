@@ -98,6 +98,7 @@ pub fn is_bundle_id(s: &str) -> bool {
 }
 
 /// The System Settings privacy pane for a permission kind. Anything unknown means Accessibility.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn settings_anchor(pane: &str) -> &'static str {
     match pane {
         "screen" => "Privacy_ScreenCapture",
@@ -154,6 +155,7 @@ impl Session {
 // ── keys ────────────────────────────────────────────────────────────────────
 
 /// macOS virtual key codes (ANSI layout) for the keys an agent may press.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn key_code(name: &str) -> Option<u16> {
     let letters = [
         ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8), ("v", 9), ("b", 11),
@@ -170,6 +172,7 @@ pub fn key_code(name: &str) -> Option<u16> {
 }
 
 /// "cmd+shift+s" → (modifier flags, key code). Modifiers: cmd, ctrl, alt, shift.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn parse_combo(combo: &str) -> Option<(u64, u16)> {
     let mut flags = 0u64;
     let mut key = None;
@@ -191,6 +194,7 @@ pub fn parse_combo(combo: &str) -> Option<(u64, u16)> {
 }
 
 /// Width and height from a PNG's IHDR chunk.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[1..4] != b"PNG" {
         return None;
