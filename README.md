@@ -1,7 +1,7 @@
 # @braavolabs/desktop — Braavolabs Desktop
 
 Native desktop app (Tauri v2) for multi-model chat, cascade, and savings —
-the same Braavolabs server that powers the CLI, in an obsidian three-pane UI.
+the same Braavolabs server that powers the CLI, in a warm-graphite three-pane UI (dark/light/system theme).
 
 Support: [support@yulalab.com](mailto:support@yulalab.com).
 
@@ -42,15 +42,18 @@ desktop/
 │   │                       spawn_probe backing / memory fallback. Tested.
 │   ├── governance.ts       GOVERNANCE-BY-DEFAULT: fail-closed policy + one-time
 │   │                       approval gate + append-only audit ledger. Rust-host
-│   │                       backed / memory fallback. The moat. Tested (18).
+│   │                       backed / memory fallback. The moat. Tested.
 │   ├── mcp.ts              MCP stdio client: register servers, tools/list, gated
 │   │                       tools/call (JSON-RPC 2.0, partial-line, timeout→kill).
-│   │                       Rust-host session / memory-mirror fallback. Tested (21).
-│   ├── i18n.ts             eight catalogues, explicit locale preference, Intl and RTL.
+│   │                       Rust-host session / memory-mirror fallback. Tested.
+│   ├── i18n.ts             14 catalogues (`src/locales/*.json`), explicit locale preference, Intl and RTL.
+│   ├── sandbox.ts          pure sandbox policy model (mirrored by `src-tauri/src/sandbox.rs`).
+│   ├── pty.ts              pure PTY gate mapping + session registry (host: `src-tauri/src/pty.rs`).
 │   ├── ui.ts               DOM shell (3-pane + keys + Lane-B + approval modal);
 │   │                       source-executing handler regression tests.
 │   ├── main.ts             entry: hydrate → login or workspace.
-│   ├── styles.css          obsidian palette (arc-blue / ember / molten; NO green).
+│   ├── theme.ts            system / light / dark theme choice (`data-theme`).
+│   ├── styles.css          "Ilık Grafit" design tokens (warm grey scale; colour only for state).
 │   └── __tests__/          client / UI handlers / render / store / i18n / keyvault /
 │                           local / direct / identity / spawn / governance / mcp.
 └── src-tauri/              Rust host (STANDALONE cargo package)
@@ -58,16 +61,21 @@ desktop/
     ├── tauri.conf.json      window + CSP (self + HTTPS endpoints + loopback).
     ├── capabilities/default.json  core webview permissions for "main".
     ├── icons/              app icons (ember mark).
-    └── src/{main,lib}.rs   window + token + BYOK-key OS-scoped commands +
+    └── src/                (non-exhaustive: `main`, `lib`, `sandbox`, `pty`, `external`,
+                            `daemon`, `browser`, `computer`, `publish`, `bounded_io`, ...)
+                            lib.rs: window + token + BYOK-key OS-scoped commands +
                             Lane-B spawn_probe + the GOVERNANCE gate (policy
                             mirror, one-time tokens, 0600 audit log, command
                             choke point) + the MCP stdio client (mcp.json,
                             spawn + JSON-RPC session, gated tools/call) and Rust
                             unit tests. THIN on AI, but legitimately owns
                             permission/sandbox + host-side process enforcement.
+                            sandbox.rs: OS sandbox wrapper (macOS `sandbox-exec`
+                            with `(deny default)`, Linux `bwrap`); pty.rs: real-PTY
+                            host for vendor CLIs, always inside that sandbox.
 ```
 
-### Panes (obsidian identity, §5)
+### Panes
 
 - **Left rail** — connection status, New chat, memory-vault link, **BYOK keys**
   (masked list + add/remove), **Lane-B · your CLIs** (claude/codex detection +
@@ -85,9 +93,12 @@ desktop/
   first). Side-effecting lanes (Direct, Lane-B launch) carry a `governed` badge
   and pop the **approval modal** before running.
 
-Palette: obsidian `#0A0B0F`, arc-blue `#3B82F6`/`#60A5FA`, ember `#F97316`
-(running), molten `#FF4D4D` (error), steel greys; JetBrains-Mono for metrics.
-**No green anywhere.**
+Design tokens live in `src/styles.css` (system "Ilık Grafit"): a warm grey scale
+(dark `--bg: #121110`, light `--bg: #ece9e4`), no accent colour; the primary button
+uses the text colour. Colour is reserved for state, always paired with an icon and a
+word: running `#d9b26e` (dark), approval `#c5b6e6`, error `#e8958c`, done `#a19f9b`,
+queued `#5e5c59`. Fonts: Geist (UI) and Geist Mono (metrics). The theme follows the
+OS by default and can be forced light or dark (`src/theme.ts`).
 
 ---
 
@@ -196,13 +207,10 @@ construction in `src/spawn.ts` + `src-tauri/src/lib.rs`):
 | f | **Per-vendor ToS-risk is surfaced.** | `VENDOR_SPECS.risk` — claude = *SAFE, volatile*; codex = *SAFE, lowest risk* — shown steel in the rail. |
 | g | **Absent binary degrades to the API-key path.** | `spawnFallbackMessage` → "use API key → Direct" (`braavo direct anthropic\|openai …`); never a fabricated result. |
 
-### Why detection + launch-command (not an in-process PTY)
+### Detection + launch-command in the UI; a sandboxed PTY host in Rust
 
-A webview cannot spawn a child process — only the Rust host can — and a FULL
-interactive PTY bridged into a webview (raw-mode stdio, terminal emulation,
-resize/signal handling) is a large, security-sensitive surface. So this desktop
-version does the two meaningful, safe things and **delegates the actual
-interactive session to the proven CLI**:
+A webview cannot spawn a child process — only the Rust host can. The UI today
+does the two safe things and **delegates the interactive session to the proven CLI**:
 
 1. **Detect** — the Rust `spawn_probe` command answers *installed? which path?
    what version?* and NOTHING else. Its discovery mirrors the TS `knownPaths`
@@ -211,9 +219,14 @@ interactive session to the proven CLI**:
    `braavo spawn <vendor>`, which you paste into your terminal. That CLI path
    already implements the opaque `stdio:"inherit"` passthrough (rules b, c).
 
-This keeps the Rust host thin (no AI/orchestration, no captured vendor output)
-and reuses the CLI's already-verified spawn path. A full native-terminal Lane-B
-inside the window is a future **human gate** (needs a PTY plugin + a GUI session).
+The Rust host additionally contains a real PTY implementation (`pty_spawn`,
+`pty_write`, `pty_resize`, `pty_kill` in `src-tauri/src/lib.rs`, built on the
+`portable-pty` crate, session registry in `src-tauri/src/pty.rs`). A session opens
+only on a one-time governance token the host spends, and the vendor CLI is always
+wrapped in the OS sandbox described below (`pty_policy` → `sandbox::wrap_command`);
+it is never spawned bare. The webview side (`src/pty.ts`: gate mapping and session
+registry) is covered by tests, but no UI code calls these PTY commands yet, so an
+in-window terminal is not user-reachable in this version.
 
 ---
 
@@ -300,18 +313,28 @@ one-time `command.run` token, (2) re-validates the destructive-pattern denylist,
 non-existent dir refused), (4) builds the child from an **argv array** (never a
 shell string — no injection seam), (5) optionally **clears the environment**
 (keeping only `PATH` so the binary resolves), and (6) applies a **timeout**
-(kill on deadline). The allowlist roots default to the app-config dir + home.
+(kill on deadline), and (7) wraps the child in the OS sandbox (see below; fail-closed where no sandbox exists). The allowlist roots default to the app-config dir + home.
 
-### Honest boundary — "governed + choke-point", NOT "sandboxed"
+### OS sandbox — what is and is not isolated
 
-This layer is **governance + a choke point**, and the README calls it exactly
-that. It is **not** OS-level process isolation — there is no container, macOS
-seatbelt/`sandbox-exec`, or Windows AppContainer wrapping the child here. The
-enforcement *points* (policy gate, one-time tokens, audit, workdir allowlist,
-argv arrays, env-clean, timeout) are in place and unit-tested; wrapping the
-choke point in a **real OS sandbox** is a documented **roadmap / human gate**
-(needs a platform sandboxing layer + a GUI session to drive). No code here is
-labelled "sandboxed" — the moat we ship today is *governed by default*.
+Every command run through `governed_command` and every vendor PTY session is
+wrapped by `src-tauri/src/sandbox.rs` in an OS sandbox built from a least-privilege
+policy (read roots, write roots limited to the working dir, network off by default,
+read-only carve-outs such as `<cwd>/.git`):
+
+| OS | Mechanism | Detail |
+|---|---|---|
+| macOS | `/usr/bin/sandbox-exec -p <profile>` | Seatbelt profile starting with `(deny default)`; launcher path is hard-coded, never resolved via `PATH` |
+| Linux | `bwrap` (bubblewrap) | looked up only in `/usr/bin` and `/usr/local/bin`; argv array, `--unshare-pid` |
+| Windows / other | none | **fail-closed**: the host refuses to spawn rather than run unsandboxed (AppContainer / Job Object is a documented follow-up) |
+
+If the launcher is missing the host also refuses to spawn. Write roots are
+canonicalized first (symlinks and macOS firmlinks resolved) so a root that points at
+`~/.ssh` is caught. This is process-level confinement on top of the approval gate,
+not a virtual machine or container: kernel bugs, allowed read roots, and anything
+the policy explicitly grants (for example network when allowed) stay in scope of
+the host's own limits. Real-OS acceptance of the sandbox (GUI session, native
+approval dialog) is still a human gate.
 
 ---
 
@@ -339,8 +362,8 @@ Rust host can — so the JSON-RPC session lives in `lib.rs`, not the webview:
 `src/mcp.ts` is the dev/test **mirror**: the same JSON-RPC framing in pure
 TypeScript over an *injected* spawn, so the handshake ordering, partial-line
 buffering, timeout→kill and "stderr never parsed" contract are unit-tested
-headlessly with a mock stdio server (21 vitest cases; the framing/partial-line/
-id-matching helpers have 7 Rust cases).
+headlessly with a mock stdio server (the framing/partial-line/
+id-matching helpers also have Rust unit tests).
 
 ### The moat applies to MCP too
 
@@ -389,7 +412,7 @@ and never silently loaded as another account; recovering it requires owner
 verification. Ordinary scoped logout never deletes that ownerless legacy
 record. Logout reports scoped disk cleanup failure; in-memory history is cleared.
 
-The supported catalogues are `tr`, `en`, `es-419`, `pt-BR`, `de`, `fr`, `ja`, `ar`.
+The supported catalogues (14, `src/locales/*.json`) are `tr`, `en`, `es-419`, `pt-BR`, `de`, `fr`, `ja`, `ar`, `it`, `ko`, `id`, `pl`, `hi`, `zh-Hans`.
 A saved explicit choice takes precedence over device negotiation. Arabic sets
 RTL; code/JSON remains LTR. Numbers, USD and times use Intl. Native approval
 buttons and host field labels use the chosen locale without changing authority.
@@ -489,11 +512,10 @@ today, but only after a real, provider-bound, human-approved grant).
   that can preserve existing credentials and a real Windows session. The former
   fixed-name, overwriting Keychain/Credential Manager test was removed. Production
   storage and its native permission policies are unchanged.
-- **Real OS sandbox** — wrapping the `governed_command` choke point in a
-  platform sandbox (container / macOS seatbelt / Windows AppContainer). The
-  governance enforcement points (policy, one-time tokens, audit, workdir
-  allowlist, argv arrays, env-clean, timeout) are in place today; OS-level
-  isolation around them is the remaining hardening — see "Governance & sandbox".
+- **Windows sandbox** — macOS (`sandbox-exec`) and Linux (`bwrap`) sandboxing is
+  implemented in `src-tauri/src/sandbox.rs`; Windows (AppContainer / Job Object)
+  is not, and the host fails closed there. Live sandbox behaviour on a real desktop
+  session is also unverified by headless tests — see "Governance & sandbox".
 
 
 ## Direct distribution outside app stores
