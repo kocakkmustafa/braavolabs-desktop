@@ -1,8 +1,10 @@
 # Standalone cargo package (NOT part of a cargo workspace — the monorepo root
-# has no Cargo.toml, so this crate builds on its own). The Rust side is
-# deliberately THIN: it opens the obsidian window and exposes three OS-scoped
-# secret commands. All orchestration (multi-model compare, cascade, savings)
-# is the SERVER's job — there is no AI logic in this binary.
+# has no Cargo.toml, so this crate builds on its own). The Rust side is the
+# native HOST: it opens the main window and owns the OS-scoped secret store, the
+# governance gate (one-time approval tokens, audit log), the governed command
+# choke point and PTY, and the browser / MCP / computer-use / publish bridges.
+# All orchestration (multi-model compare, cascade, savings) is the SERVER's job
+# — there is no AI logic in this binary.
 [package]
 name = "braavolabs-desktop"
 version = "1.1.0"

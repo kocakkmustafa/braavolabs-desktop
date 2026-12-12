@@ -73,6 +73,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
+      - name: cargo clippy (Windows cfg, BRA-544)
+        run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: src-tauri
       - name: Test Windows host code
         run: cargo test --locked
         working-directory: src-tauri
