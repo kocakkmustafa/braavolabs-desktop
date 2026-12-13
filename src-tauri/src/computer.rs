@@ -925,8 +925,8 @@ mod tests {
         assert!(authorize_point(&frame, Some(2), &list, &screens, 800.0, 10.0).is_err()); // outside the window
         // Window hanging off the display: its off-screen part is refused.
         let off = at(2, 10, 0, 1000.0, 500.0, 800.0, 600.0);
-        assert!(authorize_point(&off, Some(2), &[off.clone()], &screens, 700.0, 10.0).is_err());
-        assert_eq!(authorize_point(&off, Some(2), &[off.clone()], &screens, 100.0, 100.0), Ok((1100.0, 600.0)));
+        assert!(authorize_point(&off, Some(2), std::slice::from_ref(&off), &screens, 700.0, 10.0).is_err());
+        assert_eq!(authorize_point(&off, Some(2), std::slice::from_ref(&off), &screens, 100.0, 100.0), Ok((1100.0, 600.0)));
     }
 
     #[test]
