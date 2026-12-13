@@ -139,6 +139,19 @@ impl Session {
     pub fn bind_screenshot(&mut self, window: Option<u32>) {
         self.shot_window = window;
     }
+    /// Book one finished action. After a screenshot attempt the binding always follows its
+    /// outcome: the new window on success, none after a failure, so a click can never stay
+    /// bound to an older image.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    pub fn record_action(&mut self, is_read: bool, ok: bool, window: Option<u32>) {
+        self.actions += 1;
+        if is_read {
+            self.bind_screenshot(if ok { window } else { None });
+            if ok {
+                self.read_granted = true;
+            }
+        }
+    }
     /// Why the session cannot take another action, or None.
     pub fn exhausted(&self) -> Option<&'static str> {
         if self.started.elapsed() >= Duration::from_secs(SESSION_MAX_SECS) {
@@ -228,6 +241,39 @@ pub struct WindowInfo {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// The raw fields of one window-list entry; None where the system gave no value.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: filled only by the macOS path
+pub struct RawWindow {
+    pub id: Option<f64>,
+    pub owner_pid: Option<f64>,
+    pub layer: Option<f64>,
+    pub alpha: Option<f64>,
+    pub sharing: Option<f64>,
+    pub on_screen: Option<bool>,
+    pub bounds: Option<ScreenRect>,
+}
+
+/// A window-list entry as a WindowInfo; None without id, owner, layer or bounds. A missing
+/// flag takes the value that keeps the window a possible cover: on-screen (the list is
+/// on-screen only), opaque (alpha 1.0) and shared.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn window_from_raw(raw: &RawWindow) -> Option<WindowInfo> {
+    let (Some(id), Some(pid), Some(layer), Some((x, y, width, height))) = (raw.id, raw.owner_pid, raw.layer, raw.bounds) else { return None };
+    Some(WindowInfo {
+        id: id as u32,
+        owner_pid: pid as i32,
+        layer: layer as i32,
+        on_screen: raw.on_screen.unwrap_or(true),
+        alpha: raw.alpha.unwrap_or(1.0),
+        sharing: raw.sharing.unwrap_or(1.0) as i32,
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 /// Smallest window edge (points) worth capturing; filters out invisible helper windows.
@@ -420,7 +466,7 @@ pub mod host {
         copy_window_info, kCGNullWindowID, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
         kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds, kCGWindowAlpha, kCGWindowSharingState,
     };
-    use super::{authorize_point, capture_args, pick_window, PrivateTemp, ScreenRect, WindowInfo};
+    use super::{authorize_point, capture_args, pick_window, window_from_raw, PrivateTemp, RawWindow, ScreenRect, WindowInfo};
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use core_graphics::display::CGDisplay;
@@ -576,14 +622,22 @@ pub mod host {
             let d: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
             let key = |k: CFStringRef| unsafe { CFString::wrap_under_get_rule(k) };
             let get = |k: CFStringRef| d.find(key(k)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
-            let (Some(id), Some(pid), Some(layer)) = (get(unsafe { kCGWindowNumber }), get(unsafe { kCGWindowOwnerPID }), get(unsafe { kCGWindowLayer })) else { continue };
-            let alpha = get(unsafe { kCGWindowAlpha }).unwrap_or(1.0);
-            let sharing = get(unsafe { kCGWindowSharingState }).unwrap_or(1.0) as i32;
-            let on_screen = d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(true); // the list is on-screen only: a missing flag counts as on-screen
-            let Some(bounds) = d.find(key(unsafe { kCGWindowBounds })).and_then(|v| v.downcast::<CFDictionary>()) else { continue };
-            let bounds: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(bounds.as_concrete_TypeRef()) };
-            let (Some(x), Some(y), Some(width), Some(height)) = (num(&bounds, "X"), num(&bounds, "Y"), num(&bounds, "Width"), num(&bounds, "Height")) else { continue };
-            out.push(WindowInfo { id: id as u32, owner_pid: pid as i32, layer: layer as i32, on_screen, alpha, sharing, x, y, width, height });
+            let bounds = d.find(key(unsafe { kCGWindowBounds })).and_then(|v| v.downcast::<CFDictionary>()).and_then(|b| {
+                let b: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(b.as_concrete_TypeRef()) };
+                Some((num(&b, "X")?, num(&b, "Y")?, num(&b, "Width")?, num(&b, "Height")?))
+            });
+            let raw = RawWindow {
+                id: get(unsafe { kCGWindowNumber }),
+                owner_pid: get(unsafe { kCGWindowOwnerPID }),
+                layer: get(unsafe { kCGWindowLayer }),
+                alpha: get(unsafe { kCGWindowAlpha }),
+                sharing: get(unsafe { kCGWindowSharingState }),
+                on_screen: d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from),
+                bounds,
+            };
+            if let Some(w) = window_from_raw(&raw) {
+                out.push(w);
+            }
         }
         out
     }
@@ -927,6 +981,81 @@ mod tests {
         let off = at(2, 10, 0, 1000.0, 500.0, 800.0, 600.0);
         assert!(authorize_point(&off, Some(2), std::slice::from_ref(&off), &screens, 700.0, 10.0).is_err());
         assert_eq!(authorize_point(&off, Some(2), std::slice::from_ref(&off), &screens, 100.0, 100.0), Ok((1100.0, 600.0)));
+    }
+
+    #[test]
+    fn authorize_point_refuses_a_point_under_another_apps_window() {
+        // Same window as the screenshot, point inside it and on the display: only the cover
+        // (another app's window on top of that point) may refuse it.
+        let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        let list = [at(9, 99, 3, 100.0, 50.0, 200.0, 200.0), frame.clone()];
+        assert!(authorize_point(&frame, Some(2), &list, &screens, 10.0, 10.0).unwrap_err().contains("covers"));
+        // Beside the cover the same window is fine.
+        assert_eq!(authorize_point(&frame, Some(2), &list, &screens, 400.0, 10.0), Ok((500.0, 60.0)));
+    }
+
+    #[test]
+    fn the_edges_of_a_cover_and_of_the_display_are_exact() {
+        // A cover's left and top edges are inside it (half-open: [x, x + w)).
+        let list = [at(9, 99, 3, 400.0, 300.0, 200.0, 150.0), at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
+        assert!(check_not_covered(&list, 2, 400.0, 350.0).is_err()); // left edge
+        assert!(check_not_covered(&list, 2, 450.0, 300.0).is_err()); // top edge
+        assert_eq!(check_not_covered(&list, 2, 600.0, 350.0), Ok(())); // right edge is outside the cover
+        assert_eq!(check_not_covered(&list, 2, 450.0, 450.0), Ok(())); // bottom edge is outside the cover
+        // The display's bottom and right edges are off it.
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        assert_eq!(check_on_screen(&screens, 10.0, 899.0), Ok(()));
+        assert!(check_on_screen(&screens, 10.0, 900.0).is_err());
+        assert!(check_on_screen(&screens, 1440.0, 10.0).is_err());
+    }
+
+    #[test]
+    fn a_window_entry_without_flags_still_counts_as_a_cover() {
+        let full = RawWindow { id: Some(9.0), owner_pid: Some(99.0), layer: Some(3.0), bounds: Some((400.0, 300.0, 200.0, 150.0)), ..Default::default() };
+        let w = window_from_raw(&full).expect("id, owner, layer and bounds are enough");
+        assert!(w.on_screen, "a missing on-screen flag counts as on-screen");
+        assert_eq!(w.alpha, 1.0, "a missing alpha counts as opaque");
+        assert_eq!(w.sharing, 1, "a missing sharing state counts as shared");
+        assert_eq!((w.id, w.owner_pid, w.layer, w.x, w.y, w.width, w.height), (9, 99, 3, 400.0, 300.0, 200.0, 150.0));
+        // Such an overlay on top of the captured window refuses the point under it.
+        let list = [w, at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
+        assert!(check_not_covered(&list, 2, 450.0, 350.0).is_err());
+        // Flags the system does give are kept.
+        let hidden = RawWindow { on_screen: Some(false), alpha: Some(0.5), sharing: Some(0.0), ..full.clone() };
+        let h = window_from_raw(&hidden).unwrap();
+        assert_eq!((h.on_screen, h.alpha, h.sharing), (false, 0.5, 0));
+        // Without id, owner, layer or bounds the entry is skipped.
+        for raw in [
+            RawWindow { id: None, ..full.clone() },
+            RawWindow { owner_pid: None, ..full.clone() },
+            RawWindow { layer: None, ..full.clone() },
+            RawWindow { bounds: None, ..full.clone() },
+        ] {
+            assert_eq!(window_from_raw(&raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_screenshot_unbinds_and_an_old_image_click_is_refused() {
+        let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
+        let list = [frame.clone()];
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        let mut s = Session::new("cs_r".into());
+        s.record_action(true, true, Some(2));
+        assert_eq!((s.actions, s.read_granted, s.shot_window), (1, true, Some(2)));
+        assert!(authorize_point(&frame, s.shot_window, &list, &screens, 10.0, 10.0).is_ok());
+        // A click does not touch the binding.
+        s.record_action(false, true, None);
+        assert_eq!((s.actions, s.shot_window), (2, Some(2)));
+        // The next screenshot fails: the binding is cleared, also when a window id came along.
+        s.record_action(true, false, Some(2));
+        assert_eq!((s.actions, s.shot_window), (3, None));
+        assert!(authorize_point(&frame, s.shot_window, &list, &screens, 10.0, 10.0).unwrap_err().contains("take a new screenshot"));
+        // A failed first read does not grant reading.
+        let mut t = Session::new("cs_f".into());
+        t.record_action(true, false, None);
+        assert_eq!((t.actions, t.read_granted, t.shot_window), (1, false, None));
     }
 
     #[test]

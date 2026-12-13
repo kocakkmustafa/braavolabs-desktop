@@ -4836,14 +4836,8 @@ async fn computer_dispatch(
         .map_err(|e| e.to_string())?;
         if let Ok(mut cur) = state.0.lock() {
             if let Some(s) = cur.as_mut().filter(|s| s.id == input.session_id) {
-                s.actions += 1;
-                if kind == "computer.read" {
-                    // A failed screenshot must not leave the click bound to an older image.
-                    s.bind_screenshot(result.as_ref().ok().and_then(|o| o.window_id));
-                    if result.is_ok() {
-                        s.read_granted = true;
-                    }
-                }
+                // A failed screenshot must not leave the click bound to an older image.
+                s.record_action(kind == "computer.read", result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
             }
         }
         match &result {
