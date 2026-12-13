@@ -20,10 +20,16 @@ describe("desktop CSP contract", () => {
     expect(metas[0]?.match(/\bcontent="([^"]*)"/)?.[1]).toBe(native);
   });
 
-  it("supports selected HTTPS selfhost and loopback while denying broad plaintext", () => {
-    expect(directive("connect-src")).toEqual([
-      "'self'", "https:", "http://localhost:*", "http://127.0.0.1:*",
+  it("connect-src is an allowlist: no https: wildcard, API traffic is host-side (YENI-17)", () => {
+    const sources = directive("connect-src");
+    expect(sources).toEqual([
+      "'self'", "ipc:", "http://ipc.localhost",
+      // direct BYOK dispatch (src/direct.ts) and the update check (src/update.ts)
+      "https://api.anthropic.com", "https://api.openai.com", "https://api.groq.com", "https://api.github.com",
+      // local Ollama (src/local.ts) and loopback fixtures
+      "http://localhost:*", "http://127.0.0.1:*",
     ]);
+    for (const s of sources) expect(["https:", "http:", "*", "ws:", "wss:"]).not.toContain(s);
     // CSP host-source grammar has no IPv6 literal form; "http://[::1]:*" was
     // silently ignored by the engine, so it must not appear in the policy.
     expect(native).not.toContain("[::1]");

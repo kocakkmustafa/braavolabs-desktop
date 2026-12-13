@@ -32,6 +32,7 @@
 //! mid-migration can only leave the old file behind (safe to retry), never lose
 //! a secret.
 
+mod api_proxy;
 mod auth_clear;
 mod action_scope;
 mod bounded_io;
@@ -84,12 +85,11 @@ mod external;
 /// Token bundle mirrored to the CLI's config field names ({token, refreshToken})
 /// so the two clients share one mental model. Serialized as camelCase so the
 /// JS store (store.ts) reads `token` / `refreshToken` directly.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Deserialize, Default)]
+#[cfg_attr(test, derive(Serialize))]
 #[serde(default, rename_all = "camelCase")]
 struct Secrets {
-    #[serde(skip_serializing_if = "Option::is_none")]
     token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     refresh_token: Option<String>,
 }
 
@@ -313,48 +313,6 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
-}
-
-#[tauri::command]
-fn secure_store_get(app: AppHandle) -> Result<Secrets, String> {
-    let dir = config_dir(&app)?;
-    let backend = make_backend(&dir);
-    if auth_clear::is_signed_out(&dir)? {
-        return Ok(Secrets { token: None, refresh_token: None });
-    }
-    migrate_legacy(backend.as_ref(), &dir)?;
-    Ok(Secrets {
-        token: backend.get(ACCT_TOKEN)?,
-        refresh_token: backend.get(ACCT_REFRESH)?,
-    })
-}
-
-#[tauri::command]
-fn secure_store_set(
-    app: AppHandle,
-    token: Option<String>,
-    refresh_token: Option<String>,
-    gov: State<'_, Governance>,
-) -> Result<(), String> {
-    gov.0.lock().map_err(|_| "gate poisoned")?.invalidate_all();
-    let dir = config_dir(&app)?;
-    let backend = make_backend(&dir);
-    if token.is_none() && refresh_token.is_none() {
-        return auth_clear::clear_auth(&dir, [ACCT_TOKEN, ACCT_REFRESH], |account| backend.delete(account));
-    }
-    // Per-account set/delete mirrors the old whole-struct write: a field passed
-    // as None clears that account (the previous code stored a struct with the
-    // field absent, i.e. logged out of that token).
-    set_or_delete(backend.as_ref(), ACCT_TOKEN, token)?;
-    set_or_delete(backend.as_ref(), ACCT_REFRESH, refresh_token)?;
-    auth_clear::allow_rehydrate(&dir)
-}
-
-fn set_or_delete(backend: &dyn SecretBackend, account: &str, value: Option<String>) -> Result<(), String> {
-    match value {
-        Some(v) => backend.set(account, &v),
-        None => backend.delete(account),
-    }
 }
 
 #[tauri::command]
@@ -3724,16 +3682,6 @@ mod secret_store_tests {
     }
 
     #[test]
-    fn set_or_delete_mirrors_whole_struct_semantics() {
-        let be = MockBackend::new(true);
-        set_or_delete(&be, ACCT_TOKEN, Some("t1".into())).unwrap();
-        assert_eq!(be.get(ACCT_TOKEN).unwrap(), Some("t1".into()));
-        // Passing None for a field clears that account (logged out of it).
-        set_or_delete(&be, ACCT_TOKEN, None).unwrap();
-        assert_eq!(be.get(ACCT_TOKEN).unwrap(), None);
-    }
-
-    #[test]
     fn key_remove_clears_both_backend_and_index() {
         let dir = tmpdir();
         let be = MockBackend::new(true);
@@ -4856,6 +4804,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build()) // BRA-UI-11c: signed updates (pubkey in tauri.conf.json; verification cannot be turned off)
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         .manage(Governance(Mutex::new(GateState::default())))
+        .manage(api_proxy::ApiState::default()) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
@@ -4863,9 +4812,11 @@ pub fn run() {
         .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
         .manage(ComputerState::default()) // plan 5.8: the computer-control session
         .invoke_handler(tauri::generate_handler![
-            secure_store_get,
-            secure_store_set,
             secure_store_clear,
+            api_proxy::auth_session,
+            api_proxy::api_request,
+            api_proxy::api_stream,
+            api_proxy::api_cancel,
             secret_backend_secure,
             key_add,
             key_list,

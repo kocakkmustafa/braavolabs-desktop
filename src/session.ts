@@ -28,21 +28,32 @@ type DoLogout = (c: Config, o?: { save?: (c: Config) => void }) => Promise<unkno
  *   2. logout runs BEFORE the local clear, so it still sees the credentials it
  *      must send (audit #2 — the ordering was previously untested).
  *   3. Local creds are cleared + persisted UNCONDITIONALLY, even if logout
- *      rejects or the network is offline — never a half-signed-in state.
+ *      rejects or the network is offline — never a half-signed-in state. The
+ *      host's logout command clears the keychain itself (after the revoke
+ *      attempt); the webview's own persist/clear runs only AFTER the logout
+ *      settled (or a short deadline), so it can never race ahead of the revoke
+ *      and starve it of the refresh token. It is a backup, not the mechanism.
  *   4. onSignedOut() always fires; failed storage clearing is reported honestly.
  */
+const LOGOUT_SETTLE_MS = 8000;
+
 export function performSignOut(
   cfg: Config,
   deps: SignOutDeps,
   doLogout: DoLogout = apiLogout,
 ): void {
   invalidateSession(cfg);
+  let revoking: Promise<unknown> | undefined;
   if (cfg.token || cfg.refreshToken) {
-    // Best-effort + fire-and-forget: apiFetch reads cfg.token/refreshToken
-    // synchronously when invoked here, so it captures them before the clear
-    // below runs. A rejection (offline / already-expired) must not block or
-    // revert the local sign-out.
-    void doLogout({ ...cfg }, { save: deps.persist }).catch(() => {});
+    // Best-effort: apiFetch reads cfg.token/refreshToken synchronously when
+    // invoked here, so it captures them before the clear below runs. A
+    // rejection (offline / already-expired) must not block or revert the
+    // local sign-out.
+    try {
+      revoking = doLogout({ ...cfg }, { save: deps.persist }).catch(() => {});
+    } catch {
+      revoking = undefined;
+    }
   }
   cfg.token = undefined;
   cfg.refreshToken = undefined;
@@ -52,10 +63,22 @@ export function performSignOut(
       deps.onSignOutError?.("Saved credentials could not be cleared. They may remain on this device. Retry clearing saved credentials before reopening the app.");
     }
   };
-  try {
-    void Promise.resolve(deps.persist(cfg)).catch(reportFailure);
-  } catch {
-    queueMicrotask(reportFailure);
+  const clearLocal = () => {
+    try {
+      void Promise.resolve(deps.persist(cfg)).catch(reportFailure);
+    } catch {
+      queueMicrotask(reportFailure);
+    }
+  };
+  if (revoking) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, LOGOUT_SETTLE_MS); });
+    void Promise.race([revoking, deadline]).then(() => {
+      if (timer) clearTimeout(timer);
+      clearLocal();
+    });
+  } else {
+    clearLocal();
   }
   deps.onSignedOut();
 }
