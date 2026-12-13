@@ -584,8 +584,12 @@ static ADOPT_GATE: Mutex<()> = Mutex::new(());
 
 /// Pick the base for this call and, when credentials exist but no lock does
 /// (session saved by a build that predates the lock), lock the adopted base NOW.
-fn select_base(state: &ApiState, dir: &Path, requested: &str, has_credentials: bool) -> Result<Url, String> {
+/// Whether credentials exist is read HERE, under the adoption gate (r7): a sign-out
+/// that finished before this point is seen, and one that starts after it waits.
+fn select_base(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, requested: &str) -> Result<Url, String> {
     let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    // Any credential (access OR refresh) locks the base.
+    let has_credentials = gate::has_credentials(dir, backend)?;
     let locked = read_locked_base(dir);
     // Test-only pause (runs under the adoption gate): a login may try to slip in here.
     state.checkpoint("adopt");
@@ -1032,9 +1036,7 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
             return Err("Request body too large".into());
         }
     }
-    // Any credential (access OR refresh) locks the base.
-    let has_credentials = gate::has_credentials(dir, backend)?;
-    let base = select_base(state, dir, &req.api_url, has_credentials)?;
+    let base = select_base(state, dir, backend, &req.api_url)?;
     let url = resolve_url(&base, &req.path)?;
     let norm = normalized_api_path(&base, &url);
     Ok(Prepared { dir: dir.to_path_buf(), base, url, method, norm, epoch })
@@ -1624,9 +1626,10 @@ mod tests {
         assert!(choose_base("https://evil.example", Some("https://host.example"), true).is_err());
         // Adoption locks the bare-host base too.
         let dir = tmpdir();
-        select_base(&ApiState::default(), &dir, "https://host.example", true).unwrap();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        select_base(&ApiState::default(), &dir, &be, "https://host.example").unwrap();
         assert_eq!(read_locked_base(&dir).as_deref(), Some("https://host.example/"));
-        assert!(select_base(&ApiState::default(), &dir, "https://evil.example", true).is_err());
+        assert!(select_base(&ApiState::default(), &dir, &be, "https://evil.example").is_err());
         ensure_locked(&dir, &root).unwrap();
         assert!(ensure_locked(&dir, &parse_base("https://evil.example").unwrap()).is_err());
     }
@@ -2610,6 +2613,60 @@ mod tests {
         } else {
             assert!(!locked.contains("a.example"), "lock {locked} with token {token}");
         }
+    }
+
+    /// Backend whose first read of the access token reports back to the test, then
+    /// waits (bounded) for the test's sign-out. A read made while holding the
+    /// adoption gate cannot see that sign-out finish; a read made outside can.
+    struct SignOutAfterFirstRead {
+        inner: MemBackend,
+        armed: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    }
+    impl SecretBackend for SignOutAfterFirstRead {
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            self.inner.set(account, secret)
+        }
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            let value = self.inner.get(account)?;
+            if account == ACCT_TOKEN {
+                if let Some((read, done)) = self.armed.lock().unwrap().take() {
+                    let _ = read.send(());
+                    let _ = done.recv_timeout(Duration::from_millis(500));
+                }
+            }
+            Ok(value)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.inner.delete(account)
+        }
+        fn secure(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn stale_has_credentials_cannot_relock_after_sign_out() {
+        // Old session (credentials, no lock). The request reads "has credentials",
+        // the user signs out, then the request picks its base: it must not write a
+        // lock for a session that no longer exists (it would block the next sign-in
+        // on another base).
+        let dir = tmpdir();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let be = SignOutAfterFirstRead {
+            inner: signed_in_backend("old-access-0001", "old-refresh-0001"),
+            armed: Mutex::new(Some((read_tx, done_rx))),
+        };
+        let (state, g) = (ApiState::default(), gov());
+        std::thread::scope(|s| {
+            let x = s.spawn(|| prepare_in(&state, &dir, &be, &request("1", "https://a.example/api", "GET", "/runs")).map(|_| ()));
+            read_rx.recv_timeout(WAIT).expect("credentials were not read");
+            clear_local(&state, &dir, &be, &g).unwrap();
+            let _ = done_tx.send(());
+            let _ = x.join().unwrap();
+        });
+        assert!(be.inner.val(ACCT_TOKEN).is_none() && be.inner.val(ACCT_REFRESH).is_none());
+        assert!(read_locked_base(&dir).is_none(), "a lock was written for a signed-out session");
     }
 
     #[test]
