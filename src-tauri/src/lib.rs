@@ -2735,7 +2735,12 @@ async fn browser_connect(
     cdp_url: String,
     ts: Option<u64>,
 ) -> Result<(), String> {
-    let host = RealConnectHost { app: &app, gov: gov.inner(), state: state.inner(), ts: ts.unwrap_or(0) };
+    let policy = || load_browser_policy(&app);
+    let audit = |gate: &mut GateState, kind: &str, outcome: &str, summary: &str, ts: u64| {
+        audit_append(&app, gate, kind, "-", outcome, summary, ts);
+    };
+    let deps = BrowserHostDeps { gov: gov.inner(), state: state.inner(), policy: &policy, resolver: browser::system_shared_resolver(), audit: &audit, ts: ts.unwrap_or(0) };
+    let host = RealConnectHost { deps };
     browser_connect_flow(&host, &cdp_url).await
 }
 
@@ -2793,28 +2798,46 @@ impl GuardedOpener {
     }
 }
 
-struct RealConnectHost<'a> {
-    app: &'a AppHandle,
+/// Everything the production host adapters need from the app, handed in from outside so
+/// they can be built in a test with the REAL `Governance` / `BrowserHostState` and a fake
+/// CDP socket (no Tauri `AppHandle`): the governance gate, the session state, the loader
+/// of the user's URL policy (called on every use), the name resolver, and the audit
+/// writer. The Tauri commands build this from the `AppHandle`.
+struct BrowserHostDeps<'a> {
     gov: &'a Governance,
     state: &'a BrowserHostState,
+    policy: &'a (dyn Fn() -> browser::BrowserPolicy + Sync),
+    resolver: browser::SharedResolver,
+    /// Audit writer: (gate, kind, outcome, summary, ts); best effort.
+    audit: &'a (dyn Fn(&mut GateState, &str, &str, &str, u64) + Sync),
     ts: u64,
+}
+
+impl BrowserHostDeps<'_> {
+    fn record(&self, kind: &str, outcome: &str, summary: &str) {
+        if let Ok(mut gate) = self.gov.0.lock() {
+            (self.audit)(&mut gate, kind, outcome, summary, self.ts);
+        }
+    }
+}
+
+struct RealConnectHost<'a> {
+    deps: BrowserHostDeps<'a>,
 }
 
 impl ConnectHost for RealConnectHost<'_> {
     type Conn = browser::CdpConnection;
 
     async fn open_checked(&self, url: &str) -> Result<(Self::Conn, Option<String>), String> {
-        GuardedOpener { policy: load_browser_policy(self.app), resolver: browser::system_shared_resolver() }.open(url).await
+        GuardedOpener { policy: (self.deps.policy)(), resolver: self.deps.resolver.clone() }.open(url).await
     }
 
     fn store(&self, conn: Self::Conn) -> Result<(), String> {
-        self.state.set_connection(conn)
+        self.deps.state.set_connection(conn)
     }
 
     fn audit(&self, outcome: &str, summary: &str) {
-        if let Ok(mut gate) = self.gov.0.lock() {
-            audit_append(self.app, &mut gate, "browser.connect", "-", outcome, summary, self.ts);
-        }
+        self.deps.record("browser.connect", outcome, summary);
     }
 }
 
@@ -2853,7 +2876,12 @@ async fn browser_dispatch(
     action: BrowserActionInput,
     ts: Option<u64>,
 ) -> Result<BrowserResult, String> {
-    let host = RealDispatchHost { app: &app, gov: gov.inner(), state: state.inner(), ts: ts.unwrap_or(0) };
+    let policy = || load_browser_policy(&app);
+    let audit = |gate: &mut GateState, kind: &str, outcome: &str, summary: &str, ts: u64| {
+        audit_append(&app, gate, kind, "-", outcome, summary, ts);
+    };
+    let deps = BrowserHostDeps { gov: gov.inner(), state: state.inner(), policy: &policy, resolver: browser::system_shared_resolver(), audit: &audit, ts: ts.unwrap_or(0) };
+    let host = RealDispatchHost { deps };
     drive_browser_action(&host, &token, &action).await
 }
 
@@ -3057,26 +3085,24 @@ async fn drive_browser_action<H: DispatchHost>(host: &H, token: &str, action: &B
 /// The production host for `drive_browser_action`: the real governance gate, audit
 /// ledger, browser session state and URL policy.
 struct RealDispatchHost<'a> {
-    app: &'a AppHandle,
-    gov: &'a Governance,
-    state: &'a BrowserHostState,
-    ts: u64,
+    deps: BrowserHostDeps<'a>,
 }
 
 impl DispatchHost for RealDispatchHost<'_> {
     type Conn = browser::CdpConnection;
 
     async fn navigate_precheck(&self, url: Option<&str>) -> Option<String> {
-        let policy = load_browser_policy(self.app);
-        browser::navigate_precheck(url, &policy, &browser::system_resolver).await
+        let policy = (self.deps.policy)();
+        let resolver = self.deps.resolver.clone();
+        browser::navigate_precheck(url, &policy, &move |h| resolver(h)).await
     }
 
     fn begin_dispatch(&self) -> Result<Option<Self::Conn>, String> {
-        self.state.begin_dispatch()
+        self.deps.state.begin_dispatch()
     }
 
     fn spend_token(&self, token: &str, kind: &str, binding: &str) -> TokenSpend {
-        match self.gov.0.lock() {
+        match self.deps.gov.0.lock() {
             Ok(mut gate) => {
                 if try_consume_token(&mut gate, token, kind, binding) {
                     TokenSpend::Spent
@@ -3089,18 +3115,17 @@ impl DispatchHost for RealDispatchHost<'_> {
     }
 
     fn end_dispatch(&self, conn: Self::Conn, keep: bool) -> bool {
-        self.state.end_dispatch(conn, keep)
+        self.deps.state.end_dispatch(conn, keep)
     }
 
     async fn landed_verdict(&self, url: Option<&str>) -> Option<String> {
-        let policy = load_browser_policy(self.app);
-        browser::landed_verdict(url, &policy, &browser::system_resolver).await
+        let policy = (self.deps.policy)();
+        let resolver = self.deps.resolver.clone();
+        browser::landed_verdict(url, &policy, &move |h| resolver(h)).await
     }
 
     fn audit(&self, kind: &str, outcome: &str, summary: &str) {
-        if let Ok(mut gate) = self.gov.0.lock() {
-            audit_append(self.app, &mut gate, kind, "-", outcome, summary, self.ts);
-        }
+        self.deps.record(kind, outcome, summary);
     }
 }
 
@@ -5425,6 +5450,20 @@ mod browser_wiring_tests {
     }
 
     #[test]
+    fn braavo_flow_interact_token_binding_covers_kind_selector_and_value() {
+        let spend = |kind: &str, sel: &str, value: &str| {
+            let h = FakeHost::new(Some(browser::PageGate::Proceed), Ok(serde_json::json!(1)));
+            dispatch(&h, serde_json::json!({ "op": "interact", "kind": kind, "selector": sel, "value": value })).unwrap();
+            h.lines().into_iter().find(|l| l.starts_with("spend:")).unwrap()
+        };
+        let base = spend("type", "#a", "X");
+        assert_ne!(base, spend("type", "#a", "Y"), "value must be bound");
+        assert_ne!(base, spend("type", "#b", "X"), "selector must be bound");
+        assert_ne!(base, spend("select", "#a", "X"), "interact kind must be bound");
+        assert_eq!(base, spend("type", "#a", "X"));
+    }
+
+    #[test]
     fn braavo_flow_unknown_op_is_refused_and_audited_with_nothing_run() {
         let h = FakeHost::new(None, Ok(serde_json::json!("x")));
         let e = dispatch(&h, serde_json::json!({ "op": "teleport" })).err().unwrap();
@@ -5559,5 +5598,358 @@ mod browser_wiring_tests {
         };
         assert!(cmd("async fn browser_connect(").contains("browser_connect_flow(&host"));
         assert!(cmd("async fn browser_dispatch(").contains("drive_browser_action(&host"));
+    }
+}
+
+#[cfg(test)]
+mod browser_real_host_tests {
+    //! END-TO-END tests of the production host adapters (`RealDispatchHost`,
+    //! `RealConnectHost`, the CDP page driver): the REAL `Governance` gate, the REAL
+    //! `BrowserHostState` and a REAL `CdpConnection` talking to a scripted fake DevTools
+    //! socket on loopback. No Tauri `AppHandle`, no browser. Each assertion is an
+    //! observable outcome: what reached the socket, whether the token was spent, whether
+    //! the session survived, what was audited.
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::Message;
+
+    struct Rig {
+        rt: tokio::runtime::Runtime,
+        gov: Governance,
+        state: BrowserHostState,
+        policy: StdMutex<browser::BrowserPolicy>,
+        ledger: StdMutex<Vec<String>>,
+        page: Arc<StdMutex<String>>,
+        redirect: Arc<StdMutex<Option<String>>>,
+        seen: Arc<StdMutex<Vec<Value>>>,
+        url: String,
+    }
+
+    impl Rig {
+        fn new(initial_page: &str) -> Self {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let page = Arc::new(StdMutex::new(initial_page.to_string()));
+            let redirect: Arc<StdMutex<Option<String>>> = Default::default();
+            let seen: Arc<StdMutex<Vec<Value>>> = Default::default();
+            let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+            let url = format!("ws://{}/devtools/page/x", listener.local_addr().unwrap());
+            let (p, r, s) = (page.clone(), redirect.clone(), seen.clone());
+            rt.spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                while let Some(Ok(Message::Text(t))) = ws.next().await {
+                    let req: Value = serde_json::from_str(&t).unwrap();
+                    s.lock().unwrap().push(req.clone());
+                    let id = req["id"].clone();
+                    match req["method"].as_str().unwrap_or("") {
+                        "Page.navigate" => {
+                            let target = req["params"]["url"].as_str().unwrap_or("").to_string();
+                            let landed = if target == "about:blank" { target } else { r.lock().unwrap().take().unwrap_or(target) };
+                            *p.lock().unwrap() = landed;
+                            let _ = ws.send(Message::Text(json!({ "id": id, "result": {} }).to_string().into())).await;
+                            let _ = ws.send(Message::Text(json!({ "method": "Page.loadEventFired", "params": {} }).to_string().into())).await;
+                        }
+                        "Runtime.evaluate" => {
+                            let expr = req["params"]["expression"].as_str().unwrap_or("");
+                            let value = if expr == "location.href" {
+                                json!(p.lock().unwrap().clone())
+                            } else if expr.contains("outerHTML") {
+                                json!("<html></html>")
+                            } else if expr == "1+1" {
+                                json!(2)
+                            } else {
+                                json!({ "ok": true })
+                            };
+                            let reply = json!({ "id": id, "result": { "result": { "type": "string", "value": value } } });
+                            let _ = ws.send(Message::Text(reply.to_string().into())).await;
+                        }
+                        _ => {
+                            let _ = ws.send(Message::Text(json!({ "id": id, "result": {} }).to_string().into())).await;
+                        }
+                    }
+                }
+            });
+            Rig { rt, gov: Governance(StdMutex::new(GateState::default())), state: BrowserHostState::default(), policy: StdMutex::new(browser::BrowserPolicy::default()), ledger: Default::default(), page, redirect, seen, url }
+        }
+
+        fn run<F: std::future::Future>(&self, f: F) -> F::Output {
+            self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), f).await.expect("flow timed out") })
+        }
+
+        fn with_deps<R>(&self, f: impl FnOnce(BrowserHostDeps<'_>) -> R) -> R {
+            let policy = || self.policy.lock().unwrap().clone();
+            let audit = |_g: &mut GateState, kind: &str, outcome: &str, summary: &str, _ts: u64| {
+                self.ledger.lock().unwrap().push(format!("{kind}:{outcome}:{summary}"));
+            };
+            let resolver: browser::SharedResolver = Arc::new(|h: String| {
+                Box::pin(async move { Ok(vec![if h == "private.example" { "10.0.0.5" } else { "93.184.216.34" }.parse().unwrap()]) })
+            });
+            f(BrowserHostDeps { gov: &self.gov, state: &self.state, policy: &policy, resolver, audit: &audit, ts: 1 })
+        }
+
+        fn connect(&self) -> Result<(), String> {
+            self.with_deps(|deps| self.run(browser_connect_flow(&RealConnectHost { deps }, &self.url)))
+        }
+
+        fn dispatch(&self, token: &str, action: Value) -> Result<BrowserResult, String> {
+            let action: BrowserActionInput = serde_json::from_value(action).unwrap();
+            self.with_deps(|deps| self.run(drive_browser_action(&RealDispatchHost { deps }, token, &action)))
+        }
+
+        /// Mint a one-time token exactly as `request_action` stores it.
+        fn mint(&self, kind: &str, detail: &ActionDetail) -> String {
+            let mut gate = self.gov.0.lock().unwrap();
+            gate.seq += 1;
+            let token = format!("tok{}", gate.seq);
+            let stamp = gate.scope.stamp(APPROVAL_DIALOG_TIMEOUT);
+            gate.tokens.insert(token.clone(), Bound { action_id: "a".into(), kind: kind.into(), binding: detail.binding(kind), summary: "s".into(), dialog_text: "d".into(), stamp });
+            token
+        }
+
+        fn tokens_left(&self) -> usize {
+            self.gov.0.lock().unwrap().tokens.len()
+        }
+        fn has_conn(&self) -> bool {
+            self.state.0.lock().unwrap().conn.is_some()
+        }
+        fn set_page(&self, url: &str) {
+            *self.page.lock().unwrap() = url.to_string();
+        }
+        fn methods(&self) -> Vec<String> {
+            self.seen.lock().unwrap().iter().filter_map(|r| r["method"].as_str().map(String::from)).collect()
+        }
+        fn count(&self, method: &str) -> usize {
+            self.methods().iter().filter(|m| *m == method).count()
+        }
+        fn expressions(&self) -> Vec<String> {
+            self.seen.lock().unwrap().iter().filter(|r| r["method"] == "Runtime.evaluate").filter_map(|r| r["params"]["expression"].as_str().map(String::from)).collect()
+        }
+        fn ledger_has(&self, prefix: &str) -> bool {
+            self.ledger.lock().unwrap().iter().any(|l| l.starts_with(prefix))
+        }
+    }
+
+    fn nav_detail(url: &str) -> ActionDetail {
+        ActionDetail { url: Some(url.into()), ..Default::default() }
+    }
+    fn nav(url: &str) -> Value {
+        json!({ "op": "navigate", "url": url })
+    }
+    fn eval_detail(js: &str) -> ActionDetail {
+        ActionDetail { js: Some(js.into()), ..Default::default() }
+    }
+    fn interact_detail(kind: &str, selector: &str, value: Option<&str>) -> ActionDetail {
+        ActionDetail { interact_kind: Some(kind.into()), selector: Some(selector.into()), value: value.map(String::from), ..Default::default() }
+    }
+    fn read() -> Value {
+        json!({ "op": "read", "what": "dom" })
+    }
+
+    #[test]
+    fn braavo_real_host_precheck_refuses_before_the_token_and_the_socket() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let urls = ["file:///etc/passwd", "http://127.0.0.1/", "http://169.254.169.254/latest", "http://private.example/"];
+        for url in urls {
+            let tok = rig.mint("browser.navigate", &nav_detail(url));
+            let e = rig.dispatch(&tok, nav(url)).err().unwrap_or_else(|| panic!("{url} must be refused"));
+            assert!(!e.is_empty());
+        }
+        assert_eq!(rig.count("Page.navigate"), 0, "nothing may reach the page: {:?}", rig.methods());
+        assert_eq!(rig.tokens_left(), urls.len(), "a policy deny never spends the token");
+        assert!(rig.has_conn(), "a refused navigate keeps the session");
+        assert!(rig.ledger_has("browser.navigate:denied:"), "{:?}", rig.ledger.lock().unwrap());
+    }
+
+    #[test]
+    fn braavo_real_host_uses_the_users_policy_for_precheck_landing_and_connect() {
+        // precheck + landing: a user deny list is honoured, the defaults are not substituted
+        let rig = Rig::new("https://example.com/");
+        *rig.policy.lock().unwrap() = browser::parse_policy(Some(r#"{"deny":["blocked.example"]}"#));
+        rig.connect().unwrap();
+        let tok = rig.mint("browser.navigate", &nav_detail("https://blocked.example/"));
+        assert!(rig.dispatch(&tok, nav("https://blocked.example/")).is_err());
+        assert_eq!(rig.count("Page.navigate"), 0);
+        // landing on a user-denied host after an allowed navigate is an escape
+        *rig.redirect.lock().unwrap() = Some("https://blocked.example/x".into());
+        let tok = rig.mint("browser.navigate", &nav_detail("https://example.com/"));
+        let r = rig.dispatch(&tok, nav("https://example.com/")).unwrap();
+        assert!(!r.ok && r.error.unwrap().starts_with("navigation refused"));
+        // connect: a page already on a user-denied host is parked
+        let rig = Rig::new("https://blocked.example/");
+        *rig.policy.lock().unwrap() = browser::parse_policy(Some(r#"{"deny":["blocked.example"]}"#));
+        rig.connect().unwrap();
+        assert_eq!(rig.page.lock().unwrap().as_str(), "about:blank");
+        assert!(rig.ledger_has("browser.connect:denied:existing page parked on about:blank"), "{:?}", rig.ledger.lock().unwrap());
+    }
+
+    #[test]
+    fn braavo_real_host_connect_is_guarded_stores_the_session_and_audits() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        assert!(rig.methods().contains(&"Fetch.enable".to_string()), "request interception must be on: {:?}", rig.methods());
+        assert!(rig.expressions().contains(&"location.href".to_string()), "the current page must be judged");
+        assert!(rig.has_conn(), "the connection must be stored");
+        assert!(rig.ledger_has("browser.connect:success:browser connected to 127.0.0.1"), "{:?}", rig.ledger.lock().unwrap());
+        // a blocked existing page is parked before the session is usable
+        let rig = Rig::new("http://10.1.2.3/admin");
+        rig.connect().unwrap();
+        assert_eq!(rig.count("Page.navigate"), 1);
+        assert_eq!(rig.page.lock().unwrap().as_str(), "about:blank");
+    }
+
+    #[test]
+    fn braavo_real_host_spends_a_valid_token_once_and_runs_the_action_in_order() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let tok = rig.mint("browser.eval", &eval_detail("1+1"));
+        let r = rig.dispatch(&tok, json!({ "op": "eval", "js": "1+1" })).unwrap();
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.value, Some(json!(2)));
+        assert_eq!(rig.tokens_left(), 0, "the token is one-time");
+        assert!(rig.expressions().contains(&"1+1".to_string()), "the RAW js reaches the page: {:?}", rig.expressions());
+        assert!(rig.has_conn(), "a good action keeps the session");
+        let l = rig.ledger.lock().unwrap().clone();
+        let c = l.iter().position(|x| x.starts_with("browser.eval:consumed:")).expect("consumed audited");
+        let s = l.iter().position(|x| x.starts_with("browser.eval:success:")).expect("success audited");
+        assert!(c < s && !l.iter().any(|x| x.contains("1+1")), "raw js is never audited: {l:?}");
+        // the same token again: replay rejected, session kept, nothing driven
+        let before = rig.expressions().len();
+        assert_eq!(rig.dispatch(&tok, json!({ "op": "eval", "js": "1+1" })).err().unwrap(), "invalid or already-spent token");
+        assert_eq!(rig.expressions().len(), before);
+        assert!(rig.has_conn());
+        assert!(rig.ledger_has("browser.eval:replay-rejected:"));
+    }
+
+    #[test]
+    fn braavo_real_host_token_is_bound_to_kind_and_exact_action() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let drove = |rig: &Rig| rig.expressions().iter().any(|e| e != "location.href");
+        // unknown / forged token
+        assert!(rig.dispatch("forged", json!({ "op": "eval", "js": "1+1" })).is_err());
+        // right binding but another KIND (a read token cannot run an eval)
+        let tok = rig.mint("browser.read", &ActionDetail::default());
+        assert!(rig.dispatch(&tok, json!({ "op": "eval", "js": "1+1" })).is_err());
+        // an approval for one script cannot be spent on another
+        let tok2 = rig.mint("browser.eval", &eval_detail("safe()"));
+        assert!(rig.dispatch(&tok2, json!({ "op": "eval", "js": "evil()" })).is_err());
+        // an approval for one URL cannot be spent on another
+        let tok3 = rig.mint("browser.navigate", &nav_detail("https://a.example/"));
+        assert!(rig.dispatch(&tok3, nav("https://b.example/")).is_err());
+        assert!(!drove(&rig), "nothing may run: {:?}", rig.expressions());
+        assert_eq!(rig.count("Page.navigate"), 0);
+        assert_eq!(rig.tokens_left(), 3, "a mismatched token is not burned");
+        assert!(rig.has_conn(), "a rejected token keeps the live session");
+    }
+
+    #[test]
+    fn braavo_real_host_poisoned_gate_runs_nothing_and_keeps_the_session() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let tok = rig.mint("browser.eval", &eval_detail("1+1"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = rig.gov.0.lock().unwrap();
+            panic!("poison the governance lock");
+        }));
+        let e = rig.dispatch(&tok, json!({ "op": "eval", "js": "1+1" })).err().unwrap();
+        assert_eq!(e, "gate poisoned");
+        assert!(!rig.expressions().contains(&"1+1".to_string()), "the action must not run");
+        assert!(rig.has_conn());
+    }
+
+    #[test]
+    fn braavo_real_host_interact_token_is_bound_to_the_typed_value() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let tok = rig.mint("browser.interact", &interact_detail("type", "#amount", Some("10")));
+        let typed = |v: &str| json!({ "op": "interact", "kind": "type", "selector": "#amount", "value": v });
+        assert!(rig.dispatch(&tok, typed("9999")).is_err(), "an approval to type X cannot be spent to type Y");
+        assert!(rig.dispatch(&tok, json!({ "op": "interact", "kind": "click", "selector": "#amount" })).is_err(), "nor to click");
+        assert!(rig.dispatch(&tok, json!({ "op": "interact", "kind": "type", "selector": "#other", "value": "10" })).is_err(), "nor on another selector");
+        assert!(!rig.expressions().iter().any(|e| e.contains("9999")), "{:?}", rig.expressions());
+        assert_eq!(rig.tokens_left(), 1, "the mismatches did not burn the token");
+        let r = rig.dispatch(&tok, typed("10")).unwrap();
+        assert!(r.ok, "{:?}", r.error);
+        assert!(rig.expressions().iter().any(|e| e.contains("\"10\"") && e.contains("#amount")), "{:?}", rig.expressions());
+        assert_eq!(rig.tokens_left(), 0);
+    }
+
+    #[test]
+    fn braavo_real_host_gate_refuses_reads_and_actions_on_a_blocked_page() {
+        for (action, kind, detail) in [
+            (read(), "browser.read", ActionDetail::default()),
+            (json!({ "op": "eval", "js": "document.title" }), "browser.eval", eval_detail("document.title")),
+            (json!({ "op": "interact", "kind": "click", "selector": "#a" }), "browser.interact", interact_detail("click", "#a", None)),
+        ] {
+            let rig = Rig::new("https://example.com/");
+            rig.connect().unwrap();
+            rig.set_page("http://10.1.2.3/admin"); // the page moved to a private address after connect
+            let tok = rig.mint(kind, &detail);
+            let r = rig.dispatch(&tok, action).unwrap();
+            assert!(!r.ok && r.error.as_deref().unwrap_or("").contains("page address blocked"), "{kind}: {r:?}", r = (r.ok, &r.error));
+            assert!(!rig.expressions().iter().any(|e| e.contains("outerHTML") || e.contains("document.title") || e.contains("#a")), "{kind}: the driver must receive nothing: {:?}", rig.expressions());
+            assert_eq!(rig.page.lock().unwrap().as_str(), "about:blank", "{kind}: the page is parked");
+            assert!(rig.has_conn(), "{kind}: a refused page keeps the session");
+            assert!(rig.ledger_has(&format!("{kind}:denied:page address blocked")), "{kind}: {:?}", rig.ledger.lock().unwrap());
+        }
+    }
+
+    #[test]
+    fn braavo_real_host_a_navigate_that_lands_off_policy_drops_the_session() {
+        for landed in ["http://169.254.169.254/", "file:///etc/passwd", "http://private.example/"] {
+            let rig = Rig::new("https://example.com/");
+            rig.connect().unwrap();
+            *rig.redirect.lock().unwrap() = Some(landed.into());
+            let tok = rig.mint("browser.navigate", &nav_detail("https://example.com/next"));
+            let r = rig.dispatch(&tok, nav("https://example.com/next")).unwrap();
+            assert!(!r.ok && r.value.is_none(), "{landed}");
+            assert!(r.error.unwrap().starts_with("navigation refused: "), "{landed}");
+            assert!(!rig.has_conn(), "{landed}: the escaped session must be dropped");
+            assert!(!rig.ledger_has("browser.navigate:success"), "{landed}");
+            assert!(rig.ledger_has("browser.navigate:error:"), "{landed}");
+        }
+    }
+
+    #[test]
+    fn braavo_real_host_end_dispatch_honours_keep() {
+        // keep=true: a good navigate and a read both leave the session usable and reusable
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let tok = rig.mint("browser.navigate", &nav_detail("https://example.com/next"));
+        assert!(rig.dispatch(&tok, nav("https://example.com/next")).unwrap().ok);
+        assert!(rig.has_conn());
+        let tok = rig.mint("browser.read", &ActionDetail::default());
+        let r = rig.dispatch(&tok, read()).unwrap();
+        assert!(r.ok && r.value == Some(json!("<html></html>")), "{:?}", r.error);
+        assert!(rig.has_conn());
+        // keep=false: an escaped navigate ends the session, so the next dispatch has none
+        *rig.redirect.lock().unwrap() = Some("http://10.0.0.9/".into());
+        let tok = rig.mint("browser.navigate", &nav_detail("https://example.com/again"));
+        assert!(!rig.dispatch(&tok, nav("https://example.com/again")).unwrap().ok);
+        assert!(!rig.has_conn(), "keep=false must drop the connection");
+        let tok = rig.mint("browser.read", &ActionDetail::default());
+        assert!(rig.dispatch(&tok, read()).err().unwrap().contains("no active browser connection"));
+        assert_eq!(rig.tokens_left(), 1, "a missing connection does not burn the token");
+    }
+
+    #[test]
+    fn braavo_real_host_driver_routes_every_operation_to_its_own_page_call() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let tok = rig.mint("browser.read", &ActionDetail::default());
+        assert!(rig.dispatch(&tok, json!({ "op": "read", "what": "url" })).unwrap().value == Some(json!("https://example.com/")));
+        let tok = rig.mint("browser.read", &ActionDetail::default());
+        assert!(rig.dispatch(&tok, read()).unwrap().ok);
+        assert!(rig.expressions().iter().any(|e| e.contains("outerHTML")));
+        let tok = rig.mint("browser.interact", &interact_detail("click", "#go", None));
+        assert!(rig.dispatch(&tok, json!({ "op": "interact", "kind": "click", "selector": "#go" })).unwrap().ok);
+        assert!(rig.expressions().iter().any(|e| e.contains("el.click()") && e.contains("#go")));
+        let tok = rig.mint("browser.navigate", &nav_detail("https://example.com/p"));
+        assert!(rig.dispatch(&tok, nav("https://example.com/p")).unwrap().ok);
+        assert_eq!(rig.count("Page.navigate"), 1);
     }
 }
