@@ -4790,13 +4790,15 @@ async fn computer_dispatch(
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
             match op_owned.as_str() {
                 "screenshot" => {
-                    let png = host::screenshot()?;
+                    // Only the target app's window; its size in points keeps the pixel-to-point scale.
+                    let (png, win) = host::screenshot_window(&target)?;
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
-                    let (pw, ph) = host::display_points();
+                    let (pw, ph) = (win.width, win.height);
                     Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph) })
                 }
                 "click" | "double_click" | "right_click" => {
                     let (px, py) = point()?;
+                    let (px, py) = host::window_point(&target, px, py)?;
                     host::click(px, py, &op_owned)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -4814,6 +4816,7 @@ async fn computer_dispatch(
                 }
                 _ => {
                     let (px, py) = point()?;
+                    let (px, py) = host::window_point(&target, px, py)?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))
