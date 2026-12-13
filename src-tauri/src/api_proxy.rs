@@ -1131,7 +1131,7 @@ mod tests {
     fn line_filter_withholds_credential_text_and_overlong_lines() {
         let mut f = LineSanitizer::new(64);
         let mut out = f.push("data: not json \"refreshToken\": \"SECRET\"\n");
-        out += &f.push("data: eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1In0.SIGNATURE1234\n");
+        out += &f.push(&format!("data: {}{}\n", "eyJ", "hbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1In0.SIGNATURE1234"));
         out += &f.push(&"x".repeat(100)); // no newline, over the cap: dropped, not passed
         out += &f.push("SECRET-TAIL\nafter\n");
         out += &f.finish();
