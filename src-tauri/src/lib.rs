@@ -2754,10 +2754,10 @@ async fn browser_connect(
     }
     // Connect BEFORE taking the state lock (never hold a lock across an await).
     let policy = load_browser_policy(&app);
-    let mut conn = browser::CdpConnection::connect_guarded(url, policy).await?;
-    // The page may already sit on a blocked address (e.g. a reconnect): park it on
+    // The page may already sit on a blocked address (e.g. a reconnect): it is parked on
     // about:blank now; the audit line keeps the trail. A failed check fails the connect.
-    if let Some(reason) = conn.check_page().await? {
+    let (conn, parked) = browser::connect_checked(url, policy, browser::system_shared_resolver()).await?;
+    if let Some(reason) = parked {
         audit_deny(&format!("existing page parked on about:blank ({reason})"));
     }
     state.set_connection(conn)?;
@@ -2901,9 +2901,9 @@ async fn browser_dispatch(
     // (reconnect, in-page redirect, script navigation) is parked on about:blank and the
     // action is refused.
     if kind != "browser.navigate" {
-        match conn.check_page().await {
-            Ok(None) => {}
-            Ok(Some(reason)) => {
+        match browser::gate_page(&mut conn).await {
+            browser::PageGate::Proceed => {}
+            browser::PageGate::Refuse(reason) => {
                 for e in conn.take_event_errors() {
                     audit_browser("error", &e);
                 }
@@ -2914,7 +2914,7 @@ async fn browser_dispatch(
                 }
                 return Ok(BrowserResult { ok: false, value: None, error: Some(reason) });
             }
-            Err(e) => {
+            browser::PageGate::Drop(e) => {
                 let honored = state.end_dispatch(conn, false); // transport failure — drop
                 audit_browser("error", "page address check failed");
                 if honored {
@@ -4986,4 +4986,61 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod browser_wiring_tests {
+    /// Source of one top-level item, from its signature to the next top-level marker.
+    fn body(sig: &str, end: &str) -> &'static str {
+        let src: &'static str = include_str!("lib.rs");
+        let start = src.find(sig).unwrap_or_else(|| panic!("{sig} not found"));
+        let rest = &src[start..];
+        &rest[..rest.find(end).unwrap_or(rest.len())]
+    }
+
+    fn at(hay: &str, needle: &str) -> usize {
+        hay.find(needle).unwrap_or_else(|| panic!("`{needle}` missing from the command"))
+    }
+
+    #[test]
+    fn braavo_browser_connect_command_uses_the_guarded_checked_connect() {
+        let b = body("async fn browser_connect(", "/// Drop the active CDP connection");
+        assert!(b.contains("browser::connect_checked("), "browser_connect must go through connect_checked");
+        assert!(!b.contains("CdpConnection::connect("), "no plain (unguarded) connect in browser_connect");
+        assert!(at(b, "connect_checked(") < at(b, "state.set_connection("), "guarded connect + page check come before the connection is stored");
+    }
+
+    #[test]
+    fn braavo_browser_dispatch_command_keeps_precheck_token_gate_drive_landed_order() {
+        let b = body("async fn browser_dispatch(", "// ── MCP client");
+        let pre = at(b, "browser::navigate_precheck(");
+        let begin = at(b, "state.begin_dispatch()");
+        let token = at(b, "try_consume_token(");
+        let gate = at(b, "browser::gate_page(");
+        let drive = at(b, "browser_drive(&mut conn");
+        let landed = at(b, "browser::landed_verdict(");
+        // The verdicts must be the branch conditions themselves, not computed and dropped.
+        for cond in ["if let Some(reason) = browser::navigate_precheck(", "match browser::gate_page(&mut conn)", "if let Some(reason) = browser::landed_verdict("] {
+            assert!(b.contains(cond), "`{cond}` must decide the branch");
+        }
+        assert!(pre < begin && pre < token, "policy precheck runs before the token is spent");
+        assert!(token < gate, "page check follows the token");
+        assert!(gate < drive, "page check runs before the page is driven");
+        assert!(drive < landed, "landed verdict judges the drive result");
+        // navigate_precheck is conditioned on navigate and its refusal returns Err.
+        let pre_block = &b[pre.saturating_sub(120)..pre + 260];
+        assert!(pre_block.contains("browser.navigate") && pre_block.contains("return Err(reason)"), "{pre_block}");
+        // gate_page Drop drops the session (end_dispatch(.., false)); Refuse keeps it.
+        let g = &b[gate..drive];
+        let drop_arm = &g[at(g, "PageGate::Drop(")..];
+        assert!(drop_arm.contains("end_dispatch(conn, false)"), "an unjudgeable page drops the session");
+        let refuse_arm = &g[at(g, "PageGate::Refuse(")..at(g, "PageGate::Drop(")];
+        assert!(refuse_arm.contains("ok: false"), "a blocked page refuses the action");
+        // landed verdict: a refusal drops the session and reports failure.
+        let l = &b[landed..];
+        let verdict_arm = &l[..at(l, "let honored = state.end_dispatch(conn, true)")];
+        assert!(verdict_arm.contains("end_dispatch(conn, false)") && verdict_arm.contains("ok: false"), "{verdict_arm}");
+        // interception errors are audited.
+        assert!(b.matches("take_event_errors()").count() >= 2, "event errors reach the audit trail on both paths");
+    }
 }
