@@ -50,7 +50,7 @@ use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
 
 use super::{
-    auth_clear, config_dir, make_backend, Governance, SecretBackend, ACCT_REFRESH, ACCT_TOKEN,
+    auth_clear, config_dir, make_backend, Governance, SecretBackend,
 };
 
 const BASE_FILE: &str = "api-base";
@@ -417,7 +417,8 @@ fn exposable(name: &str) -> bool {
 // ── State ────────────────────────────────────────────────────────────────────
 
 pub struct ApiState {
-    client: reqwest::Client,
+    /// The only handle to the network; its inner client is private to `gate`.
+    client: gate::Sender,
     refresh_gate: tokio::sync::Mutex<()>,
     /// Credential epoch. Sign-out and login bump it and hold this lock while they
     /// touch the keychain; a refresh that started before the bump must not write.
@@ -435,14 +436,8 @@ type TestPause = (&'static str, usize, std::sync::mpsc::Sender<()>, std::sync::m
 
 impl Default for ApiState {
     fn default() -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("Braavolabs-Desktop/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("http client");
         Self {
-            client,
+            client: gate::Sender::new(),
             refresh_gate: tokio::sync::Mutex::new(()),
             epoch: Mutex::new(0),
             cancels: Mutex::new(HashMap::new()),
@@ -559,16 +554,6 @@ pub struct AuthSession {
     placeholder: Option<String>,
 }
 
-/// Signed in = access token OR refresh token (a refresh token alone can mint a session).
-fn session_of(creds: &Credentials) -> AuthSession {
-    match &creds.token {
-        Some(t) => AuthSession { signed_in: true, placeholder: Some(placeholder_token(t)) },
-        None => AuthSession {
-            signed_in: creds.refresh_token.is_some(),
-            placeholder: creds.refresh_token.as_ref().map(|_| placeholder_token("")),
-        },
-    }
-}
 
 /// Auth endpoints are request/response only; they are never streamed.
 fn stream_allowed(norm: &str) -> Result<(), String> {
@@ -587,36 +572,6 @@ fn should_refresh(status: StatusCode, authed: bool, has_refresh: bool, norm: &st
 
 // ── Credential access (host only) ────────────────────────────────────────────
 
-struct Credentials {
-    token: Option<String>,
-    refresh_token: Option<String>,
-}
-
-fn load_credentials(dir: &Path, backend: &dyn SecretBackend) -> Result<Credentials, String> {
-    if auth_clear::is_signed_out(dir)? {
-        return Ok(Credentials { token: None, refresh_token: None });
-    }
-    super::migrate_legacy(backend, dir)?;
-    Ok(Credentials { token: backend.get(ACCT_TOKEN)?, refresh_token: backend.get(ACCT_REFRESH)? })
-}
-
-fn restore_account(backend: &dyn SecretBackend, account: &str, prev: &Option<String>) -> Result<(), String> {
-    match prev {
-        Some(v) => backend.set(account, v),
-        None => backend.delete(account),
-    }
-}
-
-/// Current stored secret VALUES (to mask them out of every response).
-fn secret_values(c: &Credentials) -> Vec<String> {
-    let mut v: Vec<String> = c.token.iter().chain(c.refresh_token.iter()).cloned().collect();
-    v.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    v
-}
-
-fn secret_snapshot(dir: &Path, backend: &dyn SecretBackend) -> Result<Vec<String>, String> {
-    Ok(secret_values(&load_credentials(dir, backend)?))
-}
 
 fn union_secrets(mut a: Vec<String>, b: Vec<String>) -> Vec<String> {
     for s in b {
@@ -628,40 +583,6 @@ fn union_secrets(mut a: Vec<String>, b: Vec<String>) -> Vec<String> {
     a
 }
 
-/// Persist the rotated pair as one unit: if any step fails, both accounts are put
-/// back as they were, so no half-written pair (new token, old refresh) remains;
-/// if even the restore fails, both accounts are deleted (signed out, never mixed).
-/// `replace_refresh`: a login without a refresh token must drop the previous
-/// account's refresh token instead of pairing it with the new access token.
-fn store_credentials(
-    dir: &Path,
-    backend: &dyn SecretBackend,
-    token: &str,
-    refresh_token: Option<&str>,
-    replace_refresh: bool,
-) -> Result<(), String> {
-    let prev_token = backend.get(ACCT_TOKEN)?;
-    let prev_refresh = backend.get(ACCT_REFRESH)?;
-    let written = (|| {
-        backend.set(ACCT_TOKEN, token)?;
-        match refresh_token {
-            Some(r) => backend.set(ACCT_REFRESH, r)?,
-            None if replace_refresh => backend.delete(ACCT_REFRESH)?,
-            None => {}
-        }
-        auth_clear::allow_rehydrate(dir)
-    })();
-    if written.is_err() {
-        let a = restore_account(backend, ACCT_TOKEN, &prev_token);
-        let b = restore_account(backend, ACCT_REFRESH, &prev_refresh);
-        if a.is_err() || b.is_err() {
-            // Last resort: a half pair is worse than no pair.
-            let _ = backend.delete(ACCT_TOKEN);
-            let _ = backend.delete(ACCT_REFRESH);
-        }
-    }
-    written
-}
 
 fn read_locked_base(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(BASE_FILE)).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
@@ -683,9 +604,11 @@ static ADOPT_GATE: Mutex<()> = Mutex::new(());
 
 /// Pick the base for this call and, when credentials exist but no lock does
 /// (session saved by a build that predates the lock), lock the adopted base NOW.
-fn select_base(dir: &Path, requested: &str, has_credentials: bool) -> Result<Url, String> {
+fn select_base(state: &ApiState, dir: &Path, requested: &str, has_credentials: bool) -> Result<Url, String> {
     let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
     let locked = read_locked_base(dir);
+    // Test-only pause (runs under the adoption gate): a login may try to slip in here.
+    state.checkpoint("adopt");
     let base = choose_base(requested, locked.as_deref(), has_credentials)?;
     if has_credentials && locked.is_none() {
         lock_base(dir, &base)?;
@@ -709,6 +632,122 @@ fn ensure_locked(dir: &Path, base: &Url) -> Result<(), String> {
 /// `Authorization` header and the refresh-token body inside `send`.
 mod gate {
     use super::*;
+    use crate::{ACCT_REFRESH, ACCT_TOKEN};
+
+    /// The only network handle (YENI-17 r5). The `reqwest::Client` is private to
+    /// this module: nothing outside `gate` can build a request, so nothing outside
+    /// `gate::send` can reach the network.
+    pub(super) struct Sender {
+        client: reqwest::Client,
+    }
+
+    impl Sender {
+        pub(super) fn new() -> Self {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(CONNECT_TIMEOUT)
+                .user_agent(concat!("Braavolabs-Desktop/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("http client");
+            Self { client }
+        }
+    }
+
+    /// Signed in = access token OR refresh token (a refresh token alone can mint a session).
+    pub(super) fn session_of(token: Option<&str>, refresh: Option<&str>) -> AuthSession {
+        match token {
+            Some(t) => AuthSession { signed_in: true, placeholder: Some(placeholder_token(t)) },
+            None => AuthSession { signed_in: refresh.is_some(), placeholder: refresh.map(|_| placeholder_token("")) },
+        }
+    }
+
+    /// What the webview may learn about the stored session (no credential).
+    pub(super) fn session(dir: &Path, backend: &dyn SecretBackend) -> Result<AuthSession, String> {
+        let c = load_credentials(dir, backend)?;
+        Ok(session_of(c.token.as_deref(), c.refresh_token.as_deref()))
+    }
+
+    /// Whether any credential (access OR refresh) is stored.
+    pub(super) fn has_credentials(dir: &Path, backend: &dyn SecretBackend) -> Result<bool, String> {
+        let c = load_credentials(dir, backend)?;
+        Ok(c.token.is_some() || c.refresh_token.is_some())
+    }
+
+    pub(super) fn has_refresh(dir: &Path, backend: &dyn SecretBackend) -> Result<bool, String> {
+        Ok(load_credentials(dir, backend)?.refresh_token.is_some())
+    }
+
+    /// Delete both accounts (marker kept). Used by sign-out and a rejected refresh.
+    pub(super) fn clear_pair(dir: &Path, backend: &dyn SecretBackend) -> Result<(), String> {
+        auth_clear::clear_auth(dir, [ACCT_TOKEN, ACCT_REFRESH], |a| backend.delete(a))
+    }
+
+    struct Credentials {
+        token: Option<String>,
+        refresh_token: Option<String>,
+    }
+
+    fn load_credentials(dir: &Path, backend: &dyn SecretBackend) -> Result<Credentials, String> {
+        if auth_clear::is_signed_out(dir)? {
+            return Ok(Credentials { token: None, refresh_token: None });
+        }
+        crate::migrate_legacy(backend, dir)?;
+        Ok(Credentials { token: backend.get(ACCT_TOKEN)?, refresh_token: backend.get(ACCT_REFRESH)? })
+    }
+
+    fn restore_account(backend: &dyn SecretBackend, account: &str, prev: &Option<String>) -> Result<(), String> {
+        match prev {
+            Some(v) => backend.set(account, v),
+            None => backend.delete(account),
+        }
+    }
+
+    /// Current stored secret VALUES (to mask them out of every response).
+    fn secret_values(c: &Credentials) -> Vec<String> {
+        let mut v: Vec<String> = c.token.iter().chain(c.refresh_token.iter()).cloned().collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        v
+    }
+
+    pub(super) fn secret_snapshot(dir: &Path, backend: &dyn SecretBackend) -> Result<Vec<String>, String> {
+        Ok(secret_values(&load_credentials(dir, backend)?))
+    }
+
+    /// Persist the rotated pair as one unit: if any step fails, both accounts are put
+    /// back as they were, so no half-written pair (new token, old refresh) remains;
+    /// if even the restore fails, both accounts are deleted (signed out, never mixed).
+    /// `replace_refresh`: a login without a refresh token must drop the previous
+    /// account's refresh token instead of pairing it with the new access token.
+    pub(super) fn store_credentials(
+        dir: &Path,
+        backend: &dyn SecretBackend,
+        token: &str,
+        refresh_token: Option<&str>,
+        replace_refresh: bool,
+    ) -> Result<(), String> {
+        let prev_token = backend.get(ACCT_TOKEN)?;
+        let prev_refresh = backend.get(ACCT_REFRESH)?;
+        let written = (|| {
+            backend.set(ACCT_TOKEN, token)?;
+            match refresh_token {
+                Some(r) => backend.set(ACCT_REFRESH, r)?,
+                None if replace_refresh => backend.delete(ACCT_REFRESH)?,
+                None => {}
+            }
+            auth_clear::allow_rehydrate(dir)
+        })();
+        if written.is_err() {
+            let a = restore_account(backend, ACCT_TOKEN, &prev_token);
+            let b = restore_account(backend, ACCT_REFRESH, &prev_refresh);
+            if a.is_err() || b.is_err() {
+                // Last resort: a half pair is worse than no pair.
+                let _ = backend.delete(ACCT_TOKEN);
+                let _ = backend.delete(ACCT_REFRESH);
+            }
+        }
+        written
+    }
+
 
     /// Which stored credential a send needs.
     #[derive(Clone, Copy)]
@@ -797,6 +836,31 @@ mod gate {
         pub(super) timeout: Duration,
     }
 
+    /// A send that carries no credential still goes only where the session is
+    /// locked: inside the locked base. With no lock (signed out, first login) the
+    /// destination must be an allowed API base shape (https, or http on loopback).
+    fn check_anonymous_target(dir: &Path, url: &Url) -> Result<(), SendError> {
+        const REFUSED: &str = "Request must remain inside the configured API";
+        match read_locked_base(dir) {
+            Some(l) => {
+                let locked = parse_base(&l).map_err(SendError::Refused)?;
+                if inside_base(&locked, url) {
+                    Ok(())
+                } else {
+                    Err(SendError::Refused(REFUSED.into()))
+                }
+            }
+            None => {
+                let ok = url.scheme() == "https" || (url.scheme() == "http" && url.host_str().is_some_and(is_loopback_host));
+                if ok {
+                    Ok(())
+                } else {
+                    Err(SendError::Refused(REFUSED.into()))
+                }
+            }
+        }
+    }
+
     /// Send one request. Each attached credential is re-validated NOW: its epoch
     /// must still be current, the destination must sit inside the base it was
     /// checked for, and that base must still be the locked one. Otherwise nothing
@@ -810,6 +874,9 @@ mod gate {
         refresh_in_body: Option<&CheckedCredential>,
     ) -> Result<reqwest::Response, SendError> {
         state.checkpoint("send");
+        if bearer.is_none() && refresh_in_body.is_none() {
+            check_anonymous_target(dir, &out.url)?;
+        }
         for c in bearer.iter().chain(refresh_in_body.iter()) {
             if state.current_epoch() != c.epoch {
                 return Err(SendError::Stale);
@@ -829,7 +896,7 @@ mod gate {
             map.insert("refreshToken".into(), Value::String(c.value.clone()));
             body = Some(Value::Object(map));
         }
-        let mut rb = state.client.request(out.method, out.url).header("Content-Type", "application/json");
+        let mut rb = state.client.client.request(out.method, out.url).header("Content-Type", "application/json");
         if out.sse {
             rb = rb.header("Accept", "text/event-stream");
         } else {
@@ -857,16 +924,27 @@ mod gate {
 }
 
 use gate::{CheckedCredential, Outgoing, SendError, Which};
+#[cfg(test)]
+use gate::store_credentials;
 
 /// Sign-out of the local credential: epoch bumped (in-flight refreshes will not
 /// write), gate invalidated, both accounts deleted, marker kept.
 pub(crate) fn clear_local(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance) -> Result<(), String> {
+    clear_local_if(state, dir, backend, gov, None)
+}
+
+/// `only_epoch`: clear only while the session is still that epoch (a logout that
+/// belongs to an older session must not sign out a newer one).
+fn clear_local_if(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, only_epoch: Option<u64>) -> Result<(), String> {
     let mut epoch = state.epoch_guard();
+    if only_epoch.is_some_and(|e| e != *epoch) {
+        return Ok(());
+    }
     *epoch += 1;
     if let Ok(mut g) = gov.0.lock() {
         g.invalidate_all();
     }
-    auth_clear::clear_auth(dir, [ACCT_TOKEN, ACCT_REFRESH], |a| backend.delete(a))
+    gate::clear_pair(dir, backend)
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -876,8 +954,7 @@ pub(crate) fn clear_local(state: &ApiState, dir: &Path, backend: &dyn SecretBack
 pub fn auth_session(app: AppHandle) -> Result<AuthSession, String> {
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
-    let creds = load_credentials(&dir, backend.as_ref())?;
-    Ok(session_of(&creds))
+    gate::session(&dir, backend.as_ref())
 }
 
 /// Abort an in-flight `api_request` / `api_stream`.
@@ -919,10 +996,9 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
             return Err("Request body too large".into());
         }
     }
-    let creds = load_credentials(dir, backend)?;
     // Any credential (access OR refresh) locks the base.
-    let has_credentials = creds.token.is_some() || creds.refresh_token.is_some();
-    let base = select_base(dir, &req.api_url, has_credentials)?;
+    let has_credentials = gate::has_credentials(dir, backend)?;
+    let base = select_base(state, dir, &req.api_url, has_credentials)?;
     let url = resolve_url(&base, &req.path)?;
     let norm = normalized_api_path(&base, &url);
     Ok(Prepared { dir: dir.to_path_buf(), base, url, method, norm, epoch })
@@ -990,7 +1066,7 @@ async fn refresh(
                 if let Ok(mut g) = gov.0.lock() {
                     g.invalidate_all();
                 }
-                let _ = auth_clear::clear_auth(&p.dir, [ACCT_TOKEN, ACCT_REFRESH], |a| backend.delete(a));
+                let _ = gate::clear_pair(&p.dir, backend);
             }
         }
         return Ok(None);
@@ -1012,7 +1088,7 @@ async fn refresh(
         if *epoch != started_at {
             return Ok(None);
         }
-        store_credentials(&p.dir, backend, &token, new_refresh.as_deref(), false)
+        gate::store_credentials(&p.dir, backend, &token, new_refresh.as_deref(), false)
             .map_err(|_| (503u16, "Unable to persist refreshed session".to_string()))?;
     }
     if let Ok(mut g) = gov.0.lock() {
@@ -1049,7 +1125,7 @@ async fn send_authed(
     let bearer = if authed { gate::credential_for_send(state, p, backend, Which::Access).map_err(String::from)? } else { None };
     let refresh_body =
         if with_refresh_body { gate::credential_for_send(state, p, backend, Which::Refresh).map_err(String::from)? } else { None };
-    let has_refresh = authed && load_credentials(&p.dir, backend)?.refresh_token.is_some();
+    let has_refresh = authed && gate::has_refresh(&p.dir, backend)?;
     let out = || Outgoing {
         method: p.method.clone(),
         url: p.url.clone(),
@@ -1116,12 +1192,19 @@ fn absorb_login(
             // two concurrent logins cannot leave base B locked with A's tokens.
             let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
             let mut epoch = state.epoch_guard();
+            // A login response prepared in an older session (a sign-out or another
+            // login landed since) must not overwrite what is there now.
+            if *epoch != p.epoch {
+                return Err(gate::STALE.to_owned());
+            }
             *epoch += 1;
             // Lock first: if the lock cannot be written, no credential is stored.
             lock_base(&p.dir, &p.base)?;
-            store_credentials(&p.dir, backend, &t, refresh_token.as_deref(), true)?;
+            gate::store_credentials(&p.dir, backend, &t, refresh_token.as_deref(), true)?;
         }
-        let secrets = union_secrets(secrets.to_vec(), secret_values(&Credentials { token: Some(t.clone()), refresh_token }));
+        let mut fresh = vec![t.clone()];
+        fresh.extend(refresh_token);
+        let secrets = union_secrets(secrets.to_vec(), fresh);
         scrub_auth_body(body, Some(placeholder_token(&t)), &secrets);
     } else {
         scrub_auth_body(body, None, secrets);
@@ -1170,7 +1253,7 @@ async fn perform_prepared(
     let is_logout = p.norm == "/auth/logout";
     let work = async {
         // Values to mask out of the response: what is stored now, and (below) after.
-        let before = secret_snapshot(dir, backend)?;
+        let before = gate::secret_snapshot(dir, backend)?;
         // `/auth/logout`: the webview holds no refresh token; the host supplies it,
         // and only through the same gate as every other credential.
         let resp = match send_authed(state, p, req, backend, gov, is_logout).await? {
@@ -1185,7 +1268,7 @@ async fn perform_prepared(
         } else {
             None
         };
-        let secrets = union_secrets(before, secret_snapshot(dir, backend)?);
+        let secrets = union_secrets(before, gate::secret_snapshot(dir, backend)?);
         let text = match login_json {
             Some(mut v) => {
                 absorb_login(state, p, backend, gov, &mut v, &secrets)?;
@@ -1205,7 +1288,7 @@ async fn perform_prepared(
     if is_logout {
         // Sign-out owns the local clear: runs after the revoke attempt and also
         // when it failed, timed out or was cancelled (never skipped).
-        clear_local(state, dir, backend, gov)?;
+        clear_local_if(state, dir, backend, gov, Some(p.epoch))?;
     }
     out
 }
@@ -1239,7 +1322,7 @@ async fn open_stream(
     let id = req.id.clone();
     let cancel = state.register(&id)?;
     let opened = async {
-        let before = secret_snapshot(&p.dir, backend)?;
+        let before = gate::secret_snapshot(&p.dir, backend)?;
         let head = {
             let work = send_authed(state, &p, req, backend, gov, false);
             futures_util::pin_mut!(work);
@@ -1256,7 +1339,7 @@ async fn open_stream(
                 return Ok(StreamOpen { head, body: None });
             }
         };
-        let secrets = union_secrets(before, secret_snapshot(&p.dir, backend)?);
+        let secrets = union_secrets(before, gate::secret_snapshot(&p.dir, backend)?);
         let status = resp.status();
         let head = ApiHead { status: status.as_u16(), status_text: status_text(status), headers: collect_headers(&resp) };
         Ok(StreamOpen { head, body: Some(StreamBody { resp, secrets, cancel }) })
@@ -1342,10 +1425,14 @@ pub async fn api_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ACCT_REFRESH, ACCT_TOKEN};
 
     fn base() -> Url {
         parse_base("https://braavolabs.com/api/v1").unwrap()
     }
+
+    /// Upper bound for a test waiting on a pause point (never hang).
+    const WAIT: Duration = Duration::from_secs(20);
 
     #[test]
     fn relative_path_inside_base_is_accepted() {
@@ -1497,9 +1584,9 @@ mod tests {
         assert!(choose_base("https://evil.example", Some("https://host.example"), true).is_err());
         // Adoption locks the bare-host base too.
         let dir = tmpdir();
-        select_base(&dir, "https://host.example", true).unwrap();
+        select_base(&ApiState::default(), &dir, "https://host.example", true).unwrap();
         assert_eq!(read_locked_base(&dir).as_deref(), Some("https://host.example/"));
-        assert!(select_base(&dir, "https://evil.example", true).is_err());
+        assert!(select_base(&ApiState::default(), &dir, "https://evil.example", true).is_err());
         ensure_locked(&dir, &root).unwrap();
         assert!(ensure_locked(&dir, &parse_base("https://evil.example").unwrap()).is_err());
     }
@@ -1989,10 +2076,11 @@ mod tests {
                     s.spawn(move || {
                         let base = parse_base(host).unwrap();
                         let url = resolve_url(&base, "/auth/login").unwrap();
-                        let p = Prepared { dir: dir.clone(), base, url, method: Method::POST, norm: "/auth/login".into(), epoch: 0 };
+                        let p = Prepared { dir: dir.clone(), base, url, method: Method::POST, norm: "/auth/login".into(), epoch: state.current_epoch() };
                         let mut body = serde_json::json!({"token": format!("token-{name}-value"), "refreshToken": format!("refresh-{name}-value")});
                         barrier.wait();
-                        absorb_login(state, &p, be, g, &mut body, &[]).unwrap();
+                        // The slower login of the two is stale by then and is refused.
+                        let _ = absorb_login(state, &p, be, g, &mut body, &[]);
                     });
                 }
             });
@@ -2013,7 +2101,7 @@ mod tests {
         let go_rx = Mutex::new(go_rx);
         let a = Fake::start(move |_| {
             started_tx.send(()).ok();
-            go_rx.lock().unwrap().recv().ok();
+            go_rx.lock().unwrap().recv_timeout(WAIT).ok();
             json(r#"{"token":"access-value-0002","refreshToken":"refresh-value-0002"}"#)
         });
         lock(&dir, &a.api());
@@ -2022,7 +2110,7 @@ mod tests {
         let p = prepare_in(&state, &dir, &be, &request("1", &a.api(), "GET", "/runs")).unwrap();
         let out = std::thread::scope(|s| {
             let h = s.spawn(|| run(refresh(&state, &p, &be, None, &g)));
-            started_rx.recv().unwrap();
+            started_rx.recv_timeout(WAIT).expect("server not reached");
             clear_local(&state, &dir, &be, &g).unwrap(); // sign-out while the refresh is in flight
             go_tx.send(()).unwrap();
             h.join().unwrap()
@@ -2042,7 +2130,7 @@ mod tests {
         let go_rx = Mutex::new(go_rx);
         let a = Fake::start(move |_| {
             started_tx.send(()).ok();
-            go_rx.lock().unwrap().recv().ok();
+            go_rx.lock().unwrap().recv_timeout(WAIT).ok();
             (401, String::new(), "{}".into())
         });
         lock(&dir, &a.api());
@@ -2051,7 +2139,7 @@ mod tests {
         let p = prepare_in(&state, &dir, &be, &request("1", &a.api(), "GET", "/runs")).unwrap();
         let out = std::thread::scope(|s| {
             let h = s.spawn(|| run(refresh(&state, &p, &be, None, &g)));
-            started_rx.recv().unwrap();
+            started_rx.recv_timeout(WAIT).expect("server not reached");
             let mut body = serde_json::json!({"token": "access-value-0009", "refreshToken": "refresh-value-0009"});
             absorb_login(&state, &p, &be, &g, &mut body, &[]).unwrap();
             go_tx.send(()).unwrap();
@@ -2142,12 +2230,12 @@ mod tests {
 
     #[test]
     fn session_is_signed_in_with_a_token_or_a_refresh_token() {
-        let c = |t: Option<&str>, r: Option<&str>| Credentials { token: t.map(Into::into), refresh_token: r.map(Into::into) };
-        assert!(session_of(&c(Some(&jwt(r#"{"userId":"u"}"#)), None)).signed_in);
-        let only_refresh = session_of(&c(None, Some("r")));
+        use gate::session_of;
+        assert!(session_of(Some(&jwt(r#"{"userId":"u"}"#)), None).signed_in);
+        let only_refresh = session_of(None, Some("r"));
         assert!(only_refresh.signed_in && only_refresh.placeholder.is_some());
-        assert!(session_of(&c(Some("t"), Some("r"))).signed_in);
-        let none = session_of(&c(None, None));
+        assert!(session_of(Some("t"), Some("r")).signed_in);
+        let none = session_of(None, None);
         assert!(!none.signed_in && none.placeholder.is_none());
     }
 
@@ -2176,7 +2264,7 @@ mod tests {
         Fake::start(move |req| {
             if first.swap(false, Ordering::SeqCst) {
                 started.send(()).ok();
-                go.lock().unwrap().recv().ok();
+                go.lock().unwrap().recv_timeout(WAIT).ok();
                 return (401, String::new(), "{}".into());
             }
             if req.starts_with("POST /api/v1/auth/refresh") {
@@ -2200,7 +2288,8 @@ mod tests {
     }
 
     fn login_pair(state: &ApiState, dir: &Path, be: &MemBackend, g: &Governance, api: &str, tag: &str) {
-        let p = manual_prepared(dir, api, "/auth/login");
+        let mut p = manual_prepared(dir, api, "/auth/login");
+        p.epoch = state.current_epoch();
         let mut body = serde_json::json!({"token": format!("access-{tag}-0001"), "refreshToken": format!("refresh-{tag}-0001")});
         absorb_login(state, &p, be, g, &mut body, &[]).unwrap();
     }
@@ -2217,7 +2306,7 @@ mod tests {
         let (state, g) = (ApiState::default(), gov());
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &e.api(), "GET", "/runs"))));
-            started_rx.recv().unwrap();
+            started_rx.recv_timeout(WAIT).expect("server not reached");
             clear_local(&state, &dir, &be, &g).unwrap();
             login_pair(&state, &dir, &be, &g, "https://a.example/api", "A");
             go_tx.send(()).unwrap();
@@ -2241,7 +2330,7 @@ mod tests {
         let (state, g) = (ApiState::default(), gov());
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &e.api(), "POST", "/runs"))));
-            started_rx.recv().unwrap();
+            started_rx.recv_timeout(WAIT).expect("server not reached");
             login_pair(&state, &dir, &be, &g, &e.api(), "B"); // another account, same base
             go_tx.send(()).unwrap();
             h.join().unwrap()
@@ -2299,7 +2388,7 @@ mod tests {
         let (reached, resume) = state.pause_at("refresh-store", 0);
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
-            reached.recv().unwrap();
+            reached.recv_timeout(WAIT).expect("checkpoint not reached");
             run(perform_request(&state, &dir, &be, &g, &request("L", &a.api(), "POST", "/auth/logout"))).unwrap();
             resume.send(()).unwrap();
             h.join().unwrap()
@@ -2321,7 +2410,7 @@ mod tests {
         let (reached, resume) = state.pause_at("send", 1);
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
-            reached.recv().unwrap();
+            reached.recv_timeout(WAIT).expect("checkpoint not reached");
             clear_local(&state, &dir, &be, &g).unwrap();
             resume.send(()).unwrap();
             h.join().unwrap()
@@ -2342,7 +2431,7 @@ mod tests {
         let (reached, resume) = state.pause_at("send", 2);
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
-            reached.recv().unwrap();
+            reached.recv_timeout(WAIT).expect("checkpoint not reached");
             login_pair(&state, &dir, &be, &g, &a.api(), "C");
             resume.send(()).unwrap();
             h.join().unwrap()
@@ -2362,7 +2451,7 @@ mod tests {
         let (reached, resume) = state.pause_at("refresh-store", 0);
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
-            reached.recv().unwrap();
+            reached.recv_timeout(WAIT).expect("checkpoint not reached");
             login_pair(&state, &dir, &be, &g, &a.api(), "D");
             resume.send(()).unwrap();
             h.join().unwrap()
@@ -2384,7 +2473,7 @@ mod tests {
         let (reached, resume) = state.pause_at("send", 0);
         let r = std::thread::scope(|s| {
             let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
-            reached.recv().unwrap();
+            reached.recv_timeout(WAIT).expect("checkpoint not reached");
             lock(&dir, "https://other.example/api"); // the lock now names another base
             resume.send(()).unwrap();
             h.join().unwrap()
@@ -2408,6 +2497,124 @@ mod tests {
         let r = run(open_stream(&ApiState::default(), &dir, &be, &gov(), &rq));
         assert_eq!(r.err().as_deref(), Some("API request timed out"));
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    }
+
+    // r5 ---------------------------------------------------------------------------
+
+    fn outgoing_to(url: Url) -> Outgoing<'static> {
+        Outgoing { method: Method::GET, url, body: None, sse: false, timeout: Duration::from_secs(5) }
+    }
+
+    #[test]
+    fn gate_send_refuses_a_destination_outside_the_credential_base() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = Fake::start(|_| json("{}"));
+        let other = Fake::start(|_| json("{}"));
+        lock(&dir, &a.api());
+        let state = ApiState::default();
+        let p = manual_prepared(&dir, &a.api(), "/runs");
+        let cred = gate::credential_for_send(&state, &p, &be, Which::Access).ok().unwrap().unwrap();
+        let elsewhere = resolve_url(&parse_base(&other.api()).unwrap(), "/runs").unwrap();
+        let r = run(gate::send(&state, &dir, outgoing_to(elsewhere), Some(&cred), None));
+        assert!(matches!(r, Err(SendError::Refused(_))));
+        assert!(other.hits().is_empty(), "credential sent outside its base: {:?}", other.hits());
+        // Inside its base the same credential goes through.
+        let here = resolve_url(&parse_base(&a.api()).unwrap(), "/runs").unwrap();
+        assert!(run(gate::send(&state, &dir, outgoing_to(here), Some(&cred), None)).is_ok());
+    }
+
+    #[test]
+    fn gate_send_without_a_credential_stays_on_the_locked_base() {
+        let dir = tmpdir();
+        let a = Fake::start(|_| json("{}"));
+        let other = Fake::start(|_| json("{}"));
+        lock(&dir, &a.api());
+        let state = ApiState::default();
+        let elsewhere = resolve_url(&parse_base(&other.api()).unwrap(), "/runs").unwrap();
+        let r = run(gate::send(&state, &dir, outgoing_to(elsewhere), None, None));
+        assert!(matches!(r, Err(SendError::Refused(_))), "a credential-free send left the locked base");
+        assert!(other.hits().is_empty());
+        let here = resolve_url(&parse_base(&a.api()).unwrap(), "/runs").unwrap();
+        assert!(run(gate::send(&state, &dir, outgoing_to(here), None, None)).is_ok());
+        // No lock (signed out): only an allowed base shape, never plain http off loopback.
+        let dir2 = tmpdir();
+        let plain = Url::parse("http://example.invalid/api/v1/runs").unwrap();
+        let r = run(gate::send(&state, &dir2, outgoing_to(plain), None, None));
+        assert!(matches!(r, Err(SendError::Refused(_))));
+    }
+
+    #[test]
+    fn adoption_gate_keeps_lock_and_pair_together_against_a_login_in_the_window() {
+        // Old session (credentials, no lock). select_base has read "no lock" and is
+        // paused; a login on base A lands; then select_base locks E. A and its
+        // token must never end up under E's lock.
+        let dir = tmpdir();
+        let be = signed_in_backend("old-access-0001", "old-refresh-0001");
+        let (state, g) = (ApiState::default(), gov());
+        let e_api = "http://127.0.0.1:9/api/v1";
+        let (reached, resume) = state.pause_at("adopt", 0);
+        std::thread::scope(|s| {
+            let x = s.spawn(|| prepare_in(&state, &dir, &be, &request("1", e_api, "GET", "/runs")).map(|_| ()));
+            reached.recv_timeout(WAIT).expect("select_base not reached");
+            let y = s.spawn(|| login_pair(&state, &dir, &be, &g, "https://a.example/api", "A"));
+            std::thread::sleep(Duration::from_millis(400));
+            resume.send(()).unwrap();
+            x.join().unwrap().unwrap();
+            y.join().unwrap();
+        });
+        let locked = read_locked_base(&dir).unwrap();
+        let token = be.val(ACCT_TOKEN).unwrap();
+        if token == "access-A-0001" {
+            assert!(locked.contains("a.example"), "A's token sits under {locked}");
+        } else {
+            assert!(!locked.contains("a.example"), "lock {locked} with token {token}");
+        }
+    }
+
+    #[test]
+    fn stale_login_response_does_not_overwrite_a_newer_login() {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let (state, g) = (ApiState::default(), gov());
+        // Prepared while signed out (epoch 0) ...
+        let old = manual_prepared(&dir, "https://a.example/api", "/auth/login");
+        // ... a newer login lands first ...
+        login_pair(&state, &dir, &be, &g, "https://a.example/api", "N");
+        // ... then the old response arrives.
+        let mut body = serde_json::json!({"token": "access-OLD-0001", "refreshToken": "refresh-OLD-0001"});
+        assert!(absorb_login(&state, &old, &be, &g, &mut body, &[]).is_err());
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"));
+        assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("refresh-N-0001"));
+    }
+
+    #[test]
+    fn stale_logout_does_not_sign_out_a_newer_session() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = Fake::start(|_| json("{}"));
+        lock(&dir, &a.api());
+        let (state, g) = (ApiState::default(), gov());
+        let req = request("L", &a.api(), "POST", "/auth/logout");
+        let p = prepare_in(&state, &dir, &be, &req).unwrap();
+        login_pair(&state, &dir, &be, &g, &a.api(), "N"); // another login lands first
+        let r = run(perform_prepared(&state, &p, &be, &g, &req));
+        assert!(r.is_err(), "the stale logout must be refused");
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"), "the newer session was signed out");
+        assert!(!auth_clear::is_signed_out(&dir).unwrap());
+        assert!(a.hits().is_empty(), "{:?}", a.hits());
+    }
+
+    #[test]
+    fn logout_is_detected_on_the_normalized_path() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|_| json("{}"));
+        lock(&dir, &a.api());
+        run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "POST", "/x/../auth/logout"))).unwrap();
+        let hit = a.hits().remove(0);
+        assert!(hit.contains("oldr"), "revoke body lost the host's refresh token: {hit}");
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "local clear skipped");
     }
 }
 
@@ -2504,46 +2711,179 @@ mod exposure_audit {
         }
     }
 
-    /// Structural gate (YENI-17 r4): in the production part of this file the
-    /// bearer, any `Authorization` header, the refresh-token body and every
-    /// network send appear ONLY inside `gate::send`.
-    #[test]
-    fn credentials_are_attached_only_inside_the_gate() {
-        let src = include_str!("api_proxy.rs");
-        let prod = &src[..src.find("#[cfg(test)]\nmod tests").expect("test section marker")];
-        let start = prod.find("pub(super) async fn send(").expect("gate::send");
-        let open = start + prod[start..].find('{').unwrap();
-        let mut depth = 0usize;
-        let mut end = None;
-        for (i, c) in prod[open..].char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = Some(open + i);
-                        break;
+    /// Source text with `//` and `/* */` comments removed. String and char
+    /// literals are kept whole, so a `//` inside `"https://..."` hides nothing.
+    fn strip_comments(src: &str) -> String {
+        let c: Vec<char> = src.chars().collect();
+        let (mut out, mut i) = (String::new(), 0usize);
+        while i < c.len() {
+            let ch = c[i];
+            if ch == 'r' && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) {
+                let (mut j, mut h) = (i + 1, 0usize);
+                while j < c.len() && c[j] == '#' {
+                    h += 1;
+                    j += 1;
+                }
+                if j < c.len() && c[j] == '"' {
+                    let mut k = j + 1;
+                    while k < c.len() && !(c[k] == '"' && (0..h).all(|n| c.get(k + 1 + n) == Some(&'#'))) {
+                        k += 1;
+                    }
+                    let k = (k + 1 + h).min(c.len());
+                    out.extend(&c[i..k]);
+                    i = k;
+                    continue;
+                }
+            }
+            if ch == '"' {
+                let mut k = i + 1;
+                while k < c.len() && c[k] != '"' {
+                    k += if c[k] == '\\' { 2 } else { 1 };
+                }
+                let k = (k + 1).min(c.len());
+                out.extend(&c[i..k]);
+                i = k;
+                continue;
+            }
+            if ch == '\'' {
+                let k = if c.get(i + 1) == Some(&'\\') {
+                    c[i + 2..].iter().position(|&x| x == '\'').map(|p| i + 3 + p)
+                } else if c.get(i + 2) == Some(&'\'') {
+                    Some(i + 3)
+                } else {
+                    None
+                };
+                if let Some(k) = k {
+                    out.extend(&c[i..k]);
+                    i = k;
+                    continue;
+                }
+            }
+            if ch == '/' && c.get(i + 1) == Some(&'/') {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if ch == '/' && c.get(i + 1) == Some(&'*') {
+                i += 2;
+                while i + 1 < c.len() && !(c[i] == '*' && c[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            out.push(ch);
+            i += 1;
+        }
+        out
+    }
+
+    /// No whitespace at all: `.send()\n    .await` and `. send ( )` look the same.
+    fn compact(s: &str) -> String {
+        strip_comments(s).chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// Lines `[start..=end]` of a block that opens at the first line starting with
+    /// `open` and closes at the next line equal to `close` (same indentation).
+    fn block(lines: &[&str], open: &str, close: &str) -> (usize, usize) {
+        let s = lines.iter().position(|l| l.starts_with(open)).unwrap_or_else(|| panic!("missing block {open}"));
+        let e = s + lines[s..].iter().position(|l| *l == close).unwrap_or_else(|| panic!("unclosed block {open}"));
+        (s, e)
+    }
+
+    /// Production lines of the file: every `#[cfg(test)]` top-level item is cut
+    /// out, whatever its position (code after `mod tests` is scanned too).
+    fn production(src: &str) -> Vec<String> {
+        let src = src.replace("\r\n", "\n");
+        let mut out = Vec::new();
+        let mut it = src.lines();
+        while let Some(l) = it.next() {
+            if l == "#[cfg(test)]" {
+                let item = it.next().expect("item after cfg(test)");
+                if !item.trim_end().ends_with(';') {
+                    for l in it.by_ref() {
+                        if l == "}" {
+                            break;
+                        }
                     }
                 }
-                _ => {}
+                continue;
+            }
+            out.push(l.to_owned());
+        }
+        out
+    }
+
+    /// Anything that can put a credential on the wire, build a request or reach
+    /// the stored secrets. Outside `mod gate` none of these may appear.
+    const NETWORK_AND_SECRET_TOKENS: [&str; 24] = [
+        "bearer_auth", "basic_auth", ".header(", ".form(", ".body(", "execute(", ".request(", ".post(", ".put(", ".patch(",
+        ".send()", "Client::new", "Client::builder", "reqwest::Client", "reqwest::Request", "reqwest::blocking", "hyper::", "ureq",
+        "TcpStream", "ACCT_TOKEN", "ACCT_REFRESH", "\"refresh_token\"", "\"refreshToken\"", "authorization",
+    ];
+
+    /// Structural gate (YENI-17 r5), a backup for the compile-time boundary
+    /// (`gate::Sender` and the stored credentials are private to `mod gate`).
+    #[test]
+    fn credentials_are_attached_only_inside_the_gate() {
+        let prod = production(include_str!("api_proxy.rs"));
+        let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+        let (gs, ge) = block(&lines, "mod gate {", "}");
+        let outside_lines: Vec<&str> = lines[..gs].iter().chain(lines[ge + 1..].iter()).copied().collect();
+        let gate_lines = &lines[gs..=ge];
+        let (ss, se) = block(gate_lines, "    pub(super) async fn send(", "    }");
+        let (ns, ne) = block(gate_lines, "        pub(super) fn new() -> Self {", "        }");
+        let send = compact(&gate_lines[ss..=se].join("\n"));
+        let new = compact(&gate_lines[ns..=ne].join("\n"));
+        let rest_of_gate = compact(&gate_lines.iter().enumerate().filter(|(i, _)| !(ss..=se).contains(i) && !(ns..=ne).contains(i)).map(|(_, l)| *l).collect::<Vec<_>>().join("\n"));
+        let outside = compact(&outside_lines.join("\n"));
+
+        assert!(send.contains("bearer_auth") && send.contains("\"refreshToken\"") && send.contains(".send()"), "gate::send lost its job");
+        assert!(new.contains("Client::builder"), "Sender::new lost its job");
+
+        let low = outside.to_ascii_lowercase();
+        for t in NETWORK_AND_SECRET_TOKENS {
+            if t == "\"refreshToken\"" {
+                // Reading a server answer (`.get("refreshToken")`) is fine; building or renaming one is not.
+                for (i, _) in outside.match_indices(t) {
+                    assert!(outside[..i].ends_with(".get("), "refresh-token key outside the gate: {}", &outside[i.saturating_sub(40)..i + 20]);
+                }
+            } else if t == "authorization" {
+                assert!(!low.contains(t), "Authorization header outside the gate");
+            } else {
+                assert!(!outside.contains(t), "`{t}` outside the gate");
             }
         }
-        let end = end.expect("end of gate::send");
-        let code = |s: &str| s.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-        let inside = code(&prod[start..=end]);
-        let outside = format!("{}\n{}", code(&prod[..start]), code(&prod[end + 1..]));
+        // Getters (`resp.headers()`, `url.query()`) are fine; setters take arguments.
+        for getter in [".headers(", ".query("] {
+            for (i, _) in outside.match_indices(getter) {
+                assert!(outside[i + getter.len()..].starts_with(')'), "`{getter}` with arguments outside the gate");
+            }
+        }
+        // Inside the gate the dangerous calls live only in `send` / `Sender::new`.
+        for t in ["bearer_auth", "basic_auth", ".header(", ".send()", ".request(", "Client::builder", "\"refreshToken\"", "authorization"] {
+            assert!(!rest_of_gate.to_ascii_lowercase().contains(&t.to_ascii_lowercase()), "`{t}` in the gate outside send/new");
+        }
+        // Only the gate builds a checked credential (declaration + one construction).
+        assert_eq!(compact(&prod.join("\n")).matches("CheckedCredential{base").count(), 2);
+    }
 
-        assert!(inside.contains("bearer_auth") && inside.contains("\"refreshToken\""), "gate::send lost its job");
-        assert!(!outside.contains("bearer_auth"), "bearer attached outside gate::send");
-        assert!(!outside.to_ascii_lowercase().contains("authorization"), "Authorization header outside gate::send");
-        for (i, _) in outside.match_indices("\"refreshToken\"") {
-            assert!(outside[..i].ends_with(".get("), "refresh-token body built outside gate::send: {}", &outside[i.saturating_sub(60)..i + 20]);
-        }
-        for send in ["client.request(", "client.post(", "client.get(", "client.put(", "client.patch(", "client.delete(", ".send().await"] {
-            assert!(!outside.contains(send), "network send outside gate::send: {send}");
-        }
-        // Only the gate builds a checked credential.
-        assert_eq!(prod.matches("CheckedCredential { base:").count(), 1);
+    /// The scanner itself: CRLF files, `//` inside strings, one-line chains and
+    /// split `.send()` / `.await` must all be seen (the former hid them).
+    #[test]
+    fn structural_scanner_sees_what_the_old_one_missed() {
+        let crlf = "fn a() {\r\n}\r\n#[cfg(test)]\r\nmod tests {\r\n}\r\nfn after() { x.send()\r\n.await }\r\n";
+        let prod = production(crlf).join("\n");
+        assert!(prod.contains("fn after") && !prod.contains("mod tests"));
+        let m33 = r#"reqwest::Client::new().get("https://status.example/ping").bearer_auth(&t).send().await"#;
+        let c = compact(m33);
+        assert!(c.contains("bearer_auth") && c.contains(".send()") && c.contains("Client::new"));
+        let m32 = "let r = c\n    .basic_auth(\"s\", t)\n    .send()\n    .await;";
+        let c = compact(m32);
+        assert!(c.contains("basic_auth") && c.contains(".send()"));
+        assert!(!compact("// bearer_auth in a comment\n/* .send() */ let x = 1;").contains("bearer_auth"));
+        assert!(compact(r##"let q = r#"a "b" // c"#; x.send()"##).contains(".send()"));
     }
 
     #[test]
