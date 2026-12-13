@@ -1158,13 +1158,27 @@ mod tests {
         json!({ "method": "Fetch.requestPaused", "params": { "requestId": id, "request": { "url": url }, "resourceType": "Fetch" } })
     }
 
-    fn rt() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    /// Run a socket test with an overall bound: a broken production path (for example a
+    /// missing `Fetch.enable`, so the fake server never closes) fails the test instead of hanging CI.
+    fn rt_bounded<F: std::future::Future<Output = ()>>(f: F) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(30), f).await.expect("test timed out (a bounded wait expired)") });
+    }
+
+    /// Join the fake server, bounded.
+    async fn join_server(srv: tokio::task::JoinHandle<()>) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), srv).await.expect("fake server did not finish");
+    }
+
+    /// Paused-clock runtime: sleeps advance instantly, so a lookup that never answers is judged by the
+    /// production timeout constant itself.
+    fn paused_rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap()
     }
 
     #[test]
     fn braavo_browser_connect_guarded_fails_when_fetch_enable_fails() {
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, _log, _srv) = fake_cdp(Box::new(|req| {
                 if req["method"] == "Fetch.enable" {
                     (vec![json!({ "id": req["id"], "error": { "message": "nope" } })], false)
@@ -1180,11 +1194,11 @@ mod tests {
 
     #[test]
     fn braavo_browser_connect_guarded_intercepts_every_resource_type() {
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, log, srv) = fake_cdp(Box::new(|req| (vec![reply_ok(req)], false))).await;
             let conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
             drop(conn);
-            let _ = srv.await;
+            join_server(srv).await;
             let log = log.lock().unwrap();
             let enable = log.iter().find(|r| r["method"] == "Fetch.enable").expect("Fetch.enable must be sent on connect");
             let patterns = enable["params"]["patterns"].as_array().unwrap();
@@ -1197,7 +1211,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_paused_requests_are_failed_or_continued_on_the_socket() {
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, log, srv) = fake_cdp(Box::new(|req| {
                 if req["method"] == "Fetch.enable" {
                     (vec![paused("bad", "http://169.254.169.254/latest"), paused("good", "https://example.com/a.js"), reply_ok(req)], false)
@@ -1208,7 +1222,7 @@ mod tests {
             .await;
             let conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("93.184.216.34")]))).await.unwrap();
             drop(conn);
-            let _ = srv.await;
+            join_server(srv).await;
             let log = log.lock().unwrap();
             let fail = log.iter().find(|r| r["method"] == "Fetch.failRequest").expect("private address must be failed");
             assert_eq!(fail["params"], json!({ "requestId": "bad", "errorReason": "BlockedByClient" }));
@@ -1219,7 +1233,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_unanswerable_paused_event_is_recorded() {
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, _log, _srv) = fake_cdp(Box::new(|req| {
                 if req["method"] == "Fetch.enable" {
                     (vec![json!({ "method": "Fetch.requestPaused", "params": {} }), reply_ok(req)], false)
@@ -1238,11 +1252,11 @@ mod tests {
 
     #[test]
     fn braavo_browser_reply_send_failure_is_recorded_not_swallowed() {
-        rt().block_on(async {
+        rt_bounded(async {
             // the server closes right after answering Fetch.enable
             let (url, _log, srv) = fake_cdp(Box::new(|req| (vec![reply_ok(req)], req["method"] == "Fetch.enable"))).await;
             let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
-            let _ = srv.await;
+            join_server(srv).await;
             // observe the close so the client socket is definitely closed
             while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(2), conn.ws.next()).await {}
             conn.handle_event(&paused("late", "https://example.com/")).await;
@@ -1254,7 +1268,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_check_page_blocks_and_parks_a_private_page() {
-        rt().block_on(async {
+        rt_bounded(async {
             let href = std::sync::Arc::new(std::sync::Mutex::new("http://169.254.169.254/latest".to_string()));
             let h2 = href.clone();
             let (url, log, srv) = fake_cdp(Box::new(move |req| {
@@ -1272,7 +1286,7 @@ mod tests {
             *href.lock().unwrap() = "https://example.com/".into();
             assert_eq!(conn.check_page().await.unwrap(), None);
             drop(conn);
-            let _ = srv.await;
+            join_server(srv).await;
             let nav: Vec<Value> = log.lock().unwrap().iter().filter(|r| r["method"] == "Page.navigate").cloned().collect();
             assert_eq!(nav.len(), 1, "only the blocked page is parked: {nav:?}");
             assert_eq!(nav[0]["params"]["url"], "about:blank");
@@ -1282,7 +1296,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_resolve_cache_reuses_results_within_the_ttl() {
-        rt().block_on(async {
+        rt_bounded(async {
             let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let c2 = calls.clone();
             let inner: SharedResolver = std::sync::Arc::new(move |_| {
@@ -1361,7 +1375,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_resolution_timeout_is_a_refusal_not_an_allow() {
-        rt().block_on(async {
+        rt_bounded(async {
             let def = BrowserPolicy::default();
             // A resolver that never answers, with a public answer it would give "later".
             let hang = |_h: String| async {
@@ -1370,7 +1384,7 @@ mod tests {
             };
             let reason = policy_block_reason_with_timeout("https://example.com/", &def, &hang, Duration::from_millis(40)).await;
             assert_eq!(reason.as_deref(), Some("host could not be resolved"), "a timed-out lookup must refuse");
-            // Same path through the public entry point: the bound is the production constant.
+            // The production entry points are judged by the paused-clock test below.
             assert!(RESOLVE_TIMEOUT <= Duration::from_secs(10), "resolution bound stays short");
         });
     }
@@ -1378,20 +1392,20 @@ mod tests {
     #[test]
     fn braavo_browser_resolve_cache_ttl_is_short_and_wired_into_connect_guarded() {
         assert!(RESOLVE_CACHE_TTL <= Duration::from_secs(30), "rebinding window is bounded by the TTL");
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, _log, srv) = fake_cdp(Box::new(|req| (vec![reply_ok(req)], false))).await;
             let conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
             let ttl = conn.guard.as_ref().expect("guarded connection has a guard").cache.ttl;
             assert!(ttl <= Duration::from_secs(30), "the cache connect_guarded builds uses a short TTL, got {ttl:?}");
             assert!(ttl > Duration::ZERO, "cache stays enabled");
             drop(conn);
-            let _ = srv.await;
+            join_server(srv).await;
         });
     }
 
     #[test]
     fn braavo_browser_connect_checked_enables_interception_and_parks_a_blocked_page() {
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, log, srv) = fake_cdp(Box::new(|req| {
                 if req["method"] == "Runtime.evaluate" {
                     (vec![json!({ "id": req["id"], "result": { "result": { "type": "string", "value": "http://10.1.2.3/admin" } } })], false)
@@ -1404,7 +1418,7 @@ mod tests {
             assert!(parked.expect("blocked page reported").contains("page address blocked"));
             assert!(conn.guard.is_some());
             drop(conn);
-            let _ = srv.await;
+            join_server(srv).await;
             let m = methods(&log);
             assert!(m.contains(&"Fetch.enable".to_string()), "interception must be on: {m:?}");
             let nav: Vec<Value> = log.lock().unwrap().iter().filter(|r| r["method"] == "Page.navigate").cloned().collect();
@@ -1415,7 +1429,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_connect_checked_fails_the_connect_when_interception_or_page_check_fails() {
-        rt().block_on(async {
+        rt_bounded(async {
             let (url, _l, _s) = fake_cdp(Box::new(|req| {
                 if req["method"] == "Fetch.enable" {
                     (vec![json!({ "id": req["id"], "error": { "message": "nope" } })], false)
@@ -1440,7 +1454,7 @@ mod tests {
 
     #[test]
     fn braavo_browser_gate_page_proceeds_refuses_or_drops() {
-        rt().block_on(async {
+        rt_bounded(async {
             let href = std::sync::Arc::new(std::sync::Mutex::new("https://example.com/".to_string()));
             let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (h2, f2) = (href.clone(), fail.clone());
@@ -1463,7 +1477,59 @@ mod tests {
             fail.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(matches!(gate_page(&mut conn).await, PageGate::Drop(_)), "an unjudgeable page must not proceed");
             drop(conn);
-            let _ = srv.await;
+            join_server(srv).await;
+        });
+    }
+
+    #[test]
+    fn braavo_browser_production_entry_points_bound_a_hanging_lookup_by_resolve_timeout() {
+        paused_rt().block_on(async {
+            let def = BrowserPolicy::default();
+            // never answers (and would say "public" if it ever did)
+            let hang = |_h: String| async {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                Ok::<_, String>(vec![ip("93.184.216.34")])
+            };
+            let t0 = tokio::time::Instant::now();
+            let pre = navigate_precheck(Some("https://example.com/"), &def, &hang).await;
+            assert_eq!(pre.as_deref(), Some("host could not be resolved"), "the precheck must refuse, not wait for the lookup");
+            let waited = t0.elapsed();
+            assert!(waited >= RESOLVE_TIMEOUT && waited < RESOLVE_TIMEOUT + Duration::from_secs(1), "precheck waited {waited:?}, expected RESOLVE_TIMEOUT");
+            let t1 = tokio::time::Instant::now();
+            let landed = landed_verdict(Some("https://example.com/"), &def, &hang).await;
+            assert!(landed.unwrap().contains("could not be resolved"));
+            let waited = t1.elapsed();
+            assert!(waited >= RESOLVE_TIMEOUT && waited < RESOLVE_TIMEOUT + Duration::from_secs(1), "landed check waited {waited:?}, expected RESOLVE_TIMEOUT");
+        });
+    }
+
+    #[test]
+    fn braavo_browser_landed_verdict_accepts_only_the_exact_about_blank() {
+        let def = BrowserPolicy::default();
+        let public = fake(Ok(vec![ip("93.184.216.34")]));
+        assert_eq!(run(landed_verdict(Some("about:blank"), &def, &public)), None);
+        for u in ["about:settings", "about:srcdoc", "about:", "about:blank#x", "about:blank?x", "about:blank/x", "about:blankx", "ABOUT:SETTINGS"] {
+            assert_eq!(run(landed_verdict(Some(u), &def, &public)).as_deref(), Some("page is off http(s)"), "{u} must be refused");
+        }
+    }
+
+    #[test]
+    fn braavo_browser_navigate_answers_requests_paused_while_waiting_for_load() {
+        rt_bounded(async {
+            let (url, log, srv) = fake_cdp(Box::new(|req| match req["method"].as_str() {
+                // the page issues a private request, then reports load
+                Some("Page.navigate") => (vec![reply_ok(req), paused("late", "http://169.254.169.254/latest"), json!({ "method": "Page.loadEventFired", "params": {} })], false),
+                Some("Runtime.evaluate") => (vec![json!({ "id": req["id"], "result": { "result": { "type": "string", "value": "https://example.com/" } } })], false),
+                _ => (vec![reply_ok(req)], false),
+            }))
+            .await;
+            let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("93.184.216.34")]))).await.unwrap();
+            assert_eq!(conn.navigate("https://example.com/").await.unwrap(), "https://example.com/");
+            drop(conn);
+            join_server(srv).await;
+            let log = log.lock().unwrap();
+            let fail = log.iter().find(|r| r["method"] == "Fetch.failRequest").expect("a private request paused during load must be failed");
+            assert_eq!(fail["params"], json!({ "requestId": "late", "errorReason": "BlockedByClient" }));
         });
     }
 

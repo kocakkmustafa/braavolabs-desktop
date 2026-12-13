@@ -2982,7 +2982,7 @@ async fn drive_browser_action<H: DispatchHost>(host: &H, token: &str, action: &B
     }
 
     // consumed audit — op-scoped, REDACTED, never the raw value/js.
-    audit_browser("consumed", &browser_audit_summary(&action));
+    audit_browser("consumed", &browser_audit_summary(action));
 
     // Reads and actions run only on an allowed page: a page that sits on a blocked address
     // (reconnect, in-page redirect, script navigation) is parked on about:blank and the
@@ -3037,7 +3037,7 @@ async fn drive_browser_action<H: DispatchHost>(host: &H, token: &str, action: &B
                 }
             }
             let honored = host.end_dispatch(conn, true);
-            audit_browser("success", &browser_audit_summary(&action));
+            audit_browser("success", &browser_audit_summary(action));
             if honored {
                 audit_disconnect_honored();
             }
@@ -5434,14 +5434,16 @@ mod browser_wiring_tests {
 
     // ── browser_connect ────────────────────────────────────────────────────────
 
+    type OpenResult = Result<(u8, Option<String>), String>;
+
     struct FakeConnect {
         log: Log,
-        open: RefCell<Option<Result<(u8, Option<String>), String>>>,
+        open: RefCell<Option<OpenResult>>,
         store_err: bool,
     }
 
     impl FakeConnect {
-        fn new(open: Result<(u8, Option<String>), String>) -> Self {
+        fn new(open: OpenResult) -> Self {
             FakeConnect { log: Default::default(), open: RefCell::new(Some(open)), store_err: false }
         }
         fn lines(&self) -> Vec<String> {

@@ -75,3 +75,7 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# BRA-130: paused-clock tests for the resolution bound (feature of the tokio already used; no new crate).
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
