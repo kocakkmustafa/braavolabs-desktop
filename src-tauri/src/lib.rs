@@ -2717,6 +2717,12 @@ async fn browser_discover(port: u16) -> Result<String, String> {
     browser::discover_ws_endpoint(port).await
 }
 
+/// The user's browser URL policy (`~/.braavo/browser.json`); defaults when absent or broken.
+fn load_browser_policy(app: &AppHandle) -> browser::BrowserPolicy {
+    let text = app.path().home_dir().ok().and_then(|h| std::fs::read_to_string(h.join(".braavo").join("browser.json")).ok());
+    browser::parse_policy(text.as_deref())
+}
+
 /// Open the single CDP page-target connection. Not per-se gated (per-action gates
 /// cover every side effect), but AUDITED, and restricted to a LOOPBACK ws(s)
 /// endpoint so a compromised webview can't point the host at `ws://169.254.169.254`
@@ -2747,7 +2753,8 @@ async fn browser_connect(
         return Err("CDP endpoint host must be loopback (127.0.0.1 / ::1 / localhost)".into());
     }
     // Connect BEFORE taking the state lock (never hold a lock across an await).
-    let conn = browser::CdpConnection::connect(url).await?;
+    let policy = load_browser_policy(&app);
+    let conn = browser::CdpConnection::connect_guarded(url, policy).await?;
     state.set_connection(conn)?;
     // P3-3: record the (redacted) endpoint host so a connect leaves an SSRF trail.
     let host = browser::ws_host(url).unwrap_or_default();
@@ -2829,9 +2836,8 @@ async fn browser_dispatch(
     // Plan 5.1: the user's URL policy (~/.braavo/browser.json, shared with the daemon's
     // agent browser) and the private-address block — also before the token is spent.
     if kind == "browser.navigate" {
-        let text = app.path().home_dir().ok().and_then(|h| std::fs::read_to_string(h.join(".braavo").join("browser.json")).ok());
-        let policy = browser::parse_policy(text.as_deref());
-        if let Some(reason) = browser::policy_block_reason(action.url.as_deref().unwrap_or(""), &policy) {
+        let policy = load_browser_policy(&app);
+        if let Some(reason) = browser::policy_block_reason_resolved(action.url.as_deref().unwrap_or(""), &policy, &browser::system_resolver).await {
             audit_browser("denied", &reason);
             return Err(reason);
         }
@@ -2900,7 +2906,13 @@ async fn browser_dispatch(
             // is a policy escape — drop the session + report failure. Chrome blocks
             // cross-scheme redirects, but this is defense-in-depth at the host.
             if kind == "browser.navigate" {
-                let landed_ok = value.as_str().map(|u| browser::is_safe_http_url(Some(u))).unwrap_or(false);
+                let landed_policy = load_browser_policy(&app);
+                let landed_ok = match value.as_str() {
+                    Some(u) if browser::is_safe_http_url(Some(u)) => {
+                        browser::policy_block_reason_resolved(u, &landed_policy, &browser::system_resolver).await.is_none()
+                    }
+                    _ => false,
+                };
                 if !landed_ok {
                     let honored = state.end_dispatch(conn, false); // dead session — drop
                     audit_browser("error", "navigate redirected off http(s)");
