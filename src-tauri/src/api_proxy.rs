@@ -2906,6 +2906,106 @@ mod tests {
         assert!(hit.contains("oldr"), "revoke body lost the host's refresh token: {hit}");
         assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "local clear skipped");
     }
+
+    /// Backend whose first write of the access token reports back to the test, then
+    /// waits (bounded) for it: a sign-out started in that window must wait for the
+    /// login to finish and then win, not be undone by it.
+    struct BlockFirstTokenSet {
+        inner: MemBackend,
+        armed: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    }
+    impl SecretBackend for BlockFirstTokenSet {
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            if account == ACCT_TOKEN {
+                if let Some((tx, rx)) = self.armed.lock().unwrap().take() {
+                    let _ = tx.send(());
+                    let _ = rx.recv_timeout(Duration::from_millis(500));
+                }
+            }
+            self.inner.set(account, secret)
+        }
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.inner.get(account)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.inner.delete(account)
+        }
+        fn secure(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn sign_out_during_the_login_store_is_not_undone_by_the_login() {
+        // M28: the epoch lock and the adoption gate are held across the whole login store.
+        let dir = tmpdir();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dtx, drx) = std::sync::mpsc::channel();
+        let be = BlockFirstTokenSet { inner: MemBackend::new(&[]), armed: Mutex::new(Some((tx, drx))) };
+        let (state, g) = (ApiState::default(), gov());
+        let p = manual_prepared(&dir, "https://a.example/api", "/auth/login");
+        std::thread::scope(|s| {
+            let x = s.spawn(|| {
+                let mut body = serde_json::json!({"token": "access-L-0001", "refreshToken": "refresh-L-0001"});
+                gate::absorb_login_for_tests(&state, &p, &be, &g, &mut body, &Masker::none())
+            });
+            rx.recv_timeout(WAIT).expect("store not reached");
+            clear_local(&state, &dir, &be, &g).unwrap();
+            let _ = dtx.send(());
+            let _ = x.join().unwrap();
+        });
+        assert!(be.inner.val(ACCT_TOKEN).is_none(), "a sign-out was undone by a login that finished after it");
+        assert!(be.inner.val(ACCT_REFRESH).is_none());
+    }
+
+    #[test]
+    fn login_masks_a_fresh_token_echoed_under_an_innocent_key() {
+        // N9c: the masker taken before the login was stored cannot know the fresh pair.
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let (state, g) = (ApiState::default(), gov());
+        let p = manual_prepared(&dir, "https://a.example/api", "/auth/login");
+        let (t, r) = ("opaque-access-value-0001", "opaque-refresh-value-0001");
+        let mut body = serde_json::json!({"token": t, "refreshToken": r, "note": r, "meta": {"copy": t}});
+        gate::absorb_login_for_tests(&state, &p, &be, &g, &mut body, &Masker::none()).unwrap();
+        let out = body.to_string();
+        assert!(!out.contains(t) && !out.contains(r), "fresh value reached the webview: {out}");
+    }
+
+    #[test]
+    fn login_answer_that_is_not_json_is_masked() {
+        // N4e: the non-JSON branch of the login answer is filtered like any other body.
+        let dir = tmpdir();
+        let access = "stored-access-value-0001";
+        let be = signed_in_backend(access, "stored-refresh-value-0001");
+        let a = Fake::start(move |_| (200, "Content-Type: text/plain\r\n".into(), format!("welcome back, session {access} ok")));
+        lock(&dir, &a.api());
+        let mut rq = request("1", &a.api(), "POST", "/auth/login");
+        rq.auth = Some(false);
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &rq)).unwrap();
+        assert!(!r.body.contains(access), "raw login answer reached the webview: {}", r.body);
+    }
+
+    #[test]
+    fn refresh_answer_with_an_empty_token_is_refused_and_stores_nothing() {
+        // N3a
+        for answer in [r#"{"token":"","refreshToken":"newr-value-0001"}"#, r#"{"token":"   ","refreshToken":"newr-value-0001"}"#, r#"{"refreshToken":"newr-value-0001"}"#] {
+            let dir = tmpdir();
+            let be = signed_in_backend("old-access-0001", "old-refresh-0001");
+            let a = Fake::start(move |req| if req.starts_with("POST /api/v1/auth/refresh") { json(answer) } else { (401, String::new(), "{}".into()) });
+            lock(&dir, &a.api());
+            let _ = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
+            assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("old-access-0001"), "{answer}");
+            assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("old-refresh-0001"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn masker_masks_the_longer_value_first() {
+        // N7c: a short secret that is a prefix of a long one must not cut it into a leaking rest.
+        let m = Masker::from_values(vec!["abcdefgh".into(), "abcdefghLONGTAIL".into()]);
+        assert_eq!(m.mask("x abcdefghLONGTAIL y"), format!("x {MASK} y"));
+    }
 }
 
 /// Audits over the sources/config the webview is exposed to (YENI-17).
@@ -3419,6 +3519,93 @@ mod exposure_audit {
             if name == "load_credentials" || code_idents(ret).iter().any(|w| w == "Credentials") {
                 assert!(!t.starts_with("pub"), "`{name}` hands out stored credentials but is visible: {t}");
             }
+        }
+    }
+
+    /// r9: no value rides out of the gate in a type. Every `pub…` enum/struct of the
+    /// gate except the opaque ones (and the credential-free `Outgoing`/`SendError`)
+    /// carries no `String`/`&str`/`Vec`/`Value`/`Box`/`Cow` in a variant or field.
+    #[test]
+    fn gate_return_types_carry_no_value_payload() {
+        const OPAQUE: [&str; 6] = ["Sender", "Outgoing", "SendError", "RawBody", "CheckedCredential", "Masker"];
+        const BANNED: [&str; 8] = ["String", "str", "Vec", "Value", "Box", "Cow", "Bytes", "Arc"];
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let mut seen = 0;
+        for (i, l) in gate.iter().enumerate() {
+            let t = l.trim_start();
+            let rest = ["pub(super) ", "pub(crate) ", "pub "].iter().find_map(|p| t.strip_prefix(p));
+            let Some(rest) = rest else { continue };
+            let Some(after) = rest.strip_prefix("enum ").or_else(|| rest.strip_prefix("struct ")) else { continue };
+            let name = after.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            seen += 1;
+            if OPAQUE.contains(&name) {
+                continue;
+            }
+            let body = if t.trim_end().ends_with('{') {
+                let (s, e) = blocks_starting(&gate[i..], t).first().copied().expect("type block");
+                gate[i + s..=i + e].join("\n")
+            } else {
+                (*l).to_owned()
+            };
+            let words = code_idents(&body);
+            for b in BANNED {
+                assert!(!words.iter().any(|w| w == b), "gate type `{name}` carries a `{b}` payload: {t}");
+            }
+        }
+        assert!(seen >= 8, "type scan looks broken: {seen}");
+    }
+
+    /// r9: the opaque masker's method list is fixed. Any other method (an iterator,
+    /// a `for_each`, anything taking a closure) is a way to read the values out.
+    #[test]
+    fn masker_has_a_fixed_method_list() {
+        const ALLOWED: [&str; 6] = ["none", "from_values", "snapshot", "union", "extended", "mask"];
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let impls = blocks_starting(&gate, "impl Masker");
+        assert!(!impls.is_empty());
+        let mut names = Vec::new();
+        for (s, e) in impls {
+            for l in &gate[s..=e] {
+                if let Some(rest) = l.trim_start().split(" fn ").nth(1).filter(|_| !l.trim_start().starts_with("//")) {
+                    names.push(rest.split(['(', '<']).next().unwrap().trim().to_owned());
+                }
+            }
+        }
+        assert!(names.len() >= 6, "method scan looks broken: {names:?}");
+        for n in &names {
+            assert!(ALLOWED.contains(&n.as_str()), "`Masker::{n}` is not on the allowed method list");
+        }
+        // No trait impl on Masker besides the redacted Debug.
+        let all = compact(&gate.join("\n"));
+        assert_eq!(all.matches("forMasker{").count(), 1, "another trait is implemented for Masker");
+    }
+
+    /// r9: nothing but the real backends implements `SecretBackend` (a caching
+    /// wrapper outside the gate would hold the values the gate read). Test fakes
+    /// live under `#[cfg(test)]`, which `production` cuts.
+    #[test]
+    fn only_the_real_backends_implement_secret_backend() {
+        let mut found = Vec::new();
+        for (file, prod) in all_sources() {
+            let text = compact(&prod.join("\n"));
+            for (i, _) in text.match_indices("SecretBackendfor") {
+                let name: String = text[i + "SecretBackendfor".len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                found.push((file.clone(), name));
+            }
+        }
+        found.sort();
+        let want = vec![("lib.rs".to_owned(), "FileBackend".to_owned()), ("lib.rs".to_owned(), "KeychainBackend".to_owned())];
+        assert_eq!(found, want, "unexpected `impl SecretBackend for`");
+    }
+
+    /// r9 (N12): the gate holds tokens in memory; it writes to no log or console.
+    #[test]
+    fn gate_has_no_logging() {
+        let text = compact(&gate_production().join("\n"));
+        for t in ["println!", "print!", "eprint!", "dbg!", "log::", "tracing::", "info!(", "warn!(", "debug!(", "trace!(", "error!(", "write!(std", "stderr", "stdout"] {
+            assert!(!text.contains(t), "`{t}` inside the gate");
         }
     }
 

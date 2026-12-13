@@ -3639,6 +3639,52 @@ mod secret_store_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Backend that fails writes of one account only.
+    struct FailsOn(&'static str, MockBackend);
+    impl SecretBackend for FailsOn {
+        fn set(&self, a: &str, s: &str) -> Result<(), String> {
+            if a == self.0 {
+                return Err("keychain unavailable".into());
+            }
+            self.1.set(a, s)
+        }
+        fn get(&self, a: &str) -> Result<Option<String>, String> {
+            self.1.get(a)
+        }
+        fn delete(&self, a: &str) -> Result<(), String> {
+            self.1.delete(a)
+        }
+        fn secure(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn migration_of_secrets_json_does_not_swallow_a_refresh_write_error() {
+        // N5a: the refresh write fails -> the error propagates and the file survives.
+        let dir = tmpdir();
+        fs::write(dir.join("secrets.json"), br#"{"token":"legacy-a","refreshToken":"legacy-r"}"#).unwrap();
+        let be = FailsOn(ACCT_REFRESH, MockBackend::new(true));
+        assert!(migrate_legacy(&be, &dir).is_err(), "a failed refresh write was swallowed");
+        assert!(dir.join("secrets.json").exists(), "legacy file deleted after a failed migration");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_of_secrets_json_writes_each_token_to_its_own_account_only() {
+        // N5b: token -> auth.token, refresh -> auth.refreshToken; nothing else is written.
+        let dir = tmpdir();
+        fs::write(dir.join("secrets.json"), br#"{"token":"legacy-a","refreshToken":"legacy-r"}"#).unwrap();
+        let be = MockBackend::new(true);
+        migrate_legacy(&be, &dir).unwrap();
+        let snap = be.snapshot();
+        assert_eq!(snap.len(), 2, "{:?}", snap.keys().collect::<Vec<_>>());
+        assert_eq!(snap.get(ACCT_TOKEN).map(String::as_str), Some("legacy-a"));
+        assert_eq!(snap.get(ACCT_REFRESH).map(String::as_str), Some("legacy-r"));
+        assert!(!dir.join("secrets.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn migration_quarantines_a_corrupt_legacy_file_instead_of_deleting_it() {
         // A truncated write from an older crash produces unparseable JSON. It
