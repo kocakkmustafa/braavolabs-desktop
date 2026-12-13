@@ -329,37 +329,101 @@ pub fn pick_page_ws_url(body: &str) -> Option<String> {
 pub struct CdpConnection {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     id: u64,
-    /// When set, every document request (including redirects) is paused with CDP
-    /// `Fetch` and judged by the URL policy before it may continue.
-    guard: Option<BrowserPolicy>,
+    /// When set, EVERY request the page makes (documents, redirects, fetch/XHR, images,
+    /// scripts) is paused with CDP `Fetch` and judged by the URL policy before it may
+    /// continue; the same policy judges the page address before reads and actions.
+    guard: Option<Guard>,
+    /// Interception replies that could not be written or answered (bounded). The caller
+    /// drains these into the audit trail via `take_event_errors`.
+    event_errors: Vec<String>,
+}
+
+/// The URL policy plus a short-lived name-resolution cache shared by the request
+/// interceptor and the page-address check.
+struct Guard {
+    policy: BrowserPolicy,
+    cache: std::sync::Arc<ResolveCache>,
+}
+
+/// Bound on remembered interception failures per connection.
+const MAX_EVENT_ERRORS: usize = 16;
+
+/// `Fetch.enable` parameters: pause every request, whatever its resource type, at the
+/// request stage (not just `Document`), so page scripts cannot reach private addresses.
+fn fetch_enable_params() -> Value {
+    json!({ "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] })
 }
 
 impl CdpConnection {
-    /// Like `connect`, but also enables CDP request interception: every `Document`
-    /// request and redirect pauses at `Fetch.requestPaused` and is continued only if
-    /// the URL policy (resolve-then-check) allows it, else failed `BlockedByClient`.
-    /// Failing to enable interception fails the connect (fail-closed).
+    /// Like `connect`, but also enables CDP request interception: every request and
+    /// redirect pauses at `Fetch.requestPaused` and is continued only if the URL policy
+    /// (resolve-then-check) allows it, else failed `BlockedByClient`. Failing to enable
+    /// interception fails the connect (fail-closed). Residual gaps: WebSocket
+    /// connections are not interceptable with `Fetch`, and the checked address can differ
+    /// from the one the browser connects to (see `policy_block_reason_resolved`).
     pub async fn connect_guarded(ws_url: &str, policy: BrowserPolicy) -> Result<Self, String> {
+        Self::connect_guarded_with(ws_url, policy, system_shared_resolver()).await
+    }
+
+    /// `connect_guarded` with an injected name resolver (tests never touch the network).
+    pub async fn connect_guarded_with(ws_url: &str, policy: BrowserPolicy, resolver: SharedResolver) -> Result<Self, String> {
         let mut conn = Self::connect(ws_url).await?;
-        conn.guard = Some(policy);
-        conn.send("Fetch.enable", json!({ "patterns": [{ "resourceType": "Document", "requestStage": "Request" }] }))
+        conn.guard = Some(Guard { policy, cache: std::sync::Arc::new(ResolveCache::new(resolver, RESOLVE_CACHE_TTL)) });
+        conn.send("Fetch.enable", fetch_enable_params())
             .await
             .map_err(|e| format!("request interception unavailable: {e}"))?;
         Ok(conn)
     }
 
+    /// Drain the interception failures recorded since the last call.
+    pub fn take_event_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.event_errors)
+    }
+
+    fn note_event_error(&mut self, msg: String) {
+        if self.event_errors.len() < MAX_EVENT_ERRORS {
+            self.event_errors.push(msg);
+        }
+    }
+
+    /// Judge the page's current address (`location.href`) against the URL policy. A
+    /// blocked page is sent to `about:blank` and its reason returned; the caller must
+    /// then refuse the action. `Ok(None)` = allowed (or the connection is unguarded).
+    pub async fn check_page(&mut self) -> Result<Option<String>, String> {
+        let Some(guard) = &self.guard else { return Ok(None) };
+        let policy = guard.policy.clone();
+        let cache = guard.cache.clone();
+        let url = self.current_url().await?;
+        let cache_ref: &ResolveCache = &cache;
+        let reason = landed_verdict(Some(&url), &policy, &move |h| cache_ref.resolve(h)).await;
+        if reason.is_some() {
+            // Best effort: the refusal stands even if the neutral page cannot be loaded.
+            let _ = self.send("Page.navigate", json!({ "url": "about:blank" })).await;
+        }
+        Ok(reason)
+    }
+
     /// Answer a `Fetch.requestPaused` event (no-op for any other frame). Written
     /// fire-and-forget on the same socket: the reply's own response frame is skipped by
-    /// the id-matching loops, so the event loop never waits on it.
+    /// the id-matching loops, so the event loop never waits on it. A reply that cannot
+    /// be formed or written is recorded (`take_event_errors`), never swallowed.
     async fn handle_event(&mut self, v: &Value) {
         if v.get("method").and_then(Value::as_str) != Some("Fetch.requestPaused") {
             return;
         }
-        let Some(policy) = self.guard.clone() else { return };
-        let Some(cmd) = fetch_paused_decision(v, &policy, &system_resolver).await else { return };
+        let Some(guard) = &self.guard else { return };
+        let policy = guard.policy.clone();
+        let cache = guard.cache.clone();
+        let cache_ref: &ResolveCache = &cache;
+        let Some(cmd) = fetch_paused_decision(v, &policy, &move |h| cache_ref.resolve(h)).await else {
+            self.note_event_error("paused request without an id could not be answered".into());
+            return;
+        };
         self.id += 1;
         let payload = json!({ "id": self.id, "method": cmd.method, "params": cmd.params });
-        let _ = self.ws.send(Message::Text(payload.to_string().into())).await;
+        if let Err(e) = self.ws.send(Message::Text(payload.to_string().into())).await {
+            self.note_event_error(format!("{} could not be sent: {e}", cmd.method));
+        }
     }
 
     /// Connect to a `ws://` / `wss://` DevTools page target and enable the domains
@@ -373,7 +437,7 @@ impl CdpConnection {
             Ok(Err(e)) => return Err(format!("CDP connect failed: {e}")),
             Err(_) => return Err("CDP connect timed out".into()),
         };
-        let mut conn = CdpConnection { ws, id: 0, guard: None };
+        let mut conn = CdpConnection { ws, id: 0, guard: None, event_errors: Vec::new() };
         let _ = conn.send("Page.enable", json!({})).await;
         let _ = conn.send("Runtime.enable", json!({})).await;
         Ok(conn)
@@ -618,7 +682,7 @@ fn ipv4_is_blocked(ip: std::net::Ipv4Addr) -> bool {
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_broadcast()
+        || ip.is_broadcast() // redundant with a >= 240 below; kept for readability
         || a == 0
         || (a == 100 && (64..=127).contains(&b))
         || (a == 192 && b == 0 && c == 0)
@@ -628,8 +692,9 @@ fn ipv4_is_blocked(ip: std::net::Ipv4Addr) -> bool {
 
 /// The single pure IP-class check shared by literal hosts, resolved addresses and
 /// redirect targets. IPv6 forms that hide an IPv4 address (mapped `::ffff:`,
-/// compatible `::`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are judged by the
-/// embedded IPv4 address.
+/// compatible `::`, translated `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`)
+/// are judged by the embedded IPv4 address; local-use NAT64 `64:ff9b:1::/48` and
+/// site-local `fec0::/10` are blocked outright.
 pub fn ip_is_blocked(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => ipv4_is_blocked(v4),
@@ -641,6 +706,9 @@ pub fn ip_is_blocked(ip: std::net::IpAddr) -> bool {
                 || (s[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
                 || (s[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
                 || (s[0] & 0xff00) == 0xff00 // multicast
+                || (s[0] & 0xffc0) == 0xfec0 // deprecated site-local fec0::/10
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1) // local-use NAT64 64:ff9b:1::/48
+                || (s[..4].iter().all(|x| *x == 0) && s[4] == 0xffff && s[5] == 0 && ipv4_is_blocked(embedded(s[6], s[7]))) // IPv4-translated ::ffff:0:a.b.c.d
                 || v6.to_ipv4_mapped().is_some_and(ipv4_is_blocked)
                 || (s[..6].iter().all(|x| *x == 0) && ipv4_is_blocked(embedded(s[6], s[7])))
                 || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) && ipv4_is_blocked(embedded(s[6], s[7])))
@@ -715,18 +783,12 @@ fn static_verdict(raw: &str, policy: &BrowserPolicy) -> Result<StaticVerdict, St
     })
 }
 
-/// Why the Braavo browser may not open `url` (after `is_safe_http_url`), or None.
-/// Static half only (no name resolution): use `policy_block_reason_resolved` before
-/// actually navigating. Stricter than the daemon's `blockedReason` it started from:
-/// the host parses with the WHATWG parser and checks the canonical address.
-pub fn policy_block_reason(url: &str, policy: &BrowserPolicy) -> Option<String> {
-    static_verdict(url, policy).err()
-}
-
-/// Static policy, then resolve-then-check: EVERY address the resolver returns for a
-/// domain must be public; one private answer (DNS rebinding, mixed lists) blocks, and a
-/// resolver failure or an empty answer fails closed. The resolver is injected so tests
-/// never touch the network.
+/// Static policy (WHATWG-parsed host, deny/allow lists, literal-IP classes), then
+/// resolve-then-check: EVERY address the resolver returns for a domain must be public;
+/// one private answer (mixed lists) blocks, and a resolver failure or an empty answer
+/// fails closed. This is a point-in-time check, NOT a DNS-rebinding defence: the browser
+/// may use its own resolver (or DoH) and connect to an address that differs from the one
+/// checked here. The resolver is injected so tests never touch the network.
 pub async fn policy_block_reason_resolved<R, Fut>(url: &str, policy: &BrowserPolicy, resolver: &R) -> Option<String>
 where
     R: Fn(String) -> Fut,
@@ -757,6 +819,87 @@ pub async fn system_resolver(host: String) -> Result<Vec<std::net::IpAddr>, Stri
 
 /// Bound on one name resolution so a slow resolver cannot stall the CDP event loop.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Boxed future returned by a shared resolver.
+type ResolveFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>> + Send>>;
+/// A name resolver shareable across the interceptor and page checks.
+pub type SharedResolver = std::sync::Arc<dyn Fn(String) -> ResolveFuture + Send + Sync>;
+
+/// The production resolver as a `SharedResolver`.
+pub fn system_shared_resolver() -> SharedResolver {
+    std::sync::Arc::new(|host| Box::pin(system_resolver(host)))
+}
+
+/// How long a resolution result (allow OR block) is reused per host, so the many
+/// sub-requests of one page do not each pay a lookup.
+pub const RESOLVE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Bound on remembered hosts (cleared wholesale when full).
+const RESOLVE_CACHE_MAX: usize = 1024;
+
+/// Per-host resolution cache with a short TTL. Caches failures too.
+pub struct ResolveCache {
+    inner: SharedResolver,
+    ttl: Duration,
+    entries: std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Result<Vec<std::net::IpAddr>, String>)>>,
+}
+
+impl ResolveCache {
+    pub fn new(inner: SharedResolver, ttl: Duration) -> Self {
+        ResolveCache { inner, ttl, entries: std::sync::Mutex::new(std::collections::HashMap::new()) }
+    }
+
+    /// Resolve `host`, reusing a result younger than the TTL. The lock is never held
+    /// across the lookup.
+    pub async fn resolve(&self, host: String) -> Result<Vec<std::net::IpAddr>, String> {
+        let key = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Ok(map) = self.entries.lock() {
+            if let Some((at, result)) = map.get(&key) {
+                if at.elapsed() < self.ttl {
+                    return result.clone();
+                }
+            }
+        }
+        let result = (self.inner)(host).await;
+        if let Ok(mut map) = self.entries.lock() {
+            if map.len() >= RESOLVE_CACHE_MAX {
+                map.clear();
+            }
+            map.insert(key, (std::time::Instant::now(), result.clone()));
+        }
+        result
+    }
+}
+
+/// Verdict for a navigate request, BEFORE the token is spent: non-http(s) is a hard
+/// deny, then the static policy and resolve-then-check. `Some(reason)` = refuse.
+pub async fn navigate_precheck<R, Fut>(url: Option<&str>, policy: &BrowserPolicy, resolver: &R) -> Option<String>
+where
+    R: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>>,
+{
+    if !is_safe_http_url(url) {
+        return Some("non-http(s) navigation blocked".into());
+    }
+    policy_block_reason_resolved(url.unwrap_or(""), policy, resolver).await
+}
+
+/// Verdict for the address a page is ON (after a navigate, or before a read/action):
+/// `about:blank` (the neutral page) is fine, anything else must be http(s) and pass the
+/// policy with resolution. `Some(reason)` = refuse and move the page away.
+pub async fn landed_verdict<R, Fut>(url: Option<&str>, policy: &BrowserPolicy, resolver: &R) -> Option<String>
+where
+    R: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>>,
+{
+    let Some(u) = url else { return Some("page address unavailable".into()) };
+    if u.trim() == "about:blank" {
+        return None;
+    }
+    if !is_safe_http_url(Some(u)) {
+        return Some("page is off http(s)".into());
+    }
+    policy_block_reason_resolved(u, policy, resolver).await.map(|r| format!("page address blocked: {r}"))
+}
 
 /// The CDP answer to one `Fetch.requestPaused` event.
 #[derive(Debug, Clone, PartialEq)]
@@ -844,12 +987,16 @@ mod tests {
         let def = BrowserPolicy::default();
         assert_eq!(policy_block_reason("https://example.com/pricing", &def), None);
         for url in ["http://localhost:3000", "http://127.0.0.1/", "http://169.254.169.254/latest", "http://10.0.0.1", "http://[::1]:8080/", "http://router.local", "http://intranet/",
-            "http://[::ffff:7f00:1]/", "http://[::7f00:1]/", "http://[64:ff9b::a9fe:a9fe]/", "http://[2002:c0a8:101::1]/", "http://[ff02::1]/"] {
+            "http://[::ffff:7f00:1]/", "http://[::7f00:1]/", "http://[64:ff9b::a9fe:a9fe]/", "http://[2002:c0a8:101::1]/", "http://[ff02::1]/",
+            "http://[::ffff:0:a00:1]/", "http://[::ffff:0:127.0.0.1]/", "http://[64:ff9b:1::1]/", "http://[64:ff9b:1:ffff::8.8.8.8]/", "http://[fec0::1]/", "http://[feff::1]/"] {
             assert!(policy_block_reason(url, &def).unwrap().contains("private"), "{url}");
         }
         assert!(policy_block_reason("https://user:pw@example.com", &def).unwrap().contains("credentials"));
         assert_eq!(policy_block_reason("http://[2606:4700::1111]/", &def), None);
         assert_eq!(policy_block_reason("http://[64:ff9b::808:808]/", &def), None);
+        // translated / local-use forms carrying a PUBLIC address: only the /48 and site-local are blanket-blocked
+        assert_eq!(policy_block_reason("http://[::ffff:0:808:808]/", &def), None);
+        assert_eq!(policy_block_reason("http://[64:fe9b:1::1]/", &def), None);
         assert!(policy_block_reason("https://www.paypal.com/signin", &def).unwrap().contains("deny list (paypal.com)"));
         assert!(policy_block_reason("https://www.turkiye.gov.tr", &def).unwrap().contains("deny list"));
         let allow = parse_policy(Some(r#"{"allow":["Rival.example"],"deny":[]}"#));
@@ -923,6 +1070,228 @@ mod tests {
         assert!(run(fetch_paused_decision(&json!("garbage"), &def, &public)).is_none());
     }
 
+    // ── fake DevTools endpoint (127.0.0.1, in-process) ────────────────────────
+
+    type Script = Box<dyn Fn(&Value) -> (Vec<Value>, bool) + Send>;
+    type FakeLog = std::sync::Arc<std::sync::Mutex<Vec<Value>>>;
+
+    fn reply_ok(req: &Value) -> Value {
+        json!({ "id": req["id"], "result": {} })
+    }
+
+    /// Accepts ONE websocket client; logs every request, answers via `script`
+    /// (frames to send back, then whether to close the socket).
+    async fn fake_cdp(script: Script) -> (String, FakeLog, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/devtools/page/x", listener.local_addr().unwrap());
+        let log: FakeLog = Default::default();
+        let log2 = log.clone();
+        let handle = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                let Message::Text(t) = msg else { continue };
+                let req: Value = serde_json::from_str(&t).unwrap();
+                log2.lock().unwrap().push(req.clone());
+                let (frames, close) = script(&req);
+                for f in frames {
+                    let _ = ws.send(Message::Text(f.to_string().into())).await;
+                }
+                if close {
+                    let _ = ws.close(None).await;
+                    break;
+                }
+            }
+        });
+        (url, log, handle)
+    }
+
+    fn methods(log: &FakeLog) -> Vec<String> {
+        log.lock().unwrap().iter().filter_map(|r| r["method"].as_str().map(str::to_string)).collect()
+    }
+
+    fn shared(answer: Result<Vec<std::net::IpAddr>, String>) -> SharedResolver {
+        std::sync::Arc::new(move |_| {
+            let a = answer.clone();
+            Box::pin(async move { a })
+        })
+    }
+
+    fn paused(id: &str, url: &str) -> Value {
+        json!({ "method": "Fetch.requestPaused", "params": { "requestId": id, "request": { "url": url }, "resourceType": "Fetch" } })
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    #[test]
+    fn braavo_browser_connect_guarded_fails_when_fetch_enable_fails() {
+        rt().block_on(async {
+            let (url, _log, _srv) = fake_cdp(Box::new(|req| {
+                if req["method"] == "Fetch.enable" {
+                    (vec![json!({ "id": req["id"], "error": { "message": "nope" } })], false)
+                } else {
+                    (vec![reply_ok(req)], false)
+                }
+            }))
+            .await;
+            let err = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.err().expect("must fail closed");
+            assert!(err.contains("request interception unavailable"), "{err}");
+        });
+    }
+
+    #[test]
+    fn braavo_browser_connect_guarded_intercepts_every_resource_type() {
+        rt().block_on(async {
+            let (url, log, srv) = fake_cdp(Box::new(|req| (vec![reply_ok(req)], false))).await;
+            let conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
+            drop(conn);
+            let _ = srv.await;
+            let log = log.lock().unwrap();
+            let enable = log.iter().find(|r| r["method"] == "Fetch.enable").expect("Fetch.enable must be sent on connect");
+            let patterns = enable["params"]["patterns"].as_array().unwrap();
+            assert_eq!(patterns.len(), 1, "{patterns:?}");
+            assert_eq!(patterns[0]["urlPattern"], "*");
+            assert_eq!(patterns[0]["requestStage"], "Request");
+            assert!(patterns[0].get("resourceType").is_none(), "no resource-type filter: {patterns:?}");
+        });
+    }
+
+    #[test]
+    fn braavo_browser_paused_requests_are_failed_or_continued_on_the_socket() {
+        rt().block_on(async {
+            let (url, log, srv) = fake_cdp(Box::new(|req| {
+                if req["method"] == "Fetch.enable" {
+                    (vec![paused("bad", "http://169.254.169.254/latest"), paused("good", "https://example.com/a.js"), reply_ok(req)], false)
+                } else {
+                    (vec![reply_ok(req)], false)
+                }
+            }))
+            .await;
+            let conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("93.184.216.34")]))).await.unwrap();
+            drop(conn);
+            let _ = srv.await;
+            let log = log.lock().unwrap();
+            let fail = log.iter().find(|r| r["method"] == "Fetch.failRequest").expect("private address must be failed");
+            assert_eq!(fail["params"], json!({ "requestId": "bad", "errorReason": "BlockedByClient" }));
+            let cont = log.iter().find(|r| r["method"] == "Fetch.continueRequest").expect("public address must continue");
+            assert_eq!(cont["params"], json!({ "requestId": "good" }));
+        });
+    }
+
+    #[test]
+    fn braavo_browser_unanswerable_paused_event_is_recorded() {
+        rt().block_on(async {
+            let (url, _log, _srv) = fake_cdp(Box::new(|req| {
+                if req["method"] == "Fetch.enable" {
+                    (vec![json!({ "method": "Fetch.requestPaused", "params": {} }), reply_ok(req)], false)
+                } else {
+                    (vec![reply_ok(req)], false)
+                }
+            }))
+            .await;
+            let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
+            let errs = conn.take_event_errors();
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert!(errs[0].contains("could not be answered"), "{errs:?}");
+            assert!(conn.take_event_errors().is_empty(), "drained");
+        });
+    }
+
+    #[test]
+    fn braavo_browser_reply_send_failure_is_recorded_not_swallowed() {
+        rt().block_on(async {
+            // the server closes right after answering Fetch.enable
+            let (url, _log, srv) = fake_cdp(Box::new(|req| (vec![reply_ok(req)], req["method"] == "Fetch.enable"))).await;
+            let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
+            let _ = srv.await;
+            // observe the close so the client socket is definitely closed
+            while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(2), conn.ws.next()).await {}
+            conn.handle_event(&paused("late", "https://example.com/")).await;
+            let errs = conn.take_event_errors();
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert!(errs[0].contains("Fetch.continueRequest could not be sent"), "{errs:?}");
+        });
+    }
+
+    #[test]
+    fn braavo_browser_check_page_blocks_and_parks_a_private_page() {
+        rt().block_on(async {
+            let href = std::sync::Arc::new(std::sync::Mutex::new("http://169.254.169.254/latest".to_string()));
+            let h2 = href.clone();
+            let (url, log, srv) = fake_cdp(Box::new(move |req| {
+                if req["method"] == "Runtime.evaluate" {
+                    let v = h2.lock().unwrap().clone();
+                    (vec![json!({ "id": req["id"], "result": { "result": { "type": "string", "value": v } } })], false)
+                } else {
+                    (vec![reply_ok(req)], false)
+                }
+            }))
+            .await;
+            let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
+            let reason = conn.check_page().await.unwrap().expect("metadata page must be refused");
+            assert!(reason.contains("page address blocked"), "{reason}");
+            *href.lock().unwrap() = "https://example.com/".into();
+            assert_eq!(conn.check_page().await.unwrap(), None);
+            drop(conn);
+            let _ = srv.await;
+            let nav: Vec<Value> = log.lock().unwrap().iter().filter(|r| r["method"] == "Page.navigate").cloned().collect();
+            assert_eq!(nav.len(), 1, "only the blocked page is parked: {nav:?}");
+            assert_eq!(nav[0]["params"]["url"], "about:blank");
+            assert!(methods(&log).contains(&"Fetch.enable".to_string()));
+        });
+    }
+
+    #[test]
+    fn braavo_browser_resolve_cache_reuses_results_within_the_ttl() {
+        rt().block_on(async {
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let c2 = calls.clone();
+            let inner: SharedResolver = std::sync::Arc::new(move |_| {
+                c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(vec!["10.0.0.9".parse().unwrap()]) })
+            });
+            let cache = ResolveCache::new(inner.clone(), Duration::from_secs(30));
+            assert!(cache.resolve("a.example".into()).await.is_ok());
+            assert!(cache.resolve("A.example.".into()).await.is_ok(), "key is normalised");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "block decisions are cached too");
+            assert!(cache.resolve("b.example".into()).await.is_ok());
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            let stale = ResolveCache::new(inner, Duration::ZERO);
+            stale.resolve("a.example".into()).await.unwrap();
+            stale.resolve("a.example".into()).await.unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4, "expired entries are re-resolved");
+        });
+    }
+
+    #[test]
+    fn braavo_browser_navigate_precheck_denies_scheme_policy_and_private_resolution() {
+        let def = BrowserPolicy::default();
+        let public = fake(Ok(vec![ip("93.184.216.34")]));
+        assert_eq!(run(navigate_precheck(Some("https://example.com/"), &def, &public)), None);
+        assert_eq!(run(navigate_precheck(Some("file:///etc/passwd"), &def, &public)).unwrap(), "non-http(s) navigation blocked");
+        assert_eq!(run(navigate_precheck(None, &def, &public)).unwrap(), "non-http(s) navigation blocked");
+        assert!(run(navigate_precheck(Some("http://10.0.0.1/"), &def, &public)).unwrap().contains("private"));
+        assert!(run(navigate_precheck(Some("https://www.paypal.com/"), &def, &public)).unwrap().contains("deny list"));
+        assert!(run(navigate_precheck(Some("https://example.com/"), &def, &fake(Ok(vec![ip("10.0.0.5")])))).unwrap().contains("resolves to a local"));
+        assert!(run(navigate_precheck(Some("https://example.com/"), &def, &fake(Err("down".into())))).unwrap().contains("could not be resolved"));
+    }
+
+    #[test]
+    fn braavo_browser_landed_verdict_judges_the_page_address() {
+        let def = BrowserPolicy::default();
+        let public = fake(Ok(vec![ip("93.184.216.34")]));
+        assert_eq!(run(landed_verdict(Some("https://example.com/x"), &def, &public)), None);
+        assert_eq!(run(landed_verdict(Some("about:blank"), &def, &public)), None, "the neutral page is allowed");
+        assert_eq!(run(landed_verdict(Some("file:///etc/passwd"), &def, &public)).unwrap(), "page is off http(s)");
+        assert_eq!(run(landed_verdict(Some("chrome://settings"), &def, &public)).unwrap(), "page is off http(s)");
+        assert_eq!(run(landed_verdict(None, &def, &public)).unwrap(), "page address unavailable");
+        let blocked = run(landed_verdict(Some("http://169.254.169.254/"), &def, &public)).unwrap();
+        assert!(blocked.starts_with("page address blocked:") && blocked.contains("private"), "{blocked}");
+        assert!(run(landed_verdict(Some("https://example.com/"), &def, &fake(Ok(vec![ip("192.168.1.1")])))).unwrap().contains("page address blocked"));
+    }
+
     #[test]
     fn braavo_browser_uses_its_own_profile_and_a_loopback_devtools_port() {
         let args = launch_args(std::path::Path::new("/tmp/braavo-profile"));
@@ -942,6 +1311,11 @@ mod tests {
         assert!(rt.block_on(wait_devtools_port(&dir, Duration::from_millis(200))).is_err());
     }
     use super::*;
+
+    /// Static half of the policy only (no name resolution), for the pure-table tests.
+    fn policy_block_reason(url: &str, policy: &BrowserPolicy) -> Option<String> {
+        static_verdict(url, policy).err()
+    }
 
     // ── is_safe_http_url: byte-parity with governance.ts isSafeHttpUrl ──
 

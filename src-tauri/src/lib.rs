@@ -2754,7 +2754,12 @@ async fn browser_connect(
     }
     // Connect BEFORE taking the state lock (never hold a lock across an await).
     let policy = load_browser_policy(&app);
-    let conn = browser::CdpConnection::connect_guarded(url, policy).await?;
+    let mut conn = browser::CdpConnection::connect_guarded(url, policy).await?;
+    // The page may already sit on a blocked address (e.g. a reconnect): park it on
+    // about:blank now; the audit line keeps the trail. A failed check fails the connect.
+    if let Some(reason) = conn.check_page().await? {
+        audit_deny(&format!("existing page parked on about:blank ({reason})"));
+    }
     state.set_connection(conn)?;
     // P3-3: record the (redacted) endpoint host so a connect leaves an SSRF trail.
     let host = browser::ws_host(url).unwrap_or_default();
@@ -2829,15 +2834,11 @@ async fn browser_dispatch(
     // machine / the browser's internals. LOAD-BEARING: prod request() delegates to
     // the Rust classify, so the TS isSafeHttpUrl never runs there — this is the real
     // gate (the pty dangerous-flag lesson). A policy deny NEVER touches the token.
-    if kind == "browser.navigate" && !browser::is_safe_http_url(action.url.as_deref()) {
-        audit_browser("denied", "non-http(s) navigation blocked");
-        return Err("non-http(s) navigation blocked".into());
-    }
     // Plan 5.1: the user's URL policy (~/.braavo/browser.json, shared with the daemon's
     // agent browser) and the private-address block — also before the token is spent.
     if kind == "browser.navigate" {
         let policy = load_browser_policy(&app);
-        if let Some(reason) = browser::policy_block_reason_resolved(action.url.as_deref().unwrap_or(""), &policy, &browser::system_resolver).await {
+        if let Some(reason) = browser::navigate_precheck(action.url.as_deref(), &policy, &browser::system_resolver).await {
             audit_browser("denied", &reason);
             return Err(reason);
         }
@@ -2896,30 +2897,57 @@ async fn browser_dispatch(
     // consumed audit — op-scoped, REDACTED, never the raw value/js.
     audit_browser("consumed", &browser_audit_summary(&action));
 
+    // Reads and actions run only on an allowed page: a page that sits on a blocked address
+    // (reconnect, in-page redirect, script navigation) is parked on about:blank and the
+    // action is refused.
+    if kind != "browser.navigate" {
+        match conn.check_page().await {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                for e in conn.take_event_errors() {
+                    audit_browser("error", &e);
+                }
+                let honored = state.end_dispatch(conn, true);
+                audit_browser("denied", &reason);
+                if honored {
+                    audit_disconnect_honored();
+                }
+                return Ok(BrowserResult { ok: false, value: None, error: Some(reason) });
+            }
+            Err(e) => {
+                let honored = state.end_dispatch(conn, false); // transport failure — drop
+                audit_browser("error", "page address check failed");
+                if honored {
+                    audit_disconnect_honored();
+                }
+                return Ok(BrowserResult { ok: false, value: None, error: Some(e) });
+            }
+        }
+    }
+
     // Drive the page. A transport/protocol failure (Err) invalidates the session →
     // the connection is DROPPED (forcing a reconnect); a page-level result (Ok) —
     // including a driver `{ok:false, error}` — keeps the session alive → put it back
     // (unless an in-flight disconnect was requested, which drops it either way).
-    match browser_drive(&mut conn, kind, &action).await {
+    let driven = browser_drive(&mut conn, kind, &action).await;
+    // Interception replies that failed or could not be formed go on the record.
+    for e in conn.take_event_errors() {
+        audit_browser("error", &e);
+    }
+    match driven {
         Ok(value) => {
             // P3-2: a navigate that LANDED off http(s) (a redirect to file:/chrome:/…)
             // is a policy escape — drop the session + report failure. Chrome blocks
             // cross-scheme redirects, but this is defense-in-depth at the host.
             if kind == "browser.navigate" {
                 let landed_policy = load_browser_policy(&app);
-                let landed_ok = match value.as_str() {
-                    Some(u) if browser::is_safe_http_url(Some(u)) => {
-                        browser::policy_block_reason_resolved(u, &landed_policy, &browser::system_resolver).await.is_none()
-                    }
-                    _ => false,
-                };
-                if !landed_ok {
+                if let Some(reason) = browser::landed_verdict(value.as_str(), &landed_policy, &browser::system_resolver).await {
                     let honored = state.end_dispatch(conn, false); // dead session — drop
-                    audit_browser("error", "navigate redirected off http(s)");
+                    audit_browser("error", &reason);
                     if honored {
                         audit_disconnect_honored();
                     }
-                    return Ok(BrowserResult { ok: false, value: None, error: Some("navigation redirected off http(s)".into()) });
+                    return Ok(BrowserResult { ok: false, value: None, error: Some(format!("navigation refused: {reason}")) });
                 }
             }
             let honored = state.end_dispatch(conn, true);
