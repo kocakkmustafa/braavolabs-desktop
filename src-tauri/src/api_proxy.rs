@@ -658,8 +658,16 @@ mod gate {
     }
 
     /// Delete both accounts (marker kept). Used by sign-out and a rejected refresh.
+    /// The API base lock goes with the credentials (r6): with no credential there
+    /// is nothing to protect, and a stale lock would block a sign-in on another
+    /// base. Callers hold ADOPT_GATE and then the epoch lock (that order).
     pub(super) fn clear_pair(dir: &Path, backend: &dyn SecretBackend) -> Result<(), String> {
-        auth_clear::clear_auth(dir, [ACCT_TOKEN, ACCT_REFRESH], |a| backend.delete(a))
+        auth_clear::clear_auth(dir, [ACCT_TOKEN, ACCT_REFRESH], |a| backend.delete(a))?;
+        match std::fs::remove_file(dir.join(BASE_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("Could not release the API base lock".into()),
+        }
     }
 
     struct Credentials {
@@ -698,7 +706,8 @@ mod gate {
     }
 
     impl Masker {
-        /// Nothing to mask.
+        /// Nothing to mask (tests).
+        #[cfg(test)]
         pub(super) fn none() -> Self {
             Self::default()
         }
@@ -962,6 +971,7 @@ pub(crate) fn clear_local(state: &ApiState, dir: &Path, backend: &dyn SecretBack
 /// `only_epoch`: clear only while the session is still that epoch (a logout that
 /// belongs to an older session must not sign out a newer one).
 fn clear_local_if(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, only_epoch: Option<u64>) -> Result<(), String> {
+    let _adopt = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
     let mut epoch = state.epoch_guard();
     if only_epoch.is_some_and(|e| e != *epoch) {
         return Ok(());
@@ -1086,6 +1096,7 @@ async fn refresh(
         if status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
             // The server rejected the refresh token: it is dead, drop the pair
             // (unless a sign-out or login already replaced the session).
+            let _adopt = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
             let mut epoch = state.epoch_guard();
             if *epoch == started_at {
                 *epoch += 1;
@@ -1198,6 +1209,9 @@ async fn read_bounded(resp: reqwest::Response) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// The login request WAS sent and answered; its session was replaced by a newer one.
+const LOGIN_REPLACED: &str = "A newer sign-in replaced this one";
+
 /// `/auth/login`: keep the credential here, hand the webview a scrubbed body.
 fn absorb_login(
     state: &ApiState,
@@ -1221,7 +1235,7 @@ fn absorb_login(
             // A login response prepared in an older session (a sign-out or another
             // login landed since) must not overwrite what is there now.
             if *epoch != p.epoch {
-                return Err(gate::STALE.to_owned());
+                return Err(LOGIN_REPLACED.to_owned());
             }
             *epoch += 1;
             // Lock first: if the lock cannot be written, no credential is stored.
@@ -2609,7 +2623,8 @@ mod tests {
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "N");
         // ... then the old response arrives.
         let mut body = serde_json::json!({"token": "access-OLD-0001", "refreshToken": "refresh-OLD-0001"});
-        assert!(absorb_login(&state, &old, &be, &g, &mut body, &Masker::none()).is_err());
+        let err = absorb_login(&state, &old, &be, &g, &mut body, &Masker::none()).unwrap_err();
+        assert!(err.contains("newer sign-in") && !err.contains("not sent"), "a sent request must not claim it was not sent: {err}");
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"));
         assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("refresh-N-0001"));
     }
@@ -2629,6 +2644,73 @@ mod tests {
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"), "the newer session was signed out");
         assert!(!auth_clear::is_signed_out(&dir).unwrap());
         assert!(a.hits().is_empty(), "{:?}", a.hits());
+    }
+
+    fn login_request(id: &str, api: &str) -> ApiRequest {
+        let mut r = request(id, api, "POST", "/auth/login");
+        r.auth = Some(false);
+        r
+    }
+
+    fn login_server(tag: &str) -> Fake {
+        let body = format!(r#"{{"token":"access-{tag}-0001","refreshToken":"refresh-{tag}-0001"}}"#);
+        Fake::start(move |req| if req.starts_with("POST /api/v1/auth/login") { json(&body) } else { json("{}") })
+    }
+
+    /// Sign in on A, sign out (network up or down), then sign in on B.
+    fn sign_in_out_then_other_base(network_up_at_logout: bool) {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let (state, g) = (ApiState::default(), gov());
+        let a = login_server("A");
+        let b = login_server("B");
+        run(perform_request(&state, &dir, &be, &g, &login_request("1", &a.api()))).unwrap();
+        assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()));
+        let logout_api = if network_up_at_logout {
+            a.api()
+        } else {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://127.0.0.1:{}/api/v1", l.local_addr().unwrap().port())
+        };
+        if !network_up_at_logout {
+            // The lock points at A; a dead A means the revoke cannot arrive.
+            lock(&dir, &logout_api);
+        }
+        let _ = run(perform_request(&state, &dir, &be, &g, &request("2", &logout_api, "POST", "/auth/logout")));
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
+        assert!(read_locked_base(&dir).is_none(), "the base lock must go with the credentials");
+        // Advanced settings: another base. Sign-in there must work and lock B.
+        let r = run(perform_request(&state, &dir, &be, &g, &login_request("3", &b.api())));
+        assert!(r.is_ok(), "sign-in on another base after sign-out: {:?}", r.as_ref().err());
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-B-0001"));
+        assert_eq!(read_locked_base(&dir).as_deref(), Some(b.api().as_str()), "the new token must be locked to B");
+        // While signed in again, nothing (not even anonymously) leaves the locked base.
+        let mut anon = request("4", &a.api(), "GET", "/runs");
+        anon.auth = Some(false);
+        assert!(run(perform_request(&state, &dir, &be, &g, &anon)).is_err());
+        assert!(a.hits().iter().all(|h| !h.starts_with("GET /api/v1/runs")), "an anonymous send escaped the locked base");
+    }
+
+    #[test]
+    fn sign_out_releases_the_base_lock_so_another_base_can_sign_in() {
+        sign_in_out_then_other_base(true);
+    }
+
+    #[test]
+    fn sign_out_without_network_releases_the_base_lock_too() {
+        sign_in_out_then_other_base(false);
+    }
+
+    #[test]
+    fn a_rejected_refresh_releases_the_base_lock() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-A-0001", "refresh-A-0001");
+        // Every request (the call and the refresh) is answered 401.
+        let a = Fake::start(|_| (401, String::new(), "{}".into()));
+        lock(&dir, &a.api());
+        let _ = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "a dead refresh token drops the pair");
+        assert!(read_locked_base(&dir).is_none(), "the lock outlived the credentials");
     }
 
     #[test]
