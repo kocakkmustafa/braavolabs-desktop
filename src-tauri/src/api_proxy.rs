@@ -584,13 +584,16 @@ static ADOPT_GATE: Mutex<()> = Mutex::new(());
 
 /// Pick the base for this call and, when credentials exist but no lock does
 /// (session saved by a build that predates the lock), lock the adopted base NOW.
-/// Whether credentials exist is read HERE, under the adoption gate (r7): a sign-out
-/// that finished before this point is seen, and one that starts after it waits.
+/// The keychain read happens OUTSIDE the adoption gate (r8: a macOS permission
+/// prompt must not stall every request). A lock is only ever written after the
+/// read is repeated under the gate, so a stale "has credentials" answer cannot
+/// lock a base for a session that a sign-out has since removed.
 fn select_base(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, requested: &str) -> Result<Url, String> {
-    let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
     // Any credential (access OR refresh) locks the base.
-    let has_credentials = gate::has_credentials(dir, backend)?;
+    let early = gate::has_credentials(dir, backend)?;
+    let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
     let locked = read_locked_base(dir);
+    let has_credentials = if early && locked.is_none() { gate::has_credentials(dir, backend)? } else { early };
     // Test-only pause (runs under the adoption gate): a login may try to slip in here.
     state.checkpoint("adopt");
     let base = choose_base(requested, locked.as_deref(), has_credentials)?;
@@ -690,6 +693,12 @@ mod gate {
         refresh_token: Option<String>,
     }
 
+    impl std::fmt::Debug for Credentials {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("<redacted>")
+        }
+    }
+
     fn load_credentials(dir: &Path, backend: &dyn SecretBackend) -> Result<Credentials, String> {
         if auth_clear::is_signed_out(dir)? {
             return Ok(Credentials { token: None, refresh_token: None });
@@ -716,7 +725,7 @@ mod gate {
 
     impl std::fmt::Debug for Masker {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("Masker").finish_non_exhaustive()
+            f.write_str("<redacted>")
         }
     }
 
@@ -806,6 +815,12 @@ mod gate {
         refresh_token: Option<String>,
     }
 
+    impl std::fmt::Debug for LegacySecrets {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("<redacted>")
+        }
+    }
+
     /// Parse a legacy `secrets.json` and move its pair into the backend. The file
     /// stays untouched when a `set` fails. Returns whether it parsed.
     pub(super) fn migrate_legacy_secrets(backend: &dyn SecretBackend, bytes: &[u8]) -> Result<bool, String> {
@@ -864,6 +879,13 @@ mod gate {
     /// absorbed (`into_login_body`). There is no accessor.
     pub(super) struct RawBody {
         text: String,
+    }
+
+    /// Never prints the body (it may hold tokens).
+    impl std::fmt::Debug for RawBody {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("<redacted>")
+        }
     }
 
     impl RawBody {
@@ -979,7 +1001,7 @@ mod gate {
     /// Never prints the value.
     impl std::fmt::Debug for CheckedCredential {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("CheckedCredential").field("base", &self.base.as_str()).field("epoch", &self.epoch).finish_non_exhaustive()
+            f.write_str("<redacted>")
         }
     }
 
@@ -3295,6 +3317,109 @@ mod exposure_audit {
         }
         // Only the gate builds a checked credential (declaration + one construction).
         assert_eq!(compact(&prod.join("\n")).matches("CheckedCredential{base").count(), 2);
+    }
+
+    /// The gate's production lines (comments and doc lines kept; callers strip).
+    fn gate_production() -> Vec<String> {
+        let prod = production(include_str!("api_proxy.rs"));
+        let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+        let (gs, ge) = block(&lines, "mod gate {", "}");
+        lines[gs..=ge].iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    /// r8: the network exit is ONE function even inside the gate. Everything in
+    /// the gate except `Sender` (struct, `new`) and `send` is scanned for exit
+    /// identifiers (aliases included) and for any `reqwest` path other than the
+    /// `reqwest::Response` type: refresh/login parsing lives there and a token sits
+    /// in memory in those functions.
+    #[test]
+    fn gate_has_a_single_network_exit_inside_too() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (ss, se) = block(&gate, "    pub(super) async fn send(", "    }");
+        let (ns, ne) = block(&gate, "        pub(super) fn new() -> Self {", "        }");
+        let (ts, te) = block(&gate, "    pub(super) struct Sender {", "    }");
+        let rest: Vec<&str> = gate
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| ![(ss, se), (ns, ne), (ts, te)].iter().any(|(a, b)| (*a..=*b).contains(i)))
+            .map(|(_, l)| *l)
+            .collect();
+        let words = code_idents(&rest.join("\n"));
+        for w in EXIT_IDENTS {
+            assert!(!words.iter().any(|x| x == w), "`{w}` inside the gate outside `send` (alias or direct)");
+        }
+        let text = compact(&rest.join("\n"));
+        for t in ["reqwest::get", "std::net", "tokio::net", "process::Command", "Command::new", "hyper::", ".post(", ".put(", ".patch(", ".form(", ".body(", "execute("] {
+            assert!(!text.contains(t), "`{t}` inside the gate outside `send`");
+        }
+        // The only `reqwest` item allowed there is the `Response` type (reading a body).
+        for (i, _) in text.match_indices("reqwest") {
+            let tail = &text[i..];
+            let ok = tail.starts_with("reqwest::Response") && !tail["reqwest::Response".len()..].starts_with(':');
+            assert!(ok, "`reqwest` path inside the gate outside `send`: {}", &tail[..tail.len().min(40)]);
+        }
+    }
+
+    /// r8: value-carrying gate types hide their values. No derived Debug / Serialize /
+    /// Clone / Display (a hand-written Debug prints `<redacted>`), no `pub` field in
+    /// any form, and the stored-credential loader and everything returning
+    /// `Credentials` stays private to the gate. (`Masker` is opaque and may be cloned:
+    /// nothing can read its values.)
+    #[test]
+    fn value_types_are_redacted_and_private() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let all = compact(&gate.join("\n"));
+        for name in ["CheckedCredential", "RawBody", "Credentials", "Masker", "LegacySecrets"] {
+            let needle = format!("struct {name} {{");
+            let i = gate.iter().position(|l| !l.trim_start().starts_with("//") && l.contains(&needle)).unwrap_or_else(|| panic!("no `{needle}` in the gate"));
+            // Attributes above the struct.
+            let mut j = i;
+            while j > 0 && (gate[j - 1].trim_start().starts_with("#[") || gate[j - 1].trim_start().starts_with("///")) {
+                j -= 1;
+                if gate[j].trim_start().starts_with("#[") {
+                    let words = code_idents(gate[j]);
+                    for bad in ["Debug", "Serialize", "Display"] {
+                        assert!(!words.iter().any(|w| w == bad), "`{name}` derives {bad}");
+                    }
+                    assert!(name == "Masker" || !words.iter().any(|w| w == "Clone"), "`{name}` derives Clone");
+                }
+            }
+            // Fields: no `pub` in any form.
+            let (bs, be) = blocks_starting(&gate[i..], gate[i].trim_start()).first().copied().expect("struct block");
+            for l in &gate[i + bs + 1..i + be] {
+                assert!(!l.trim_start().starts_with("pub"), "`{name}` has a pub field: {}", l.trim());
+            }
+            // Hand-written Debug that prints no value; no Display/Serialize/Clone impl of the others.
+            let imp = format!("implstd::fmt::Debugfor{name}{{");
+            let at = all.find(&imp).unwrap_or_else(|| panic!("`{name}` has no hand-written Debug"));
+            let body = &all[at..all[at..].find("}}").map_or(all.len(), |e| at + e)];
+            assert!(body.contains("\"<redacted>\"") && !body.contains("self."), "`{name}` Debug is not redacted");
+            for t in ["Display", "Serialize"] {
+                assert!(!all.contains(&format!("impl{t}for{name}")) && !all.contains(&format!("impl std::fmt::{t}for{name}")) && !all.contains(&format!("implstd::fmt::{t}for{name}")), "`{name}` implements {t}");
+            }
+        }
+        // Loader and any function returning `Credentials` have no visibility prefix.
+        for (i, l) in gate.iter().enumerate() {
+            let t = l.trim_start();
+            if !(t.contains("fn ") && !t.starts_with("//")) {
+                continue;
+            }
+            let mut sig = String::new();
+            for l in &gate[i..] {
+                sig.push_str(l);
+                sig.push(' ');
+                if l.trim_end().ends_with('{') || l.trim_end().ends_with(';') {
+                    break;
+                }
+            }
+            let ret = sig.split_once("->").map(|(_, r)| r).unwrap_or("");
+            let name = sig.split("fn ").nth(1).unwrap_or("").split(['(', '<']).next().unwrap_or("").trim();
+            if name == "load_credentials" || code_idents(ret).iter().any(|w| w == "Credentials") {
+                assert!(!t.starts_with("pub"), "`{name}` hands out stored credentials but is visible: {t}");
+            }
+        }
     }
 
     /// r7: the stored-session account names and the Rust-side secret reads stay in
