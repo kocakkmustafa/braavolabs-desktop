@@ -836,11 +836,14 @@ pub const RESOLVE_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Bound on remembered hosts (cleared wholesale when full).
 const RESOLVE_CACHE_MAX: usize = 1024;
 
+/// One remembered resolution: when it was made and what it answered.
+type CachedResolution = (std::time::Instant, Result<Vec<std::net::IpAddr>, String>);
+
 /// Per-host resolution cache with a short TTL. Caches failures too.
 pub struct ResolveCache {
     inner: SharedResolver,
     ttl: Duration,
-    entries: std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Result<Vec<std::net::IpAddr>, String>)>>,
+    entries: std::sync::Mutex<std::collections::HashMap<String, CachedResolution>>,
 }
 
 impl ResolveCache {
