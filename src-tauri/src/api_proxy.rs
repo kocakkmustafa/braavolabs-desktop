@@ -203,21 +203,11 @@ fn is_sensitive_key(key: &str) -> bool {
 const MIN_MASKED_SECRET: usize = 8;
 const MASK: &str = "[withheld]";
 
-/// Replace every occurrence of a stored secret VALUE with a mask, whatever the
-/// field or line it sits in.
-fn mask_secrets(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_owned();
-    for s in secrets.iter().filter(|s| s.len() >= MIN_MASKED_SECRET) {
-        if out.contains(s.as_str()) {
-            out = out.replace(s.as_str(), MASK);
-        }
-    }
-    out
-}
+use gate::Masker;
 
 /// Recursively drop every credential-named field (objects inside arrays
 /// included), mask stored secret values anywhere, and withhold JWT-shaped strings.
-pub(crate) fn scrub_value(v: &mut Value, secrets: &[String]) {
+fn scrub_value(v: &mut Value, secrets: &Masker) {
     match v {
         Value::Object(m) => {
             let old = std::mem::take(m);
@@ -225,7 +215,7 @@ pub(crate) fn scrub_value(v: &mut Value, secrets: &[String]) {
                 if is_sensitive_key(&k) {
                     continue;
                 }
-                let key = mask_secrets(&k, secrets);
+                let key = secrets.mask(&k);
                 if has_jwt_shape(&key) {
                     continue;
                 }
@@ -235,7 +225,7 @@ pub(crate) fn scrub_value(v: &mut Value, secrets: &[String]) {
         }
         Value::Array(a) => a.iter_mut().for_each(|x| scrub_value(x, secrets)),
         Value::String(s) => {
-            let masked = mask_secrets(s, secrets);
+            let masked = secrets.mask(s);
             *s = if has_jwt_shape(&masked) { MASK.to_owned() } else { masked };
         }
         _ => {}
@@ -244,7 +234,7 @@ pub(crate) fn scrub_value(v: &mut Value, secrets: &[String]) {
 
 /// Scrub a response body. A top-level `token` is swapped for `replace_token_with`
 /// (the claims-only placeholder) when given; everything else is removed.
-pub(crate) fn scrub_auth_body(body: &mut Value, replace_token_with: Option<String>, secrets: &[String]) {
+fn scrub_auth_body(body: &mut Value, replace_token_with: Option<String>, secrets: &Masker) {
     let had = body.get("token").is_some();
     scrub_value(body, secrets);
     if had {
@@ -283,7 +273,7 @@ const WITHHELD: &str = ": withheld";
 
 /// One line of a non-JSON body / SSE stream. JSON payloads are scrubbed; other
 /// text carrying a credential key or JWT shape is withheld (as an SSE comment).
-fn sanitize_line(line: &str, secrets: &[String]) -> String {
+fn sanitize_line(line: &str, secrets: &Masker) -> String {
     let (prefix, payload) = match line.strip_prefix("data:") {
         Some(rest) => ("data: ", rest.trim()),
         None => ("", line.trim()),
@@ -294,7 +284,7 @@ fn sanitize_line(line: &str, secrets: &[String]) -> String {
             return format!("{prefix}{v}");
         }
     }
-    let masked = mask_secrets(line, secrets);
+    let masked = secrets.mask(line);
     if has_credential_key(&masked) || has_jwt_shape(&masked) {
         return WITHHELD.to_owned();
     }
@@ -307,11 +297,11 @@ pub(crate) struct LineSanitizer {
     buf: String,
     max_line: usize,
     discarding: bool,
-    secrets: Vec<String>,
+    secrets: Masker,
 }
 
 impl LineSanitizer {
-    pub(crate) fn new(max_line: usize, secrets: Vec<String>) -> Self {
+    fn new(max_line: usize, secrets: Masker) -> Self {
         Self { buf: String::new(), max_line, discarding: false, secrets }
     }
 
@@ -354,12 +344,12 @@ impl LineSanitizer {
 
 /// Filter a whole response body: JSON is scrubbed recursively; anything else goes
 /// through the line filter.
-pub(crate) fn sanitize_body(text: &str, secrets: &[String]) -> String {
+fn sanitize_body(text: &str, secrets: &Masker) -> String {
     if let Ok(mut v) = serde_json::from_str::<Value>(text) {
         scrub_value(&mut v, secrets);
         return v.to_string();
     }
-    let mut s = LineSanitizer::new(MAX_RESPONSE_BODY, secrets.to_vec());
+    let mut s = LineSanitizer::new(MAX_RESPONSE_BODY, secrets.clone());
     let mut out = s.push(text);
     out.push_str(&s.finish());
     out
@@ -573,16 +563,6 @@ fn should_refresh(status: StatusCode, authed: bool, has_refresh: bool, norm: &st
 // ── Credential access (host only) ────────────────────────────────────────────
 
 
-fn union_secrets(mut a: Vec<String>, b: Vec<String>) -> Vec<String> {
-    for s in b {
-        if !a.contains(&s) {
-            a.push(s);
-        }
-    }
-    a.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    a
-}
-
 
 fn read_locked_base(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(BASE_FILE)).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
@@ -702,15 +682,61 @@ mod gate {
         }
     }
 
-    /// Current stored secret VALUES (to mask them out of every response).
-    fn secret_values(c: &Credentials) -> Vec<String> {
-        let mut v: Vec<String> = c.token.iter().chain(c.refresh_token.iter()).cloned().collect();
-        v.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        v
+    /// Opaque masker (YENI-17 r6). Holds stored secret VALUES in a private field
+    /// and can only mask text with them: there is no accessor, no `Debug` of the
+    /// values and no way to read them from outside `mod gate`, so the values
+    /// cannot be sent anywhere except through `send`.
+    #[derive(Clone, Default)]
+    pub(super) struct Masker {
+        values: Vec<String>,
     }
 
-    pub(super) fn secret_snapshot(dir: &Path, backend: &dyn SecretBackend) -> Result<Vec<String>, String> {
-        Ok(secret_values(&load_credentials(dir, backend)?))
+    impl std::fmt::Debug for Masker {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Masker").finish_non_exhaustive()
+        }
+    }
+
+    impl Masker {
+        /// Nothing to mask.
+        pub(super) fn none() -> Self {
+            Self::default()
+        }
+
+        /// Values go IN only (longest first, so a long secret is not cut by a short one).
+        pub(super) fn from_values(mut values: Vec<String>) -> Self {
+            values.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            values.dedup();
+            Self { values }
+        }
+
+        /// Mask the credentials stored right now.
+        pub(super) fn snapshot(dir: &Path, backend: &dyn SecretBackend) -> Result<Self, String> {
+            let c = load_credentials(dir, backend)?;
+            Ok(Self::from_values(c.token.into_iter().chain(c.refresh_token).collect()))
+        }
+
+        /// This masker plus another one (a new masker; nothing is exposed).
+        pub(super) fn union(&self, other: &Masker) -> Self {
+            Self::from_values(self.values.iter().chain(other.values.iter()).cloned().collect())
+        }
+
+        /// This masker plus extra values to hide.
+        pub(super) fn extended(&self, extra: Vec<String>) -> Self {
+            Self::from_values(self.values.iter().cloned().chain(extra).collect())
+        }
+
+        /// Replace every occurrence of a stored secret VALUE with a mask, whatever
+        /// the field or line it sits in.
+        pub(super) fn mask(&self, text: &str) -> String {
+            let mut out = text.to_owned();
+            for s in self.values.iter().filter(|s| s.len() >= MIN_MASKED_SECRET) {
+                if out.contains(s.as_str()) {
+                    out = out.replace(s.as_str(), MASK);
+                }
+            }
+            out
+        }
     }
 
     /// Persist the rotated pair as one unit: if any step fails, both accounts are put
@@ -1179,7 +1205,7 @@ fn absorb_login(
     backend: &dyn SecretBackend,
     gov: &Governance,
     body: &mut Value,
-    secrets: &[String],
+    secrets: &Masker,
 ) -> Result<(), String> {
     let token = body.get("token").and_then(Value::as_str).map(str::to_owned);
     let refresh_token = body.get("refreshToken").and_then(Value::as_str).map(str::to_owned);
@@ -1204,7 +1230,7 @@ fn absorb_login(
         }
         let mut fresh = vec![t.clone()];
         fresh.extend(refresh_token);
-        let secrets = union_secrets(secrets.to_vec(), fresh);
+        let secrets = secrets.extended(fresh);
         scrub_auth_body(body, Some(placeholder_token(&t)), &secrets);
     } else {
         scrub_auth_body(body, None, secrets);
@@ -1253,7 +1279,7 @@ async fn perform_prepared(
     let is_logout = p.norm == "/auth/logout";
     let work = async {
         // Values to mask out of the response: what is stored now, and (below) after.
-        let before = gate::secret_snapshot(dir, backend)?;
+        let before = Masker::snapshot(dir, backend)?;
         // `/auth/logout`: the webview holds no refresh token; the host supplies it,
         // and only through the same gate as every other credential.
         let resp = match send_authed(state, p, req, backend, gov, is_logout).await? {
@@ -1268,7 +1294,7 @@ async fn perform_prepared(
         } else {
             None
         };
-        let secrets = union_secrets(before, gate::secret_snapshot(dir, backend)?);
+        let secrets = before.union(&Masker::snapshot(dir, backend)?);
         let text = match login_json {
             Some(mut v) => {
                 absorb_login(state, p, backend, gov, &mut v, &secrets)?;
@@ -1298,7 +1324,7 @@ async fn perform_prepared(
 /// body is done).
 struct StreamBody {
     resp: reqwest::Response,
-    secrets: Vec<String>,
+    secrets: Masker,
     cancel: oneshot::Receiver<()>,
 }
 
@@ -1322,7 +1348,7 @@ async fn open_stream(
     let id = req.id.clone();
     let cancel = state.register(&id)?;
     let opened = async {
-        let before = gate::secret_snapshot(&p.dir, backend)?;
+        let before = Masker::snapshot(&p.dir, backend)?;
         let head = {
             let work = send_authed(state, &p, req, backend, gov, false);
             futures_util::pin_mut!(work);
@@ -1339,7 +1365,7 @@ async fn open_stream(
                 return Ok(StreamOpen { head, body: None });
             }
         };
-        let secrets = union_secrets(before, gate::secret_snapshot(&p.dir, backend)?);
+        let secrets = before.union(&Masker::snapshot(&p.dir, backend)?);
         let status = resp.status();
         let head = ApiHead { status: status.as_u16(), status_text: status_text(status), headers: collect_headers(&resp) };
         Ok(StreamOpen { head, body: Some(StreamBody { resp, secrets, cancel }) })
@@ -1511,13 +1537,13 @@ mod tests {
     #[test]
     fn auth_bodies_are_scrubbed_of_credentials() {
         let mut v = serde_json::json!({"token":"AAA.BBB.CCC","refreshToken":"RRR","user":{"id":"u"}});
-        scrub_auth_body(&mut v, Some("placeholder".into()), &[]);
+        scrub_auth_body(&mut v, Some("placeholder".into()), &Masker::none());
         let s = v.to_string();
         assert!(!s.contains("AAA") && !s.contains("RRR") && !s.contains("refreshToken"));
         assert_eq!(v["token"], "placeholder");
         assert_eq!(v["user"]["id"], "u");
         let mut v = serde_json::json!({"token":"AAA","refreshToken":"RRR"});
-        scrub_auth_body(&mut v, None, &[]);
+        scrub_auth_body(&mut v, None, &Masker::none());
         assert_eq!(v, serde_json::json!({}));
     }
 
@@ -1537,7 +1563,7 @@ mod tests {
             "items": [{"Token": "S1", "n": 1, "deep": {"refresh_token": "S2", "list": [{"access-token": "S3"}]}}],
             "idToken": "S4", "keep": {"x": [1, {"y": "z"}]}
         });
-        scrub_value(&mut v, &[]);
+        scrub_value(&mut v, &Masker::none());
         let s = v.to_string();
         for secret in ["S1", "S2", "S3", "S4"] {
             assert!(!s.contains(secret), "{secret} leaked: {s}");
@@ -1593,7 +1619,7 @@ mod tests {
 
     #[test]
     fn line_filter_scrubs_json_events_across_chunk_boundaries() {
-        let mut f = LineSanitizer::new(1024, vec![]);
+        let mut f = LineSanitizer::new(1024, Masker::none());
         let mut out = f.push("data: {\"to");
         out += &f.push("ken\":\"SECRET\",\"a\":1}\n\nevent: ping\ndata: plain tokens text\n");
         out += &f.finish();
@@ -1603,7 +1629,7 @@ mod tests {
 
     #[test]
     fn line_filter_withholds_credential_text_and_overlong_lines() {
-        let mut f = LineSanitizer::new(64, vec![]);
+        let mut f = LineSanitizer::new(64, Masker::none());
         let mut out = f.push("data: not json \"refreshToken\": \"SECRET\"\n");
         out += &f.push(&format!("data: {}{}\n", "eyJ", "hbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1In0.SIGNATURE1234"));
         out += &f.push(&"x".repeat(100)); // no newline, over the cap: dropped, not passed
@@ -2080,7 +2106,7 @@ mod tests {
                         let mut body = serde_json::json!({"token": format!("token-{name}-value"), "refreshToken": format!("refresh-{name}-value")});
                         barrier.wait();
                         // The slower login of the two is stale by then and is refused.
-                        let _ = absorb_login(state, &p, be, g, &mut body, &[]);
+                        let _ = absorb_login(state, &p, be, g, &mut body, &Masker::none());
                     });
                 }
             });
@@ -2141,7 +2167,7 @@ mod tests {
             let h = s.spawn(|| run(refresh(&state, &p, &be, None, &g)));
             started_rx.recv_timeout(WAIT).expect("server not reached");
             let mut body = serde_json::json!({"token": "access-value-0009", "refreshToken": "refresh-value-0009"});
-            absorb_login(&state, &p, &be, &g, &mut body, &[]).unwrap();
+            absorb_login(&state, &p, &be, &g, &mut body, &Masker::none()).unwrap();
             go_tx.send(()).unwrap();
             h.join().unwrap()
         });
@@ -2153,7 +2179,7 @@ mod tests {
     fn json_values_and_stored_secrets_are_masked_whatever_the_key() {
         let t = eyj("stored");
         let r = "refresh-value-0123456789".to_string();
-        let secrets = vec![t.clone(), r.clone()];
+        let secrets = Masker::from_values(vec![t.clone(), r.clone()]);
         let other = eyj("unrelated");
         let bodies = [
             format!(r#"{{"sessionToken":"{r}"}}"#),
@@ -2175,7 +2201,7 @@ mod tests {
     fn plain_text_and_sse_lines_mask_stored_values_even_on_their_own_line() {
         let t = eyj("stored");
         let r = "refresh-value-0123456789".to_string();
-        let secrets = vec![t.clone(), r.clone()];
+        let secrets = Masker::from_values(vec![t.clone(), r.clone()]);
         let pretty = format!("note\n{{\n  \"auth\":\n    \"{r}\",\n  \"other\":\n    \"{t}\"\n}}\nkeep\n");
         let out = sanitize_body(&pretty, &secrets);
         assert!(!out.contains(&r) && !out.contains(&t) && out.contains("keep"), "{out}");
@@ -2223,7 +2249,7 @@ mod tests {
         let be = signed_in_backend("old-access-0001", "old-refresh-0001");
         let p = manual_prepared(&dir, "https://a.example/api", "/auth/login");
         let mut body = serde_json::json!({"token": "new-access-0001"});
-        absorb_login(&ApiState::default(), &p, &be, &gov(), &mut body, &[]).unwrap();
+        absorb_login(&ApiState::default(), &p, &be, &gov(), &mut body, &Masker::none()).unwrap();
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("new-access-0001"));
         assert!(be.val(ACCT_REFRESH).is_none(), "previous account's refresh token was kept");
     }
@@ -2291,7 +2317,7 @@ mod tests {
         let mut p = manual_prepared(dir, api, "/auth/login");
         p.epoch = state.current_epoch();
         let mut body = serde_json::json!({"token": format!("access-{tag}-0001"), "refreshToken": format!("refresh-{tag}-0001")});
-        absorb_login(state, &p, be, g, &mut body, &[]).unwrap();
+        absorb_login(state, &p, be, g, &mut body, &Masker::none()).unwrap();
     }
 
     #[test]
@@ -2583,7 +2609,7 @@ mod tests {
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "N");
         // ... then the old response arrives.
         let mut body = serde_json::json!({"token": "access-OLD-0001", "refreshToken": "refresh-OLD-0001"});
-        assert!(absorb_login(&state, &old, &be, &g, &mut body, &[]).is_err());
+        assert!(absorb_login(&state, &old, &be, &g, &mut body, &Masker::none()).is_err());
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"));
         assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("refresh-N-0001"));
     }
@@ -2817,7 +2843,10 @@ mod exposure_audit {
 
     /// Anything that can put a credential on the wire, build a request or reach
     /// the stored secrets. Outside `mod gate` none of these may appear.
-    const NETWORK_AND_SECRET_TOKENS: [&str; 24] = [
+    const NETWORK_AND_SECRET_TOKENS: [&str; 34] = [
+        // r6: the stored key names, other exits (process, raw sockets) and every alias route.
+        "\"auth.token\"", "\"auth.refreshToken\"", "process::Command", "Command::new", "std::process", "std::net", "tokio::net",
+        "UdpSocket", "TcpListener", "reqwest::get",
         "bearer_auth", "basic_auth", ".header(", ".form(", ".body(", "execute(", ".request(", ".post(", ".put(", ".patch(",
         ".send()", "Client::new", "Client::builder", "reqwest::Client", "reqwest::Request", "reqwest::blocking", "hyper::", "ureq",
         "TcpStream", "ACCT_TOKEN", "ACCT_REFRESH", "\"refresh_token\"", "\"refreshToken\"", "authorization",
@@ -2855,6 +2884,26 @@ mod exposure_audit {
                 assert!(!outside.contains(t), "`{t}` outside the gate");
             }
         }
+        // Every other `reqwest::` path (free `get`/`post`, `Client`, aliases) is a
+        // second network exit. Allowed outside the gate: the type `reqwest::Response`
+        // and the `use reqwest::{Method, StatusCode, Url};` line.
+        for (i, _) in outside.match_indices("reqwest") {
+            let tail = &outside[i..];
+            let ok_type = tail.starts_with("reqwest::Response") && !tail["reqwest::Response".len()..].starts_with(':');
+            let ok_use = tail.starts_with("reqwest::{Method,StatusCode,Url};");
+            assert!(ok_type || ok_use, "`reqwest` path outside the gate: {}", &tail[..tail.len().min(40)]);
+        }
+        // The opaque masker hands out no secret value: every return type in its
+        // impl is `Self`, `Result<Self,String>`, or (`mask` only) the masked text.
+        let (ms, me) = block(gate_lines, "    impl Masker {", "    }");
+        let masker = compact(&gate_lines[ms..=me].join("\n"));
+        for (i, _) in masker.match_indices("->") {
+            let after = &masker[i + 2..];
+            let ok = after.starts_with("Self{") || after.starts_with("Result<Self,String>{");
+            let is_mask = after.starts_with("String{") && masker[..i].ends_with("fnmask(&self,text:&str)");
+            assert!(ok || is_mask, "Masker returns something that may carry a value: {}", &after[..after.len().min(30)]);
+        }
+        assert!(!masker.contains("&self)->") && !masker.contains("pubvalues") && !masker.contains("pub(super)values"), "Masker exposes its values");
         // Getters (`resp.headers()`, `url.query()`) are fine; setters take arguments.
         for getter in [".headers(", ".query("] {
             for (i, _) in outside.match_indices(getter) {
