@@ -5555,7 +5555,7 @@ mod browser_wiring_tests {
         let src: &'static str = include_str!("lib.rs");
         let cmd = |sig: &str| {
             let s = src.find(sig).unwrap_or_else(|| panic!("{sig} missing"));
-            &src[s..s + src[s..].find("\n}\n").unwrap()]
+            &src[s..s + src[s..].find("\n}").unwrap()]
         };
         assert!(cmd("async fn browser_connect(").contains("browser_connect_flow(&host"));
         assert!(cmd("async fn browser_dispatch(").contains("drive_browser_action(&host"));
