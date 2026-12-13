@@ -28,7 +28,7 @@ describe("Braavo browser pane (plan 5.1)", () => {
 
   it("checks the URL policy host-side before the token is spent, and launches with its own profile", () => {
     const lib = readFileSync(new URL("../../src-tauri/src/lib.rs", import.meta.url), "utf8");
-    const dispatch = lib.slice(lib.indexOf("async fn browser_dispatch("));
+    const dispatch = lib.slice(lib.indexOf("async fn drive_browser_action<"));
     const policy = dispatch.indexOf("navigate_precheck(");
     const spend = dispatch.indexOf("try_consume_token");
     expect(policy).toBeGreaterThan(0);
