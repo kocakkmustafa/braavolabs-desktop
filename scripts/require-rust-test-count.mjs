@@ -4,7 +4,8 @@
 // missing, empty or has no `test result:` line (fail-closed; exit 1).
 // Usage: node scripts/require-rust-test-count.mjs <cargo-test.log> [min-passed]   (default floor: RUST_TEST_MIN or 200)
 import { readFileSync, realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const DEFAULT_MIN = 200;
 
@@ -25,15 +26,20 @@ export function evaluate(log, min = DEFAULT_MIN) {
   return { results: rows.length, passed, failed, problems };
 }
 
-function isMain() {
+// Entry guard. Decision rule (fail closed): no argv[1] means we were imported. Otherwise resolve BOTH sides with
+// realpath and compare; if either realpath fails, the comparison is undecidable, so we run the gate when argv[1]
+// names this very file (same basename) instead of silently exiting 0, and treat anything else as an import.
+export function isMainModule(argv1, selfUrl, real = realpathSync) {
+  if (!argv1) return false;
+  const self = fileURLToPath(selfUrl);
   try {
-    return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
+    return real(resolve(argv1)) === real(self);
   } catch {
-    return false;
+    return resolve(argv1) === self || basename(argv1) === basename(self);
   }
 }
 
-if (isMain()) {
+if (isMainModule(process.argv[1], import.meta.url)) {
   const path = process.argv[2];
   if (!path) {
     console.error("usage: require-rust-test-count.mjs <cargo-test.log> [min-passed]");
