@@ -4699,6 +4699,7 @@ struct ComputerOut {
     points_height: Option<f64>,
     /// Window the screenshot showed; kept in the session, not sent to the webview.
     #[serde(skip)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only by the macOS path
     window_id: Option<u32>,
 }
 
@@ -4732,7 +4733,7 @@ async fn computer_dispatch(
     }
 
     // 1. Session.
-    let (read_granted, shot_window) = {
+    let read_granted = {
         let mut cur = state.0.lock().map_err(|_| "computer state poisoned")?;
         let s = match cur.as_ref() {
             Some(s) if s.id == input.session_id => s,
@@ -4743,7 +4744,7 @@ async fn computer_dispatch(
             audit("denied", reason);
             return Err(reason.into());
         }
-        (s.read_granted, s.shot_window)
+        s.read_granted
     };
     // 2. Policy, before the token is spent.
     let interact_kind = if kind == "computer.interact" { Some(op) } else { None };
@@ -4784,6 +4785,7 @@ async fn computer_dispatch(
     #[cfg(target_os = "macos")]
     {
         let target = input.app.clone();
+        let shot_window = state.0.lock().ok().and_then(|c| c.as_ref().filter(|s| s.id == input.session_id).and_then(|s| s.shot_window));
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let result = tauri::async_runtime::spawn_blocking(move || -> Result<ComputerOut, String> {
             use computer::host;
@@ -4836,9 +4838,10 @@ async fn computer_dispatch(
             if let Some(s) = cur.as_mut().filter(|s| s.id == input.session_id) {
                 s.actions += 1;
                 if kind == "computer.read" {
-                    if let Ok(out) = &result {
+                    // A failed screenshot must not leave the click bound to an older image.
+                    s.bind_screenshot(result.as_ref().ok().and_then(|o| o.window_id));
+                    if result.is_ok() {
                         s.read_granted = true;
-                        s.shot_window = out.window_id;
                     }
                 }
             }

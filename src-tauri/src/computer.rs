@@ -116,6 +116,7 @@ pub struct Session {
     pub actions: u32,
     pub read_granted: bool,
     /// Id of the window the last screenshot showed; click/scroll are bound to it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
 }
 
@@ -132,6 +133,11 @@ pub struct SessionView {
 impl Session {
     pub fn new(id: String) -> Self {
         Session { id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None }
+    }
+    /// Remember the window of the last screenshot (None after a failed one).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    pub fn bind_screenshot(&mut self, window: Option<u32>) {
+        self.shot_window = window;
     }
     /// Why the session cannot take another action, or None.
     pub fn exhausted(&self) -> Option<&'static str> {
@@ -254,14 +260,16 @@ pub fn check_bound_window(captured: Option<u32>, current_id: u32) -> Result<(), 
     }
 }
 
-/// The topmost visible window (any layer) at a screen point must belong to the target app.
+/// The topmost visible window (any layer) at a screen point must be the captured window
+/// itself: another app's window, and also another window of the target app that the
+/// screenshot did not show (sheet, panel), counts as a cover.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
-pub fn check_not_covered(windows: &[WindowInfo], target_pids: &[i32], sx: f64, sy: f64) -> Result<(), &'static str> {
+pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64) -> Result<(), &'static str> {
     let top = windows.iter().find(|w| w.on_screen && w.alpha > 0.0 && sx >= w.x && sx < w.x + w.width && sy >= w.y && sy < w.y + w.height);
     match top {
-        Some(w) if target_pids.contains(&w.owner_pid) => Ok(()),
+        Some(w) if w.id == bound_id => Ok(()),
         Some(_) => Err("another window covers that point; the action was cancelled"),
-        None => Err("no window of the target app at that point; the action was cancelled"),
+        None => Err("no window at that point; the action was cancelled"),
     }
 }
 
@@ -282,7 +290,6 @@ pub fn authorize_point(
     frame: &WindowInfo,
     captured: Option<u32>,
     windows: &[WindowInfo],
-    target_pids: &[i32],
     screens: &[ScreenRect],
     x: f64,
     y: f64,
@@ -290,7 +297,7 @@ pub fn authorize_point(
     check_bound_window(captured, frame.id)?;
     let (sx, sy) = window_point_to_screen(frame, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())?;
     check_on_screen(screens, sx, sy)?;
-    check_not_covered(windows, target_pids, sx, sy)?;
+    check_not_covered(windows, frame.id, sx, sy)?;
     Ok((sx, sy))
 }
 
@@ -572,7 +579,7 @@ pub mod host {
             let (Some(id), Some(pid), Some(layer)) = (get(unsafe { kCGWindowNumber }), get(unsafe { kCGWindowOwnerPID }), get(unsafe { kCGWindowLayer })) else { continue };
             let alpha = get(unsafe { kCGWindowAlpha }).unwrap_or(1.0);
             let sharing = get(unsafe { kCGWindowSharingState }).unwrap_or(1.0) as i32;
-            let on_screen = d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(false);
+            let on_screen = d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(true); // the list is on-screen only: a missing flag counts as on-screen
             let Some(bounds) = d.find(key(unsafe { kCGWindowBounds })).and_then(|v| v.downcast::<CFDictionary>()) else { continue };
             let bounds: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(bounds.as_concrete_TypeRef()) };
             let (Some(x), Some(y), Some(width), Some(height)) = (num(&bounds, "X"), num(&bounds, "Y"), num(&bounds, "Width"), num(&bounds, "Height")) else { continue };
@@ -618,7 +625,7 @@ pub mod host {
         let windows = list_windows();
         let pids = pids_of(bundle_id);
         let win = pick_window(&windows, &pids).ok_or_else(|| format!("no visible window of {bundle_id} to capture"))?;
-        authorize_point(&win, captured, &windows, &pids, &screens(), x, y)
+        authorize_point(&win, captured, &windows, &screens(), x, y)
     }
 
     fn source() -> Result<CGEventSource, String> {
@@ -883,17 +890,19 @@ mod tests {
     fn a_point_under_another_apps_window_is_refused() {
         // Front to back: a PiP (pid 99, layer 3) over the target's window (pid 10).
         let list = [at(1, 99, 3, 400.0, 300.0, 200.0, 150.0), at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
-        assert!(check_not_covered(&list, &[10], 450.0, 350.0).is_err());
-        assert_eq!(check_not_covered(&list, &[10], 200.0, 100.0), Ok(()));
-        // The target's own sheet on top is fine; an invisible (alpha 0) or off-screen overlay is ignored.
+        assert!(check_not_covered(&list, 2, 450.0, 350.0).is_err());
+        assert_eq!(check_not_covered(&list, 2, 200.0, 100.0), Ok(()));
+        // The target's own sheet/panel on top is NOT the captured window: refused too. An invisible (alpha 0) or off-screen overlay is ignored.
         let mut ghost = at(3, 99, 0, 0.0, 0.0, 2000.0, 2000.0);
         ghost.alpha = 0.0;
         let mut hidden = at(4, 99, 0, 0.0, 0.0, 2000.0, 2000.0);
         hidden.on_screen = false;
         let list2 = [ghost, hidden, at(5, 10, 0, 300.0, 200.0, 300.0, 300.0), at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
-        assert_eq!(check_not_covered(&list2, &[10], 350.0, 250.0), Ok(()));
+        assert!(check_not_covered(&list2, 2, 350.0, 250.0).is_err());
+        // The captured window itself on top is fine, also when an invisible overlay is above it.
+        assert_eq!(check_not_covered(&[list2[0].clone(), list2[1].clone(), list2[3].clone()], 2, 350.0, 250.0), Ok(()));
         // Nothing at the point at all: refuse (fail closed).
-        assert!(check_not_covered(&list2, &[10], 5000.0, 5000.0).is_err());
+        assert!(check_not_covered(&list2, 2, 5000.0, 5000.0).is_err());
     }
 
     #[test]
@@ -911,13 +920,13 @@ mod tests {
         let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
         let list = [frame.clone()];
         let screens = [(0.0, 0.0, 1440.0, 900.0)];
-        assert_eq!(authorize_point(&frame, Some(2), &list, &[10], &screens, 10.0, 10.0), Ok((110.0, 60.0)));
-        assert!(authorize_point(&frame, Some(3), &list, &[10], &screens, 10.0, 10.0).is_err()); // other window
-        assert!(authorize_point(&frame, Some(2), &list, &[10], &screens, 800.0, 10.0).is_err()); // outside the window
+        assert_eq!(authorize_point(&frame, Some(2), &list, &screens, 10.0, 10.0), Ok((110.0, 60.0)));
+        assert!(authorize_point(&frame, Some(3), &list, &screens, 10.0, 10.0).is_err()); // other window
+        assert!(authorize_point(&frame, Some(2), &list, &screens, 800.0, 10.0).is_err()); // outside the window
         // Window hanging off the display: its off-screen part is refused.
         let off = at(2, 10, 0, 1000.0, 500.0, 800.0, 600.0);
-        assert!(authorize_point(&off, Some(2), &[off.clone()], &[10], &screens, 700.0, 10.0).is_err());
-        assert_eq!(authorize_point(&off, Some(2), &[off.clone()], &[10], &screens, 100.0, 100.0), Ok((1100.0, 600.0)));
+        assert!(authorize_point(&off, Some(2), &[off.clone()], &screens, 700.0, 10.0).is_err());
+        assert_eq!(authorize_point(&off, Some(2), &[off.clone()], &screens, 100.0, 100.0), Ok((1100.0, 600.0)));
     }
 
     #[test]
@@ -966,6 +975,16 @@ mod tests {
         let _ = std::fs::remove_file(base.join("braavo-y").join("mine"));
         let _ = std::fs::remove_dir(base.join("braavo-y"));
         let _ = std::fs::remove_dir(&base);
+    }
+
+    #[test]
+    fn a_failed_screenshot_clears_the_bound_window() {
+        let mut s = Session::new("cs_t".into());
+        s.shot_window = Some(5);
+        s.bind_screenshot(None);
+        assert_eq!(s.shot_window, None);
+        s.bind_screenshot(Some(9));
+        assert_eq!(s.shot_window, Some(9));
     }
 
     #[test]
