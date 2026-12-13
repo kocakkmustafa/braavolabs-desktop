@@ -316,11 +316,12 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn secure_store_clear(app: AppHandle, gov: State<'_, Governance>) -> Result<(), String> {
-    gov.0.lock().map_err(|_| "gate poisoned")?.invalidate_all();
+fn secure_store_clear(app: AppHandle, gov: State<'_, Governance>, api: State<'_, api_proxy::ApiState>) -> Result<(), String> {
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
-    auth_clear::clear_auth(&dir, [ACCT_TOKEN, ACCT_REFRESH], |account| backend.delete(account))
+    // Same path as the host-side sign-out: bumps the credential epoch so a refresh
+    // already in flight cannot write its result back after this clear.
+    api_proxy::clear_local(&api, &dir, backend.as_ref(), &gov)
 }
 
 /// Honest backend indicator for the UI ("OS keychain" vs "encrypted file").
