@@ -115,6 +115,9 @@ pub struct Session {
     pub started: Instant,
     pub actions: u32,
     pub read_granted: bool,
+    /// Id of the window the last screenshot showed; click/scroll are bound to it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
+    pub shot_window: Option<u32>,
 }
 
 #[derive(Serialize, Clone)]
@@ -129,7 +132,25 @@ pub struct SessionView {
 
 impl Session {
     pub fn new(id: String) -> Self {
-        Session { id, started: Instant::now(), actions: 0, read_granted: false }
+        Session { id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None }
+    }
+    /// Remember the window of the last screenshot (None after a failed one).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    pub fn bind_screenshot(&mut self, window: Option<u32>) {
+        self.shot_window = window;
+    }
+    /// Book one finished action. After a screenshot attempt the binding always follows its
+    /// outcome: the new window on success, none after a failure, so a click can never stay
+    /// bound to an older image.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    pub fn record_action(&mut self, is_read: bool, ok: bool, window: Option<u32>) {
+        self.actions += 1;
+        if is_read {
+            self.bind_screenshot(if ok { window } else { None });
+            if ok {
+                self.read_granted = true;
+            }
+        }
     }
     /// Why the session cannot take another action, or None.
     pub fn exhausted(&self) -> Option<&'static str> {
@@ -212,10 +233,47 @@ pub struct WindowInfo {
     pub owner_pid: i32,
     pub layer: i32,
     pub on_screen: bool,
+    /// kCGWindowAlpha (1.0 when the system gives none).
+    pub alpha: f64,
+    /// kCGWindowSharingState: 0 = not shared (cannot be captured).
+    pub sharing: i32,
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// The raw fields of one window-list entry; None where the system gave no value.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: filled only by the macOS path
+pub struct RawWindow {
+    pub id: Option<f64>,
+    pub owner_pid: Option<f64>,
+    pub layer: Option<f64>,
+    pub alpha: Option<f64>,
+    pub sharing: Option<f64>,
+    pub on_screen: Option<bool>,
+    pub bounds: Option<ScreenRect>,
+}
+
+/// A window-list entry as a WindowInfo; None without id, owner, layer or bounds. A missing
+/// flag takes the value that keeps the window a possible cover: on-screen (the list is
+/// on-screen only), opaque (alpha 1.0) and shared.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn window_from_raw(raw: &RawWindow) -> Option<WindowInfo> {
+    let (Some(id), Some(pid), Some(layer), Some((x, y, width, height))) = (raw.id, raw.owner_pid, raw.layer, raw.bounds) else { return None };
+    Some(WindowInfo {
+        id: id as u32,
+        owner_pid: pid as i32,
+        layer: layer as i32,
+        on_screen: raw.on_screen.unwrap_or(true),
+        alpha: raw.alpha.unwrap_or(1.0),
+        sharing: raw.sharing.unwrap_or(1.0) as i32,
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 /// Smallest window edge (points) worth capturing; filters out invisible helper windows.
@@ -230,9 +288,63 @@ pub fn pick_window(windows: &[WindowInfo], target_pids: &[i32]) -> Option<Window
     windows
         .iter()
         .find(|w| {
-            target_pids.contains(&w.owner_pid) && w.layer == 0 && w.on_screen && w.width >= MIN_WINDOW_EDGE && w.height >= MIN_WINDOW_EDGE
+            target_pids.contains(&w.owner_pid) && w.layer == 0 && w.on_screen && w.alpha > 0.0 && w.sharing != 0 && w.width >= MIN_WINDOW_EDGE && w.height >= MIN_WINDOW_EDGE
         })
         .cloned()
+}
+
+/// A screen rectangle in points: (x, y, width, height).
+pub type ScreenRect = (f64, f64, f64, f64);
+
+/// The click/scroll must act on the very window the screenshot showed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn check_bound_window(captured: Option<u32>, current_id: u32) -> Result<(), &'static str> {
+    if captured == Some(current_id) {
+        Ok(())
+    } else {
+        Err("the target window is not the one in the last screenshot; take a new screenshot")
+    }
+}
+
+/// The topmost visible window (any layer) at a screen point must be the captured window
+/// itself: another app's window, and also another window of the target app that the
+/// screenshot did not show (sheet, panel), counts as a cover.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64) -> Result<(), &'static str> {
+    let top = windows.iter().find(|w| w.on_screen && w.alpha > 0.0 && sx >= w.x && sx < w.x + w.width && sy >= w.y && sy < w.y + w.height);
+    match top {
+        Some(w) if w.id == bound_id => Ok(()),
+        Some(_) => Err("another window covers that point; the action was cancelled"),
+        None => Err("no window at that point; the action was cancelled"),
+    }
+}
+
+/// The screen point must lie on one of the displays.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn check_on_screen(screens: &[ScreenRect], sx: f64, sy: f64) -> Result<(), &'static str> {
+    if screens.iter().any(|&(x, y, w, h)| sx >= x && sx < x + w && sy >= y && sy < y + h) {
+        Ok(())
+    } else {
+        Err("that point is off the screen; the action was cancelled")
+    }
+}
+
+/// All checks for one pointer action: same window as the screenshot, the point inside the
+/// window and on a display, and nothing of another app on top of it. Returns the screen point.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn authorize_point(
+    frame: &WindowInfo,
+    captured: Option<u32>,
+    windows: &[WindowInfo],
+    screens: &[ScreenRect],
+    x: f64,
+    y: f64,
+) -> Result<(f64, f64), String> {
+    check_bound_window(captured, frame.id)?;
+    let (sx, sy) = window_point_to_screen(frame, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())?;
+    check_on_screen(screens, sx, sy)?;
+    check_not_covered(windows, frame.id, sx, sy)?;
+    Ok((sx, sy))
 }
 
 /// `screencapture` arguments for one window: no sound, no shadow, PNG, that window id only.
@@ -278,11 +390,15 @@ impl PrivateTemp {
     }
 
     fn create_named(base: &std::path::Path, name: &str) -> std::io::Result<Self> {
+        Self::create_with(base, name, "shot.png")
+    }
+
+    fn create_with(base: &std::path::Path, name: &str, file_name: &str) -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         let dir = base.join(format!("braavo-{name}"));
         // mkdir fails when the name exists (file, directory or symlink): nothing is reused.
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let file = dir.join("shot.png");
+        let file = dir.join(file_name);
         let guard = PrivateTemp { dir, file };
         create_private_file(&guard.file)?; // on error `guard` drops and removes the directory
         Ok(guard)
@@ -300,7 +416,21 @@ impl PrivateTemp {
 #[cfg(unix)]
 impl Drop for PrivateTemp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
+        // Only this private directory: its entries (a side file screencapture left, a symlink,
+        // a subdirectory) are removed without following links, then the directory itself.
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                match std::fs::symlink_metadata(&path) {
+                    Ok(m) if m.is_dir() => {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                    _ => {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir(&self.dir);
     }
 }
@@ -334,11 +464,12 @@ pub mod host {
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::window::{
         copy_window_info, kCGNullWindowID, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
-        kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds,
+        kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds, kCGWindowAlpha, kCGWindowSharingState,
     };
-    use super::{capture_args, pick_window, window_point_to_screen, PrivateTemp, WindowInfo};
+    use super::{authorize_point, capture_args, pick_window, window_from_raw, PrivateTemp, RawWindow, ScreenRect, WindowInfo};
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    use core_graphics::display::CGDisplay;
     use core_graphics::geometry::CGPoint;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -491,12 +622,22 @@ pub mod host {
             let d: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
             let key = |k: CFStringRef| unsafe { CFString::wrap_under_get_rule(k) };
             let get = |k: CFStringRef| d.find(key(k)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
-            let (Some(id), Some(pid), Some(layer)) = (get(unsafe { kCGWindowNumber }), get(unsafe { kCGWindowOwnerPID }), get(unsafe { kCGWindowLayer })) else { continue };
-            let on_screen = d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(false);
-            let Some(bounds) = d.find(key(unsafe { kCGWindowBounds })).and_then(|v| v.downcast::<CFDictionary>()) else { continue };
-            let bounds: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(bounds.as_concrete_TypeRef()) };
-            let (Some(x), Some(y), Some(width), Some(height)) = (num(&bounds, "X"), num(&bounds, "Y"), num(&bounds, "Width"), num(&bounds, "Height")) else { continue };
-            out.push(WindowInfo { id: id as u32, owner_pid: pid as i32, layer: layer as i32, on_screen, x, y, width, height });
+            let bounds = d.find(key(unsafe { kCGWindowBounds })).and_then(|v| v.downcast::<CFDictionary>()).and_then(|b| {
+                let b: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(b.as_concrete_TypeRef()) };
+                Some((num(&b, "X")?, num(&b, "Y")?, num(&b, "Width")?, num(&b, "Height")?))
+            });
+            let raw = RawWindow {
+                id: get(unsafe { kCGWindowNumber }),
+                owner_pid: get(unsafe { kCGWindowOwnerPID }),
+                layer: get(unsafe { kCGWindowLayer }),
+                alpha: get(unsafe { kCGWindowAlpha }),
+                sharing: get(unsafe { kCGWindowSharingState }),
+                on_screen: d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from),
+                bounds,
+            };
+            if let Some(w) = window_from_raw(&raw) {
+                out.push(w);
+            }
         }
         out
     }
@@ -519,11 +660,26 @@ pub mod host {
         Ok((bytes, win))
     }
 
-    /// A point in the target window (points) as a screen point; refused when the window is
-    /// gone or the point lies outside it.
-    pub fn window_point(bundle_id: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
-        let win = target_window(bundle_id)?;
-        window_point_to_screen(&win, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())
+    /// Bounds of the active displays, in points.
+    fn screens() -> Vec<ScreenRect> {
+        CGDisplay::active_displays()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| {
+                let b = CGDisplay::new(id).bounds();
+                (b.origin.x, b.origin.y, b.size.width, b.size.height)
+            })
+            .collect()
+    }
+
+    /// A point in the target window (points) as a screen point. Refused when the window is
+    /// not the one the screenshot showed, the point is outside it or off the displays, or
+    /// another app's window is on top of the point.
+    pub fn window_point(bundle_id: &str, captured: Option<u32>, x: f64, y: f64) -> Result<(f64, f64), String> {
+        let windows = list_windows();
+        let pids = pids_of(bundle_id);
+        let win = pick_window(&windows, &pids).ok_or_else(|| format!("no visible window of {bundle_id} to capture"))?;
+        authorize_point(&win, captured, &windows, &screens(), x, y)
     }
 
     fn source() -> Result<CGEventSource, String> {
@@ -657,7 +813,7 @@ mod tests {
     }
 
     fn win(id: u32, pid: i32, layer: i32, on_screen: bool) -> WindowInfo {
-        WindowInfo { id, owner_pid: pid, layer, on_screen, x: 100.0, y: 50.0, width: 800.0, height: 600.0 }
+        WindowInfo { id, owner_pid: pid, layer, on_screen, alpha: 1.0, sharing: 1, x: 100.0, y: 50.0, width: 800.0, height: 600.0 }
     }
 
     #[test]
@@ -771,6 +927,193 @@ mod tests {
         })();
         assert!(r.is_err());
         assert!(!seen.borrow().as_ref().unwrap().exists());
+    }
+
+    fn at(id: u32, pid: i32, layer: i32, x: f64, y: f64, w: f64, h: f64) -> WindowInfo {
+        WindowInfo { id, owner_pid: pid, layer, on_screen: true, alpha: 1.0, sharing: 1, x, y, width: w, height: h }
+    }
+
+    #[test]
+    fn actions_are_bound_to_the_captured_window() {
+        assert_eq!(check_bound_window(Some(7), 7), Ok(()));
+        assert!(check_bound_window(Some(7), 8).unwrap_err().contains("take a new screenshot"));
+        assert!(check_bound_window(None, 7).unwrap_err().contains("take a new screenshot"));
+    }
+
+    #[test]
+    fn a_point_under_another_apps_window_is_refused() {
+        // Front to back: a PiP (pid 99, layer 3) over the target's window (pid 10).
+        let list = [at(1, 99, 3, 400.0, 300.0, 200.0, 150.0), at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
+        assert!(check_not_covered(&list, 2, 450.0, 350.0).is_err());
+        assert_eq!(check_not_covered(&list, 2, 200.0, 100.0), Ok(()));
+        // The target's own sheet/panel on top is NOT the captured window: refused too. An invisible (alpha 0) or off-screen overlay is ignored.
+        let mut ghost = at(3, 99, 0, 0.0, 0.0, 2000.0, 2000.0);
+        ghost.alpha = 0.0;
+        let mut hidden = at(4, 99, 0, 0.0, 0.0, 2000.0, 2000.0);
+        hidden.on_screen = false;
+        let list2 = [ghost, hidden, at(5, 10, 0, 300.0, 200.0, 300.0, 300.0), at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
+        assert!(check_not_covered(&list2, 2, 350.0, 250.0).is_err());
+        // The captured window itself on top is fine, also when an invisible overlay is above it.
+        assert_eq!(check_not_covered(&[list2[0].clone(), list2[1].clone(), list2[3].clone()], 2, 350.0, 250.0), Ok(()));
+        // Nothing at the point at all: refuse (fail closed).
+        assert!(check_not_covered(&list2, 2, 5000.0, 5000.0).is_err());
+    }
+
+    #[test]
+    fn a_point_off_every_display_is_refused() {
+        let screens = [(0.0, 0.0, 1440.0, 900.0), (1440.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(check_on_screen(&screens, 10.0, 10.0), Ok(()));
+        assert_eq!(check_on_screen(&screens, 1500.0, 1000.0), Ok(()));
+        assert!(check_on_screen(&screens, 100.0, 950.0).is_err()); // below the small display, left of the big one
+        assert!(check_on_screen(&screens, -1.0, 10.0).is_err());
+        assert!(check_on_screen(&[], 10.0, 10.0).is_err());
+    }
+
+    #[test]
+    fn authorize_point_combines_all_checks_and_clips_to_the_display() {
+        let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
+        let list = [frame.clone()];
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        assert_eq!(authorize_point(&frame, Some(2), &list, &screens, 10.0, 10.0), Ok((110.0, 60.0)));
+        assert!(authorize_point(&frame, Some(3), &list, &screens, 10.0, 10.0).is_err()); // other window
+        assert!(authorize_point(&frame, Some(2), &list, &screens, 800.0, 10.0).is_err()); // outside the window
+        // Window hanging off the display: its off-screen part is refused.
+        let off = at(2, 10, 0, 1000.0, 500.0, 800.0, 600.0);
+        assert!(authorize_point(&off, Some(2), std::slice::from_ref(&off), &screens, 700.0, 10.0).is_err());
+        assert_eq!(authorize_point(&off, Some(2), std::slice::from_ref(&off), &screens, 100.0, 100.0), Ok((1100.0, 600.0)));
+    }
+
+    #[test]
+    fn authorize_point_refuses_a_point_under_another_apps_window() {
+        // Same window as the screenshot, point inside it and on the display: only the cover
+        // (another app's window on top of that point) may refuse it.
+        let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        let list = [at(9, 99, 3, 100.0, 50.0, 200.0, 200.0), frame.clone()];
+        assert!(authorize_point(&frame, Some(2), &list, &screens, 10.0, 10.0).unwrap_err().contains("covers"));
+        // Beside the cover the same window is fine.
+        assert_eq!(authorize_point(&frame, Some(2), &list, &screens, 400.0, 10.0), Ok((500.0, 60.0)));
+    }
+
+    #[test]
+    fn the_edges_of_a_cover_and_of_the_display_are_exact() {
+        // A cover's left and top edges are inside it (half-open: [x, x + w)).
+        let list = [at(9, 99, 3, 400.0, 300.0, 200.0, 150.0), at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
+        assert!(check_not_covered(&list, 2, 400.0, 350.0).is_err()); // left edge
+        assert!(check_not_covered(&list, 2, 450.0, 300.0).is_err()); // top edge
+        assert_eq!(check_not_covered(&list, 2, 600.0, 350.0), Ok(())); // right edge is outside the cover
+        assert_eq!(check_not_covered(&list, 2, 450.0, 450.0), Ok(())); // bottom edge is outside the cover
+        // The display's bottom and right edges are off it.
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        assert_eq!(check_on_screen(&screens, 10.0, 899.0), Ok(()));
+        assert!(check_on_screen(&screens, 10.0, 900.0).is_err());
+        assert!(check_on_screen(&screens, 1440.0, 10.0).is_err());
+    }
+
+    #[test]
+    fn a_window_entry_without_flags_still_counts_as_a_cover() {
+        let full = RawWindow { id: Some(9.0), owner_pid: Some(99.0), layer: Some(3.0), bounds: Some((400.0, 300.0, 200.0, 150.0)), ..Default::default() };
+        let w = window_from_raw(&full).expect("id, owner, layer and bounds are enough");
+        assert!(w.on_screen, "a missing on-screen flag counts as on-screen");
+        assert_eq!(w.alpha, 1.0, "a missing alpha counts as opaque");
+        assert_eq!(w.sharing, 1, "a missing sharing state counts as shared");
+        assert_eq!((w.id, w.owner_pid, w.layer, w.x, w.y, w.width, w.height), (9, 99, 3, 400.0, 300.0, 200.0, 150.0));
+        // Such an overlay on top of the captured window refuses the point under it.
+        let list = [w, at(2, 10, 0, 100.0, 50.0, 800.0, 600.0)];
+        assert!(check_not_covered(&list, 2, 450.0, 350.0).is_err());
+        // Flags the system does give are kept.
+        let hidden = RawWindow { on_screen: Some(false), alpha: Some(0.5), sharing: Some(0.0), ..full.clone() };
+        let h = window_from_raw(&hidden).unwrap();
+        assert_eq!((h.on_screen, h.alpha, h.sharing), (false, 0.5, 0));
+        // Without id, owner, layer or bounds the entry is skipped.
+        for raw in [
+            RawWindow { id: None, ..full.clone() },
+            RawWindow { owner_pid: None, ..full.clone() },
+            RawWindow { layer: None, ..full.clone() },
+            RawWindow { bounds: None, ..full.clone() },
+        ] {
+            assert_eq!(window_from_raw(&raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_screenshot_unbinds_and_an_old_image_click_is_refused() {
+        let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
+        let list = [frame.clone()];
+        let screens = [(0.0, 0.0, 1440.0, 900.0)];
+        let mut s = Session::new("cs_r".into());
+        s.record_action(true, true, Some(2));
+        assert_eq!((s.actions, s.read_granted, s.shot_window), (1, true, Some(2)));
+        assert!(authorize_point(&frame, s.shot_window, &list, &screens, 10.0, 10.0).is_ok());
+        // A click does not touch the binding.
+        s.record_action(false, true, None);
+        assert_eq!((s.actions, s.shot_window), (2, Some(2)));
+        // The next screenshot fails: the binding is cleared, also when a window id came along.
+        s.record_action(true, false, Some(2));
+        assert_eq!((s.actions, s.shot_window), (3, None));
+        assert!(authorize_point(&frame, s.shot_window, &list, &screens, 10.0, 10.0).unwrap_err().contains("take a new screenshot"));
+        // A failed first read does not grant reading.
+        let mut t = Session::new("cs_f".into());
+        t.record_action(true, false, None);
+        assert_eq!((t.actions, t.read_granted, t.shot_window), (1, false, None));
+    }
+
+    #[test]
+    fn invisible_and_unshared_windows_are_never_picked() {
+        let mut ghost = win(1, 10, 0, true);
+        ghost.alpha = 0.0;
+        let mut unshared = win(2, 10, 0, true);
+        unshared.sharing = 0;
+        let ok = win(3, 10, 0, true);
+        assert_eq!(pick_window(&[ghost.clone(), unshared.clone(), ok], &[10]).map(|w| w.id), Some(3));
+        assert_eq!(pick_window(&[ghost, unshared], &[10]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drop_removes_the_private_directory_contents_without_following_symlinks() {
+        let outside = std::env::temp_dir().join(format!("braavo-test-out-{}", random_hex().unwrap()));
+        std::fs::write(&outside, b"keep").unwrap();
+        let dir;
+        {
+            let t = PrivateTemp::create_in(&std::env::temp_dir()).unwrap();
+            dir = t.path().parent().unwrap().to_path_buf();
+            std::fs::write(dir.join("side.png"), b"x").unwrap(); // a side file screencapture might leave
+            std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+            std::fs::create_dir(dir.join("sub")).unwrap();
+            std::fs::write(dir.join("sub").join("inner"), b"y").unwrap();
+        }
+        assert!(!dir.exists(), "directory must be gone");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_named_cleans_up_when_the_file_cannot_be_created() {
+        let base = std::env::temp_dir().join(format!("braavo-test-{}", random_hex().unwrap()));
+        std::fs::create_dir(&base).unwrap();
+        // The file name points into a directory that does not exist: file creation fails.
+        assert!(PrivateTemp::create_with(&base, "x", "missing/shot.png").is_err());
+        assert!(!base.join("braavo-x").exists(), "the guard must remove the directory it made");
+        // A pre-existing directory of that name is not ours: it fails at mkdir and is left alone.
+        std::fs::create_dir(base.join("braavo-y")).unwrap();
+        std::fs::write(base.join("braavo-y").join("mine"), b"z").unwrap();
+        assert!(PrivateTemp::create_named(&base, "y").is_err());
+        assert!(base.join("braavo-y").join("mine").exists());
+        let _ = std::fs::remove_file(base.join("braavo-y").join("mine"));
+        let _ = std::fs::remove_dir(base.join("braavo-y"));
+        let _ = std::fs::remove_dir(&base);
+    }
+
+    #[test]
+    fn a_failed_screenshot_clears_the_bound_window() {
+        let mut s = Session::new("cs_t".into());
+        s.shot_window = Some(5);
+        s.bind_screenshot(None);
+        assert_eq!(s.shot_window, None);
+        s.bind_screenshot(Some(9));
+        assert_eq!(s.shot_window, Some(9));
     }
 
     #[test]
