@@ -162,7 +162,7 @@ export interface ActionDetail {
   selector?: string;
   value?: string;
   interactKind?: string;
-  /** computer.*: the target app's bundle id and the screen point (in points). Bound into
+  /** computer.*: the target app's bundle id and the point in the screenshot's window, in points from the window's top-left (window-local, not a screen point). Bound into
    * the token and re-checked against the frontmost app right before the host acts. */
   app?: string;
   x?: number;

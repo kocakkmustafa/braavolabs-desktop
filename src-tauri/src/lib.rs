@@ -4646,6 +4646,10 @@ struct ComputerOut {
     height: Option<u32>,
     points_width: Option<f64>,
     points_height: Option<f64>,
+    /// Window the screenshot showed; kept in the session, not sent to the webview.
+    #[serde(skip)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only by the macOS path
+    window_id: Option<u32>,
 }
 
 #[tauri::command]
@@ -4730,6 +4734,7 @@ async fn computer_dispatch(
     #[cfg(target_os = "macos")]
     {
         let target = input.app.clone();
+        let shot_window = state.0.lock().ok().and_then(|c| c.as_ref().filter(|s| s.id == input.session_id).and_then(|s| s.shot_window));
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let result = tauri::async_runtime::spawn_blocking(move || -> Result<ComputerOut, String> {
             use computer::host;
@@ -4739,13 +4744,15 @@ async fn computer_dispatch(
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
             match op_owned.as_str() {
                 "screenshot" => {
-                    let png = host::screenshot()?;
+                    // Only the target app's window; its size in points keeps the pixel-to-point scale.
+                    let (png, win) = host::screenshot_window(&target)?;
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
-                    let (pw, ph) = host::display_points();
-                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph) })
+                    let (pw, ph) = (win.width, win.height);
+                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id) })
                 }
                 "click" | "double_click" | "right_click" => {
                     let (px, py) = point()?;
+                    let (px, py) = host::window_point(&target, shot_window, px, py)?;
                     host::click(px, py, &op_owned)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -4763,6 +4770,7 @@ async fn computer_dispatch(
                 }
                 _ => {
                     let (px, py) = point()?;
+                    let (px, py) = host::window_point(&target, shot_window, px, py)?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))
@@ -4777,10 +4785,8 @@ async fn computer_dispatch(
         .map_err(|e| e.to_string())?;
         if let Ok(mut cur) = state.0.lock() {
             if let Some(s) = cur.as_mut().filter(|s| s.id == input.session_id) {
-                s.actions += 1;
-                if kind == "computer.read" && result.is_ok() {
-                    s.read_granted = true;
-                }
+                // A failed screenshot must not leave the click bound to an older image.
+                s.record_action(kind == "computer.read", result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
             }
         }
         match &result {
