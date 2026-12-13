@@ -16,8 +16,11 @@
 //!   token). It may be chosen (https, or http on loopback) only while signed out;
 //!   a session saved before the lock existed has its base adopted and persisted
 //!   on the first request (fail-closed: if the lock cannot be written the request
-//!   is refused). `refresh()` and the bearer re-check the lock right before any
-//!   credential leaves the process.
+//!   is refused).
+//! - **One exit for every credential** (`gate`): bearer, replay, refresh POST and
+//!   sign-out body are attached only in `gate::send`, only from a
+//!   `CheckedCredential`, and only while the request's session epoch is current
+//!   and the destination is inside the locked base.
 //! - **No redirects are followed** (a 307 must not replay credentials).
 //! - **Tokens are scrubbed from EVERY response**, recursively: no JSON field named
 //!   like a credential (`token`, `refreshToken`, `accessToken`, ...) reaches the
@@ -59,6 +62,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A stream that sends nothing for this long is cut (no unbounded hang).
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const STREAM_MAX_LINE: usize = 1024 * 1024;
+/// An SSE request whose response head does not arrive within this is cut (the
+/// body itself is governed by `STREAM_IDLE_TIMEOUT`).
+#[cfg(not(test))]
+const SSE_HEAD_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const SSE_HEAD_TIMEOUT: Duration = Duration::from_secs(1);
 
 // ── Pure helpers (unit-tested) ───────────────────────────────────────────────
 
@@ -108,10 +117,16 @@ pub(crate) fn resolve_url(base: &Url, path: &str) -> Result<Url, String> {
     let prefix = base.path().trim_end_matches('/');
     let origin = base.origin().ascii_serialization();
     let url = Url::parse(&format!("{origin}{prefix}{path}")).map_err(|_| REFUSED.to_string())?;
-    if url.origin() != base.origin() || !url.path().starts_with(&format!("{prefix}/")) {
+    if !inside_base(base, &url) {
         return Err(REFUSED.into());
     }
     Ok(url)
+}
+
+/// `url` has the base's origin and sits strictly under the base's path prefix.
+fn inside_base(base: &Url, url: &Url) -> bool {
+    let prefix = base.path().trim_end_matches('/');
+    url.origin() == base.origin() && url.path().starts_with(&format!("{prefix}/"))
 }
 
 /// Which base may be used for this call. While signed in, only the locked base.
@@ -408,7 +423,15 @@ pub struct ApiState {
     /// touch the keychain; a refresh that started before the bump must not write.
     epoch: Mutex<u64>,
     cancels: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// Test-only pause points (see `checkpoint`): force an interleaving instead
+    /// of hoping a race happens.
+    #[cfg(test)]
+    pauses: Mutex<Vec<TestPause>>,
 }
+
+/// (point, hits to let through first, "reached" signal, "resume" wait).
+#[cfg(test)]
+type TestPause = (&'static str, usize, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 impl Default for ApiState {
     fn default() -> Self {
@@ -418,13 +441,52 @@ impl Default for ApiState {
             .user_agent(concat!("Braavolabs-Desktop/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("http client");
-        Self { client, refresh_gate: tokio::sync::Mutex::new(()), epoch: Mutex::new(0), cancels: Mutex::new(HashMap::new()) }
+        Self {
+            client,
+            refresh_gate: tokio::sync::Mutex::new(()),
+            epoch: Mutex::new(0),
+            cancels: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            pauses: Mutex::new(Vec::new()),
+        }
     }
 }
 
 impl ApiState {
     fn epoch_guard(&self) -> std::sync::MutexGuard<'_, u64> {
         self.epoch.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn current_epoch(&self) -> u64 {
+        *self.epoch_guard()
+    }
+    /// A named point in the credential flow. Production: nothing. Tests: may
+    /// block here until the test has changed the session (never called while
+    /// a lock is held).
+    #[cfg(not(test))]
+    #[inline]
+    fn checkpoint(&self, _point: &'static str) {}
+    #[cfg(test)]
+    fn checkpoint(&self, point: &'static str) {
+        let hit = {
+            let mut v = self.pauses.lock().unwrap();
+            let Some(i) = v.iter().position(|(p, ..)| *p == point) else { return };
+            if v[i].1 > 0 {
+                v[i].1 -= 1;
+                return;
+            }
+            v.remove(i)
+        };
+        let (_, _, reached, resume) = hit;
+        let _ = reached.send(());
+        let _ = resume.recv();
+    }
+    /// Pause the `skip + 1`-th arrival at `point`. Returns (reached, resume).
+    #[cfg(test)]
+    fn pause_at(&self, point: &'static str, skip: usize) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        self.pauses.lock().unwrap().push((point, skip, reached_tx, resume_rx));
+        (reached_rx, resume_tx)
     }
     /// Register a cancel handle. A duplicate id is refused (never replaces the
     /// live request's handle, which would make it uncancellable).
@@ -640,15 +702,161 @@ fn ensure_locked(dir: &Path, base: &Url) -> Result<(), String> {
     }
 }
 
-/// The single exit for every credential: a value is handed back for sending only
-/// after the base lock matches the destination. `None` (nothing to send) needs no
-/// lock; "no lock" is acceptable ONLY for a request that carries no credential.
-fn credential_for_send<T>(p: &Prepared, cred: Option<T>) -> Result<Option<T>, String> {
-    if cred.is_some() {
-        ensure_locked(&p.dir, &p.base)?;
+/// The single network exit (YENI-17 r4). Every API request leaves the process
+/// through `gate::send`, and a credential can only be attached there, only as a
+/// `CheckedCredential`, which only `gate::credential_for_send` can build (its
+/// fields are private to this module). A structural test keeps the bearer, the
+/// `Authorization` header and the refresh-token body inside `send`.
+mod gate {
+    use super::*;
+
+    /// Which stored credential a send needs.
+    #[derive(Clone, Copy)]
+    pub(super) enum Which {
+        Access,
+        Refresh,
     }
-    Ok(cred)
+
+    /// A stored credential that passed the lock check for `base` while the
+    /// session epoch was `epoch`. Cannot be built outside this module.
+    pub(super) struct CheckedCredential {
+        base: Url,
+        epoch: u64,
+        value: String,
+    }
+
+    /// Never prints the value.
+    impl std::fmt::Debug for CheckedCredential {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("CheckedCredential").field("base", &self.base.as_str()).field("epoch", &self.epoch).finish_non_exhaustive()
+        }
+    }
+
+    impl CheckedCredential {
+        pub(super) fn epoch(&self) -> u64 {
+            self.epoch
+        }
+        /// Compare two checked values without handing either one out.
+        pub(super) fn same_value(&self, other: &CheckedCredential) -> bool {
+            self.value == other.value
+        }
+    }
+
+    pub(super) enum SendError {
+        /// The session the request belongs to is gone (sign-out, login, clear,
+        /// rejected refresh). Nothing was sent.
+        Stale,
+        /// Refused before sending (lock or destination mismatch).
+        Refused(String),
+        /// The network attempt failed.
+        Network(String),
+    }
+
+    pub(super) const STALE: &str = "Session changed; request not sent";
+
+    impl From<SendError> for String {
+        fn from(e: SendError) -> String {
+            match e {
+                SendError::Stale => STALE.to_owned(),
+                SendError::Refused(m) | SendError::Network(m) => m,
+            }
+        }
+    }
+
+    /// The only way to obtain a sendable credential. Loaded and checked under the
+    /// epoch lock: it is handed out only if the request's session (`p.epoch`) is
+    /// still the current one and the base lock matches `p.base`. `None` means
+    /// there is nothing stored (nothing will be attached).
+    pub(super) fn credential_for_send(
+        state: &ApiState,
+        p: &Prepared,
+        backend: &dyn SecretBackend,
+        which: Which,
+    ) -> Result<Option<CheckedCredential>, SendError> {
+        let epoch = state.epoch_guard();
+        let creds = load_credentials(&p.dir, backend).map_err(SendError::Refused)?;
+        let value = match which {
+            Which::Access => creds.token,
+            Which::Refresh => creds.refresh_token,
+        };
+        let Some(value) = value else { return Ok(None) };
+        if *epoch != p.epoch {
+            return Err(SendError::Stale);
+        }
+        ensure_locked(&p.dir, &p.base).map_err(SendError::Refused)?;
+        Ok(Some(CheckedCredential { base: p.base.clone(), epoch: p.epoch, value }))
+    }
+
+    /// What goes on the wire, minus any credential.
+    pub(super) struct Outgoing<'a> {
+        pub(super) method: Method,
+        pub(super) url: Url,
+        /// JSON body; never carries a credential (see `refresh_in_body`).
+        pub(super) body: Option<&'a Value>,
+        pub(super) sse: bool,
+        pub(super) timeout: Duration,
+    }
+
+    /// Send one request. Each attached credential is re-validated NOW: its epoch
+    /// must still be current, the destination must sit inside the base it was
+    /// checked for, and that base must still be the locked one. Otherwise nothing
+    /// is sent. `refresh_in_body` puts the refresh token into the JSON object body
+    /// as `refreshToken` (refresh and sign-out).
+    pub(super) async fn send(
+        state: &ApiState,
+        dir: &Path,
+        out: Outgoing<'_>,
+        bearer: Option<&CheckedCredential>,
+        refresh_in_body: Option<&CheckedCredential>,
+    ) -> Result<reqwest::Response, SendError> {
+        state.checkpoint("send");
+        for c in bearer.iter().chain(refresh_in_body.iter()) {
+            if state.current_epoch() != c.epoch {
+                return Err(SendError::Stale);
+            }
+            if !inside_base(&c.base, &out.url) {
+                return Err(SendError::Refused("Request must remain inside the configured API".into()));
+            }
+            ensure_locked(dir, &c.base).map_err(SendError::Refused)?;
+        }
+        let mut body = out.body.cloned();
+        if let Some(c) = refresh_in_body {
+            let mut map = match body {
+                None => serde_json::Map::new(),
+                Some(Value::Object(m)) => m,
+                Some(_) => return Err(SendError::Refused("Request body must be a JSON object".into())),
+            };
+            map.insert("refreshToken".into(), Value::String(c.value.clone()));
+            body = Some(Value::Object(map));
+        }
+        let mut rb = state.client.request(out.method, out.url).header("Content-Type", "application/json");
+        if out.sse {
+            rb = rb.header("Accept", "text/event-stream");
+        } else {
+            rb = rb.timeout(out.timeout);
+        }
+        if let Some(c) = bearer {
+            rb = rb.bearer_auth(&c.value);
+        }
+        if let Some(b) = body {
+            rb = rb.body(b.to_string());
+        }
+        let network = |e: reqwest::Error| {
+            SendError::Network(if e.is_timeout() { "API request timed out".into() } else { "API request failed".into() })
+        };
+        if out.sse {
+            // A stream has no total timeout, but its head must arrive.
+            match tokio::time::timeout(SSE_HEAD_TIMEOUT, rb.send()).await {
+                Ok(r) => r.map_err(network),
+                Err(_) => Err(SendError::Network("API request timed out".into())),
+            }
+        } else {
+            rb.send().await.map_err(network)
+        }
+    }
 }
+
+use gate::{CheckedCredential, Outgoing, SendError, Which};
 
 /// Sign-out of the local credential: epoch bumped (in-flight refreshes will not
 /// write), gate invalidated, both accounts deleted, marker kept.
@@ -689,16 +897,15 @@ struct Prepared {
     method: Method,
     /// Normalized path relative to the base (decoded, lowercased); routing only.
     norm: String,
+    /// The session epoch when the request was made. A credential is attached
+    /// (first send, replay, refresh) only while this is still the current epoch.
+    epoch: u64,
 }
 
-fn prepare(app: &AppHandle, req: &ApiRequest) -> Result<(Prepared, Box<dyn SecretBackend>), String> {
-    let dir = config_dir(app)?;
-    let backend = make_backend(&dir);
-    let p = prepare_in(&dir, backend.as_ref(), req)?;
-    Ok((p, backend))
-}
-
-fn prepare_in(dir: &Path, backend: &dyn SecretBackend, req: &ApiRequest) -> Result<Prepared, String> {
+fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &ApiRequest) -> Result<Prepared, String> {
+    // Taken BEFORE the credentials are read: a login or sign-out that lands after
+    // this point makes every credential of this request stale.
+    let epoch = state.current_epoch();
     let method = match req.method.to_ascii_uppercase().as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
@@ -718,67 +925,57 @@ fn prepare_in(dir: &Path, backend: &dyn SecretBackend, req: &ApiRequest) -> Resu
     let base = select_base(dir, &req.api_url, has_credentials)?;
     let url = resolve_url(&base, &req.path)?;
     let norm = normalized_api_path(&base, &url);
-    Ok(Prepared { dir: dir.to_path_buf(), base, url, method, norm })
+    Ok(Prepared { dir: dir.to_path_buf(), base, url, method, norm, epoch })
 }
 
-async fn send_once(
-    client: &reqwest::Client,
-    p: &Prepared,
-    req: &ApiRequest,
-    bearer: Option<&str>,
-    body_override: Option<&Value>,
-) -> Result<reqwest::Response, String> {
-    let mut rb = client.request(p.method.clone(), p.url.clone()).header("Content-Type", "application/json");
-    if req.sse == Some(true) {
-        rb = rb.header("Accept", "text/event-stream");
-    } else if p.norm == "/auth/logout" {
-        // Sign-out must not hang on a dead network: the local clear follows it.
-        rb = rb.timeout(LOGOUT_TIMEOUT);
-    } else {
-        rb = rb.timeout(REQUEST_TIMEOUT);
+/// A credential check inside `refresh`: a stale session means "no refresh, no
+/// replay" (`Ok(None)` upstream); any other refusal is an error.
+fn refresh_check<T>(r: Result<T, SendError>) -> Result<Result<T, ()>, (u16, String)> {
+    match r {
+        Ok(v) => Ok(Ok(v)),
+        Err(SendError::Stale) => Ok(Err(())),
+        Err(SendError::Refused(m)) => Err((0, m)),
+        Err(SendError::Network(_)) => Err((503, "Authentication refresh temporarily unavailable".into())),
     }
-    if let Some(t) = bearer {
-        rb = rb.bearer_auth(t);
-    }
-    if let Some(b) = body_override.or(req.body.as_ref()) {
-        rb = rb.body(b.to_string());
-    }
-    rb.send().await.map_err(|e| {
-        if e.is_timeout() { "API request timed out".to_string() } else { "API request failed".to_string() }
-    })
 }
 
-/// Rotate the pair once (single flight). Returns the fresh access token, `None`
-/// if the server rejected the refresh token, or an `Err((status, message))` for
-/// a transient / protocol failure.
+/// Rotate the pair once (single flight). Returns the fresh access token (checked
+/// for this request's session and base), `None` if there is nothing to replay
+/// with (refresh rejected, no refresh token, or the session changed), or an
+/// `Err((status, message))` for a transient / protocol failure.
 async fn refresh(
     state: &ApiState,
     p: &Prepared,
     backend: &dyn SecretBackend,
-    stale_token: Option<&str>,
+    used: Option<&CheckedCredential>,
     gov: &Governance,
-) -> Result<Option<String>, (u16, String)> {
+) -> Result<Option<CheckedCredential>, (u16, String)> {
     let _flight = state.refresh_gate.lock().await;
-    let started_at = *state.epoch_guard();
-    let creds = load_credentials(&p.dir, backend).map_err(|e| (503, e))?;
-    // Someone already rotated while we waited: reuse the fresh pair.
-    if let (Some(now), Some(stale)) = (creds.token.as_deref(), stale_token) {
-        if now != stale {
-            return Ok(Some(now.to_owned()));
+    // The request's session is gone (sign-out / login / clear): no refresh, no replay.
+    if state.current_epoch() != p.epoch {
+        return Ok(None);
+    }
+    // Someone already rotated while we waited: reuse the fresh token, checked
+    // like every other credential (same session, locked base).
+    if let Some(used) = used {
+        match refresh_check(gate::credential_for_send(state, p, backend, Which::Access))? {
+            Ok(Some(now)) if !now.same_value(used) => return Ok(Some(now)),
+            Ok(_) => {}
+            Err(()) => return Ok(None),
         }
     }
-    // The refresh token may only ever go to the locked base.
-    let Some(refresh_token) = credential_for_send(p, creds.refresh_token).map_err(|e| (0, e))? else { return Ok(None) };
+    // The refresh token may only ever go to the locked base, in this session.
+    let refresh_cred = match refresh_check(gate::credential_for_send(state, p, backend, Which::Refresh))? {
+        Ok(Some(c)) => c,
+        Ok(None) | Err(()) => return Ok(None),
+    };
+    let started_at = refresh_cred.epoch();
     let url = resolve_url(&p.base, "/auth/refresh").map_err(|e| (0, e))?;
-    let resp = state
-        .client
-        .post(url)
-        .timeout(REQUEST_TIMEOUT)
-        .header("Content-Type", "application/json")
-        .body(serde_json::json!({ "refreshToken": refresh_token }).to_string())
-        .send()
-        .await
-        .map_err(|_| (503u16, "Authentication refresh temporarily unavailable".to_string()))?;
+    let out = Outgoing { method: Method::POST, url, body: None, sse: false, timeout: REQUEST_TIMEOUT };
+    let resp = match refresh_check(gate::send(state, &p.dir, out, None, Some(&refresh_cred)).await)? {
+        Ok(r) => r,
+        Err(()) => return Ok(None),
+    };
     let status = resp.status();
     if !status.is_success() {
         if status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
@@ -807,6 +1004,7 @@ async fn refresh(
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
         Some(_) => return Err(invalid()),
     };
+    state.checkpoint("refresh-store");
     {
         // A sign-out (or login) that began while this refresh was in flight wins:
         // its epoch bump means this result must not resurrect the old session.
@@ -820,7 +1018,8 @@ async fn refresh(
     if let Ok(mut g) = gov.0.lock() {
         g.invalidate_all();
     }
-    Ok(Some(token))
+    // The new token goes back through the same check as every other credential.
+    Ok(refresh_check(gate::credential_for_send(state, p, backend, Which::Access))?.unwrap_or(None))
 }
 
 fn collect_headers(resp: &reqwest::Response) -> HashMap<String, String> {
@@ -836,23 +1035,39 @@ fn status_text(s: StatusCode) -> String {
 }
 
 /// Send with the stored bearer; one transparent refresh + replay on 401
-/// (never for `/auth/*`).
+/// (never for `/auth/*`, never once the request's session has changed).
+/// `with_refresh_body`: sign-out, the host adds its refresh token to the body.
 async fn send_authed(
     state: &ApiState,
     p: &Prepared,
     req: &ApiRequest,
     backend: &dyn SecretBackend,
     gov: &Governance,
-    body_override: Option<&Value>,
+    with_refresh_body: bool,
 ) -> Result<Result<reqwest::Response, ApiResponse>, String> {
     let authed = req.auth != Some(false);
-    let creds = if authed { load_credentials(&p.dir, backend)? } else { Credentials { token: None, refresh_token: None } };
-    // Re-check the lock right before the bearer leaves the process.
-    let used = credential_for_send(p, creds.token.clone())?;
-    let resp = send_once(&state.client, p, req, used.as_deref(), body_override).await?;
-    if should_refresh(resp.status(), authed, creds.refresh_token.is_some(), &p.norm) {
-        match refresh(state, p, backend, used.as_deref(), gov).await {
-            Ok(Some(fresh)) => return send_once(&state.client, p, req, Some(&fresh), body_override).await.map(Ok),
+    let bearer = if authed { gate::credential_for_send(state, p, backend, Which::Access).map_err(String::from)? } else { None };
+    let refresh_body =
+        if with_refresh_body { gate::credential_for_send(state, p, backend, Which::Refresh).map_err(String::from)? } else { None };
+    let has_refresh = authed && load_credentials(&p.dir, backend)?.refresh_token.is_some();
+    let out = || Outgoing {
+        method: p.method.clone(),
+        url: p.url.clone(),
+        body: req.body.as_ref(),
+        sse: req.sse == Some(true),
+        // Sign-out must not hang on a dead network: the local clear follows it.
+        timeout: if p.norm == "/auth/logout" { LOGOUT_TIMEOUT } else { REQUEST_TIMEOUT },
+    };
+    let resp = gate::send(state, &p.dir, out(), bearer.as_ref(), refresh_body.as_ref()).await.map_err(String::from)?;
+    if should_refresh(resp.status(), authed, has_refresh, &p.norm) {
+        match refresh(state, p, backend, bearer.as_ref(), gov).await {
+            Ok(Some(fresh)) => match gate::send(state, &p.dir, out(), Some(&fresh), None).await {
+                Ok(r) => return Ok(Ok(r)),
+                // The session changed between the refresh and the replay: no
+                // replay; the original 401 goes back.
+                Err(SendError::Stale) => {}
+                Err(e) => return Err(e.into()),
+            },
             Ok(None) => {}
             Err((status, message)) => {
                 let st = StatusCode::from_u16(if status == 0 { 400 } else { status }).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
@@ -936,7 +1151,7 @@ async fn perform_request(
     gov: &Governance,
     req: &ApiRequest,
 ) -> Result<ApiResponse, String> {
-    let p = prepare_in(dir, backend, req)?;
+    let p = prepare_in(state, dir, backend, req)?;
     perform_prepared(state, &p, backend, gov, req).await
 }
 
@@ -957,18 +1172,8 @@ async fn perform_prepared(
         // Values to mask out of the response: what is stored now, and (below) after.
         let before = secret_snapshot(dir, backend)?;
         // `/auth/logout`: the webview holds no refresh token; the host supplies it,
-        // and only through the same lock check as every other credential.
-        let logout_body = if is_logout {
-            let creds = load_credentials(dir, backend)?;
-            let mut b = req.body.clone().unwrap_or_else(|| serde_json::json!({}));
-            if let (Value::Object(m), Some(r)) = (&mut b, credential_for_send(p, creds.refresh_token)?) {
-                m.insert("refreshToken".into(), Value::String(r));
-            }
-            Some(b)
-        } else {
-            None
-        };
-        let resp = match send_authed(state, p, req, backend, gov, logout_body.as_ref()).await? {
+        // and only through the same gate as every other credential.
+        let resp = match send_authed(state, p, req, backend, gov, is_logout).await? {
             Ok(r) => r,
             Err(synthetic) => return Ok(synthetic),
         };
@@ -1005,6 +1210,64 @@ async fn perform_prepared(
     out
 }
 
+/// A stream whose head arrived: the body still to be read, the secrets to mask
+/// in it, and the cancel handle (the request id stays registered until the
+/// body is done).
+struct StreamBody {
+    resp: reqwest::Response,
+    secrets: Vec<String>,
+    cancel: oneshot::Receiver<()>,
+}
+
+struct StreamOpen {
+    head: ApiHead,
+    /// `None`: the call ended at the head (synthetic answer); id already released.
+    body: Option<StreamBody>,
+}
+
+/// Everything of `api_stream` up to the response head, independent of the Tauri
+/// handle (driven against a fake backend and a loopback server in tests).
+async fn open_stream(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    gov: &Governance,
+    req: &ApiRequest,
+) -> Result<StreamOpen, String> {
+    let p = prepare_in(state, dir, backend, req)?;
+    stream_allowed(&p.norm)?;
+    let id = req.id.clone();
+    let cancel = state.register(&id)?;
+    let opened = async {
+        let before = secret_snapshot(&p.dir, backend)?;
+        let head = {
+            let work = send_authed(state, &p, req, backend, gov, false);
+            futures_util::pin_mut!(work);
+            match select(work, cancel).await {
+                Either::Left((r, cancel)) => r.map(|r| (r, cancel)),
+                Either::Right(_) => Err("Request aborted".to_string()),
+            }
+        };
+        let (resp, cancel) = head?;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(synthetic) => {
+                let head = ApiHead { status: synthetic.status, status_text: synthetic.status_text, headers: synthetic.headers };
+                return Ok(StreamOpen { head, body: None });
+            }
+        };
+        let secrets = union_secrets(before, secret_snapshot(&p.dir, backend)?);
+        let status = resp.status();
+        let head = ApiHead { status: status.as_u16(), status_text: status_text(status), headers: collect_headers(&resp) };
+        Ok(StreamOpen { head, body: Some(StreamBody { resp, secrets, cancel }) })
+    }
+    .await;
+    if !matches!(opened, Ok(StreamOpen { body: Some(_), .. })) {
+        state.finish(&id);
+    }
+    opened
+}
+
 /// Stream a call (SSE). Resolves with the head once headers arrive; the body
 /// follows on `on_event` until `End`/`Error` or `api_cancel`.
 #[tauri::command]
@@ -1015,48 +1278,12 @@ pub async fn api_stream(
     req: ApiRequest,
     on_event: tauri::ipc::Channel<ApiStreamEvent>,
 ) -> Result<ApiHead, String> {
-    let (p, backend) = prepare(&app, &req)?;
-    stream_allowed(&p.norm)?;
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
     let id = req.id.clone();
-    let cancel = state.register(&id)?;
-    let before = match secret_snapshot(&p.dir, backend.as_ref()) {
-        Ok(v) => v,
-        Err(e) => {
-            state.finish(&id);
-            return Err(e);
-        }
-    };
-    let head = {
-        let work = send_authed(&state, &p, &req, backend.as_ref(), &gov, None);
-        futures_util::pin_mut!(work);
-        match select(work, cancel).await {
-            Either::Left((r, cancel)) => r.map(|r| (r, cancel)),
-            Either::Right(_) => Err("Request aborted".to_string()),
-        }
-    };
-    let (resp, mut cancel) = match head {
-        Ok(v) => v,
-        Err(e) => {
-            state.finish(&id);
-            return Err(e);
-        }
-    };
-    let resp = match resp {
-        Ok(r) => r,
-        Err(synthetic) => {
-            state.finish(&id);
-            return Ok(ApiHead { status: synthetic.status, status_text: synthetic.status_text, headers: synthetic.headers });
-        }
-    };
-    let status = resp.status();
-    let secrets = match secret_snapshot(&p.dir, backend.as_ref()) {
-        Ok(after) => union_secrets(before, after),
-        Err(e) => {
-            state.finish(&id);
-            return Err(e);
-        }
-    };
-    let head = ApiHead { status: status.as_u16(), status_text: status_text(status), headers: collect_headers(&resp) };
+    let opened = open_stream(&state, &dir, backend.as_ref(), &gov, &req).await?;
+    let Some(StreamBody { resp, secrets, mut cancel }) = opened.body else { return Ok(opened.head) };
+    let head = opened.head;
     let cancels_owner = id.clone();
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -1509,7 +1736,7 @@ mod tests {
         let evil = Fake::start(|_| json(r#"{"token":"x"}"#));
         lock(&dir, "http://127.0.0.1:1/api/v1"); // the lock is elsewhere
         let eb = parse_base(&evil.api()).unwrap();
-        let p = Prepared { dir: dir.clone(), url: resolve_url(&eb, "/runs").unwrap(), base: eb, method: Method::GET, norm: "/runs".into() };
+        let p = Prepared { dir: dir.clone(), url: resolve_url(&eb, "/runs").unwrap(), base: eb, method: Method::GET, norm: "/runs".into(), epoch: 0 };
         let r = run(refresh(&ApiState::default(), &p, &be, None, &gov()));
         assert!(r.is_err());
         assert!(evil.hits().is_empty(), "refresh token must not leave for an unlocked base");
@@ -1700,7 +1927,7 @@ mod tests {
         let base = parse_base(api).unwrap();
         let url = resolve_url(&base, path).unwrap();
         let norm = normalized_api_path(&base, &url);
-        Prepared { dir: dir.to_path_buf(), base, url, method: Method::GET, norm }
+        Prepared { dir: dir.to_path_buf(), base, url, method: Method::GET, norm, epoch: 0 }
     }
 
     #[test]
@@ -1710,7 +1937,7 @@ mod tests {
         let evil = Fake::start(|_| json("{}"));
         // Bad base, NO lock, token present: the bearer must not leave.
         let p = manual_prepared(&dir, &evil.api(), "/runs");
-        let r = run(send_authed(&ApiState::default(), &p, &request("1", &evil.api(), "GET", "/runs"), &be, &gov(), None));
+        let r = run(send_authed(&ApiState::default(), &p, &request("1", &evil.api(), "GET", "/runs"), &be, &gov(), false));
         assert!(r.is_err());
         assert!(evil.hits().is_empty(), "bearer reached an unlocked base");
     }
@@ -1723,7 +1950,7 @@ mod tests {
         let good = Fake::start(|_| json("{}"));
         // Prepared while signed out: the bad base is accepted without a lock.
         let req = request("L", &evil.api(), "POST", "/auth/logout");
-        let p = prepare_in(&dir, &be, &req).unwrap();
+        let p = prepare_in(&ApiState::default(), &dir, &be, &req).unwrap();
         // A login lands in between (refresh token + lock on the good base).
         be.set(ACCT_REFRESH, "refresh-value-0001").unwrap();
         lock(&dir, &good.api());
@@ -1738,12 +1965,12 @@ mod tests {
         let evil = Fake::start(|_| json("{}"));
         let good = Fake::start(|_| json("{}"));
         let req = request("L", &evil.api(), "GET", "/runs");
-        let p = prepare_in(&dir, &be, &req).unwrap();
+        let p = prepare_in(&ApiState::default(), &dir, &be, &req).unwrap();
         be.set(ACCT_TOKEN, "access-value-0001").unwrap();
         be.set(ACCT_REFRESH, "refresh-value-0001").unwrap();
         lock(&dir, &good.api());
         let _ = run(perform_prepared(&ApiState::default(), &p, &be, &gov(), &req));
-        let r = run(refresh(&ApiState::default(), &p, &be, Some("access-value-0001"), &gov()));
+        let r = run(refresh(&ApiState::default(), &p, &be, None, &gov()));
         assert!(r.is_err());
         assert!(evil.hits().is_empty(), "{:?}", evil.hits());
     }
@@ -1762,7 +1989,7 @@ mod tests {
                     s.spawn(move || {
                         let base = parse_base(host).unwrap();
                         let url = resolve_url(&base, "/auth/login").unwrap();
-                        let p = Prepared { dir: dir.clone(), base, url, method: Method::POST, norm: "/auth/login".into() };
+                        let p = Prepared { dir: dir.clone(), base, url, method: Method::POST, norm: "/auth/login".into(), epoch: 0 };
                         let mut body = serde_json::json!({"token": format!("token-{name}-value"), "refreshToken": format!("refresh-{name}-value")});
                         barrier.wait();
                         absorb_login(state, &p, be, g, &mut body, &[]).unwrap();
@@ -1792,9 +2019,9 @@ mod tests {
         lock(&dir, &a.api());
         let state = ApiState::default();
         let g = gov();
-        let p = prepare_in(&dir, &be, &request("1", &a.api(), "GET", "/runs")).unwrap();
+        let p = prepare_in(&state, &dir, &be, &request("1", &a.api(), "GET", "/runs")).unwrap();
         let out = std::thread::scope(|s| {
-            let h = s.spawn(|| run(refresh(&state, &p, &be, Some("access-value-0001"), &g)));
+            let h = s.spawn(|| run(refresh(&state, &p, &be, None, &g)));
             started_rx.recv().unwrap();
             clear_local(&state, &dir, &be, &g).unwrap(); // sign-out while the refresh is in flight
             go_tx.send(()).unwrap();
@@ -1821,9 +2048,9 @@ mod tests {
         lock(&dir, &a.api());
         let state = ApiState::default();
         let g = gov();
-        let p = prepare_in(&dir, &be, &request("1", &a.api(), "GET", "/runs")).unwrap();
+        let p = prepare_in(&state, &dir, &be, &request("1", &a.api(), "GET", "/runs")).unwrap();
         let out = std::thread::scope(|s| {
-            let h = s.spawn(|| run(refresh(&state, &p, &be, Some("access-value-0001"), &g)));
+            let h = s.spawn(|| run(refresh(&state, &p, &be, None, &g)));
             started_rx.recv().unwrap();
             let mut body = serde_json::json!({"token": "access-value-0009", "refreshToken": "refresh-value-0009"});
             absorb_login(&state, &p, &be, &g, &mut body, &[]).unwrap();
@@ -1937,6 +2164,251 @@ mod tests {
         assert!(!should_refresh(u, true, false, "/runs"));
         assert!(!should_refresh(StatusCode::FORBIDDEN, true, true, "/runs"));
     }
+
+    // r4: one gate for every credential --------------------------------------------
+
+    /// A server whose FIRST request blocks (signals `started`, waits for `go`) and
+    /// answers 401; later requests: refresh -> a new pair, anything else -> `{}`.
+    fn blocking_first_401(started: std::sync::mpsc::Sender<()>, go: std::sync::mpsc::Receiver<()>) -> Fake {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let first = AtomicBool::new(true);
+        let go = Mutex::new(go);
+        Fake::start(move |req| {
+            if first.swap(false, Ordering::SeqCst) {
+                started.send(()).ok();
+                go.lock().unwrap().recv().ok();
+                return (401, String::new(), "{}".into());
+            }
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                return json(r#"{"token":"access-value-0002","refreshToken":"refresh-value-0002"}"#);
+            }
+            json("{}")
+        })
+    }
+
+    /// Server: GET -> 401, refresh -> a new pair, anything else -> `{}`.
+    fn refreshing_server() -> Fake {
+        Fake::start(|req| {
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                json(r#"{"token":"access-value-0002","refreshToken":"refresh-value-0002"}"#)
+            } else if req.starts_with("GET ") {
+                (401, String::new(), "{}".into())
+            } else {
+                json("{}")
+            }
+        })
+    }
+
+    fn login_pair(state: &ApiState, dir: &Path, be: &MemBackend, g: &Governance, api: &str, tag: &str) {
+        let p = manual_prepared(dir, api, "/auth/login");
+        let mut body = serde_json::json!({"token": format!("access-{tag}-0001"), "refreshToken": format!("refresh-{tag}-0001")});
+        absorb_login(state, &p, be, g, &mut body, &[]).unwrap();
+    }
+
+    #[test]
+    fn p1_pending_request_never_carries_a_new_login_token_to_the_old_base() {
+        // E holds a request; clear; login on A; E answers 401: T_A must not go to E.
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let e = blocking_first_401(started_tx, go_rx);
+        lock(&dir, &e.api());
+        let (state, g) = (ApiState::default(), gov());
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &e.api(), "GET", "/runs"))));
+            started_rx.recv().unwrap();
+            clear_local(&state, &dir, &be, &g).unwrap();
+            login_pair(&state, &dir, &be, &g, "https://a.example/api", "A");
+            go_tx.send(()).unwrap();
+            h.join().unwrap()
+        });
+        let hits = e.hits();
+        assert!(hits.iter().all(|h| !h.contains("-A-")), "the new account's credential reached the old base: {hits:?}");
+        assert_eq!(hits.len(), 1, "no refresh and no replay after the session changed: {hits:?}");
+        assert_eq!(r.unwrap().status, 401, "the original 401 goes back");
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-A-0001"));
+    }
+
+    #[test]
+    fn p1_same_base_account_switch_does_not_replay_the_old_request_with_the_new_token() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let e = blocking_first_401(started_tx, go_rx);
+        lock(&dir, &e.api());
+        let (state, g) = (ApiState::default(), gov());
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &e.api(), "POST", "/runs"))));
+            started_rx.recv().unwrap();
+            login_pair(&state, &dir, &be, &g, &e.api(), "B"); // another account, same base
+            go_tx.send(()).unwrap();
+            h.join().unwrap()
+        });
+        let hits = e.hits();
+        assert_eq!(hits.len(), 1, "the old request was replayed: {hits:?}");
+        assert!(hits.iter().all(|h| !h.contains("-B-")), "{hits:?}");
+        assert_eq!(r.unwrap().status, 401);
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-B-0001"), "the new login stays");
+    }
+
+    #[test]
+    fn auth_routing_uses_the_normalized_path_through_the_pipeline() {
+        // Login via a dot-segment path is still absorbed (pair kept in the host).
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let access = jwt(r#"{"userId":"u1"}"#);
+        let body = format!(r#"{{"token":"{access}","refreshToken":"refresh-value-0009"}}"#);
+        let a = Fake::start(move |_| json(&body));
+        let mut rq = request("1", &a.api(), "POST", "/x/../auth/login");
+        rq.auth = Some(false);
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &rq)).unwrap();
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some(access.as_str()), "login via /x/../auth/login was not absorbed");
+        assert!(!r.body.contains("refresh-value-0009"), "{}", r.body);
+
+        // A 401 from /x/../auth/refresh is final: no refresh loop.
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = Fake::start(|_| (401, String::new(), "{}".into()));
+        lock(&dir, &a.api());
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("2", &a.api(), "POST", "/x/../auth/refresh"))).unwrap();
+        assert_eq!(r.status, 401);
+        assert_eq!(a.hits().len(), 1, "an /auth/* 401 triggered a refresh: {:?}", a.hits());
+        assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("refresh-value-0001"));
+
+        // The stream path refuses /auth/* on the normalized path too.
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let a = Fake::start(|_| json("{}"));
+        let mut rq = request("3", &a.api(), "POST", "/x/../auth/login");
+        rq.sse = Some(true);
+        rq.auth = Some(false);
+        assert!(run(open_stream(&ApiState::default(), &dir, &be, &gov(), &rq)).is_err());
+        assert!(a.hits().is_empty(), "an /auth/* path was streamed");
+    }
+
+    #[test]
+    fn sign_out_during_an_in_flight_refresh_wins() {
+        // The logout branch must bump the epoch exactly like the webview clear.
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = refreshing_server();
+        lock(&dir, &a.api());
+        let (state, g) = (ApiState::default(), gov());
+        let (reached, resume) = state.pause_at("refresh-store", 0);
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
+            reached.recv().unwrap();
+            run(perform_request(&state, &dir, &be, &g, &request("L", &a.api(), "POST", "/auth/logout"))).unwrap();
+            resume.send(()).unwrap();
+            h.join().unwrap()
+        });
+        assert_eq!(r.unwrap().status, 401);
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "refresh resurrected a signed-out session");
+        assert!(auth_clear::is_signed_out(&dir).unwrap());
+        assert!(!a.hits().iter().any(|h| h.contains("access-value-0002")), "replayed after sign-out");
+    }
+
+    #[test]
+    fn race_sign_out_after_the_check_stops_the_refresh_post() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = refreshing_server();
+        lock(&dir, &a.api());
+        let (state, g) = (ApiState::default(), gov());
+        // Sends: #1 the GET, #2 the refresh POST (credential already checked).
+        let (reached, resume) = state.pause_at("send", 1);
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
+            reached.recv().unwrap();
+            clear_local(&state, &dir, &be, &g).unwrap();
+            resume.send(()).unwrap();
+            h.join().unwrap()
+        });
+        assert_eq!(a.hits().len(), 1, "refresh token sent after sign-out: {:?}", a.hits());
+        assert_eq!(r.unwrap().status, 401);
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
+    }
+
+    #[test]
+    fn race_login_between_refresh_and_replay_stops_the_replay() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = refreshing_server();
+        lock(&dir, &a.api());
+        let (state, g) = (ApiState::default(), gov());
+        // Sends: #1 GET, #2 refresh POST, #3 the replay.
+        let (reached, resume) = state.pause_at("send", 2);
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
+            reached.recv().unwrap();
+            login_pair(&state, &dir, &be, &g, &a.api(), "C");
+            resume.send(()).unwrap();
+            h.join().unwrap()
+        });
+        assert_eq!(a.hits().len(), 2, "replayed into another session: {:?}", a.hits());
+        assert_eq!(r.unwrap().status, 401);
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-C-0001"));
+    }
+
+    #[test]
+    fn race_login_adopted_before_the_refresh_store_keeps_the_new_session() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = refreshing_server();
+        lock(&dir, &a.api());
+        let (state, g) = (ApiState::default(), gov());
+        let (reached, resume) = state.pause_at("refresh-store", 0);
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
+            reached.recv().unwrap();
+            login_pair(&state, &dir, &be, &g, &a.api(), "D");
+            resume.send(()).unwrap();
+            h.join().unwrap()
+        });
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-D-0001"), "refresh overwrote the new login");
+        assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("refresh-D-0001"));
+        assert_eq!(a.hits().len(), 2, "{:?}", a.hits());
+        assert_eq!(r.unwrap().status, 401);
+    }
+
+    #[test]
+    fn race_lock_moved_after_the_check_stops_the_send() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-value-0001", "refresh-value-0001");
+        let a = Fake::start(|_| json("{}"));
+        lock(&dir, &a.api());
+        let state = ApiState::default();
+        let g = gov();
+        let (reached, resume) = state.pause_at("send", 0);
+        let r = std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))));
+            reached.recv().unwrap();
+            lock(&dir, "https://other.example/api"); // the lock now names another base
+            resume.send(()).unwrap();
+            h.join().unwrap()
+        });
+        assert!(r.is_err());
+        assert!(a.hits().is_empty(), "bearer sent to a base that is no longer locked");
+    }
+
+    #[test]
+    fn sse_head_wait_is_bounded() {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let a = Fake::start(|_| {
+            std::thread::sleep(Duration::from_secs(4));
+            json("{}")
+        });
+        let mut rq = request("1", &a.api(), "GET", "/stream");
+        rq.sse = Some(true);
+        rq.auth = Some(false);
+        let t = std::time::Instant::now();
+        let r = run(open_stream(&ApiState::default(), &dir, &be, &gov(), &rq));
+        assert_eq!(r.err().as_deref(), Some("API request timed out"));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    }
 }
 
 /// Audits over the sources/config the webview is exposed to (YENI-17).
@@ -2030,6 +2502,48 @@ mod exposure_audit {
         for needed in ["'self'", "https://api.anthropic.com", "https://api.openai.com", "https://api.groq.com", "https://api.github.com"] {
             assert!(sources.contains(&needed), "missing {needed}");
         }
+    }
+
+    /// Structural gate (YENI-17 r4): in the production part of this file the
+    /// bearer, any `Authorization` header, the refresh-token body and every
+    /// network send appear ONLY inside `gate::send`.
+    #[test]
+    fn credentials_are_attached_only_inside_the_gate() {
+        let src = include_str!("api_proxy.rs");
+        let prod = &src[..src.find("#[cfg(test)]\nmod tests").expect("test section marker")];
+        let start = prod.find("pub(super) async fn send(").expect("gate::send");
+        let open = start + prod[start..].find('{').unwrap();
+        let mut depth = 0usize;
+        let mut end = None;
+        for (i, c) in prod[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let end = end.expect("end of gate::send");
+        let code = |s: &str| s.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        let inside = code(&prod[start..=end]);
+        let outside = format!("{}\n{}", code(&prod[..start]), code(&prod[end + 1..]));
+
+        assert!(inside.contains("bearer_auth") && inside.contains("\"refreshToken\""), "gate::send lost its job");
+        assert!(!outside.contains("bearer_auth"), "bearer attached outside gate::send");
+        assert!(!outside.to_ascii_lowercase().contains("authorization"), "Authorization header outside gate::send");
+        for (i, _) in outside.match_indices("\"refreshToken\"") {
+            assert!(outside[..i].ends_with(".get("), "refresh-token body built outside gate::send: {}", &outside[i.saturating_sub(60)..i + 20]);
+        }
+        for send in ["client.request(", "client.post(", "client.get(", "client.put(", "client.patch(", "client.delete(", ".send().await"] {
+            assert!(!outside.contains(send), "network send outside gate::send: {send}");
+        }
+        // Only the gate builds a checked credential.
+        assert_eq!(prod.matches("CheckedCredential { base:").count(), 1);
     }
 
     #[test]
