@@ -82,22 +82,13 @@ mod publish;
 // BRA-UI-11: open a release page in the system browser (manual install; no updater); see external.rs.
 mod external;
 
-/// Token bundle mirrored to the CLI's config field names ({token, refreshToken})
-/// so the two clients share one mental model. Serialized as camelCase so the
-/// JS store (store.ts) reads `token` / `refreshToken` directly.
-#[derive(Deserialize, Default)]
-#[cfg_attr(test, derive(Serialize))]
-#[serde(default, rename_all = "camelCase")]
-struct Secrets {
-    token: Option<String>,
-    refresh_token: Option<String>,
-}
 
 // ── Secret backend abstraction ───────────────────────────────────────────────
 
 const VAULT_SERVICE: &str = "braavolabs-desktop";
-const ACCT_TOKEN: &str = "auth.token";
-const ACCT_REFRESH: &str = "auth.refreshToken";
+// The stored-session account names live inside `api_proxy::gate` (YENI-17 r7).
+#[cfg(test)]
+use api_proxy::{ACCT_REFRESH, ACCT_TOKEN};
 
 /// Keychain account name for a BYOK provider's secret.
 fn byok_account(provider: &str) -> String {
@@ -265,17 +256,11 @@ fn migrate_legacy(backend: &dyn SecretBackend, config_dir: &Path) -> Result<(), 
     if auth_clear::may_migrate_auth(config_dir)? {
         let secrets_file = config_dir.join("secrets.json");
         if let Ok(bytes) = fs::read(&secrets_file) {
-            match serde_json::from_slice::<Secrets>(&bytes) {
-                Ok(s) => {
-                    if let Some(t) = s.token {
-                        backend.set(ACCT_TOKEN, &t)?; // file intact if this errors
-                    }
-                    if let Some(r) = s.refresh_token {
-                        backend.set(ACCT_REFRESH, &r)?;
-                    }
-                    let _ = fs::remove_file(&secrets_file); // only after successful set(s)
-                }
-                Err(_) => quarantine_corrupt(&secrets_file),
+            // The gate parses the file and stores the pair (file intact if a set errors).
+            if api_proxy::migrate_legacy_secrets(backend, &bytes)? {
+                let _ = fs::remove_file(&secrets_file); // only after successful set(s)
+            } else {
+                quarantine_corrupt(&secrets_file);
             }
         }
     }
@@ -3585,7 +3570,7 @@ mod secret_store_tests {
         // Seed the pre-S-010 plaintext files.
         fs::write(
             dir.join("secrets.json"),
-            serde_json::to_vec(&Secrets { token: Some("legacy-tok".into()), refresh_token: Some("legacy-ref".into()) }).unwrap(),
+            serde_json::to_vec(&serde_json::json!({ "token": "legacy-tok", "refreshToken": "legacy-ref" })).unwrap(),
         ).unwrap();
         let mut legacy_keys = BTreeMap::new();
         legacy_keys.insert("anthropic".to_string(), "sk-ant-legacy-secret-9999".to_string());

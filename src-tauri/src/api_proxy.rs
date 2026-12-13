@@ -616,7 +616,18 @@ fn ensure_locked(dir: &Path, base: &Url) -> Result<(), String> {
 /// `Authorization` header and the refresh-token body inside `send`.
 mod gate {
     use super::*;
-    use crate::{ACCT_REFRESH, ACCT_TOKEN};
+
+    /// Stored-session account names (r7): private to the gate. Nothing outside
+    /// this module names them, so nothing outside can read or write the pair.
+    const ACCT_TOKEN: &str = "auth.token";
+    const ACCT_REFRESH: &str = "auth.refreshToken";
+
+    /// Test fixtures only: the names, so tests can look at a fake backend.
+    #[cfg(test)]
+    pub(crate) mod accounts {
+        pub(crate) const ACCT_TOKEN: &str = super::ACCT_TOKEN;
+        pub(crate) const ACCT_REFRESH: &str = super::ACCT_REFRESH;
+    }
 
     /// The only network handle (YENI-17 r5). The `reqwest::Client` is private to
     /// this module: nothing outside `gate` can build a request, so nothing outside
@@ -787,6 +798,168 @@ mod gate {
         written
     }
 
+    /// Legacy plaintext file shape (read once, then deleted by the caller).
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct LegacySecrets {
+        token: Option<String>,
+        refresh_token: Option<String>,
+    }
+
+    /// Parse a legacy `secrets.json` and move its pair into the backend. The file
+    /// stays untouched when a `set` fails. Returns whether it parsed.
+    pub(super) fn migrate_legacy_secrets(backend: &dyn SecretBackend, bytes: &[u8]) -> Result<bool, String> {
+        let Ok(s) = serde_json::from_slice::<LegacySecrets>(bytes) else { return Ok(false) };
+        if let Some(t) = s.token {
+            backend.set(ACCT_TOKEN, &t)?;
+        }
+        if let Some(r) = s.refresh_token {
+            backend.set(ACCT_REFRESH, &r)?;
+        }
+        Ok(true)
+    }
+
+    /// What a successful refresh left behind. Carries no value.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum RefreshOutcome {
+        /// The rotated pair is stored.
+        Stored,
+        /// The session changed while the refresh was in flight; nothing was stored.
+        Stale,
+    }
+
+    /// Read and apply a successful `/auth/refresh` answer (r7). The response body
+    /// is parsed, validated and stored HERE: the new tokens exist only inside this
+    /// function; the caller learns only the outcome.
+    pub(super) async fn apply_refresh_response(
+        state: &ApiState,
+        p: &Prepared,
+        backend: &dyn SecretBackend,
+        started_at: u64,
+        resp: reqwest::Response,
+    ) -> Result<RefreshOutcome, (u16, String)> {
+        let text = resp.text().await.map_err(|_| (503u16, "Authentication refresh temporarily unavailable".to_string()))?;
+        let invalid = || (503u16, "Invalid authentication response".to_string());
+        let v: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+        let token = v.get("token").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(invalid)?.to_owned();
+        let new_refresh = match v.get("refreshToken") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+            Some(_) => return Err(invalid()),
+        };
+        state.checkpoint("refresh-store");
+        // A sign-out (or login) that began while this refresh was in flight wins:
+        // its epoch bump means this result must not resurrect the old session.
+        let epoch = state.epoch_guard();
+        if *epoch != started_at {
+            return Ok(RefreshOutcome::Stale);
+        }
+        store_credentials(&p.dir, backend, &token, new_refresh.as_deref(), false)
+            .map_err(|_| (503u16, "Unable to persist refreshed session".to_string()))?;
+        Ok(RefreshOutcome::Stored)
+    }
+
+    /// A response body as received, before any masking. Only the gate can look
+    /// inside: outside, it can be masked (`sanitized`) or, for a login answer,
+    /// absorbed (`into_login_body`). There is no accessor.
+    pub(super) struct RawBody {
+        text: String,
+    }
+
+    impl RawBody {
+        /// Every ordinary body leaves the host masked.
+        pub(super) fn sanitized(&self, secrets: &Masker) -> String {
+            sanitize_body(&self.text, secrets)
+        }
+
+        /// A successful `/auth/login` answer: parse it, keep the tokens here, and
+        /// return the body the webview may see (scrubbed).
+        pub(super) fn into_login_body(
+            self,
+            state: &ApiState,
+            p: &Prepared,
+            backend: &dyn SecretBackend,
+            gov: &Governance,
+            secrets: &Masker,
+        ) -> Result<String, String> {
+            match serde_json::from_str::<Value>(&self.text) {
+                Ok(mut v) => {
+                    absorb_login(state, p, backend, gov, &mut v, secrets)?;
+                    Ok(v.to_string())
+                }
+                Err(_) => Ok(sanitize_body(&self.text, secrets)),
+            }
+        }
+    }
+
+    pub(super) async fn read_bounded(resp: reqwest::Response) -> Result<RawBody, String> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let c = chunk.map_err(|_| "API response failed".to_string())?;
+            if out.len() + c.len() > MAX_RESPONSE_BODY {
+                return Err("API response too large".into());
+            }
+            out.extend_from_slice(&c);
+        }
+        Ok(RawBody { text: String::from_utf8_lossy(&out).into_owned() })
+    }
+
+    /// The login request WAS sent and answered; its session was replaced by a newer one.
+    const LOGIN_REPLACED: &str = "A newer sign-in replaced this one";
+
+    /// `/auth/login`: keep the credential here, hand the webview a scrubbed body.
+    fn absorb_login(
+        state: &ApiState,
+        p: &Prepared,
+        backend: &dyn SecretBackend,
+        gov: &Governance,
+        body: &mut Value,
+        secrets: &Masker,
+    ) -> Result<(), String> {
+        let token = body.get("token").and_then(Value::as_str).map(str::to_owned);
+        let refresh_token = body.get("refreshToken").and_then(Value::as_str).map(str::to_owned);
+        if let Some(t) = token {
+            if let Ok(mut g) = gov.0.lock() {
+                g.invalidate_all();
+            }
+            {
+                // Lock write + credential store are ONE step under the adoption gate:
+                // two concurrent logins cannot leave base B locked with A's tokens.
+                let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+                let mut epoch = state.epoch_guard();
+                // A login response prepared in an older session (a sign-out or another
+                // login landed since) must not overwrite what is there now.
+                if *epoch != p.epoch {
+                    return Err(LOGIN_REPLACED.to_owned());
+                }
+                *epoch += 1;
+                // Lock first: if the lock cannot be written, no credential is stored.
+                lock_base(&p.dir, &p.base)?;
+                store_credentials(&p.dir, backend, &t, refresh_token.as_deref(), true)?;
+            }
+            let mut fresh = vec![t.clone()];
+            fresh.extend(refresh_token);
+            let secrets = secrets.extended(fresh);
+            scrub_auth_body(body, Some(placeholder_token(&t)), &secrets);
+        } else {
+            scrub_auth_body(body, None, secrets);
+        }
+        Ok(())
+    }
+
+    /// Tests drive the login absorption with a ready-made body.
+    #[cfg(test)]
+    pub(super) fn absorb_login_for_tests(
+        state: &ApiState,
+        p: &Prepared,
+        backend: &dyn SecretBackend,
+        gov: &Governance,
+        body: &mut Value,
+        secrets: &Masker,
+    ) -> Result<(), String> {
+        absorb_login(state, p, backend, gov, body, secrets)
+    }
 
     /// Which stored credential a send needs.
     #[derive(Clone, Copy)]
@@ -962,9 +1135,18 @@ mod gate {
     }
 }
 
-use gate::{CheckedCredential, Outgoing, SendError, Which};
+use gate::{CheckedCredential, Outgoing, RefreshOutcome, SendError, Which};
 #[cfg(test)]
 use gate::store_credentials;
+#[cfg(test)]
+pub(crate) use gate::accounts::{ACCT_REFRESH, ACCT_TOKEN};
+
+/// One-shot migration of a pre-S-010 `secrets.json` (r7): the file content goes IN
+/// to the gate, which parses it and stores the pair; nothing comes back out.
+/// `Ok(false)`: the content did not parse (the caller quarantines the file).
+pub(crate) fn migrate_legacy_secrets(backend: &dyn SecretBackend, bytes: &[u8]) -> Result<bool, String> {
+    gate::migrate_legacy_secrets(backend, bytes)
+}
 
 /// Sign-out of the local credential: epoch bumped (in-flight refreshes will not
 /// write), gate invalidated, both accounts deleted, marker kept.
@@ -1110,25 +1292,9 @@ async fn refresh(
         }
         return Ok(None);
     }
-    let text = resp.text().await.map_err(|_| (503u16, "Authentication refresh temporarily unavailable".to_string()))?;
-    let invalid = || (503u16, "Invalid authentication response".to_string());
-    let v: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-    let token = v.get("token").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(invalid)?.to_owned();
-    let new_refresh = match v.get("refreshToken") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
-        Some(_) => return Err(invalid()),
-    };
-    state.checkpoint("refresh-store");
-    {
-        // A sign-out (or login) that began while this refresh was in flight wins:
-        // its epoch bump means this result must not resurrect the old session.
-        let epoch = state.epoch_guard();
-        if *epoch != started_at {
-            return Ok(None);
-        }
-        gate::store_credentials(&p.dir, backend, &token, new_refresh.as_deref(), false)
-            .map_err(|_| (503u16, "Unable to persist refreshed session".to_string()))?;
+    // The answer is parsed and stored inside the gate; only the outcome comes back.
+    if gate::apply_refresh_response(state, p, backend, started_at, resp).await? == RefreshOutcome::Stale {
+        return Ok(None);
     }
     if let Ok(mut g) = gov.0.lock() {
         g.invalidate_all();
@@ -1198,62 +1364,6 @@ async fn send_authed(
     Ok(Ok(resp))
 }
 
-async fn read_bounded(resp: reqwest::Response) -> Result<String, String> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let c = chunk.map_err(|_| "API response failed".to_string())?;
-        if out.len() + c.len() > MAX_RESPONSE_BODY {
-            return Err("API response too large".into());
-        }
-        out.extend_from_slice(&c);
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
-}
-
-/// The login request WAS sent and answered; its session was replaced by a newer one.
-const LOGIN_REPLACED: &str = "A newer sign-in replaced this one";
-
-/// `/auth/login`: keep the credential here, hand the webview a scrubbed body.
-fn absorb_login(
-    state: &ApiState,
-    p: &Prepared,
-    backend: &dyn SecretBackend,
-    gov: &Governance,
-    body: &mut Value,
-    secrets: &Masker,
-) -> Result<(), String> {
-    let token = body.get("token").and_then(Value::as_str).map(str::to_owned);
-    let refresh_token = body.get("refreshToken").and_then(Value::as_str).map(str::to_owned);
-    if let Some(t) = token {
-        if let Ok(mut g) = gov.0.lock() {
-            g.invalidate_all();
-        }
-        {
-            // Lock write + credential store are ONE step under the adoption gate:
-            // two concurrent logins cannot leave base B locked with A's tokens.
-            let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
-            let mut epoch = state.epoch_guard();
-            // A login response prepared in an older session (a sign-out or another
-            // login landed since) must not overwrite what is there now.
-            if *epoch != p.epoch {
-                return Err(LOGIN_REPLACED.to_owned());
-            }
-            *epoch += 1;
-            // Lock first: if the lock cannot be written, no credential is stored.
-            lock_base(&p.dir, &p.base)?;
-            gate::store_credentials(&p.dir, backend, &t, refresh_token.as_deref(), true)?;
-        }
-        let mut fresh = vec![t.clone()];
-        fresh.extend(refresh_token);
-        let secrets = secrets.extended(fresh);
-        scrub_auth_body(body, Some(placeholder_token(&t)), &secrets);
-    } else {
-        scrub_auth_body(body, None, secrets);
-    }
-    Ok(())
-}
-
 /// Perform one API call from the host. Never returns a credential.
 #[tauri::command]
 pub async fn api_request(
@@ -1304,20 +1414,14 @@ async fn perform_prepared(
         };
         let status = resp.status();
         let headers = collect_headers(&resp);
-        let text = read_bounded(resp).await?;
-        let login_json = if status.is_success() && p.norm == "/auth/login" {
-            serde_json::from_str::<Value>(&text).ok()
-        } else {
-            None
-        };
+        let raw = gate::read_bounded(resp).await?;
         let secrets = before.union(&Masker::snapshot(dir, backend)?);
-        let text = match login_json {
-            Some(mut v) => {
-                absorb_login(state, p, backend, gov, &mut v, &secrets)?;
-                v.to_string()
-            }
+        let text = if status.is_success() && p.norm == "/auth/login" {
+            // The login answer is parsed and its tokens stored inside the gate.
+            raw.into_login_body(state, p, backend, gov, &secrets)?
+        } else {
             // Every other body, on every path, is scrubbed before it leaves the host.
-            None => sanitize_body(&text, &secrets),
+            raw.sanitized(&secrets)
         };
         Ok::<ApiResponse, String>(ApiResponse { status: status.as_u16(), status_text: status_text(status), headers, body: text })
     };
@@ -1467,7 +1571,6 @@ pub async fn api_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ACCT_REFRESH, ACCT_TOKEN};
 
     fn base() -> Url {
         parse_base("https://braavolabs.com/api/v1").unwrap()
@@ -2123,7 +2226,7 @@ mod tests {
                         let mut body = serde_json::json!({"token": format!("token-{name}-value"), "refreshToken": format!("refresh-{name}-value")});
                         barrier.wait();
                         // The slower login of the two is stale by then and is refused.
-                        let _ = absorb_login(state, &p, be, g, &mut body, &Masker::none());
+                        let _ = gate::absorb_login_for_tests(state, &p, be, g, &mut body, &Masker::none());
                     });
                 }
             });
@@ -2184,7 +2287,7 @@ mod tests {
             let h = s.spawn(|| run(refresh(&state, &p, &be, None, &g)));
             started_rx.recv_timeout(WAIT).expect("server not reached");
             let mut body = serde_json::json!({"token": "access-value-0009", "refreshToken": "refresh-value-0009"});
-            absorb_login(&state, &p, &be, &g, &mut body, &Masker::none()).unwrap();
+            gate::absorb_login_for_tests(&state, &p, &be, &g, &mut body, &Masker::none()).unwrap();
             go_tx.send(()).unwrap();
             h.join().unwrap()
         });
@@ -2266,7 +2369,7 @@ mod tests {
         let be = signed_in_backend("old-access-0001", "old-refresh-0001");
         let p = manual_prepared(&dir, "https://a.example/api", "/auth/login");
         let mut body = serde_json::json!({"token": "new-access-0001"});
-        absorb_login(&ApiState::default(), &p, &be, &gov(), &mut body, &Masker::none()).unwrap();
+        gate::absorb_login_for_tests(&ApiState::default(), &p, &be, &gov(), &mut body, &Masker::none()).unwrap();
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("new-access-0001"));
         assert!(be.val(ACCT_REFRESH).is_none(), "previous account's refresh token was kept");
     }
@@ -2334,7 +2437,7 @@ mod tests {
         let mut p = manual_prepared(dir, api, "/auth/login");
         p.epoch = state.current_epoch();
         let mut body = serde_json::json!({"token": format!("access-{tag}-0001"), "refreshToken": format!("refresh-{tag}-0001")});
-        absorb_login(state, &p, be, g, &mut body, &Masker::none()).unwrap();
+        gate::absorb_login_for_tests(state, &p, be, g, &mut body, &Masker::none()).unwrap();
     }
 
     #[test]
@@ -2680,7 +2783,7 @@ mod tests {
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "N");
         // ... then the old response arrives.
         let mut body = serde_json::json!({"token": "access-OLD-0001", "refreshToken": "refresh-OLD-0001"});
-        let err = absorb_login(&state, &old, &be, &g, &mut body, &Masker::none()).unwrap_err();
+        let err = gate::absorb_login_for_tests(&state, &old, &be, &g, &mut body, &Masker::none()).unwrap_err();
         assert!(err.contains("newer sign-in") && !err.contains("not sent"), "a sent request must not claim it was not sent: {err}");
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"));
         assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("refresh-N-0001"));
@@ -2844,10 +2947,13 @@ mod exposure_audit {
 
     #[test]
     fn credential_struct_is_not_serializable_in_production() {
-        let lib = read("src/lib.rs");
-        let at = lib.find("struct Secrets").unwrap();
-        let head = lib[at.saturating_sub(200)..at].replace("cfg_attr(test, derive(Serialize))", "");
-        assert!(!head.contains("derive(Serialize") && !head.contains("derive(Deserialize, Serialize") && !head.contains(", Serialize"), "Secrets must not derive Serialize outside cfg(test): {head}");
+        // The stored-credential shapes live in the gate; none may derive Serialize.
+        let src = read("src/api_proxy.rs");
+        for name in ["struct LegacySecrets", "struct Credentials", "struct CheckedCredential", "struct Masker"] {
+            let at = src.find(name).unwrap_or_else(|| panic!("{name} missing"));
+            let head = &src[at.saturating_sub(200)..at];
+            assert!(!head.contains("Serialize"), "{name} must not derive Serialize: {head}");
+        }
     }
 
     #[test]
@@ -2982,17 +3088,114 @@ mod exposure_audit {
 
     /// Anything that can put a credential on the wire, build a request or reach
     /// the stored secrets. Outside `mod gate` none of these may appear.
-    const NETWORK_AND_SECRET_TOKENS: [&str; 34] = [
+    const NETWORK_AND_SECRET_TOKENS: [&str; 35] = [
         // r6: the stored key names, other exits (process, raw sockets) and every alias route.
         "\"auth.token\"", "\"auth.refreshToken\"", "process::Command", "Command::new", "std::process", "std::net", "tokio::net",
         "UdpSocket", "TcpListener", "reqwest::get",
         "bearer_auth", "basic_auth", ".header(", ".form(", ".body(", "execute(", ".request(", ".post(", ".put(", ".patch(",
         ".send()", "Client::new", "Client::builder", "reqwest::Client", "reqwest::Request", "reqwest::blocking", "hyper::", "ureq",
         "TcpStream", "ACCT_TOKEN", "ACCT_REFRESH", "\"refresh_token\"", "\"refreshToken\"", "authorization",
+        // r7: a session answer is read only inside the gate.
+        ".emit(",
     ];
 
-    /// Structural gate (YENI-17 r5), a backup for the compile-time boundary
-    /// (`gate::Sender` and the stored credentials are private to `mod gate`).
+    /// Identifiers that are network or process exits. Matched as whole words on
+    /// the code outside the gate (strings and comments blanked), so renaming an
+    /// import (`use tokio::{net as tn}`) or splitting a path changes nothing.
+    const EXIT_IDENTS: [&str; 17] = [
+        "tokio_tungstenite", "tungstenite", "hyper", "TcpSocket", "TcpStream", "TcpListener", "UdpSocket", "UnixStream",
+        "UnixListener", "Command", "ureq", "isahc", "attohttpc", "surf", "net", "process", "Emitter",
+    ];
+
+    /// Source text with comments removed and the inside of every string literal
+    /// blanked, split into identifier words.
+    fn code_idents(src: &str) -> Vec<String> {
+        let code = strip_comments(src);
+        let (mut blank, mut in_str, mut esc) = (String::new(), false, false);
+        for ch in code.chars() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                    blank.push(' ');
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_str = true;
+                continue;
+            }
+            blank.push(ch);
+        }
+        blank.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    }
+
+    /// Every `.rs` file under `src/`, with the production lines only.
+    fn all_sources() -> Vec<(String, Vec<String>)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&root, &mut files);
+        files.sort();
+        assert!(files.len() >= 10, "source walk looks broken: {} files", files.len());
+        files.iter().map(|p| (p.strip_prefix(&root).unwrap().display().to_string(), production(&fs::read_to_string(p).unwrap()))).collect()
+    }
+
+    /// Lines of every block that opens at a line whose trimmed text starts with
+    /// `head` and closes at the next line with the same indentation equal to `}`.
+    fn blocks_starting(lines: &[&str], head: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            if l.trim_start().starts_with(head) {
+                let indent = &l[..l.len() - l.trim_start().len()];
+                let close = format!("{indent}}}");
+                let e = i + lines[i..].iter().position(|x| *x == close).unwrap_or_else(|| panic!("unclosed block {head}"));
+                out.push((i, e));
+            }
+        }
+        out
+    }
+
+    /// Signatures (joined, whitespace removed) of every `pub…` fn in `lines`.
+    fn pub_fn_signatures(lines: &[&str]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            let t = l.trim_start();
+            if !(t.starts_with("pub") && (t.contains(" fn ") || t.contains("(super) fn "))) {
+                continue;
+            }
+            let mut sig = String::new();
+            for l in &lines[i..] {
+                sig.push_str(l);
+                sig.push(' ');
+                if l.trim_end().ends_with('{') || l.trim_end().ends_with(';') {
+                    break;
+                }
+            }
+            let c: String = sig.chars().filter(|c| !c.is_whitespace()).collect();
+            let name = c.split("fn").nth(1).unwrap().split(['(', '<']).next().unwrap().to_owned();
+            out.push((name, c));
+        }
+        out
+    }
+
+    /// Structural gate (YENI-17 r5, r7), a backup for the compile-time boundary
+    /// (`gate::Sender`, the stored credentials and the account names are private
+    /// to `mod gate`). Threat model: it catches an ordinary future change that
+    /// moves a credential out of the gate by accident; deliberately hidden code in
+    /// this crate (`concat!` key names, macros) is for code review, not for a test.
     #[test]
     fn credentials_are_attached_only_inside_the_gate() {
         let prod = production(include_str!("api_proxy.rs"));
@@ -3012,17 +3215,21 @@ mod exposure_audit {
 
         let low = outside.to_ascii_lowercase();
         for t in NETWORK_AND_SECRET_TOKENS {
-            if t == "\"refreshToken\"" {
-                // Reading a server answer (`.get("refreshToken")`) is fine; building or renaming one is not.
-                for (i, _) in outside.match_indices(t) {
-                    assert!(outside[..i].ends_with(".get("), "refresh-token key outside the gate: {}", &outside[i.saturating_sub(40)..i + 20]);
-                }
-            } else if t == "authorization" {
+            if t == "authorization" {
                 assert!(!low.contains(t), "Authorization header outside the gate");
             } else {
                 assert!(!outside.contains(t), "`{t}` outside the gate");
             }
         }
+        // `.emit(` is also banned inside the gate: nothing in this file talks to the webview by event.
+        assert!(!compact(&gate_lines.join("\n")).contains(".emit("), "`.emit(` inside the gate");
+        // Whole-word exits (aliases included) outside the gate.
+        let words = code_idents(&outside_lines.join("\n"));
+        for w in EXIT_IDENTS {
+            assert!(!words.iter().any(|x| x == w), "`{w}` outside the gate (alias or direct)");
+        }
+        // The stored pair is never touched through the backend outside the gate.
+        assert!(!outside.replace("backend.as_ref()", "").contains("backend."), "backend used outside the gate");
         // Every other `reqwest::` path (free `get`/`post`, `Client`, aliases) is a
         // second network exit. Allowed outside the gate: the type `reqwest::Response`
         // and the `use reqwest::{Method, StatusCode, Url};` line.
@@ -3032,29 +3239,81 @@ mod exposure_audit {
             let ok_use = tail.starts_with("reqwest::{Method,StatusCode,Url};");
             assert!(ok_type || ok_use, "`reqwest` path outside the gate: {}", &tail[..tail.len().min(40)]);
         }
-        // The opaque masker hands out no secret value: every return type in its
-        // impl is `Self`, `Result<Self,String>`, or (`mask` only) the masked text.
-        let (ms, me) = block(gate_lines, "    impl Masker {", "    }");
-        let masker = compact(&gate_lines[ms..=me].join("\n"));
-        for (i, _) in masker.match_indices("->") {
-            let after = &masker[i + 2..];
-            let ok = after.starts_with("Self{") || after.starts_with("Result<Self,String>{");
-            let is_mask = after.starts_with("String{") && masker[..i].ends_with("fnmask(&self,text:&str)");
-            assert!(ok || is_mask, "Masker returns something that may carry a value: {}", &after[..after.len().min(30)]);
+        // The opaque masker hands out no secret value: in EVERY `impl Masker`
+        // block, every return type is `Self`, `Result<Self,String>`, or (`mask`
+        // only) the masked text.
+        let impls = blocks_starting(gate_lines, "impl Masker");
+        assert!(!impls.is_empty(), "no `impl Masker` found");
+        for (ms, me) in &impls {
+            let masker = compact(&gate_lines[*ms..=*me].join("\n"));
+            for (i, _) in masker.match_indices("->") {
+                let after = &masker[i + 2..];
+                let ok = after.starts_with("Self{") || after.starts_with("Result<Self,String>{");
+                let is_mask = after.starts_with("String{") && masker[..i].ends_with("fnmask(&self,text:&str)");
+                assert!(ok || is_mask, "Masker returns something that may carry a value: {}", &after[..after.len().min(30)]);
+            }
+            assert!(!masker.contains("&self)->") && !masker.contains("pubvalues") && !masker.contains("pub(super)values"), "Masker exposes its values");
         }
-        assert!(!masker.contains("&self)->") && !masker.contains("pubvalues") && !masker.contains("pub(super)values"), "Masker exposes its values");
-        // Getters (`resp.headers()`, `url.query()`) are fine; setters take arguments.
-        for getter in [".headers(", ".query("] {
-            for (i, _) in outside.match_indices(getter) {
-                assert!(outside[i + getter.len()..].starts_with(')'), "`{getter}` with arguments outside the gate");
+        assert!(blocks_starting(&outside_lines, "impl Masker").is_empty(), "`impl Masker` outside the gate");
+        // Outside every `impl Masker` block (and its own definition), the gate does
+        // not read or build a Masker field: no free function can leak `values`.
+        let mut cut: Vec<(usize, usize)> = impls.clone();
+        cut.extend(blocks_starting(gate_lines, "pub(super) struct Masker"));
+        cut.extend(blocks_starting(gate_lines, "impl std::fmt::Debug for Masker"));
+        let free = compact(&gate_lines.iter().enumerate().filter(|(i, _)| !cut.iter().any(|(a, b)| (*a..=*b).contains(i))).map(|(_, l)| *l).collect::<Vec<_>>().join("\n"));
+        assert!(!free.contains(".values") && !free.contains("Masker{") && !free.contains("values:"), "a free gate function touches the Masker values");
+        // No public gate function hands out a string or a value, takes an `&mut`
+        // output slot, or exposes a field, except the masked-text producers.
+        let masked_text_fns = ["mask", "sanitized", "into_login_body"];
+        let sigs = pub_fn_signatures(gate_lines);
+        assert!(sigs.len() >= 15, "signature scan looks broken: {}", sigs.len());
+        for (name, sig) in &sigs {
+            let ret = sig.split_once("->").map(|(_, r)| r.trim_end_matches('{').trim_end_matches(';')).unwrap_or("");
+            let ret = ret.replace(",String>", ">").replace(",(u16,String)>", ">");
+            if !masked_text_fns.contains(&name.as_str()) {
+                for bad in ["String", "&str", "Vec<", "&[", "Value", "Cow<", "Box<"] {
+                    assert!(!ret.contains(bad), "gate fn `{name}` returns `{bad}`: {sig}");
+                }
+            }
+            for (i, _) in sig.match_indices("&mut") {
+                assert!(sig[i..].starts_with("&mutValue"), "gate fn `{name}` takes an out-slot: {sig}");
             }
         }
+        let (os, oe) = block(gate_lines, "    pub(super) struct Outgoing<'a> {", "    }");
+        for (i, l) in gate_lines.iter().enumerate() {
+            let t = l.trim_start();
+            let is_field = t.starts_with("pub(super) ") && t.split_whitespace().nth(1).is_some_and(|w| w.ends_with(':'));
+            assert!(!is_field || (os..=oe).contains(&i), "public field outside `Outgoing`: {t}");
+        }
         // Inside the gate the dangerous calls live only in `send` / `Sender::new`.
-        for t in ["bearer_auth", "basic_auth", ".header(", ".send()", ".request(", "Client::builder", "\"refreshToken\"", "authorization"] {
+        for t in ["bearer_auth", "basic_auth", ".header(", ".send()", ".request(", "Client::builder", "authorization"] {
             assert!(!rest_of_gate.to_ascii_lowercase().contains(&t.to_ascii_lowercase()), "`{t}` in the gate outside send/new");
+        }
+        // The refresh-token key is only ever READ in the rest of the gate.
+        for (i, _) in rest_of_gate.match_indices("\"refreshToken\"") {
+            assert!(rest_of_gate[..i].ends_with(".get("), "refresh-token key written outside `send`: {}", &rest_of_gate[i.saturating_sub(40)..i + 20]);
         }
         // Only the gate builds a checked credential (declaration + one construction).
         assert_eq!(compact(&prod.join("\n")).matches("CheckedCredential{base").count(), 2);
+    }
+
+    /// r7: the stored-session account names and the Rust-side secret reads stay in
+    /// the gate. Every source file is scanned, not just this one.
+    #[test]
+    fn auth_account_names_exist_only_inside_the_gate() {
+        for (file, prod) in all_sources() {
+            let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+            let scanned: Vec<&str> = if file == "api_proxy.rs" {
+                let (gs, ge) = block(&lines, "mod gate {", "}");
+                lines[..gs].iter().chain(lines[ge + 1..].iter()).copied().collect()
+            } else {
+                lines
+            };
+            let text = compact(&scanned.join("\n"));
+            for t in ["ACCT_TOKEN", "ACCT_REFRESH", "\"auth.", "auth.token", "auth.refreshToken"] {
+                assert!(!text.contains(t), "`{t}` outside the gate, in src/{file}");
+            }
+        }
     }
 
     /// The scanner itself: CRLF files, `//` inside strings, one-line chains and
@@ -3072,6 +3331,14 @@ mod exposure_audit {
         assert!(c.contains("basic_auth") && c.contains(".send()"));
         assert!(!compact("// bearer_auth in a comment\n/* .send() */ let x = 1;").contains("bearer_auth"));
         assert!(compact(r##"let q = r#"a "b" // c"#; x.send()"##).contains(".send()"));
+    }
+
+    #[test]
+    fn alias_scanner_sees_renamed_imports() {
+        let w = code_idents("use tokio::{net as tn};\nuse std::{process, sync::Arc};\nlet m = \"net process\"; // net");
+        assert!(w.iter().any(|x| x == "net") && w.iter().any(|x| x == "process"));
+        let w = code_idents("let m = \"net process\"; // net\n/* process */");
+        assert!(!w.iter().any(|x| x == "net" || x == "process"), "strings and comments are blanked: {w:?}");
     }
 
     #[test]
