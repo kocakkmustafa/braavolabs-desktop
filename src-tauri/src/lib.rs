@@ -4697,6 +4697,9 @@ struct ComputerOut {
     height: Option<u32>,
     points_width: Option<f64>,
     points_height: Option<f64>,
+    /// Window the screenshot showed; kept in the session, not sent to the webview.
+    #[serde(skip)]
+    window_id: Option<u32>,
 }
 
 #[tauri::command]
@@ -4729,7 +4732,7 @@ async fn computer_dispatch(
     }
 
     // 1. Session.
-    let read_granted = {
+    let (read_granted, shot_window) = {
         let mut cur = state.0.lock().map_err(|_| "computer state poisoned")?;
         let s = match cur.as_ref() {
             Some(s) if s.id == input.session_id => s,
@@ -4740,7 +4743,7 @@ async fn computer_dispatch(
             audit("denied", reason);
             return Err(reason.into());
         }
-        s.read_granted
+        (s.read_granted, s.shot_window)
     };
     // 2. Policy, before the token is spent.
     let interact_kind = if kind == "computer.interact" { Some(op) } else { None };
@@ -4794,11 +4797,11 @@ async fn computer_dispatch(
                     let (png, win) = host::screenshot_window(&target)?;
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
                     let (pw, ph) = (win.width, win.height);
-                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph) })
+                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id) })
                 }
                 "click" | "double_click" | "right_click" => {
                     let (px, py) = point()?;
-                    let (px, py) = host::window_point(&target, px, py)?;
+                    let (px, py) = host::window_point(&target, shot_window, px, py)?;
                     host::click(px, py, &op_owned)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -4816,7 +4819,7 @@ async fn computer_dispatch(
                 }
                 _ => {
                     let (px, py) = point()?;
-                    let (px, py) = host::window_point(&target, px, py)?;
+                    let (px, py) = host::window_point(&target, shot_window, px, py)?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))
@@ -4832,8 +4835,11 @@ async fn computer_dispatch(
         if let Ok(mut cur) = state.0.lock() {
             if let Some(s) = cur.as_mut().filter(|s| s.id == input.session_id) {
                 s.actions += 1;
-                if kind == "computer.read" && result.is_ok() {
-                    s.read_granted = true;
+                if kind == "computer.read" {
+                    if let Ok(out) = &result {
+                        s.read_granted = true;
+                        s.shot_window = out.window_id;
+                    }
                 }
             }
         }
