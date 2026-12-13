@@ -29,8 +29,9 @@ describe("performSignOut", () => {
     expect(seen[0]).toEqual({ token: "acc", refreshToken: "ref" }); // captured pre-clear
     expect(c.token).toBeUndefined(); // cleared after
     expect(c.refreshToken).toBeUndefined();
-    expect(persist).toHaveBeenCalledWith(c);
     expect(onSignedOut).toHaveBeenCalledTimes(1);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(persist).toHaveBeenCalledWith(c); // runs once the logout settled
     // logout got the persist callback so a rotation mid-logout is saved.
     expect(doLogout.mock.calls[0][1]).toEqual({ save: persist });
   });
@@ -59,11 +60,38 @@ describe("performSignOut", () => {
     // Must not throw despite the rejected logout (the .catch swallows it).
     expect(() => performSignOut(c, { persist, onSignedOut }, doLogout)).not.toThrow();
     // Give the rejected microtask a tick to settle — proves it's swallowed.
-    await Promise.resolve();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
 
     expect(c.token).toBeUndefined();
     expect(c.refreshToken).toBeUndefined();
     expect(persist).toHaveBeenCalledWith(c);
     expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("the webview-side clear never runs ahead of the logout (no race that starves the revoke)", async () => {
+    let settle!: () => void;
+    const doLogout = vi.fn(() => new Promise<void>((r) => { settle = r; }));
+    const persist = vi.fn();
+    const onSignedOut = vi.fn();
+    const c = cfg({ token: "acc", refreshToken: "ref" });
+    performSignOut(c, { persist, onSignedOut }, doLogout);
+    await Promise.resolve(); await Promise.resolve();
+    expect(onSignedOut).toHaveBeenCalledTimes(1); // UI signs out immediately
+    expect(persist).not.toHaveBeenCalled(); // the clear waits for the revoke
+    settle();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  it("a logout that never settles cannot keep the credentials past the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const doLogout = vi.fn(() => new Promise<void>(() => {}));
+      const persist = vi.fn();
+      performSignOut(cfg({ token: "acc" }), { persist, onSignedOut: vi.fn() }, doLogout);
+      expect(persist).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(8001);
+      expect(persist).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 });

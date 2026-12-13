@@ -12,14 +12,25 @@
 //! - **Relative paths only.** `path` must start with a single `/` and resolve
 //!   inside the configured API base; absolute URLs, scheme-relative `//host`,
 //!   backslashes, `..` escapes and a different origin are refused.
-//! - **The API base is locked while signed in.** It may be chosen (https, or
-//!   http on loopback) only while signed out; once credentials exist, any other
-//!   base is refused, so a script cannot redirect the bearer to its own server.
+//! - **The API base is locked while any credential exists** (access OR refresh
+//!   token). It may be chosen (https, or http on loopback) only while signed out;
+//!   a session saved before the lock existed has its base adopted and persisted
+//!   on the first request (fail-closed: if the lock cannot be written the request
+//!   is refused). `refresh()` and the bearer re-check the lock right before any
+//!   credential leaves the process.
 //! - **No redirects are followed** (a 307 must not replay credentials).
-//! - **Tokens are scrubbed from auth responses**: `/auth/*` bodies handed back
-//!   to the webview never contain `token` / `refreshToken`; the webview receives
-//!   a claims-only placeholder (`userId`, `tenantId`) so it can namespace local
-//!   history without holding anything usable as a credential.
+//! - **Tokens are scrubbed from EVERY response**, recursively: no JSON field named
+//!   like a credential (`token`, `refreshToken`, `accessToken`, ...) reaches the
+//!   webview from any endpoint. Non-JSON bodies and SSE are filtered line by line:
+//!   JSON events are scrubbed, and a line that carries a credential-named key or a
+//!   JWT-shaped string is replaced by an SSE comment. After login the webview
+//!   receives a claims-only placeholder (`userId`, `tenantId`) so it can namespace
+//!   local history without holding anything usable as a credential.
+//! - **`/auth/*` is decided on the normalized URL path** (dot-segments resolved,
+//!   percent-decoded, lowercased), never on the raw string; `%2f`, `%5c`, `%2e`
+//!   are refused outright.
+//! - **Sign-out is host-side**: `/auth/logout` revokes server-side (best effort)
+//!   and then clears the local credentials itself, even on network failure.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,7 +54,11 @@ const BASE_FILE: &str = "api-base";
 const MAX_REQUEST_BODY: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE_BODY: usize = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// A stream that sends nothing for this long is cut (no unbounded hang).
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const STREAM_MAX_LINE: usize = 1024 * 1024;
 
 // ── Pure helpers (unit-tested) ───────────────────────────────────────────────
 
@@ -84,6 +99,10 @@ pub(crate) fn resolve_url(base: &Url, path: &str) -> Result<Url, String> {
         || path.contains('#')
         || path.chars().any(|c| c.is_control() || c.is_whitespace())
     {
+        return Err(REFUSED.into());
+    }
+    let lower = path.to_ascii_lowercase();
+    if ["%2f", "%5c", "%2e"].iter().any(|e| lower.contains(e)) {
         return Err(REFUSED.into());
     }
     let prefix = base.path().trim_end_matches('/');
@@ -156,28 +175,194 @@ pub(crate) fn placeholder_token(access_token: &str) -> String {
     )
 }
 
-/// Remove credential fields from an auth response body before it leaves the host.
+/// Field names (case/`_`/`-` insensitive) that never go to the webview.
+const SENSITIVE_KEYS: [&str; 5] = ["token", "refreshtoken", "accesstoken", "idtoken", "jwt"];
+
+fn is_sensitive_key(key: &str) -> bool {
+    let n: String = key.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    SENSITIVE_KEYS.contains(&n.as_str())
+}
+
+/// Recursively drop every credential-named field (objects inside arrays included).
+pub(crate) fn scrub_value(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|k, _| !is_sensitive_key(k));
+            m.values_mut().for_each(scrub_value);
+        }
+        Value::Array(a) => a.iter_mut().for_each(scrub_value),
+        _ => {}
+    }
+}
+
+/// Scrub a response body. A top-level `token` is swapped for `replace_token_with`
+/// (the claims-only placeholder) when given; everything else is removed.
 pub(crate) fn scrub_auth_body(body: &mut Value, replace_token_with: Option<String>) {
-    if let Value::Object(map) = body {
-        map.remove("refreshToken");
-        map.remove("refresh_token");
-        map.remove("accessToken");
-        let had = map.remove("token").is_some();
-        if had {
-            if let Some(p) = replace_token_with {
-                map.insert("token".into(), Value::String(p));
-            }
+    let had = body.get("token").is_some();
+    scrub_value(body);
+    if had {
+        if let (Some(p), Value::Object(map)) = (replace_token_with, &mut *body) {
+            map.insert("token".into(), Value::String(p));
         }
     }
 }
 
-fn is_auth_path(path: &str) -> bool {
-    path.starts_with("/auth/")
+/// True when `text` holds a quoted credential-named key followed by `:`.
+fn has_credential_key(text: &str) -> bool {
+    let b = text.as_bytes();
+    for (i, _) in text.match_indices('"') {
+        let window = &b[i + 1..b.len().min(i + 1 + 24)];
+        let Some(end) = window.iter().position(|&c| c == b'"') else { continue };
+        let Ok(name) = std::str::from_utf8(&window[..end]) else { continue };
+        if is_sensitive_key(name) && text[i + 1 + end + 1..].trim_start().starts_with(':') {
+            return true;
+        }
+    }
+    false
 }
 
-/// Response headers the webview may see (never `set-cookie`).
+/// True when `text` contains something shaped like a JWT (`eyJ...` x.y.z).
+fn has_jwt_shape(text: &str) -> bool {
+    let jwt_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    text.match_indices("eyJ").any(|(i, _)| {
+        let run = &text[i..];
+        let run = &run[..run.find(|c| !jwt_char(c)).unwrap_or(run.len())];
+        let parts: Vec<&str> = run.split('.').collect();
+        parts.len() >= 3 && parts.iter().take(3).all(|p| !p.is_empty()) && run.len() >= 20
+    })
+}
+
+const WITHHELD: &str = ": withheld";
+
+/// One line of a non-JSON body / SSE stream. JSON payloads are scrubbed; other
+/// text carrying a credential key or JWT shape is withheld (as an SSE comment).
+fn sanitize_line(line: &str) -> String {
+    let (prefix, payload) = match line.strip_prefix("data:") {
+        Some(rest) => ("data: ", rest.trim()),
+        None => ("", line.trim()),
+    };
+    if let Ok(mut v) = serde_json::from_str::<Value>(payload) {
+        if matches!(v, Value::Object(_) | Value::Array(_)) {
+            scrub_value(&mut v);
+            return format!("{prefix}{v}");
+        }
+    }
+    if has_credential_key(line) || has_jwt_shape(line) {
+        return WITHHELD.to_owned();
+    }
+    line.to_owned()
+}
+
+/// Line-buffered filter for SSE / non-JSON bodies. A line longer than `max_line`
+/// is dropped (fail closed) rather than passed through unexamined.
+pub(crate) struct LineSanitizer {
+    buf: String,
+    max_line: usize,
+    discarding: bool,
+}
+
+impl LineSanitizer {
+    pub(crate) fn new(max_line: usize) -> Self {
+        Self { buf: String::new(), max_line, discarding: false }
+    }
+
+    pub(crate) fn push(&mut self, text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        if self.discarding {
+            match rest.find('\n') {
+                Some(i) => {
+                    self.discarding = false;
+                    rest = &rest[i..];
+                }
+                None => return out,
+            }
+        }
+        self.buf.push_str(rest);
+        while let Some(i) = self.buf.find('\n') {
+            let line: String = self.buf.drain(..=i).collect();
+            let body = line.trim_end_matches(['\n', '\r']);
+            out.push_str(&sanitize_line(body));
+            out.push_str(&line[body.len()..]);
+        }
+        if self.buf.len() > self.max_line {
+            self.buf.clear();
+            self.discarding = true;
+            out.push_str(WITHHELD);
+            out.push('\n');
+        }
+        out
+    }
+
+    pub(crate) fn finish(&mut self) -> String {
+        if self.buf.is_empty() {
+            return String::new();
+        }
+        let line = std::mem::take(&mut self.buf);
+        sanitize_line(&line)
+    }
+}
+
+/// Filter a whole response body: JSON is scrubbed recursively; anything else goes
+/// through the line filter.
+pub(crate) fn sanitize_body(text: &str) -> String {
+    if let Ok(mut v) = serde_json::from_str::<Value>(text) {
+        scrub_value(&mut v);
+        return v.to_string();
+    }
+    let mut s = LineSanitizer::new(MAX_RESPONSE_BODY);
+    let mut out = s.push(text);
+    out.push_str(&s.finish());
+    out
+}
+
+/// Percent-decode and lowercase a URL path (for routing decisions only).
+fn decode_lower(path: &str) -> String {
+    let b = path.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(h) = path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(h);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_lowercase()
+}
+
+/// The request path relative to the API base, taken from the NORMALIZED url
+/// (dot-segments resolved), percent-decoded and lowercased.
+pub(crate) fn normalized_api_path(base: &Url, url: &Url) -> String {
+    let prefix = base.path().trim_end_matches('/');
+    let rel = url.path().strip_prefix(prefix).unwrap_or(url.path());
+    decode_lower(rel)
+}
+
+fn is_auth_path(norm: &str) -> bool {
+    norm == "/auth" || norm.starts_with("/auth/")
+}
+
+/// Response headers the webview may see (allowlist; never cookies or credentials).
 fn exposable(name: &str) -> bool {
-    !matches!(name, "set-cookie" | "set-cookie2" | "authorization")
+    matches!(
+        name,
+        "content-type"
+            | "content-length"
+            | "content-language"
+            | "cache-control"
+            | "etag"
+            | "last-modified"
+            | "retry-after"
+            | "link"
+            | "x-next-cursor"
+            | "x-total-count"
+            | "x-request-id"
+    ) || name.starts_with("x-ratelimit-")
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -201,12 +386,16 @@ impl Default for ApiState {
 }
 
 impl ApiState {
-    fn register(&self, id: &str) -> oneshot::Receiver<()> {
+    /// Register a cancel handle. A duplicate id is refused (never replaces the
+    /// live request's handle, which would make it uncancellable).
+    fn register(&self, id: &str) -> Result<oneshot::Receiver<()>, String> {
         let (tx, rx) = oneshot::channel();
-        if let Ok(mut m) = self.cancels.lock() {
-            m.insert(id.to_owned(), tx);
+        let mut m = self.cancels.lock().map_err(|_| "Request registry unavailable".to_string())?;
+        if m.contains_key(id) {
+            return Err("Duplicate request id".into());
         }
-        rx
+        m.insert(id.to_owned(), tx);
+        Ok(rx)
     }
     fn finish(&self, id: &str) {
         if let Ok(mut m) = self.cancels.lock() {
@@ -283,25 +472,82 @@ fn load_credentials(dir: &Path, backend: &dyn SecretBackend) -> Result<Credentia
     Ok(Credentials { token: backend.get(ACCT_TOKEN)?, refresh_token: backend.get(ACCT_REFRESH)? })
 }
 
+fn restore_account(backend: &dyn SecretBackend, account: &str, prev: &Option<String>) {
+    let _ = match prev {
+        Some(v) => backend.set(account, v),
+        None => backend.delete(account),
+    };
+}
+
+/// Persist the rotated pair as one unit: if any step fails, both accounts are put
+/// back as they were, so no half-written pair (new token, old refresh) remains.
 fn store_credentials(
     dir: &Path,
     backend: &dyn SecretBackend,
     token: &str,
     refresh_token: Option<&str>,
 ) -> Result<(), String> {
-    backend.set(ACCT_TOKEN, token)?;
-    if let Some(r) = refresh_token {
-        backend.set(ACCT_REFRESH, r)?;
+    let prev_token = backend.get(ACCT_TOKEN)?;
+    let prev_refresh = backend.get(ACCT_REFRESH)?;
+    let written = (|| {
+        backend.set(ACCT_TOKEN, token)?;
+        if let Some(r) = refresh_token {
+            backend.set(ACCT_REFRESH, r)?;
+        }
+        auth_clear::allow_rehydrate(dir)
+    })();
+    if written.is_err() {
+        restore_account(backend, ACCT_TOKEN, &prev_token);
+        restore_account(backend, ACCT_REFRESH, &prev_refresh);
     }
-    auth_clear::allow_rehydrate(dir)
+    written
 }
 
 fn read_locked_base(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(BASE_FILE)).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
-fn lock_base(dir: &Path, base: &Url) {
-    let _ = std::fs::write(dir.join(BASE_FILE), base.as_str());
+/// Persist the lock (write-then-rename). An error means the lock does NOT exist.
+fn lock_base(dir: &Path, base: &Url) -> Result<(), String> {
+    const FAILED: &str = "Could not lock the API base";
+    let tmp = dir.join(format!("{BASE_FILE}.tmp"));
+    std::fs::write(&tmp, base.as_str()).map_err(|_| FAILED.to_string())?;
+    std::fs::rename(&tmp, dir.join(BASE_FILE)).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        FAILED.to_string()
+    })
+}
+
+/// Serialises first-request adoption so two racing requests cannot lock different bases.
+static ADOPT_GATE: Mutex<()> = Mutex::new(());
+
+/// Pick the base for this call and, when credentials exist but no lock does
+/// (session saved by a build that predates the lock), lock the adopted base NOW.
+fn select_base(dir: &Path, requested: &str, has_credentials: bool) -> Result<Url, String> {
+    let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    let locked = read_locked_base(dir);
+    let base = choose_base(requested, locked.as_deref(), has_credentials)?;
+    if has_credentials && locked.is_none() {
+        lock_base(dir, &base)?;
+    }
+    Ok(base)
+}
+
+/// The lock must exist and match `base` before any credential is sent to it.
+fn ensure_locked(dir: &Path, base: &Url) -> Result<(), String> {
+    match read_locked_base(dir) {
+        Some(l) if same_base(&parse_base(&l)?, base) => Ok(()),
+        Some(_) => Err("API base is locked while signed in".into()),
+        None => Err("API base is not locked".into()),
+    }
+}
+
+/// Sign-out of the local credential: gate invalidated, both accounts deleted, marker kept.
+fn clear_local(dir: &Path, backend: &dyn SecretBackend, gov: &Governance) -> Result<(), String> {
+    if let Ok(mut g) = gov.0.lock() {
+        g.invalidate_all();
+    }
+    auth_clear::clear_auth(dir, [ACCT_TOKEN, ACCT_REFRESH], |a| backend.delete(a))
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -333,10 +579,18 @@ struct Prepared {
     base: Url,
     url: Url,
     method: Method,
-    path: String,
+    /// Normalized path relative to the base (decoded, lowercased); routing only.
+    norm: String,
 }
 
 fn prepare(app: &AppHandle, req: &ApiRequest) -> Result<(Prepared, Box<dyn SecretBackend>), String> {
+    let dir = config_dir(app)?;
+    let backend = make_backend(&dir);
+    let p = prepare_in(&dir, backend.as_ref(), req)?;
+    Ok((p, backend))
+}
+
+fn prepare_in(dir: &Path, backend: &dyn SecretBackend, req: &ApiRequest) -> Result<Prepared, String> {
     let method = match req.method.to_ascii_uppercase().as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
@@ -350,13 +604,13 @@ fn prepare(app: &AppHandle, req: &ApiRequest) -> Result<(Prepared, Box<dyn Secre
             return Err("Request body too large".into());
         }
     }
-    let dir = config_dir(app)?;
-    let backend = make_backend(&dir);
-    let signed_in = load_credentials(&dir, backend.as_ref())?.token.is_some();
-    let locked = read_locked_base(&dir);
-    let base = choose_base(&req.api_url, locked.as_deref(), signed_in)?;
+    let creds = load_credentials(dir, backend)?;
+    // Any credential (access OR refresh) locks the base.
+    let has_credentials = creds.token.is_some() || creds.refresh_token.is_some();
+    let base = select_base(dir, &req.api_url, has_credentials)?;
     let url = resolve_url(&base, &req.path)?;
-    Ok((Prepared { dir, base, url, method, path: req.path.clone() }, backend))
+    let norm = normalized_api_path(&base, &url);
+    Ok(Prepared { dir: dir.to_path_buf(), base, url, method, norm })
 }
 
 async fn send_once(
@@ -369,6 +623,9 @@ async fn send_once(
     let mut rb = client.request(p.method.clone(), p.url.clone()).header("Content-Type", "application/json");
     if req.sse == Some(true) {
         rb = rb.header("Accept", "text/event-stream");
+    } else if p.norm == "/auth/logout" {
+        // Sign-out must not hang on a dead network: the local clear follows it.
+        rb = rb.timeout(LOGOUT_TIMEOUT);
     } else {
         rb = rb.timeout(REQUEST_TIMEOUT);
     }
@@ -402,6 +659,8 @@ async fn refresh(
         }
     }
     let Some(refresh_token) = creds.refresh_token else { return Ok(None) };
+    // The refresh token may only ever go to the locked base.
+    ensure_locked(&p.dir, &p.base).map_err(|e| (0, e))?;
     let url = resolve_url(&p.base, "/auth/refresh").map_err(|e| (0, e))?;
     let resp = state
         .client
@@ -416,6 +675,10 @@ async fn refresh(
     if !status.is_success() {
         if status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err((status.as_u16(), "Authentication refresh temporarily unavailable".into()));
+        }
+        if status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
+            // The server rejected the refresh token: it is dead, drop the pair.
+            let _ = clear_local(&p.dir, backend, gov);
         }
         return Ok(None);
     }
@@ -461,8 +724,12 @@ async fn send_authed(
     let authed = req.auth != Some(false);
     let creds = if authed { load_credentials(&p.dir, backend)? } else { Credentials { token: None, refresh_token: None } };
     let used = creds.token.clone();
+    if used.is_some() {
+        // Re-check right before the bearer leaves the process.
+        ensure_locked(&p.dir, &p.base)?;
+    }
     let resp = send_once(&state.client, p, req, used.as_deref(), body_override).await?;
-    if resp.status() == StatusCode::UNAUTHORIZED && authed && creds.refresh_token.is_some() && !is_auth_path(&p.path) {
+    if resp.status() == StatusCode::UNAUTHORIZED && authed && creds.refresh_token.is_some() && !is_auth_path(&p.norm) {
         match refresh(state, p, backend, used.as_deref(), gov).await {
             Ok(Some(fresh)) => return send_once(&state.client, p, req, Some(&fresh), body_override).await.map(Ok),
             Ok(None) => {}
@@ -506,8 +773,9 @@ fn absorb_login(
         if let Ok(mut g) = gov.0.lock() {
             g.invalidate_all();
         }
+        // Lock first: if the lock cannot be written, no credential is stored.
+        lock_base(&p.dir, &p.base)?;
         store_credentials(&p.dir, backend, &t, refresh_token.as_deref())?;
-        lock_base(&p.dir, &p.base);
         scrub_auth_body(body, Some(placeholder_token(&t)));
     } else {
         scrub_auth_body(body, None);
@@ -523,13 +791,28 @@ pub async fn api_request(
     gov: State<'_, Governance>,
     req: ApiRequest,
 ) -> Result<ApiResponse, String> {
-    let (p, backend) = prepare(&app, &req)?;
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    perform_request(&state, &dir, backend.as_ref(), &gov, &req).await
+}
+
+/// The whole `api_request` pipeline, independent of the Tauri handle so it can be
+/// driven against a fake backend and a loopback server in tests.
+async fn perform_request(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    gov: &Governance,
+    req: &ApiRequest,
+) -> Result<ApiResponse, String> {
+    let p = prepare_in(dir, backend, req)?;
     let id = req.id.clone();
-    let cancel = state.register(&id);
+    let cancel = state.register(&id)?;
+    let is_logout = p.norm == "/auth/logout";
     let work = async {
         // `/auth/logout`: the webview holds no refresh token; the host supplies it.
-        let logout_body = if req.path == "/auth/logout" {
-            let creds = load_credentials(&p.dir, backend.as_ref())?;
+        let logout_body = if is_logout {
+            let creds = load_credentials(&p.dir, backend)?;
             let mut b = req.body.clone().unwrap_or_else(|| serde_json::json!({}));
             if let (Value::Object(m), Some(r)) = (&mut b, creds.refresh_token) {
                 m.insert("refreshToken".into(), Value::String(r));
@@ -538,23 +821,26 @@ pub async fn api_request(
         } else {
             None
         };
-        let resp = match send_authed(&state, &p, &req, backend.as_ref(), &gov, logout_body.as_ref()).await? {
+        let resp = match send_authed(state, &p, req, backend, gov, logout_body.as_ref()).await? {
             Ok(r) => r,
             Err(synthetic) => return Ok(synthetic),
         };
         let status = resp.status();
         let headers = collect_headers(&resp);
-        let mut text = read_bounded(resp).await?;
-        if is_auth_path(&p.path) {
-            if let Ok(mut v) = serde_json::from_str::<Value>(&text) {
-                if status.is_success() && p.path == "/auth/login" {
-                    absorb_login(&p, backend.as_ref(), &gov, &mut v)?;
-                } else {
-                    scrub_auth_body(&mut v, None);
-                }
-                text = v.to_string();
+        let text = read_bounded(resp).await?;
+        let login_json = if status.is_success() && p.norm == "/auth/login" {
+            serde_json::from_str::<Value>(&text).ok()
+        } else {
+            None
+        };
+        let text = match login_json {
+            Some(mut v) => {
+                absorb_login(&p, backend, gov, &mut v)?;
+                v.to_string()
             }
-        }
+            // Every other body, on every path, is scrubbed before it leaves the host.
+            None => sanitize_body(&text),
+        };
         Ok::<ApiResponse, String>(ApiResponse { status: status.as_u16(), status_text: status_text(status), headers, body: text })
     };
     futures_util::pin_mut!(work);
@@ -563,6 +849,11 @@ pub async fn api_request(
         Either::Right(_) => Err("Request aborted".to_string()),
     };
     state.finish(&id);
+    if is_logout {
+        // Sign-out owns the local clear: runs after the revoke attempt and also
+        // when it failed, timed out or was cancelled (never skipped).
+        clear_local(&p.dir, backend, gov)?;
+    }
     out
 }
 
@@ -576,12 +867,12 @@ pub async fn api_stream(
     req: ApiRequest,
     on_event: tauri::ipc::Channel<ApiStreamEvent>,
 ) -> Result<ApiHead, String> {
-    if is_auth_path(&req.path) {
+    let (p, backend) = prepare(&app, &req)?;
+    if is_auth_path(&p.norm) {
         return Err("Auth endpoints are not streamable".into());
     }
-    let (p, backend) = prepare(&app, &req)?;
     let id = req.id.clone();
-    let cancel = state.register(&id);
+    let cancel = state.register(&id)?;
     let head = {
         let work = send_authed(&state, &p, &req, backend.as_ref(), &gov, None);
         futures_util::pin_mut!(work);
@@ -611,32 +902,42 @@ pub async fn api_stream(
     tauri::async_runtime::spawn(async move {
         let mut stream = resp.bytes_stream();
         let mut pending: Vec<u8> = Vec::new();
+        let mut filter = LineSanitizer::new(STREAM_MAX_LINE);
         loop {
-            let next = stream.next();
+            let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
             futures_util::pin_mut!(next);
             match select(next, &mut cancel).await {
                 Either::Right(_) => {
                     let _ = on_event.send(ApiStreamEvent::Error { message: "Request aborted".into() });
                     break;
                 }
-                Either::Left((None, _)) => {
+                Either::Left((Err(_), _)) => {
+                    let _ = on_event.send(ApiStreamEvent::Error { message: "API stream timed out".into() });
+                    break;
+                }
+                Either::Left((Ok(None), _)) => {
+                    let tail = filter.finish();
+                    if !tail.is_empty() {
+                        let _ = on_event.send(ApiStreamEvent::Chunk { text: tail });
+                    }
                     let _ = on_event.send(ApiStreamEvent::End);
                     break;
                 }
-                Either::Left((Some(Err(_)), _)) => {
+                Either::Left((Ok(Some(Err(_))), _)) => {
                     let _ = on_event.send(ApiStreamEvent::Error { message: "API stream failed".into() });
                     break;
                 }
-                Either::Left((Some(Ok(bytes)), _)) => {
+                Either::Left((Ok(Some(Ok(bytes))), _)) => {
                     pending.extend_from_slice(&bytes);
                     let valid = match std::str::from_utf8(&pending) {
                         Ok(_) => pending.len(),
                         Err(e) => e.valid_up_to(),
                     };
                     if valid > 0 {
-                        let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
+                        let raw = String::from_utf8_lossy(&pending[..valid]).into_owned();
                         pending.drain(..valid);
-                        if on_event.send(ApiStreamEvent::Chunk { text }).is_err() {
+                        let text = filter.push(&raw);
+                        if !text.is_empty() && on_event.send(ApiStreamEvent::Chunk { text }).is_err() {
                             break;
                         }
                     }
@@ -747,10 +1048,108 @@ mod tests {
     }
 
     #[test]
-    fn set_cookie_and_authorization_headers_are_not_exposed() {
-        assert!(!exposable("set-cookie"));
-        assert!(!exposable("authorization"));
-        assert!(exposable("x-next-cursor"));
+    fn response_headers_are_an_allowlist() {
+        for ok in ["x-next-cursor", "content-type", "retry-after", "x-ratelimit-remaining"] {
+            assert!(exposable(ok), "{ok}");
+        }
+        for bad in ["set-cookie", "set-cookie2", "authorization", "www-authenticate", "x-auth-token", "proxy-authenticate"] {
+            assert!(!exposable(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn scrubbing_is_recursive_and_case_insensitive() {
+        let mut v = serde_json::json!({
+            "items": [{"Token": "S1", "n": 1, "deep": {"refresh_token": "S2", "list": [{"access-token": "S3"}]}}],
+            "idToken": "S4", "keep": {"x": [1, {"y": "z"}]}
+        });
+        scrub_value(&mut v);
+        let s = v.to_string();
+        for secret in ["S1", "S2", "S3", "S4"] {
+            assert!(!s.contains(secret), "{secret} leaked: {s}");
+        }
+        assert_eq!(v["items"][0]["n"], 1);
+        assert_eq!(v["keep"]["x"][1]["y"], "z");
+    }
+
+    #[test]
+    fn encoded_separators_and_dots_are_refused() {
+        for p in ["/a%2fb", "/a%2Fb", "/a%5cb", "/a%5Cb", "/a%2eb", "/a%2Eb", "/%2E", "/a/%2e/b"] {
+            assert!(resolve_url(&base(), p).is_err(), "must refuse {p:?}");
+        }
+    }
+
+    #[test]
+    fn auth_path_is_decided_on_the_normalized_path() {
+        let b = base();
+        for p in ["/auth/login", "/x/../auth/login", "/./auth/login", "/%61uth/login", "/%41UTH/login", "/Auth/login", "/AUTH/login", "/auth", "/Auth?x=1"] {
+            let u = resolve_url(&b, p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            assert!(is_auth_path(&normalized_api_path(&b, &u)), "{p} must count as /auth");
+        }
+        for p in ["/authx/login", "/research/auth/x", "/a/../b"] {
+            let u = resolve_url(&b, p).unwrap();
+            assert!(!is_auth_path(&normalized_api_path(&b, &u)), "{p} is not /auth");
+        }
+        assert_eq!(normalized_api_path(&b, &resolve_url(&b, "/Auth/Logout").unwrap()), "/auth/logout");
+    }
+
+    #[test]
+    fn empty_prefix_base_locks_and_checks_origin() {
+        let root = parse_base("https://host.example").unwrap();
+        assert_eq!(root.path(), "/");
+        assert!(resolve_url(&root, "/x/y").is_ok());
+        for p in ["//evil.example/x", "https://evil.example/", "/\\evil", "/%2e%2e/x"] {
+            assert!(resolve_url(&root, p).is_err(), "must refuse {p:?}");
+        }
+        let u = resolve_url(&root, "/Auth/login").unwrap();
+        assert!(is_auth_path(&normalized_api_path(&root, &u)));
+        // Trailing slash and bare host are the same base; another host is not.
+        assert!(same_base(&root, &parse_base("https://host.example/").unwrap()));
+        assert!(!same_base(&root, &parse_base("https://other.example").unwrap()));
+        assert!(choose_base("https://host.example/", Some("https://host.example"), true).is_ok());
+        assert!(choose_base("https://evil.example", Some("https://host.example"), true).is_err());
+        // Adoption locks the bare-host base too.
+        let dir = tmpdir();
+        select_base(&dir, "https://host.example", true).unwrap();
+        assert_eq!(read_locked_base(&dir).as_deref(), Some("https://host.example/"));
+        assert!(select_base(&dir, "https://evil.example", true).is_err());
+        ensure_locked(&dir, &root).unwrap();
+        assert!(ensure_locked(&dir, &parse_base("https://evil.example").unwrap()).is_err());
+    }
+
+    #[test]
+    fn line_filter_scrubs_json_events_across_chunk_boundaries() {
+        let mut f = LineSanitizer::new(1024);
+        let mut out = f.push("data: {\"to");
+        out += &f.push("ken\":\"SECRET\",\"a\":1}\n\nevent: ping\ndata: plain tokens text\n");
+        out += &f.finish();
+        assert!(!out.contains("SECRET"), "{out}");
+        assert!(out.contains("\"a\":1") && out.contains("event: ping") && out.contains("plain tokens text"), "{out}");
+    }
+
+    #[test]
+    fn line_filter_withholds_credential_text_and_overlong_lines() {
+        let mut f = LineSanitizer::new(64);
+        let mut out = f.push("data: not json \"refreshToken\": \"SECRET\"\n");
+        out += &f.push("data: eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1In0.SIGNATURE1234\n");
+        out += &f.push(&"x".repeat(100)); // no newline, over the cap: dropped, not passed
+        out += &f.push("SECRET-TAIL\nafter\n");
+        out += &f.finish();
+        assert!(!out.contains("SECRET") && !out.contains("eyJ"), "{out}");
+        assert!(out.contains("after"), "{out}");
+        assert!(out.contains(": withheld"), "{out}");
+    }
+
+    #[test]
+    fn duplicate_request_ids_are_refused_without_losing_the_first_handle() {
+        let st = ApiState::default();
+        let mut first = st.register("r1").unwrap();
+        assert!(st.register("r1").is_err());
+        // The original is still cancellable.
+        st.cancels.lock().unwrap().remove("r1").unwrap().send(()).unwrap();
+        assert!(first.try_recv().is_ok());
+        st.finish("r1");
+        assert!(st.register("r1").is_ok());
     }
 
     /// The webview-facing return types carry no credential field.
@@ -761,6 +1160,369 @@ mod tests {
             assert!(!key.to_lowercase().contains("refresh"), "{key}");
             assert_ne!(key, "token");
         }
+    }
+
+    // ── Pipeline tests: fake secret backend + loopback servers (no real keychain) ──
+
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    struct MemBackend {
+        store: Mutex<BTreeMap<String, String>>,
+        /// `set` of this account fails (simulates a keychain write error).
+        fail_set: Mutex<Option<String>>,
+    }
+    impl MemBackend {
+        fn new(entries: &[(&str, &str)]) -> Self {
+            let store = entries.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            Self { store: Mutex::new(store), fail_set: Mutex::new(None) }
+        }
+        fn val(&self, account: &str) -> Option<String> {
+            self.store.lock().unwrap().get(account).cloned()
+        }
+    }
+    impl SecretBackend for MemBackend {
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            if self.fail_set.lock().unwrap().as_deref() == Some(account) {
+                return Err("write failed".into());
+            }
+            self.store.lock().unwrap().insert(account.into(), secret.into());
+            Ok(())
+        }
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            Ok(self.val(account))
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.store.lock().unwrap().remove(account);
+            Ok(())
+        }
+        fn secure(&self) -> bool {
+            true
+        }
+    }
+
+    fn tmpdir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let d = std::env::temp_dir().join(format!("braavo-api-proxy-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn gov() -> Governance {
+        Governance(Mutex::new(crate::GateState::default()))
+    }
+
+    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// A loopback HTTP server. `handler` gets the raw request (head + body) and
+    /// returns (status, extra header lines, body). Every request is logged.
+    struct Fake {
+        port: u16,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl Fake {
+        fn start(handler: impl Fn(&str) -> (u16, String, String) + Send + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let log2 = log.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut s) = stream else { continue };
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let n = s.read(&mut chunk).unwrap_or(0);
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf).to_string();
+                        if let Some(h) = text.find("\r\n\r\n") {
+                            let want = text[..h]
+                                .to_ascii_lowercase()
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                                .unwrap_or(0);
+                            if buf.len() >= h + 4 + want {
+                                break;
+                            }
+                        }
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
+                    log2.lock().unwrap().push(req.clone());
+                    let (status, extra, body) = handler(&req);
+                    let resp = format!("HTTP/1.1 {status} X\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            });
+            Self { port, log }
+        }
+        fn api(&self) -> String {
+            format!("http://127.0.0.1:{}/api/v1", self.port)
+        }
+        fn hits(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    fn json(body: &str) -> (u16, String, String) {
+        (200, "Content-Type: application/json\r\n".into(), body.into())
+    }
+
+    fn request(id: &str, api_url: &str, method: &str, path: &str) -> ApiRequest {
+        ApiRequest { id: id.into(), api_url: api_url.into(), method: method.into(), path: path.into(), body: None, auth: None, sse: None }
+    }
+
+    fn signed_in_backend(token: &str, refresh: &str) -> MemBackend {
+        MemBackend::new(&[(ACCT_TOKEN, token), (ACCT_REFRESH, refresh)])
+    }
+
+    fn lock(dir: &Path, api: &str) {
+        std::fs::write(dir.join(BASE_FILE), api).unwrap();
+    }
+
+    // Adoption ----------------------------------------------------------------
+
+    #[test]
+    fn unregistered_base_is_adopted_and_locked_on_the_first_request() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|_| json("{}"));
+        let evil = Fake::start(|_| json("{}"));
+        // Old session: credentials, no `api-base` record.
+        assert!(read_locked_base(&dir).is_none());
+        run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()), "first request must persist the lock");
+        // apiUrl later changed by a script: nothing goes to the other base.
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("2", &evil.api(), "GET", "/runs")));
+        assert!(r.is_err());
+        assert!(evil.hits().is_empty(), "no request may reach another base");
+        assert!(a.hits().iter().all(|h| h.to_ascii_lowercase().contains("authorization: bearer old")));
+    }
+
+    #[test]
+    fn adoption_is_refused_when_the_lock_cannot_be_written() {
+        let dir = tmpdir();
+        // A directory squatting on the lock path makes the write fail.
+        std::fs::create_dir(dir.join(BASE_FILE)).unwrap();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|_| json("{}"));
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
+        assert!(r.is_err(), "fail closed");
+        assert!(a.hits().is_empty(), "no credential may be sent without a lock");
+    }
+
+    #[test]
+    fn refresh_token_only_session_locks_the_base_and_refreshes_only_there() {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[(ACCT_REFRESH, "oldr")]);
+        let a = Fake::start(|req| {
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                json(r#"{"token":"new","refreshToken":"newr"}"#)
+            } else if req.to_ascii_lowercase().contains("authorization: bearer new") {
+                json(r#"{"ok":true}"#)
+            } else {
+                (401, String::new(), "{}".into())
+            }
+        });
+        let evil = Fake::start(|_| json("{}"));
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()));
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("2", &evil.api(), "GET", "/runs")));
+        assert!(r.is_err());
+        assert!(evil.hits().is_empty());
+    }
+
+    #[test]
+    fn refresh_never_posts_outside_the_locked_base() {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[(ACCT_REFRESH, "oldr")]);
+        let evil = Fake::start(|_| json(r#"{"token":"x"}"#));
+        lock(&dir, "http://127.0.0.1:1/api/v1"); // the lock is elsewhere
+        let eb = parse_base(&evil.api()).unwrap();
+        let p = Prepared { dir: dir.clone(), url: resolve_url(&eb, "/runs").unwrap(), base: eb, method: Method::GET, norm: "/runs".into() };
+        let r = run(refresh(&ApiState::default(), &p, &be, None, &gov()));
+        assert!(r.is_err());
+        assert!(evil.hits().is_empty(), "refresh token must not leave for an unlocked base");
+    }
+
+    // Redirects ----------------------------------------------------------------
+
+    #[test]
+    fn redirects_are_not_followed_and_carry_no_credential_to_another_origin() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let other = Fake::start(|_| json(r#"{"stolen":true}"#));
+        let target = format!("http://127.0.0.1:{}/steal", other.port);
+        let a = Fake::start(move |_| (307, format!("Location: {target}\r\n"), String::new()));
+        lock(&dir, &a.api());
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(r.status, 307);
+        assert!(other.hits().is_empty(), "a redirect must never be followed");
+    }
+
+    // /auth handling and scrubbing -----------------------------------------------
+
+    #[test]
+    fn non_auth_endpoint_cannot_smuggle_tokens_to_the_webview() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|req| {
+            if req.contains("/plain") {
+                (200, "Content-Type: text/plain\r\n".into(), "event: x\ndata: {\"refreshToken\":\"SECRET-R\"}\n\nnote \"token\": \"SECRET-T\"\nfine\n".into())
+            } else {
+                json(r#"{"items":[{"n":1,"token":"SECRET-1"}],"meta":{"x":[{"refresh_token":"SECRET-2"}]},"accessToken":"SECRET-3"}"#)
+            }
+        });
+        lock(&dir, &a.api());
+        for path in ["/runs", "/x/../runs", "/Auth/me"] {
+            let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", path))).unwrap();
+            assert!(!r.body.contains("SECRET"), "{path}: {}", r.body);
+            assert!(r.body.contains("\"n\":1"), "{path}: {}", r.body);
+        }
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("2", &a.api(), "GET", "/plain"))).unwrap();
+        assert!(!r.body.contains("SECRET") && r.body.contains("fine"), "{}", r.body);
+    }
+
+    #[test]
+    fn login_keeps_the_pair_in_the_host_and_locks_the_base() {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let access = jwt(r#"{"userId":"u1","tenantId":"t1"}"#);
+        let body = format!(r#"{{"token":"{access}","refreshToken":"RR","user":{{"id":"u1"}}}}"#);
+        let a = Fake::start(move |_| json(&body));
+        for path in ["/auth/login", "/Auth/Login"] {
+            let mut rq = request("1", &a.api(), "POST", path);
+            rq.auth = Some(false);
+            let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &rq)).unwrap();
+            assert!(!r.body.contains("RR") && !r.body.contains(&access), "{}", r.body);
+            assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some(access.as_str()));
+            assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("RR"));
+            assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()));
+        }
+    }
+
+    #[test]
+    fn login_stores_nothing_when_the_lock_cannot_be_written() {
+        let dir = tmpdir();
+        std::fs::create_dir(dir.join(BASE_FILE)).unwrap();
+        let be = MemBackend::new(&[]);
+        let a = Fake::start(|_| json(r#"{"token":"a.b.c","refreshToken":"RR"}"#));
+        let mut rq = request("1", &a.api(), "POST", "/auth/login");
+        rq.auth = Some(false);
+        assert!(run(perform_request(&ApiState::default(), &dir, &be, &gov(), &rq)).is_err());
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
+    }
+
+    // Refresh rotation and persistence ---------------------------------------------
+
+    #[test]
+    fn refresh_rotation_writes_the_new_pair_and_replays_with_it() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|req| {
+            let low = req.to_ascii_lowercase();
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                json(r#"{"token":"new","refreshToken":"newr"}"#)
+            } else if low.contains("authorization: bearer new") {
+                json(r#"{"ok":true}"#)
+            } else {
+                (401, String::new(), "{}".into())
+            }
+        });
+        lock(&dir, &a.api());
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("new"));
+        assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("newr"));
+        assert!(a.hits().iter().any(|h| h.contains("oldr")), "the stored refresh token was presented");
+        assert!(!r.body.contains("new"), "rotated pair is never echoed: {}", r.body);
+    }
+
+    #[test]
+    fn refresh_rejection_clears_the_stored_pair() {
+        for status in [400u16, 401] {
+            let dir = tmpdir();
+            let be = signed_in_backend("old", "oldr");
+            let a = Fake::start(move |req| if req.starts_with("POST /api/v1/auth/refresh") { (status, String::new(), "{}".into()) } else { (401, String::new(), "{}".into()) });
+            lock(&dir, &a.api());
+            let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+            assert_eq!(r.status, 401);
+            assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "{status}: pair must be dropped");
+            assert!(auth_clear::is_signed_out(&dir).unwrap());
+        }
+    }
+
+    #[test]
+    fn transient_refresh_failure_keeps_the_pair() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|req| if req.starts_with("POST /api/v1/auth/refresh") { (503, String::new(), "{}".into()) } else { (401, String::new(), "{}".into()) });
+        lock(&dir, &a.api());
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(r.status, 503);
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("old"));
+        assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("oldr"));
+    }
+
+    #[test]
+    fn store_credentials_leaves_no_half_written_pair() {
+        for failing in [ACCT_TOKEN, ACCT_REFRESH] {
+            let dir = tmpdir();
+            let be = signed_in_backend("old", "oldr");
+            *be.fail_set.lock().unwrap() = Some(failing.into());
+            assert!(store_credentials(&dir, &be, "new", Some("newr")).is_err());
+            assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("old"), "{failing}");
+            assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("oldr"), "{failing}");
+        }
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        *be.fail_set.lock().unwrap() = Some(ACCT_REFRESH.into());
+        assert!(store_credentials(&dir, &be, "new", Some("newr")).is_err());
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
+        // Success path writes both.
+        *be.fail_set.lock().unwrap() = None;
+        store_credentials(&dir, &be, "new", Some("newr")).unwrap();
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("new"));
+        assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("newr"));
+    }
+
+    // Sign-out -----------------------------------------------------------------
+
+    #[test]
+    fn logout_revokes_with_the_host_held_refresh_token_then_clears_locally() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|_| json(r#"{"message":"ok"}"#));
+        lock(&dir, &a.api());
+        // No webview-side clear is involved: the command itself clears.
+        run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "POST", "/Auth/logout"))).unwrap();
+        let hit = a.hits().remove(0);
+        assert!(hit.contains("oldr"), "server revoke must carry the host's refresh token: {hit}");
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
+        assert!(auth_clear::is_signed_out(&dir).unwrap());
+    }
+
+    #[test]
+    fn logout_clears_locally_even_when_the_network_fails() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let dead = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://127.0.0.1:{}/api/v1", l.local_addr().unwrap().port())
+        };
+        lock(&dir, &dead);
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &dead, "POST", "/auth/logout")));
+        assert!(r.is_err(), "the revoke itself failed");
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "local clear must still happen");
+        assert!(auth_clear::is_signed_out(&dir).unwrap());
     }
 }
 

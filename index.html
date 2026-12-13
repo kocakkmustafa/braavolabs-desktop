@@ -6,7 +6,8 @@
     <!--
       CSP is enforced authoritatively by src-tauri/tauri.conf.json (app.security.csp).
       This meta tag mirrors it so `vite build` / a plain browser preview behaves the
-      same: selected HTTPS self-hosts plus loopback models/APIs; no remote HTTP.
+      same: the allowlisted model providers plus loopback models/APIs; no remote HTTP.
+      The Braavolabs API itself is reached by the host process, not the webview.
       Script execution remains self only; no inline scripts.
     -->
     <meta
