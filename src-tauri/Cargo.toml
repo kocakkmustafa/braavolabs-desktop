@@ -11,6 +11,7 @@ version = "1.1.0"
 description = "Braavolabs Desktop — native multi-model chat & cascade control."
 edition = "2021"
 rust-version = "1.77"
+publish = false
 
 [lib]
 name = "braavolabs_desktop_lib"
