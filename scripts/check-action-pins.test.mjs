@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -85,4 +85,89 @@ test("CLI exit codes: 0 when pinned, 1 with file:line when not", () => {
   });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /ci\.yml:4:/);
+});
+
+// BRA-551: entry guard must resolve symlinks; a gate that silently exits 0 is a gate that never ran.
+test("invoked through a symlink to the script still runs and fails on a violation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pins-link-"));
+  const link = join(dir, "pins-link.mjs");
+  symlinkSync(SCRIPT, link);
+  const r = spawnSync(process.execPath, [link, repo({ ".github/workflows/ci.yml": wf("actions/checkout@v4") })], {
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /ci\.yml:4:/);
+});
+
+test("invoked through a symlinked directory still runs and fails on a violation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pins-dirlink-"));
+  const linkDir = join(dir, "scripts-link");
+  symlinkSync(dirname(SCRIPT), linkDir);
+  const r = spawnSync(
+    process.execPath,
+    [join(linkDir, "check-action-pins.mjs"), repo({ ".github/workflows/ci.yml": wf("actions/checkout@v4") })],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.status, 1);
+});
+
+const rawWf = (stepLines) => `jobs:\n  a:\n    steps:\n${stepLines}`;
+const bad = (stepLines) => checkPins(repo({ ".github/workflows/ci.yml": rawWf(stepLines) })).violations;
+
+test("quoted uses values are checked", () => {
+  assert.equal(bad(`      - uses: "actions/checkout@v4"\n`).length, 1);
+  assert.equal(bad(`      - uses: 'actions/checkout@v4' # v4\n`).length, 1);
+  assert.equal(bad(`      - "uses": actions/checkout@v4\n`).length, 1);
+});
+
+test("flow mapping uses values are checked", () => {
+  assert.equal(bad(`      - { uses: actions/checkout@v4 }\n`).length, 1);
+  assert.equal(bad(`      - { name: x, uses: "actions/checkout@v4" }\n`).length, 1);
+});
+
+test("block scalar and continuation-line uses values are checked", () => {
+  assert.equal(bad(`      - uses: |\n          actions/checkout@v4\n`).length, 1);
+  assert.equal(bad(`      - uses: >-\n          actions/checkout@v4\n`).length, 1);
+  assert.equal(bad(`      - uses:\n          actions/checkout@v4\n`).length, 1);
+});
+
+test("trailing comment forms: unpinned with a comment fails, pinned without one fails", () => {
+  assert.equal(bad(`      - uses: actions/checkout@v4 # v4.1.0\n`).length, 1);
+  assert.equal(bad(`      - uses: "actions/checkout@${SHA}"\n`).length, 1);
+  assert.equal(bad(`      - { uses: actions/checkout@${SHA} }\n`).length, 1);
+});
+
+test("valid pinned forms do not false-positive", () => {
+  const ok = [
+    `      - uses: actions/checkout@${SHA} # v4.4.0\n`,
+    `      - uses: "actions/checkout@${SHA}" # v4.4.0\n`,
+    `      - uses: 'actions/checkout@${SHA}' # v4.4.0\n`,
+    `      - { uses: actions/checkout@${SHA} } # v4.4.0\n`,
+    `      - { name: x, uses: "actions/checkout@${SHA}" } # v4.4.0\n`,
+    `      - uses: | # v4.4.0\n          actions/checkout@${SHA}\n`,
+    `      - uses: ./local\n`,
+    `      - uses: "./local"\n`,
+    `      - run: echo "uses: nothing"\n`,
+  ];
+  for (const s of ok) assert.deepEqual(bad(s), [], s);
+});
+
+test("an unreadable directory makes the gate fail instead of being skipped", (t) => {
+  if (process.getuid?.() === 0) {
+    t.skip("running as root: chmod 000 does not block reads, cannot simulate EACCES");
+    return;
+  }
+  const root = repo({
+    ".github/workflows/ci.yml": wf(`actions/checkout@${SHA} # v4`),
+    ".github/actions/foo/action.yml": wf("actions/cache@v4"),
+  });
+  const locked = join(root, ".github", "actions");
+  chmodSync(locked, 0o000);
+  try {
+    const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /EACCES|permission/i);
+  } finally {
+    chmodSync(locked, 0o755);
+  }
 });
