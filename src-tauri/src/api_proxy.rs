@@ -3560,11 +3560,28 @@ mod exposure_audit {
     /// a `for_each`, anything taking a closure) is a way to read the values out.
     #[test]
     fn masker_has_a_fixed_method_list() {
-        const ALLOWED: [&str; 6] = ["none", "from_values", "snapshot", "union", "extended", "mask"];
+        assert_fixed_method_list("Masker", &["none", "from_values", "snapshot", "union", "extended", "mask"]);
+    }
+
+    /// r10: the same fixed list for the raw response body and the checked
+    /// credential (a generic `parse<T>` or `with_value(|v| ..)` reads them out).
+    #[test]
+    fn raw_body_has_a_fixed_method_list() {
+        assert_fixed_method_list("RawBody", &["sanitized", "into_login_body"]);
+    }
+
+    #[test]
+    fn checked_credential_has_a_fixed_method_list() {
+        assert_fixed_method_list("CheckedCredential", &["epoch", "same_value"]);
+    }
+
+    /// Every `fn` in the `impl <ty>` blocks is on `allowed`, and the only trait
+    /// impl for `<ty>` is the redacted Debug.
+    fn assert_fixed_method_list(ty: &str, allowed: &[&str]) {
         let owned = gate_production();
         let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let impls = blocks_starting(&gate, "impl Masker");
-        assert!(!impls.is_empty());
+        let impls = blocks_starting(&gate, &format!("impl {ty} "));
+        assert!(!impls.is_empty(), "no `impl {ty}` block found");
         let mut names = Vec::new();
         for (s, e) in impls {
             for l in &gate[s..=e] {
@@ -3573,13 +3590,20 @@ mod exposure_audit {
                 }
             }
         }
-        assert!(names.len() >= 6, "method scan looks broken: {names:?}");
+        assert!(names.len() >= allowed.len(), "method scan looks broken for {ty}: {names:?}");
         for n in &names {
-            assert!(ALLOWED.contains(&n.as_str()), "`Masker::{n}` is not on the allowed method list");
+            assert!(allowed.contains(&n.as_str()), "`{ty}::{n}` is not on the allowed method list");
         }
-        // No trait impl on Masker besides the redacted Debug.
         let all = compact(&gate.join("\n"));
-        assert_eq!(all.matches("forMasker{").count(), 1, "another trait is implemented for Masker");
+        assert_eq!(all.matches(&format!("for{ty}{{")).count(), 1, "another trait is implemented for {ty}");
+        // Also `impl From<&ty> for String` and the like: any other impl header naming `ty`.
+        let inherent = format!("impl {ty} ");
+        let others: Vec<&str> = gate
+            .iter()
+            .map(|l| l.trim_start())
+            .filter(|t| t.starts_with("impl") && !t.starts_with(&inherent) && t.contains(ty))
+            .collect();
+        assert_eq!(others.len(), 1, "`{ty}` appears in another impl header: {others:?}");
     }
 
     /// r9: nothing but the real backends implements `SecretBackend` (a caching
