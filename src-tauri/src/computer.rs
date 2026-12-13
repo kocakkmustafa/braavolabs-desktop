@@ -8,7 +8,7 @@
 //! - the session (started by the user; at most 50 actions and 15 minutes),
 //! - bringing the approved app to the front and refusing when it does not stay there,
 //! - refusing to type into a password field,
-//! - the actual screenshot (`screencapture`) and input (CGEvent).
+//! - the actual screenshot (`screencapture`, the target app's window only) and input (CGEvent).
 //!
 //! Screen Recording and Accessibility are the user's to grant in System Settings; the app
 //! only reports their state and opens the right pane.
@@ -202,15 +202,141 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((u32::from_be_bytes(png[16..20].try_into().ok()?), u32::from_be_bytes(png[20..24].try_into().ok()?)))
 }
 
+// ── Window capture (pure parts) ─────────────────────────────────────────────
+
+/// One entry of the on-screen window list, in points (front-to-back order from the system).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: filled only by the macOS path
+pub struct WindowInfo {
+    pub id: u32,
+    pub owner_pid: i32,
+    pub layer: i32,
+    pub on_screen: bool,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Smallest window edge (points) worth capturing; filters out invisible helper windows.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+const MIN_WINDOW_EDGE: f64 = 40.0;
+
+/// The window to capture: the topmost normal (layer 0), on-screen window owned by one of the
+/// target app's processes. None when there is none: the caller must then refuse, never fall
+/// back to the whole screen.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn pick_window(windows: &[WindowInfo], target_pids: &[i32]) -> Option<WindowInfo> {
+    windows
+        .iter()
+        .find(|w| {
+            target_pids.contains(&w.owner_pid) && w.layer == 0 && w.on_screen && w.width >= MIN_WINDOW_EDGE && w.height >= MIN_WINDOW_EDGE
+        })
+        .cloned()
+}
+
+/// `screencapture` arguments for one window: no sound, no shadow, PNG, that window id only.
+/// Never `-m` (the whole main display).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn capture_args(window_id: u32, out: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = ["-x", "-o", "-t", "png", "-l"].iter().map(Into::into).collect();
+    args.push(window_id.to_string().into());
+    args.push(out.as_os_str().to_owned());
+    args
+}
+
+/// A point in the captured window (points, origin at the window's top-left, as in the
+/// screenshot divided by its scale) to a screen point. None when the point is outside the
+/// window: the action must then be refused.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub fn window_point_to_screen(frame: &WindowInfo, x: f64, y: f64) -> Option<(f64, f64)> {
+    if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 || x >= frame.width || y >= frame.height {
+        return None;
+    }
+    Some((frame.x + x, frame.y + y))
+}
+
+/// A private temp file for one capture: a fresh 0700 directory with an unpredictable
+/// 128-bit name, and a 0600 file created exclusively inside it (no symlink followed). Both
+/// are removed when this is dropped, on error paths too.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+pub struct PrivateTemp {
+    dir: std::path::PathBuf,
+    file: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+impl PrivateTemp {
+    pub fn create() -> std::io::Result<Self> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    pub fn create_in(base: &std::path::Path) -> std::io::Result<Self> {
+        Self::create_named(base, &random_hex()?)
+    }
+
+    fn create_named(base: &std::path::Path, name: &str) -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = base.join(format!("braavo-{name}"));
+        // mkdir fails when the name exists (file, directory or symlink): nothing is reused.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let file = dir.join("shot.png");
+        let guard = PrivateTemp { dir, file };
+        create_private_file(&guard.file)?; // on error `guard` drops and removes the directory
+        Ok(guard)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.file
+    }
+
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        std::fs::read(&self.file)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PrivateTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+/// 128 random bits as 32 hex characters, from the system random device.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+fn random_hex() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Create a new file, mode 0600, failing when the path already exists (also as a symlink).
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map(|_| ())
+}
+
 // ── macOS host ──────────────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
 pub mod host {
-    use core_foundation::base::{CFGetTypeID, CFRelease, CFTypeRef, TCFType};
+    use core_foundation::base::{CFGetTypeID, CFRelease, CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
-    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
-    use core_graphics::display::CGDisplay;
+    use core_graphics::window::{
+        copy_window_info, kCGNullWindowID, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
+        kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds,
+    };
+    use super::{capture_args, pick_window, window_point_to_screen, PrivateTemp, WindowInfo};
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use core_graphics::geometry::CGPoint;
@@ -341,22 +467,63 @@ pub mod host {
         }
     }
 
-    /// Main display in points (the space clicks use).
-    pub fn display_points() -> (f64, f64) {
-        let b = CGDisplay::main().bounds();
-        (b.size.width, b.size.height)
+    /// Process ids of the running app with this bundle id.
+    fn pids_of(bundle_id: &str) -> Vec<i32> {
+        use objc2_app_kit::NSWorkspace;
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|a| a.bundleIdentifier().map(|s| s.to_string()).as_deref() == Some(bundle_id))
+            .map(|a| a.processIdentifier())
+            .collect()
     }
 
-    /// A PNG of the main display, through the system `screencapture` tool.
-    pub fn screenshot() -> Result<Vec<u8>, String> {
-        let path = std::env::temp_dir().join(format!("braavo-shot-{}.png", std::process::id()));
-        let ok = Command::new("/usr/sbin/screencapture").args(["-x", "-m", "-t", "png"]).arg(&path).status().map_err(|e| e.to_string())?.success();
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string());
-        let _ = std::fs::remove_file(&path);
+    fn num(d: &CFDictionary<CFString, CFType>, key: &str) -> Option<f64> {
+        d.find(CFString::new(key))?.downcast::<CFNumber>()?.to_f64()
+    }
+
+    /// On-screen windows, front to back, in points.
+    fn list_windows() -> Vec<WindowInfo> {
+        let opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+        let Some(arr) = copy_window_info(opts, kCGNullWindowID) else { return Vec::new() };
+        let mut out = Vec::new();
+        for item in arr.iter() {
+            let d: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
+            let key = |k: CFStringRef| unsafe { CFString::wrap_under_get_rule(k) };
+            let get = |k: CFStringRef| d.find(key(k)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
+            let (Some(id), Some(pid), Some(layer)) = (get(unsafe { kCGWindowNumber }), get(unsafe { kCGWindowOwnerPID }), get(unsafe { kCGWindowLayer })) else { continue };
+            let on_screen = d.find(key(unsafe { kCGWindowIsOnscreen })).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(false);
+            let Some(bounds) = d.find(key(unsafe { kCGWindowBounds })).and_then(|v| v.downcast::<CFDictionary>()) else { continue };
+            let bounds: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(bounds.as_concrete_TypeRef()) };
+            let (Some(x), Some(y), Some(width), Some(height)) = (num(&bounds, "X"), num(&bounds, "Y"), num(&bounds, "Width"), num(&bounds, "Height")) else { continue };
+            out.push(WindowInfo { id: id as u32, owner_pid: pid as i32, layer: layer as i32, on_screen, x, y, width, height });
+        }
+        out
+    }
+
+    /// The target app's topmost normal window; an error (never the whole screen) otherwise.
+    pub fn target_window(bundle_id: &str) -> Result<WindowInfo, String> {
+        pick_window(&list_windows(), &pids_of(bundle_id)).ok_or_else(|| format!("no visible window of {bundle_id} to capture"))
+    }
+
+    /// A PNG of the target app's window only, through the system `screencapture` tool, and
+    /// that window's frame in points. The temp file is private and removed on every path.
+    pub fn screenshot_window(bundle_id: &str) -> Result<(Vec<u8>, WindowInfo), String> {
+        let win = target_window(bundle_id)?;
+        let tmp = PrivateTemp::create().map_err(|e| format!("temp file: {e}"))?;
+        let ok = Command::new("/usr/sbin/screencapture").args(capture_args(win.id, tmp.path())).status().map_err(|e| e.to_string())?.success();
         if !ok {
             return Err("screencapture failed".into());
         }
-        bytes
+        let bytes = tmp.read().map_err(|e| e.to_string())?;
+        Ok((bytes, win))
+    }
+
+    /// A point in the target window (points) as a screen point; refused when the window is
+    /// gone or the point lies outside it.
+    pub fn window_point(bundle_id: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+        let win = target_window(bundle_id)?;
+        window_point_to_screen(&win, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())
     }
 
     fn source() -> Result<CGEventSource, String> {
@@ -485,9 +652,125 @@ mod tests {
     fn host_smoke() {
         let front = host::frontmost();
         let apps = host::running_apps();
-        let (w, h) = host::display_points();
-        println!("front={front:?} apps={} display={w}x{h} ax={} screen={} secure={}", apps.len(), host::accessibility_granted(), host::screen_granted(), host::focused_is_secure());
-        assert!(front.is_some() && !apps.is_empty() && w > 0.0 && h > 0.0);
+        println!("front={front:?} apps={} ax={} screen={} secure={}", apps.len(), host::accessibility_granted(), host::screen_granted(), host::focused_is_secure());
+        assert!(front.is_some() && !apps.is_empty());
+    }
+
+    fn win(id: u32, pid: i32, layer: i32, on_screen: bool) -> WindowInfo {
+        WindowInfo { id, owner_pid: pid, layer, on_screen, x: 100.0, y: 50.0, width: 800.0, height: 600.0 }
+    }
+
+    #[test]
+    fn capture_args_name_the_window_and_never_the_whole_display() {
+        let args: Vec<String> = capture_args(4242, std::path::Path::new("/p/shot.png")).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let l = args.iter().position(|a| a == "-l").expect("-l present");
+        assert_eq!(args[l + 1], "4242");
+        assert!(!args.iter().any(|a| a == "-m"), "{args:?}");
+        assert!(args.iter().any(|a| a == "-o") && args.iter().any(|a| a == "-x"));
+        assert_eq!(args.last().map(String::as_str), Some("/p/shot.png"));
+    }
+
+    #[test]
+    fn picks_only_the_target_apps_topmost_normal_window() {
+        let list = [win(1, 999, 0, true), win(2, 10, 25, true), win(3, 10, 0, false), win(4, 10, 0, true), win(5, 10, 0, true)];
+        assert_eq!(pick_window(&list, &[10]).map(|w| w.id), Some(4));
+        assert_eq!(pick_window(&list, &[999]).map(|w| w.id), Some(1));
+        assert_eq!(pick_window(&list, &[10, 999]).map(|w| w.id), Some(1));
+    }
+
+    #[test]
+    fn no_suitable_window_is_an_error_not_a_full_screen_fallback() {
+        let list = [win(1, 999, 0, true), win(2, 10, 25, true), win(3, 10, 0, false)];
+        assert_eq!(pick_window(&list, &[10]), None); // only a menu-bar-layer and an off-screen window
+        assert_eq!(pick_window(&list, &[]), None);
+        assert_eq!(pick_window(&list, &[7]), None); // the target app has no window at all
+        let mut tiny = win(9, 10, 0, true);
+        tiny.width = 1.0;
+        assert_eq!(pick_window(&[tiny], &[10]), None);
+    }
+
+    #[test]
+    fn maps_window_points_to_screen_points_and_refuses_outside() {
+        let f = win(1, 10, 0, true); // origin (100, 50), 800 x 600 points
+        assert_eq!(window_point_to_screen(&f, 0.0, 0.0), Some((100.0, 50.0)));
+        assert_eq!(window_point_to_screen(&f, 400.5, 300.0), Some((500.5, 350.0)));
+        assert_eq!(window_point_to_screen(&f, 799.0, 599.0), Some((899.0, 649.0)));
+        for (x, y) in [(-1.0, 10.0), (10.0, -0.5), (800.0, 10.0), (10.0, 600.0), (f64::NAN, 1.0), (1.0, f64::INFINITY)] {
+            assert_eq!(window_point_to_screen(&f, x, y), None, "{x},{y}");
+        }
+        // A screenshot pixel (Retina 2x) divided by the scale lands on the same window point.
+        let (px, py, scale) = (1600.0_f64, 1200.0_f64, 2.0_f64);
+        assert_eq!(window_point_to_screen(&f, px / scale, py / scale), None); // 800,600 = just outside
+        assert_eq!(window_point_to_screen(&f, (px - 2.0) / scale, (py - 2.0) / scale), Some((899.0, 649.0)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_capture_names_are_unpredictable_and_distinct() {
+        let base = std::env::temp_dir();
+        let a = PrivateTemp::create_in(&base).unwrap();
+        let b = PrivateTemp::create_in(&base).unwrap();
+        let name = |t: &PrivateTemp| t.path().parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert_ne!(name(&a), name(&b));
+        let hex = name(&a).strip_prefix("braavo-").unwrap().to_string();
+        assert!(hex.len() >= 32 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{hex}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_capture_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = PrivateTemp::create_in(&std::env::temp_dir()).unwrap();
+        assert_eq!(std::fs::metadata(t.path()).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(t.path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_capture_refuses_a_preexisting_name_or_symlink() {
+        let base = std::env::temp_dir().join(format!("braavo-test-{}", random_hex().unwrap()));
+        std::fs::create_dir(&base).unwrap();
+        // The directory name is taken by a plain file, and by a symlink.
+        std::fs::write(base.join("braavo-taken"), b"x").unwrap();
+        assert!(PrivateTemp::create_named(&base, "taken").is_err());
+        std::os::unix::fs::symlink(base.join("elsewhere"), base.join("braavo-linked")).unwrap();
+        assert!(PrivateTemp::create_named(&base, "linked").is_err());
+        assert!(!base.join("elsewhere").exists());
+        // The file itself: an existing file and a dangling symlink are not reused or followed.
+        let f = base.join("f.png");
+        std::fs::write(&f, b"keep").unwrap();
+        assert!(create_private_file(&f).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"keep");
+        let l = base.join("l.png");
+        std::os::unix::fs::symlink(base.join("target"), &l).unwrap();
+        assert!(create_private_file(&l).is_err());
+        assert!(!base.join("target").exists());
+        for n in ["braavo-taken", "braavo-linked", "f.png", "l.png"] {
+            let _ = std::fs::remove_file(base.join(n));
+        }
+        let _ = std::fs::remove_dir(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_capture_is_removed_on_drop_and_on_the_error_path() {
+        let (dir, file);
+        {
+            let t = PrivateTemp::create_in(&std::env::temp_dir()).unwrap();
+            dir = t.path().parent().unwrap().to_path_buf();
+            file = t.path().to_path_buf();
+            assert!(file.exists());
+        }
+        assert!(!file.exists() && !dir.exists());
+        // An early return (error) while the guard is alive still cleans up.
+        let seen = std::cell::RefCell::new(None);
+        let r: Result<(), String> = (|| {
+            let t = PrivateTemp::create_in(&std::env::temp_dir()).map_err(|e| e.to_string())?;
+            *seen.borrow_mut() = Some(t.path().parent().unwrap().to_path_buf());
+            Err("screencapture failed".into())
+        })();
+        assert!(r.is_err());
+        assert!(!seen.borrow().as_ref().unwrap().exists());
     }
 
     #[test]
