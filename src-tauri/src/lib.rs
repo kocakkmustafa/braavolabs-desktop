@@ -2719,7 +2719,13 @@ async fn browser_discover(port: u16) -> Result<String, String> {
 
 /// The user's browser URL policy (`~/.braavo/browser.json`); defaults when absent or broken.
 fn load_browser_policy(app: &AppHandle) -> browser::BrowserPolicy {
-    let text = app.path().home_dir().ok().and_then(|h| std::fs::read_to_string(h.join(".braavo").join("browser.json")).ok());
+    load_browser_policy_from(app.path().home_dir().ok().as_deref())
+}
+
+/// Pure half of `load_browser_policy`: read `<home>/.braavo/browser.json` (no home or
+/// no/unreadable file = defaults; a broken file is handled by `parse_policy`).
+fn load_browser_policy_from(home: Option<&std::path::Path>) -> browser::BrowserPolicy {
+    let text = home.and_then(|h| std::fs::read_to_string(h.join(".braavo").join("browser.json")).ok());
     browser::parse_policy(text.as_deref())
 }
 
@@ -5647,8 +5653,13 @@ mod browser_real_host_tests {
                     match req["method"].as_str().unwrap_or("") {
                         "Page.navigate" => {
                             let target = req["params"]["url"].as_str().unwrap_or("").to_string();
+                            let paused = target.contains("paused-event");
                             let landed = if target == "about:blank" { target } else { r.lock().unwrap().take().unwrap_or(target) };
                             *p.lock().unwrap() = landed;
+                            if paused {
+                                // A paused request with no id: the adapter cannot answer it.
+                                let _ = ws.send(Message::Text(json!({ "method": "Fetch.requestPaused", "params": {} }).to_string().into())).await;
+                            }
                             let _ = ws.send(Message::Text(json!({ "id": id, "result": {} }).to_string().into())).await;
                             let _ = ws.send(Message::Text(json!({ "method": "Page.loadEventFired", "params": {} }).to_string().into())).await;
                         }
@@ -5951,5 +5962,60 @@ mod browser_real_host_tests {
         let tok = rig.mint("browser.navigate", &nav_detail("https://example.com/p"));
         assert!(rig.dispatch(&tok, nav("https://example.com/p")).unwrap().ok);
         assert_eq!(rig.count("Page.navigate"), 1);
+    }
+
+    #[test]
+    fn braavo_real_host_audits_interception_errors_from_the_real_adapter() {
+        let rig = Rig::new("https://example.com/");
+        rig.connect().unwrap();
+        let url = "https://example.com/paused-event";
+        let tok = rig.mint("browser.navigate", &nav_detail(url));
+        assert!(rig.dispatch(&tok, nav(url)).unwrap().ok);
+        assert!(
+            rig.ledger.lock().unwrap().iter().any(|l| l.starts_with("browser.navigate:error:") && l.contains("without an id")),
+            "an unanswerable paused request must reach the audit trail: {:?}",
+            rig.ledger.lock().unwrap()
+        );
+    }
+
+    // --- command-layer dependency wiring (the Tauri commands need an AppHandle) ---
+
+    #[test]
+    fn load_browser_policy_from_reads_the_users_file_and_defaults_otherwise() {
+        let dir = std::env::temp_dir().join(format!("braavo-policy-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')', ' '], ""));
+        let braavo = dir.join(".braavo");
+        std::fs::create_dir_all(&braavo).unwrap();
+        let default = browser::BrowserPolicy::default();
+        // No home / no file / broken file: defaults.
+        assert_eq!(load_browser_policy_from(None).deny, default.deny);
+        assert_eq!(load_browser_policy_from(Some(&dir)).deny, default.deny);
+        std::fs::write(braavo.join("browser.json"), "{ not json").unwrap();
+        assert_eq!(load_browser_policy_from(Some(&dir)).deny, default.deny);
+        // A real file: the user's lists are used.
+        std::fs::write(braavo.join("browser.json"), r#"{"allow":["Docs.Example.com"],"deny":["evil.test"]}"#).unwrap();
+        let p = load_browser_policy_from(Some(&dir));
+        assert_eq!(p.deny, vec!["evil.test".to_string()]);
+        assert_eq!(p.allow, vec!["docs.example.com".to_string()]);
+        let _ = std::fs::remove_file(braavo.join("browser.json"));
+    }
+
+    /// The commands build `BrowserHostDeps` from the `AppHandle`; pin that wiring: the
+    /// user's policy file, the real shared resolver, the audit ledger. (CRLF-agnostic.)
+    #[test]
+    fn braavo_browser_commands_wire_the_real_dependencies() {
+        let src: String = include_str!("lib.rs").replace("\r\n", "\n");
+        for sig in ["async fn browser_connect(", "async fn browser_dispatch("] {
+            let s = src.find(sig).unwrap_or_else(|| panic!("{sig} missing"));
+            let body = &src[s..s + src[s..].find("\n}").unwrap()];
+            assert!(body.contains("let policy = || load_browser_policy(&app);"), "{sig}: user policy loader");
+            assert!(body.contains("resolver: browser::system_shared_resolver()"), "{sig}: real resolver");
+            assert!(body.contains("audit_append(&app, gate, kind, \"-\", outcome, summary, ts)"), "{sig}: audit ledger");
+            assert!(body.contains("policy: &policy"), "{sig}: policy passed through");
+            assert!(body.contains("audit: &audit"), "{sig}: audit passed through");
+            assert!(!body.contains("BrowserPolicy::default()"), "{sig}: must not hardcode the default policy");
+        }
+        let loader = &src[src.find("fn load_browser_policy(").unwrap()..];
+        let loader = &loader[..loader.find("\n}").unwrap()];
+        assert!(loader.contains("load_browser_policy_from(app.path().home_dir().ok().as_deref())"));
     }
 }
