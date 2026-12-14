@@ -3185,25 +3185,135 @@ mod exposure_audit {
         (s, e)
     }
 
-    /// Production lines of the file: every `#[cfg(test)]` top-level item is cut
-    /// out, whatever its position (code after `mod tests` is scanned too).
-    fn production(src: &str) -> Vec<String> {
-        let src = src.replace("\r\n", "\n");
-        let mut out = Vec::new();
-        let mut it = src.lines();
-        while let Some(l) = it.next() {
-            if l == "#[cfg(test)]" {
-                let item = it.next().expect("item after cfg(test)");
-                if !item.trim_end().ends_with(';') {
-                    for l in it.by_ref() {
-                        if l == "}" {
-                            break;
-                        }
-                    }
+    /// `src` with comments and the inside of string / char literals replaced by
+    /// spaces. Every newline is kept, so line numbers match the source and a brace
+    /// count over the result sees only braces that are code.
+    fn blank_code(src: &str) -> String {
+        let c: Vec<char> = src.chars().collect();
+        let mut out = String::with_capacity(src.len());
+        let blank = |out: &mut String, s: &[char]| out.extend(s.iter().map(|&x| if x == '\n' { '\n' } else { ' ' }));
+        let mut i = 0usize;
+        while i < c.len() {
+            let ch = c[i];
+            if ch == 'r' && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) {
+                let (mut j, mut h) = (i + 1, 0usize);
+                while j < c.len() && c[j] == '#' {
+                    h += 1;
+                    j += 1;
                 }
+                if j < c.len() && c[j] == '"' {
+                    let mut k = j + 1;
+                    while k < c.len() && !(c[k] == '"' && (0..h).all(|n| c.get(k + 1 + n) == Some(&'#'))) {
+                        k += 1;
+                    }
+                    let k = (k + 1 + h).min(c.len());
+                    blank(&mut out, &c[i..k]);
+                    i = k;
+                    continue;
+                }
+            }
+            if ch == '"' {
+                let mut k = i + 1;
+                while k < c.len() && c[k] != '"' {
+                    k += if c[k] == '\\' { 2 } else { 1 };
+                }
+                let k = (k + 1).min(c.len());
+                blank(&mut out, &c[i..k]);
+                i = k;
                 continue;
             }
-            out.push(l.to_owned());
+            if ch == '\'' {
+                // A char literal (`'x'`, `'\n'`, `'\''`, `'\u{..}'`); anything else is a lifetime.
+                let k = if c.get(i + 1) == Some(&'\\') {
+                    let mut j = i + 3;
+                    while j < c.len() && c[j] != '\'' {
+                        j += 1;
+                    }
+                    Some((j + 1).min(c.len()))
+                } else if c.get(i + 2) == Some(&'\'') {
+                    Some(i + 3)
+                } else {
+                    None
+                };
+                if let Some(k) = k {
+                    blank(&mut out, &c[i..k]);
+                    i = k;
+                    continue;
+                }
+            }
+            if ch == '/' && c.get(i + 1) == Some(&'/') {
+                let s = i;
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                blank(&mut out, &c[s..i]);
+                continue;
+            }
+            if ch == '/' && c.get(i + 1) == Some(&'*') {
+                let (s, mut depth) = (i, 0usize);
+                while i < c.len() {
+                    if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                blank(&mut out, &c[s..i.min(c.len())]);
+                continue;
+            }
+            out.push(ch);
+            i += 1;
+        }
+        out
+    }
+
+    /// Production lines of the file: every `#[cfg(test)]` top-level item is cut
+    /// out, whatever its position (code after `mod tests` is scanned too). An item
+    /// that ends in `;` is one line; any other item runs until its braces balance
+    /// (braces in comments, strings and char literals do not count).
+    fn production(src: &str) -> Vec<String> {
+        let src = src.replace("\r\n", "\n");
+        let blanked = blank_code(&src);
+        let (lines, code): (Vec<&str>, Vec<&str>) = (src.lines().collect(), blanked.lines().collect());
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i < lines.len() {
+            if code[i] == "#[cfg(test)]" {
+                let item = i + 1;
+                assert!(item < lines.len(), "item after cfg(test)");
+                if code[item].trim_end().ends_with(';') {
+                    i = item + 1;
+                    continue;
+                }
+                let (mut depth, mut seen, mut j) = (0i64, false, item);
+                while j < lines.len() {
+                    for ch in code[j].chars() {
+                        match ch {
+                            '{' => {
+                                depth += 1;
+                                seen = true;
+                            }
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    j += 1;
+                    if seen && depth <= 0 {
+                        break;
+                    }
+                }
+                i = j;
+                continue;
+            }
+            out.push(lines[i].to_owned());
+            i += 1;
         }
         out
     }
@@ -3575,8 +3685,22 @@ mod exposure_audit {
         assert_fixed_method_list("CheckedCredential", &["epoch", "same_value"]);
     }
 
-    /// Every `fn` in the `impl <ty>` blocks is on `allowed`, and the only trait
-    /// impl for `<ty>` is the redacted Debug.
+    /// Name of the fn declared on this line, whatever its visibility prefix (or
+    /// none) and qualifiers; comment lines declare nothing.
+    fn declared_fn_name(line: &str) -> Option<String> {
+        let t = line.trim_start();
+        if t.starts_with("//") {
+            return None;
+        }
+        let mut words = t.split_whitespace().skip_while(|w| w.starts_with("pub") || ["async", "const", "unsafe", "extern"].contains(w));
+        if words.next()? != "fn" {
+            return None;
+        }
+        Some(words.next()?.split(['(', '<']).next()?.to_owned())
+    }
+
+    /// Every `fn` in the `impl <ty>` blocks (with or without a visibility prefix)
+    /// is on `allowed`, and the only trait impl for `<ty>` is the redacted Debug.
     fn assert_fixed_method_list(ty: &str, allowed: &[&str]) {
         let owned = gate_production();
         let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -3585,9 +3709,7 @@ mod exposure_audit {
         let mut names = Vec::new();
         for (s, e) in impls {
             for l in &gate[s..=e] {
-                if let Some(rest) = l.trim_start().split(" fn ").nth(1).filter(|_| !l.trim_start().starts_with("//")) {
-                    names.push(rest.split(['(', '<']).next().unwrap().trim().to_owned());
-                }
+                names.extend(declared_fn_name(l));
             }
         }
         assert!(names.len() >= allowed.len(), "method scan looks broken for {ty}: {names:?}");
@@ -3669,12 +3791,204 @@ mod exposure_audit {
         assert!(compact(r##"let q = r#"a "b" // c"#; x.send()"##).contains(".send()"));
     }
 
+    /// r11: line indexes where `field` (`.value`, `.text`) is read as a field in
+    /// code that has comments and literals blanked. A call like `.text()` is not one.
+    fn field_reads(code: &[&str], field: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, l) in code.iter().enumerate() {
+            for (p, _) in l.match_indices(field) {
+                if !l[p + field.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(') {
+                    out.push(i);
+                }
+            }
+        }
+        out
+    }
+
+    /// r11: a free gate function can read a value out as well as a method can.
+    /// The `.value` field is read only inside `impl CheckedCredential` and `send`;
+    /// the `.text` field only inside `impl RawBody` (the places that exist today).
+    fn value_access_violations(gate: &[&str]) -> Vec<String> {
+        let blanked = blank_code(&gate.join("\n"));
+        let code: Vec<&str> = blanked.lines().collect();
+        let mut value_ok = blocks_starting(gate, "impl CheckedCredential ");
+        value_ok.extend(blocks_starting(gate, "pub(super) async fn send("));
+        let text_ok = blocks_starting(gate, "impl RawBody ");
+        let mut out = Vec::new();
+        for (field, ok) in [(".value", &value_ok), (".text", &text_ok)] {
+            for i in field_reads(&code, field) {
+                if !ok.iter().any(|(a, b)| (*a..=*b).contains(&i)) {
+                    out.push(format!("`{field}` read outside its impl (gate line {i}): {}", code[i].trim()));
+                }
+            }
+        }
+        out
+    }
+
+    /// r11: no public gate fn takes a closure or fn pointer or has a type
+    /// parameter (lifetimes are fine): that is how a free function hands a value
+    /// to the caller's code, or parses a body into the caller's type.
+    fn signature_violations(gate: &[&str]) -> Vec<String> {
+        let blanked = blank_code(&gate.join("\n"));
+        let code: Vec<&str> = blanked.lines().collect();
+        let mut out = Vec::new();
+        for (name, sig) in pub_fn_signatures(&code) {
+            for bad in ["Fn(", "FnOnce(", "FnMut(", "fn("] {
+                if sig.contains(bad) {
+                    out.push(format!("gate fn `{name}` takes a closure or fn pointer (`{bad}`): {sig}"));
+                }
+            }
+            let after = sig.split_once("fn").map_or("", |(_, r)| r);
+            let generics = after.get(name.len()..).and_then(|r| r.strip_prefix('<')).map_or("", |g| g.split('(').next().unwrap_or(""));
+            if generics.split(',').any(|g| !g.is_empty() && !g.starts_with('\'')) {
+                out.push(format!("gate fn `{name}` has a type parameter: {sig}"));
+            }
+        }
+        out
+    }
+
+    /// r11: a `type` alias (`type Token = String;`) or a renamed import
+    /// (`use … as …`) hides a type name from the scans above.
+    fn alias_violations(gate: &[&str]) -> Vec<String> {
+        let blanked = blank_code(&gate.join("\n"));
+        let mut out = Vec::new();
+        let mut stmt: Option<String> = None;
+        for (i, l) in blanked.lines().enumerate() {
+            let mut t = l.trim_start();
+            for p in ["pub(super) ", "pub(crate) ", "pub "] {
+                if let Some(r) = t.strip_prefix(p) {
+                    t = r;
+                    break;
+                }
+            }
+            if t.starts_with("type ") {
+                out.push(format!("type alias in the gate (line {i}): {}", l.trim()));
+            }
+            if stmt.is_none() && t.starts_with("use ") {
+                stmt = Some(String::new());
+            }
+            if let Some(s) = stmt.as_mut() {
+                s.push(' ');
+                s.push_str(l.trim());
+                if l.trim_end().ends_with(';') {
+                    let done = stmt.take().unwrap_or_default();
+                    if done.contains(" as ") {
+                        out.push(format!("renamed import in the gate (line {i}):{done}"));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn gate_reads_values_only_where_they_belong() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let blanked = blank_code(&gate.join("\n"));
+        let code: Vec<&str> = blanked.lines().collect();
+        assert!(field_reads(&code, ".value").len() >= 4 && field_reads(&code, ".text").len() >= 3, "field scan looks broken");
+        let v = value_access_violations(&gate);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    #[test]
+    fn gate_public_fns_take_no_closures_and_have_no_type_parameters() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let blanked = blank_code(&gate.join("\n"));
+        let code: Vec<&str> = blanked.lines().collect();
+        assert!(pub_fn_signatures(&code).len() >= 15, "signature scan looks broken");
+        let v = signature_violations(&gate);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    #[test]
+    fn gate_has_no_type_aliases_or_renamed_imports() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        assert!(gate.iter().any(|l| l.trim_start().starts_with("use super::*;")), "gate scan looks broken");
+        let v = alias_violations(&gate);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    /// The three checks above, on small in-memory gates: they flag the bad shapes
+    /// and leave today's shapes alone.
+    #[test]
+    fn gate_checks_flag_free_value_readers_and_aliases() {
+        let lines = |s: &'static str| s.lines().collect::<Vec<&str>>();
+        let with_value = lines("    pub(super) fn with_value<R>(c: &CheckedCredential, f: impl FnOnce(&str) -> R) -> R {\n        f(&c.value)\n    }");
+        assert!(!value_access_violations(&with_value).is_empty() && !signature_violations(&with_value).is_empty());
+        let parse_body = lines("    pub(super) fn parse_body<T: serde::de::DeserializeOwned>(b: &RawBody) -> Result<T, String> {\n        serde_json::from_str(&b.text).map_err(|e| e.to_string())\n    }");
+        assert!(!value_access_violations(&parse_body).is_empty() && !signature_violations(&parse_body).is_empty());
+        let stored = lines("    pub(super) fn with_stored_token<R>(\n        dir: &Path,\n        backend: &dyn SecretBackend,\n        f: impl FnOnce(&str) -> R,\n    ) -> Result<Option<R>, String> {\n        let c = load_credentials(dir, backend)?;\n        Ok(c.token.as_deref().map(f))\n    }");
+        assert!(!signature_violations(&stored).is_empty());
+        let ptr = lines("    pub(crate) fn run(f: fn(&str) -> u8) -> u8 {\n        f(\"\")\n    }");
+        assert!(!signature_violations(&ptr).is_empty());
+        let alias = lines("    type Token = String;\n    pub(super) fn current_token() -> Result<Option<Token>, String> {\n        Ok(None)\n    }");
+        assert!(!alias_violations(&alias).is_empty());
+        assert!(!alias_violations(&lines("    type CC = CheckedCredential;")).is_empty());
+        assert!(!alias_violations(&lines("    use super::{\n        RawBody as Body,\n    };")).is_empty());
+        assert!(!alias_violations(&lines("    use super::RawBody as Body;")).is_empty());
+        // What is fine today.
+        let own = lines("    impl CheckedCredential {\n        pub(super) fn same_value(&self, o: &CheckedCredential) -> bool {\n            self.value == o.value\n        }\n    }");
+        assert!(value_access_violations(&own).is_empty());
+        let fine = lines("    pub(super) fn f<'a>(o: Outgoing<'a>) -> u8 {\n        let t = resp.text();\n        1\n    }\n    // type Token = String; and .value in a comment, \"type X\"\n    use super::*;");
+        assert!(value_access_violations(&fine).is_empty() && signature_violations(&fine).is_empty() && alias_violations(&fine).is_empty());
+    }
+
+    const CUT_FIXTURE: &str = "fn head() {}\n#[cfg(test)]\nfn x() {}\nfn after() { reqwest::get(\"u\"); }\n#[cfg(test)]\nmod tests {\n    const S: &str = \"}\";\n    const C: char = '}';\n    const R: &str = r#\"}\"#;\n    // }\n    fn f() { let _ = \"impl {ty} \"; }\n}\nfn tail() {}\n#[cfg(test)]\nuse std::fmt;\nfn kept() {}\n#[cfg(test)]\nfn y(\n    a: u8,\n) -> u8 {\n    a\n}\nfn z() {}\n";
+
+    /// r11: a one-line `#[cfg(test)]` item must not swallow the production code
+    /// after it; a longer one ends where its braces balance, braces in strings,
+    /// char literals and comments aside.
+    #[test]
+    fn production_cuts_cfg_test_items_by_brace_balance() {
+        let p = production(CUT_FIXTURE).join("\n");
+        for keep in ["fn head", "fn after", "reqwest::get", "fn tail", "fn kept", "fn z"] {
+            assert!(p.contains(keep), "`{keep}` was cut: {p}");
+        }
+        for gone in ["fn x", "mod tests", "const S", "impl {ty}", "use std::fmt", "fn y"] {
+            assert!(!p.contains(gone), "`{gone}` was kept: {p}");
+        }
+    }
+
+    /// r11: CRLF text reads exactly as LF text (in memory only), and a ban in CRLF
+    /// text is seen by the same scan the structural test uses.
+    #[test]
+    fn production_reads_crlf_like_lf_and_sees_a_ban_in_it() {
+        assert_eq!(production(&CUT_FIXTURE.replace('\n', "\r\n")), production(CUT_FIXTURE));
+        let src = include_str!("api_proxy.rs");
+        let crlf = src.replace('\n', "\r\n");
+        let lf_prod = production(src);
+        assert_eq!(production(&crlf), lf_prod);
+        let outside = |prod: &[String]| {
+            let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+            let (gs, ge) = block(&lines, "mod gate {", "}");
+            compact(&lines[..gs].iter().chain(lines[ge + 1..].iter()).copied().collect::<Vec<_>>().join("\n"))
+        };
+        let clean = outside(&production(&crlf));
+        assert!(!NETWORK_AND_SECRET_TOKENS.iter().any(|t| *t != "authorization" && clean.contains(t)), "clean CRLF text has a ban");
+        let evil = outside(&production(&format!("fn evil() {{ reqwest::get(\"u\"); }}\r\n{crlf}")));
+        assert!(evil.contains("reqwest::get") && NETWORK_AND_SECRET_TOKENS.iter().any(|t| evil.contains(t)));
+    }
+
     #[test]
     fn alias_scanner_sees_renamed_imports() {
         let w = code_idents("use tokio::{net as tn};\nuse std::{process, sync::Arc};\nlet m = \"net process\"; // net");
         assert!(w.iter().any(|x| x == "net") && w.iter().any(|x| x == "process"));
         let w = code_idents("let m = \"net process\"; // net\n/* process */");
         assert!(!w.iter().any(|x| x == "net" || x == "process"), "strings and comments are blanked: {w:?}");
+    }
+
+    /// r11: a method declared without a visibility prefix is still a method.
+    #[test]
+    fn method_names_are_read_with_or_without_a_visibility_prefix() {
+        assert_eq!(declared_fn_name("        fn parse_x(&self) -> String {").as_deref(), Some("parse_x"));
+        assert_eq!(declared_fn_name("    pub(super)\tasync fn send(").as_deref(), Some("send"));
+        assert_eq!(declared_fn_name("        pub(super) fn with_value<R>(").as_deref(), Some("with_value"));
+        assert_eq!(declared_fn_name("    // fn nope()"), None);
+        assert_eq!(declared_fn_name("    impl RawBody {"), None);
     }
 
     #[test]
