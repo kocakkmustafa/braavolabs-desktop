@@ -76,8 +76,9 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 /// Parse an API base: https, or http on loopback only; no credentials, query or fragment.
-pub(crate) fn parse_base(api_url: &str) -> Result<Url, String> {
-    let url = Url::parse(api_url).map_err(|_| "Invalid API URL".to_string())?;
+/// The error is a fixed text (r12): it can travel out of the gate unchanged.
+pub(crate) fn parse_base(api_url: &str) -> Result<Url, &'static str> {
+    let url = Url::parse(api_url).map_err(|_| "Invalid API URL")?;
     let host_ok = match url.host_str() {
         Some(h) => url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(h)),
         None => false,
@@ -89,7 +90,7 @@ pub(crate) fn parse_base(api_url: &str) -> Result<Url, String> {
         || url.fragment().is_some()
         || api_url.contains('\\')
     {
-        return Err("API requires HTTPS or loopback, without credentials, query or fragment".into());
+        return Err("API requires HTTPS or loopback, without credentials, query or fragment");
     }
     Ok(url)
 }
@@ -604,11 +605,12 @@ fn select_base(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, reques
 }
 
 /// The lock must exist and match `base` before any credential is sent to it.
-fn ensure_locked(dir: &Path, base: &Url) -> Result<(), String> {
+/// Fixed error texts (r12), so a gate refusal carries no runtime value.
+fn ensure_locked(dir: &Path, base: &Url) -> Result<(), &'static str> {
     match read_locked_base(dir) {
         Some(l) if same_base(&parse_base(&l)?, base) => Ok(()),
-        Some(_) => Err("API base is locked while signed in".into()),
-        None => Err("API base is not locked".into()),
+        Some(_) => Err("API base is locked while signed in"),
+        None => Err("API base is not locked"),
     }
 }
 
@@ -845,16 +847,17 @@ mod gate {
 
     /// Read and apply a successful `/auth/refresh` answer (r7). The response body
     /// is parsed, validated and stored HERE: the new tokens exist only inside this
-    /// function; the caller learns only the outcome.
+    /// function; the caller learns only the outcome. Error texts are fixed (r12):
+    /// nothing read here can ride out in one.
     pub(super) async fn apply_refresh_response(
         state: &ApiState,
         p: &Prepared,
         backend: &dyn SecretBackend,
         started_at: u64,
         resp: reqwest::Response,
-    ) -> Result<RefreshOutcome, (u16, String)> {
-        let text = resp.text().await.map_err(|_| (503u16, "Authentication refresh temporarily unavailable".to_string()))?;
-        let invalid = || (503u16, "Invalid authentication response".to_string());
+    ) -> Result<RefreshOutcome, (u16, &'static str)> {
+        let text = resp.text().await.map_err(|_| (503u16, "Authentication refresh temporarily unavailable"))?;
+        let invalid = || (503u16, "Invalid authentication response");
         let v: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
         let token = v.get("token").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(invalid)?.to_owned();
         let new_refresh = match v.get("refreshToken") {
@@ -870,7 +873,7 @@ mod gate {
             return Ok(RefreshOutcome::Stale);
         }
         store_credentials(&p.dir, backend, &token, new_refresh.as_deref(), false)
-            .map_err(|_| (503u16, "Unable to persist refreshed session".to_string()))?;
+            .map_err(|_| (503u16, "Unable to persist refreshed session"))?;
         Ok(RefreshOutcome::Stored)
     }
 
@@ -1015,23 +1018,28 @@ mod gate {
         }
     }
 
+    /// Why a send did not happen. The texts are fixed (`&'static str`, r12): no
+    /// value read inside the gate can leave it in an error.
     pub(super) enum SendError {
         /// The session the request belongs to is gone (sign-out, login, clear,
         /// rejected refresh). Nothing was sent.
         Stale,
         /// Refused before sending (lock or destination mismatch).
-        Refused(String),
+        Refused(&'static str),
         /// The network attempt failed.
-        Network(String),
+        Network(&'static str),
     }
 
     pub(super) const STALE: &str = "Session changed; request not sent";
+
+    /// The stored session could not be read for a send (fixed text, r12).
+    const CREDENTIALS_UNREADABLE: &str = "Could not read the saved session";
 
     impl From<SendError> for String {
         fn from(e: SendError) -> String {
             match e {
                 SendError::Stale => STALE.to_owned(),
-                SendError::Refused(m) | SendError::Network(m) => m,
+                SendError::Refused(m) | SendError::Network(m) => m.to_owned(),
             }
         }
     }
@@ -1047,7 +1055,7 @@ mod gate {
         which: Which,
     ) -> Result<Option<CheckedCredential>, SendError> {
         let epoch = state.epoch_guard();
-        let creds = load_credentials(&p.dir, backend).map_err(SendError::Refused)?;
+        let creds = load_credentials(&p.dir, backend).map_err(|_| SendError::Refused(CREDENTIALS_UNREADABLE))?;
         let value = match which {
             Which::Access => creds.token,
             Which::Refresh => creds.refresh_token,
@@ -1081,7 +1089,7 @@ mod gate {
                 if inside_base(&locked, url) {
                     Ok(())
                 } else {
-                    Err(SendError::Refused(REFUSED.into()))
+                    Err(SendError::Refused(REFUSED))
                 }
             }
             None => {
@@ -1089,7 +1097,7 @@ mod gate {
                 if ok {
                     Ok(())
                 } else {
-                    Err(SendError::Refused(REFUSED.into()))
+                    Err(SendError::Refused(REFUSED))
                 }
             }
         }
@@ -1116,7 +1124,7 @@ mod gate {
                 return Err(SendError::Stale);
             }
             if !inside_base(&c.base, &out.url) {
-                return Err(SendError::Refused("Request must remain inside the configured API".into()));
+                return Err(SendError::Refused("Request must remain inside the configured API"));
             }
             ensure_locked(dir, &c.base).map_err(SendError::Refused)?;
         }
@@ -1125,7 +1133,7 @@ mod gate {
             let mut map = match body {
                 None => serde_json::Map::new(),
                 Some(Value::Object(m)) => m,
-                Some(_) => return Err(SendError::Refused("Request body must be a JSON object".into())),
+                Some(_) => return Err(SendError::Refused("Request body must be a JSON object")),
             };
             map.insert("refreshToken".into(), Value::String(c.value.clone()));
             body = Some(Value::Object(map));
@@ -1143,13 +1151,13 @@ mod gate {
             rb = rb.body(b.to_string());
         }
         let network = |e: reqwest::Error| {
-            SendError::Network(if e.is_timeout() { "API request timed out".into() } else { "API request failed".into() })
+            SendError::Network(if e.is_timeout() { "API request timed out" } else { "API request failed" })
         };
         if out.sse {
             // A stream has no total timeout, but its head must arrive.
             match tokio::time::timeout(SSE_HEAD_TIMEOUT, rb.send()).await {
                 Ok(r) => r.map_err(network),
-                Err(_) => Err(SendError::Network("API request timed out".into())),
+                Err(_) => Err(SendError::Network("API request timed out")),
             }
         } else {
             rb.send().await.map_err(network)
@@ -1252,7 +1260,7 @@ fn refresh_check<T>(r: Result<T, SendError>) -> Result<Result<T, ()>, (u16, Stri
     match r {
         Ok(v) => Ok(Ok(v)),
         Err(SendError::Stale) => Ok(Err(())),
-        Err(SendError::Refused(m)) => Err((0, m)),
+        Err(SendError::Refused(m)) => Err((0, String::from(m))),
         Err(SendError::Network(_)) => Err((503, "Authentication refresh temporarily unavailable".into())),
     }
 }
@@ -1315,7 +1323,8 @@ async fn refresh(
         return Ok(None);
     }
     // The answer is parsed and stored inside the gate; only the outcome comes back.
-    if gate::apply_refresh_response(state, p, backend, started_at, resp).await? == RefreshOutcome::Stale {
+    let outcome = gate::apply_refresh_response(state, p, backend, started_at, resp).await.map_err(|(s, m)| (s, String::from(m)))?;
+    if outcome == RefreshOutcome::Stale {
         return Ok(None);
     }
     if let Ok(mut g) = gov.0.lock() {
@@ -3274,46 +3283,85 @@ mod exposure_audit {
         out
     }
 
-    /// Production lines of the file: every `#[cfg(test)]` top-level item is cut
-    /// out, whatever its position (code after `mod tests` is scanned too). An item
-    /// that ends in `;` is one line; any other item runs until its braces balance
-    /// (braces in comments, strings and char literals do not count).
+    /// r12: where the item that starts at `code[line][col..]` ends, as (line, col)
+    /// of its last char. Attributes (`#[..]`) and blanked doc/comment text before
+    /// the item are skipped. The item ends at the first `;` outside every bracket
+    /// (`const A: [&str; 2] = [..];`, `use x;`) or where its first top-level brace
+    /// block closes (`fn`, `mod`, `impl`). `None`: it never ends.
+    fn item_end(code: &[Vec<char>], line: usize, col: usize) -> Option<(usize, usize)> {
+        let (mut attr, mut started, mut skip, mut parens, mut braces) = (0usize, false, false, 0i64, 0i64);
+        for (l, row) in code.iter().enumerate().skip(line) {
+            let from = if l == line { col } else { 0 };
+            for (k, &ch) in row.iter().enumerate().skip(from) {
+                if skip {
+                    skip = false;
+                    continue;
+                }
+                if !started {
+                    if attr > 0 {
+                        match ch {
+                            '[' => attr += 1,
+                            ']' => attr -= 1,
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    if ch.is_whitespace() {
+                        continue;
+                    }
+                    if ch == '#' && row.get(k + 1) == Some(&'[') {
+                        attr = 1;
+                        skip = true;
+                        continue;
+                    }
+                    started = true;
+                }
+                match ch {
+                    '(' | '[' => parens += 1,
+                    ')' | ']' => parens -= 1,
+                    '{' => braces += 1,
+                    '}' => {
+                        braces -= 1;
+                        // `use a::{B, C};` / `const X: T = { .. };`: the `;` ends it.
+                        let semi_next = row[k + 1..].iter().find(|c| !c.is_whitespace()) == Some(&';');
+                        if braces <= 0 && parens <= 0 && !semi_next {
+                            return Some((l, k));
+                        }
+                    }
+                    ';' if braces <= 0 && parens <= 0 => return Some((l, k)),
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    /// Production lines of the file: every top-level `#[cfg(test)]` item is cut
+    /// out, whatever its position (code after `mod tests` is scanned too). Other
+    /// attributes and doc lines between `#[cfg(test)]` and the item are part of it
+    /// (r12); a braceless item (`const …;`, `use …;`, over several lines too) ends
+    /// at its `;`, any other item where its braces balance (braces in comments,
+    /// strings and char literals do not count). Code after the item on its last
+    /// line stays.
     fn production(src: &str) -> Vec<String> {
+        const CFG_TEST: &str = "#[cfg(test)]";
         let src = src.replace("\r\n", "\n");
         let blanked = blank_code(&src);
-        let (lines, code): (Vec<&str>, Vec<&str>) = (src.lines().collect(), blanked.lines().collect());
+        let lines: Vec<Vec<char>> = src.lines().map(|l| l.chars().collect()).collect();
+        let code: Vec<Vec<char>> = blanked.lines().map(|l| l.chars().collect()).collect();
         let mut out = Vec::new();
         let mut i = 0usize;
         while i < lines.len() {
-            if code[i] == "#[cfg(test)]" {
-                let item = i + 1;
-                assert!(item < lines.len(), "item after cfg(test)");
-                if code[item].trim_end().ends_with(';') {
-                    i = item + 1;
-                    continue;
-                }
-                let (mut depth, mut seen, mut j) = (0i64, false, item);
-                while j < lines.len() {
-                    for ch in code[j].chars() {
-                        match ch {
-                            '{' => {
-                                depth += 1;
-                                seen = true;
-                            }
-                            '}' => depth -= 1,
-                            _ => {}
-                        }
-                    }
-                    j += 1;
-                    if seen && depth <= 0 {
-                        break;
-                    }
-                }
-                i = j;
+            if !code[i].starts_with(&CFG_TEST.chars().collect::<Vec<_>>()) {
+                out.push(lines[i].iter().collect());
+                i += 1;
                 continue;
             }
-            out.push(lines[i].to_owned());
-            i += 1;
+            let Some((j, k)) = item_end(&code, i, CFG_TEST.len()) else { break };
+            if code[j][k + 1..].iter().any(|c| !c.is_whitespace()) {
+                out.push(lines[j][k + 1..].iter().collect());
+            }
+            i = j + 1;
         }
         out
     }
@@ -3808,14 +3856,28 @@ mod exposure_audit {
     /// r11: a free gate function can read a value out as well as a method can.
     /// The `.value` field is read only inside `impl CheckedCredential` and `send`;
     /// the `.text` field only inside `impl RawBody` (the places that exist today).
+    /// r12: the stored pair (`.token`, `.refresh_token`) is read only by the
+    /// functions that read it today: the session summary, the presence checks, the
+    /// masker snapshot, the checked-credential builder and the legacy migration.
     fn value_access_violations(gate: &[&str]) -> Vec<String> {
         let blanked = blank_code(&gate.join("\n"));
         let code: Vec<&str> = blanked.lines().collect();
         let mut value_ok = blocks_starting(gate, "impl CheckedCredential ");
         value_ok.extend(blocks_starting(gate, "pub(super) async fn send("));
         let text_ok = blocks_starting(gate, "impl RawBody ");
+        let mut token_ok = Vec::new();
+        for head in [
+            "pub(super) fn session(",
+            "pub(super) fn has_credentials(",
+            "pub(super) fn has_refresh(",
+            "pub(super) fn snapshot(",
+            "pub(super) fn credential_for_send(",
+            "pub(super) fn migrate_legacy_secrets(",
+        ] {
+            token_ok.extend(blocks_starting(gate, head));
+        }
         let mut out = Vec::new();
-        for (field, ok) in [(".value", &value_ok), (".text", &text_ok)] {
+        for (field, ok) in [(".value", &value_ok), (".text", &text_ok), (".token", &token_ok), (".refresh_token", &token_ok)] {
             for i in field_reads(&code, field) {
                 if !ok.iter().any(|(a, b)| (*a..=*b).contains(&i)) {
                     out.push(format!("`{field}` read outside its impl (gate line {i}): {}", code[i].trim()));
@@ -3842,6 +3904,13 @@ mod exposure_audit {
             let generics = after.get(name.len()..).and_then(|r| r.strip_prefix('<')).map_or("", |g| g.split('(').next().unwrap_or(""));
             if generics.split(',').any(|g| !g.is_empty() && !g.starts_with('\'')) {
                 out.push(format!("gate fn `{name}` has a type parameter: {sig}"));
+            }
+            // r12: `impl Trait` as an argument or return type is a hidden type
+            // parameter (`out: impl Extend<String>`, `-> impl AsRef<str>`).
+            for (p, _) in sig.match_indices("impl") {
+                if !sig[..p].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    out.push(format!("gate fn `{name}` takes or returns `impl Trait`: {sig}"));
+                }
             }
         }
         out
@@ -3872,8 +3941,11 @@ mod exposure_audit {
                 s.push_str(l.trim());
                 if l.trim_end().ends_with(';') {
                     let done = stmt.take().unwrap_or_default();
-                    if done.contains(" as ") {
-                        out.push(format!("renamed import in the gate (line {i}):{done}"));
+                    // r12: `as _` (a trait brought into scope unnamed) names nothing,
+                    // so it hides nothing; `use base64::Engine as _;` is one today.
+                    let named = |r: &str| r.trim_start().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("") != "_";
+                    if done.split(" as ").skip(1).any(named) {
+                        out.push(format!("renamed import (line {i}):{done}"));
                     }
                 }
             }
@@ -3888,6 +3960,7 @@ mod exposure_audit {
         let blanked = blank_code(&gate.join("\n"));
         let code: Vec<&str> = blanked.lines().collect();
         assert!(field_reads(&code, ".value").len() >= 4 && field_reads(&code, ".text").len() >= 3, "field scan looks broken");
+        assert!(field_reads(&code, ".token").len() >= 5 && field_reads(&code, ".refresh_token").len() >= 5, "token scan looks broken");
         let v = value_access_violations(&gate);
         assert!(v.is_empty(), "{v:#?}");
     }
@@ -3910,6 +3983,258 @@ mod exposure_audit {
         assert!(gate.iter().any(|l| l.trim_start().starts_with("use super::*;")), "gate scan looks broken");
         let v = alias_violations(&gate);
         assert!(v.is_empty(), "{v:#?}");
+    }
+
+    /// r12: every place `ty { … }` is built or unpacked (`let T { value, .. } = c`)
+    /// in `lines`, as (line index, the braced part without whitespace). The struct
+    /// declaration, `impl`/`for` headers and a `-> T {` return type are not uses.
+    /// Comments and literals are blanked first.
+    fn struct_uses(lines: &[&str], ty: &str) -> Vec<(usize, String)> {
+        let s: Vec<char> = blank_code(&lines.join("\n")).chars().collect();
+        let t: Vec<char> = ty.chars().collect();
+        let is_id = |c: char| c.is_alphanumeric() || c == '_';
+        let mut out = Vec::new();
+        for i in 0..s.len().saturating_sub(t.len()) {
+            if s[i..i + t.len()] != t[..] || (i > 0 && is_id(s[i - 1])) || s.get(i + t.len()).is_some_and(|&c| is_id(c)) {
+                continue;
+            }
+            let mut j = i + t.len();
+            while j < s.len() && s[j].is_whitespace() {
+                j += 1;
+            }
+            if s.get(j) != Some(&'{') {
+                continue;
+            }
+            let mut b = i;
+            while b > 0 && s[b - 1].is_whitespace() {
+                b -= 1;
+            }
+            // `-> T {`: a return type before the function body, not a use.
+            if b >= 2 && s[b - 2] == '-' && s[b - 1] == '>' {
+                continue;
+            }
+            let mut a = b;
+            while a > 0 && is_id(s[a - 1]) {
+                a -= 1;
+            }
+            let prev: String = s[a..b].iter().collect();
+            if ["struct", "impl", "for"].contains(&prev.as_str()) {
+                continue;
+            }
+            let (mut depth, mut e) = (0i64, j);
+            while e < s.len() {
+                match s[e] {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                e += 1;
+            }
+            let line = s[..i].iter().filter(|&&c| c == '\n').count();
+            out.push((line, s[i..=e.min(s.len() - 1)].iter().filter(|c| !c.is_whitespace()).collect()));
+        }
+        out
+    }
+
+    /// r12: the value types are built or unpacked only where they are today (one
+    /// construction each for `CheckedCredential` and `RawBody`, two for
+    /// `Credentials`: signed out / from the backend; `LegacySecrets` is built by
+    /// serde only). A destructuring pattern reads a field as well as `.value` does.
+    const VALUE_TYPE_USES: [(&str, &[&str]); 4] = [
+        ("CheckedCredential", &["CheckedCredential{base:p.base.clone(),epoch:p.epoch,value}"]),
+        ("RawBody", &["RawBody{text:String::from_utf8_lossy(&out).into_owned()}"]),
+        ("Credentials", &["Credentials{token:None,refresh_token:None}", "Credentials{token:backend.get(ACCT_TOKEN)?,refresh_token:backend.get(ACCT_REFRESH)?}"]),
+        ("LegacySecrets", &[]),
+    ];
+
+    fn value_type_use_violations(gate: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (ty, allowed) in VALUE_TYPE_USES {
+            let mut left: Vec<&str> = allowed.to_vec();
+            for (line, used) in struct_uses(gate, ty) {
+                match left.iter().position(|a| *a == used) {
+                    Some(p) => {
+                        left.remove(p);
+                    }
+                    None => out.push(format!("`{ty}` built or unpacked outside its known places (gate line {line}): {used}")),
+                }
+            }
+        }
+        out
+    }
+
+    /// r12: `AuthSession` (what the webview learns) is built only in
+    /// `gate::session_of`, twice (signed in / refresh only), anywhere in the module.
+    fn auth_session_violations(prod: &[&str]) -> Vec<String> {
+        let ok = blocks_starting(prod, "pub(super) fn session_of(");
+        let uses = struct_uses(prod, "AuthSession");
+        let mut out: Vec<String> = uses
+            .iter()
+            .filter(|(l, _)| !ok.iter().any(|(a, b)| (*a..=*b).contains(l)))
+            .map(|(l, u)| format!("`AuthSession` built outside `session_of` (line {l}): {u}"))
+            .collect();
+        if out.is_empty() && uses.len() != 2 {
+            out.push(format!("`AuthSession` is built {} times in `session_of` (2 expected)", uses.len()));
+        }
+        out
+    }
+
+    /// r12: `SendError` carries fixed texts only: every variant payload is `&'static str`.
+    fn send_error_violations(gate: &[&str]) -> Vec<String> {
+        let Some((s, e)) = blocks_starting(gate, "pub(super) enum SendError").first().copied() else {
+            return vec!["no `SendError` enum in the gate".to_owned()];
+        };
+        let body = compact(&blank_code(&gate[s + 1..e].join("\n")));
+        let mut out = Vec::new();
+        for part in body.split('(').skip(1) {
+            let payload = part.split(')').next().unwrap_or("");
+            if payload != "&'staticstr" {
+                out.push(format!("`SendError` carries `{payload}`, not a fixed text"));
+            }
+        }
+        out
+    }
+
+    /// r12: text built at run time inside the gate can carry a value out in an
+    /// error. `format!`/`write!`, a leaked string and `ToString::to_string` are not
+    /// used there at all; `.to_string()`, `.to_owned()`, `.into()` and
+    /// `String::from(` only take a string literal or a CONST. The places that
+    /// build non-error text today are exempt: `Masker::mask` (the masked text),
+    /// `send` (the request body), `From<SendError> for String` (its fixed payload),
+    /// the scrubbed login body and the refreshed token (it stays in the gate).
+    const BUILT_TEXT_OK_LINES: [&str; 2] = [
+        "Ok(v.to_string())",
+        "let token = v.get(\"token\").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(invalid)?.to_owned();",
+    ];
+
+    fn error_text_violations(gate: &[&str]) -> Vec<String> {
+        let blanked = blank_code(&gate.join("\n"));
+        let code: Vec<Vec<char>> = blanked.lines().map(|l| l.chars().collect()).collect();
+        let mut ok = blocks_starting(gate, "pub(super) fn mask(");
+        ok.extend(blocks_starting(gate, "pub(super) async fn send("));
+        ok.extend(blocks_starting(gate, "impl From<SendError> for String"));
+        let is_const = |w: &str| w.starts_with(|c: char| c.is_ascii_uppercase()) && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        let mut out = Vec::new();
+        for (i, l) in gate.iter().enumerate() {
+            if ok.iter().any(|(a, b)| (*a..=*b).contains(&i)) || BUILT_TEXT_OK_LINES.contains(&l.trim()) {
+                continue;
+            }
+            let src: Vec<char> = l.chars().collect();
+            let c: String = code[i].iter().collect();
+            for bad in ["format!(", "write!(", "writeln!(", "format_args!(", ".leak(", "Box::leak", "into_boxed_str", "ToString::to_string"] {
+                if c.contains(bad) {
+                    out.push(format!("`{bad}` in the gate (line {i}): {}", l.trim()));
+                }
+            }
+            for call in [".to_string()", ".to_owned()", ".into()"] {
+                for (p, _) in c.match_indices(call) {
+                    let p = c[..p].chars().count();
+                    let recv: String = src[..p].iter().rev().take_while(|&&x| x.is_alphanumeric() || x == '_').collect::<Vec<_>>().into_iter().rev().collect();
+                    let literal = p > 0 && matches!(src[p - 1], '"' | '#');
+                    if !literal && !is_const(&recv) {
+                        out.push(format!("`{call}` of a run-time value in the gate (line {i}): {}", l.trim()));
+                    }
+                }
+            }
+            for (p, _) in c.match_indices("String::from(") {
+                let p = c[..p].chars().count() + "String::from(".len();
+                let arg: String = src[p..].iter().take_while(|&&x| x.is_alphanumeric() || x == '_').collect();
+                if src.get(p) != Some(&'"') && !is_const(&arg) {
+                    out.push(format!("`String::from(` of a run-time value in the gate (line {i}): {}", l.trim()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn gate_builds_and_unpacks_value_types_only_where_they_belong() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let found: usize = VALUE_TYPE_USES.iter().map(|(ty, _)| struct_uses(&gate, ty).len()).sum();
+        assert!(found >= 4, "value-type scan looks broken: {found}");
+        let v = value_type_use_violations(&gate);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    #[test]
+    fn auth_session_is_built_only_in_session_of() {
+        let prod = production(include_str!("api_proxy.rs"));
+        let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+        let v = auth_session_violations(&lines);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    #[test]
+    fn gate_error_texts_are_fixed() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let v = send_error_violations(&gate);
+        assert!(v.is_empty(), "{v:#?}");
+        let v = error_text_violations(&gate);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    /// r12: an alias outside the gate is seen inside it through `use super::*`,
+    /// so the alias scan covers the whole module's production code.
+    #[test]
+    fn api_proxy_has_no_type_aliases_or_renamed_imports() {
+        let prod = production(include_str!("api_proxy.rs"));
+        let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+        assert!(lines.iter().any(|l| l.starts_with("use base64::Engine as _;")), "module scan looks broken");
+        let v = alias_violations(&lines);
+        assert!(v.is_empty(), "{v:#?}");
+    }
+
+    /// The r12 checks on small in-memory sources: they flag the r11 bypasses and
+    /// leave today's shapes alone.
+    #[test]
+    fn r12_checks_flag_patterns_sessions_aliases_and_built_texts() {
+        let lines = |s: &'static str| s.lines().collect::<Vec<&str>>();
+        // Unpacking a value type in a free function (r11 Q10c).
+        let unpack = lines("    fn describe(c: &CheckedCredential) -> bool {\n        let CheckedCredential { value, .. } = c;\n        value.is_empty()\n    }");
+        assert!(!value_type_use_violations(&unpack).is_empty());
+        assert!(!value_type_use_violations(&lines("    let RawBody { text } = b;")).is_empty());
+        assert!(!value_type_use_violations(&lines("    let LegacySecrets {\n        token, ..\n    } = s;")).is_empty());
+        // A new session builder that reads the stored token (r11 Q17).
+        let full = lines("    pub(super) fn session_full(dir: &Path, backend: &dyn SecretBackend) -> Result<AuthSession, String> {\n        let c = load_credentials(dir, backend)?;\n        Ok(AuthSession { signed_in: true, placeholder: c.token })\n    }");
+        assert!(!auth_session_violations(&full).is_empty() && !value_access_violations(&full).is_empty());
+        // `impl Trait` in a gate signature.
+        assert!(!signature_violations(&lines("    pub(super) fn fill(out: impl Extend<String>) -> u8 {\n        0\n    }")).is_empty());
+        assert!(!signature_violations(&lines("    pub(super) fn peek(d: &Path) -> Option<impl AsRef<str>> {\n        None::<String>\n    }")).is_empty());
+        // An alias outside the gate (r11 S7b); `as _` is fine.
+        assert!(!alias_violations(&lines("type Token = String;\nuse base64::Engine as _;")).is_empty());
+        assert!(alias_violations(&lines("use base64::Engine as _;\nuse std::{fmt::Write as _, io};")).is_empty());
+        assert!(!alias_violations(&lines("use std::{fmt::Write as _, io as stdio};")).is_empty());
+        // A value in an error text (r11 Q19, Q18r) and the other run-time builders.
+        for bad in [
+            "        let invalid = || (503u16, format!(\"Invalid authentication response: {text}\"));",
+            "        ensure_locked(&p.dir, &p.base).map_err(|e| SendError::Refused(Box::leak(e.into_boxed_str())))?;",
+            "            let c = chunk.map_err(|e| e.to_string())?;",
+            "            return Err(value.to_owned());",
+            "            Err(String::from(value))",
+            "            Err(t.clone().into())",
+            "            .map_err(ToString::to_string)?;",
+        ] {
+            assert!(!error_text_violations(&[bad]).is_empty(), "not flagged: {bad}");
+        }
+        assert!(!send_error_violations(&lines("    pub(super) enum SendError {\n        Stale,\n        Refused(String),\n    }")).is_empty());
+        // What is fine today.
+        for fine in [
+            "            Err(_) => Err(\"Could not release the API base lock\".into()),",
+            "                    return Err(LOGIN_REPLACED.to_owned());",
+            "        Err(String::from(\"x\"))",
+            "        Err(String::from(STALE))",
+            "    // format!(\"{value}\") in a comment, \"value.to_string()\" in a literal",
+        ] {
+            assert!(error_text_violations(&[fine]).is_empty(), "flagged: {fine}");
+        }
+        assert!(send_error_violations(&lines("    pub(super) enum SendError {\n        /// Gone (a comment (with parens)).\n        Stale,\n        Refused(&'static str),\n    }")).is_empty());
     }
 
     /// The three checks above, on small in-memory gates: they flag the bad shapes
@@ -3951,6 +4276,24 @@ mod exposure_audit {
         for gone in ["fn x", "mod tests", "const S", "impl {ty}", "use std::fmt", "fn y"] {
             assert!(!p.contains(gone), "`{gone}` was kept: {p}");
         }
+    }
+
+    const CUT_FIXTURE_R12: &str = "fn head() {}\n#[cfg(test)]\n#[allow(dead_code)]\nconst PROBE: u8 = 0;\nfn after() { reqwest::get(\"u\"); }\n#[cfg(test)] #[allow(unused_imports)] use std::fmt;\nfn after2() {}\n#[cfg(test)]\n/// doc {\n#[allow(dead_code)]\nconst A: [&str; 2] = [\n    \"a {\",\n    \"b\",\n];\nfn after3() {}\n#[cfg(test)]\n#[cfg_attr(\n    test,\n    allow(dead_code)\n)]\nfn gone() {\n}\nfn after4() {}\n#[cfg(test)] use std::io; fn after5() {}\n#[cfg(test)] mod t { fn inner() {} }\nfn after6() {}\n#[cfg(test)]\npub(crate) use a::{B, C};\nfn after7() {}\n";
+
+    /// r12: attributes and doc lines between `#[cfg(test)]` and its item belong
+    /// to the item, and a braceless item (one line or several) ends at its `;`:
+    /// the production code after it is kept, in LF and CRLF text alike.
+    #[test]
+    fn production_skips_attributes_and_stops_at_braceless_items() {
+        let p = production(CUT_FIXTURE_R12).join("\n");
+        for keep in ["fn head", "fn after()", "reqwest::get", "fn after2", "fn after3", "fn after4", "fn after5", "fn after6", "fn after7"] {
+            assert!(p.contains(keep), "`{keep}` was cut: {p}");
+        }
+        for gone in ["PROBE", "use std::fmt", "const A", "\"a {\"", "fn gone", "use std::io", "fn inner", "mod t", "use a::"] {
+            assert!(!p.contains(gone), "`{gone}` was kept: {p}");
+        }
+        assert!(!p.lines().any(|l| l.trim() == ";"), "a stray `;` was kept: {p}");
+        assert_eq!(production(&CUT_FIXTURE_R12.replace('\n', "\r\n")), production(CUT_FIXTURE_R12));
     }
 
     /// r11: CRLF text reads exactly as LF text (in memory only), and a ban in CRLF
