@@ -19,7 +19,13 @@ pub fn release_url_ok(url: &str) -> bool {
     if rest.contains("..") || rest.contains('@') {
         return false;
     }
-    url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\' | b'<' | b'>' | b'`' | b'^' | b'{' | b'}' | b'|'))
+    url.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(
+                b,
+                b'"' | b'\\' | b'<' | b'>' | b'`' | b'^' | b'{' | b'}' | b'|'
+            )
+    })
 }
 
 /// Open `url` in the default browser. Refuses anything [`release_url_ok`] refuses.
@@ -54,8 +60,12 @@ mod tests {
 
     #[test]
     fn accepts_only_https_links_under_the_project_account() {
-        assert!(release_url_ok("https://github.com/kocakkmustafa/braavolabs-desktop/releases/tag/v1.2.0"));
-        assert!(release_url_ok("https://github.com/kocakkmustafa/braavolabs-desktop/releases"));
+        assert!(release_url_ok(
+            "https://github.com/kocakkmustafa/braavolabs-desktop/releases/tag/v1.2.0"
+        ));
+        assert!(release_url_ok(
+            "https://github.com/kocakkmustafa/braavolabs-desktop/releases"
+        ));
         for bad in [
             "",
             "https://github.com/kocakkmustafa/",
@@ -80,7 +90,10 @@ mod tests {
         ] {
             assert!(!release_url_ok(bad), "{bad:?}");
         }
-        assert!(!release_url_ok(&format!("{ALLOWED_PREFIX}{}", "a".repeat(300))));
+        assert!(!release_url_ok(&format!(
+            "{ALLOWED_PREFIX}{}",
+            "a".repeat(300)
+        )));
     }
 
     #[test]

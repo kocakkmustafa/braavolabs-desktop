@@ -99,7 +99,9 @@ impl Session {
             PtyState::Killed => "killed by user".to_string(),
             PtyState::Exited => format!(
                 "exited ({})",
-                self.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "signal".to_string())
+                self.exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_string())
             ),
         };
         format!(
@@ -152,7 +154,10 @@ impl PtyHostState {
     /// the cap check that consumes this fails closed (refuses a new session).
     pub fn running_count(&self) -> usize {
         match self.0.lock() {
-            Ok(map) => map.values().filter(|s| s.state == PtyState::Running).count(),
+            Ok(map) => map
+                .values()
+                .filter(|s| s.state == PtyState::Running)
+                .count(),
             Err(_) => usize::MAX,
         }
     }
@@ -164,8 +169,14 @@ impl PtyHostState {
     /// `portable_pty` Child does NOT kill the process, so a lost cap race would
     /// otherwise leak a live vendor CLI.
     pub fn register(&self, id: String, mut session: Session) -> Result<(), String> {
-        let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
-        let running = map.values().filter(|s| s.state == PtyState::Running).count();
+        let mut map = self
+            .0
+            .lock()
+            .map_err(|_| "pty state poisoned".to_string())?;
+        let running = map
+            .values()
+            .filter(|s| s.state == PtyState::Running)
+            .count();
         if running >= MAX_PTY_SESSIONS {
             kill_tree(&mut session.child);
             return Err(format!("session cap reached ({MAX_PTY_SESSIONS})"));
@@ -193,8 +204,13 @@ impl PtyHostState {
     /// Write user keystrokes into a running session + count INPUT bytes. Content
     /// is never stored; a non-running session is an honest error.
     pub fn write_input(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
-        let s = map.get_mut(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
+        let mut map = self
+            .0
+            .lock()
+            .map_err(|_| "pty state poisoned".to_string())?;
+        let s = map
+            .get_mut(id)
+            .ok_or_else(|| format!("no such PTY session: {id}"))?;
         if s.state != PtyState::Running {
             return Err("PTY session is not running".into());
         }
@@ -206,10 +222,20 @@ impl PtyHostState {
 
     /// Resize the PTY (terminal panel resized). No-op error if the session is gone.
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
-        let map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
-        let s = map.get(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
+        let map = self
+            .0
+            .lock()
+            .map_err(|_| "pty state poisoned".to_string())?;
+        let s = map
+            .get(id)
+            .ok_or_else(|| format!("no such PTY session: {id}"))?;
         s.master
-            .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
             .map_err(|e| e.to_string())
     }
 
@@ -223,8 +249,13 @@ impl PtyHostState {
     /// `getpgid(pid) == pid` cannot tell apart. A repeated Kill is therefore a no-op that still answers Ok.
     /// (While a session is `Running` nobody has waited for its child, so the pid cannot have been reused.)
     pub fn kill(&self, id: &str) -> Result<(), String> {
-        let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
-        let s = map.get_mut(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
+        let mut map = self
+            .0
+            .lock()
+            .map_err(|_| "pty state poisoned".to_string())?;
+        let s = map
+            .get_mut(id)
+            .ok_or_else(|| format!("no such PTY session: {id}"))?;
         if s.state != PtyState::Running {
             return Ok(());
         }
@@ -347,29 +378,59 @@ pub fn pty_policy(cwd: &Path, vendor_state_dir: Option<&Path>) -> SandboxPolicy 
         write_roots.push(vdir.to_path_buf());
         read_only_subpaths.extend(vendor_read_only_paths(vdir));
     }
-    SandboxPolicy { read_roots, write_roots, allow_network: true, read_only_subpaths }
+    SandboxPolicy {
+        read_roots,
+        write_roots,
+        allow_network: true,
+        read_only_subpaths,
+    }
 }
 
 /// The git control paths of the project that a sandboxed session may not write.
 pub fn git_read_only_paths(cwd: &Path) -> Vec<PathBuf> {
     let git = cwd.join(".git");
-    ["config", "config.worktree", "hooks", "info"].iter().map(|n| git.join(n)).collect()
+    ["config", "config.worktree", "hooks", "info"]
+        .iter()
+        .map(|n| git.join(n))
+        .collect()
 }
 
 /// Names inside a vendor state dir that carry a command or standing instruction
 /// the CLI would act on at its next start. Matched by the dir's own name.
 fn vendor_read_only_names(vendor_dir_name: &str) -> &'static [&'static str] {
     match vendor_dir_name {
-        ".claude" => &["settings.json", "settings.local.json", "hooks", "commands", "agents", "skills", "plugins", "CLAUDE.md"],
-        ".codex" => &["config.toml", "hooks", "prompts", "rules", "AGENTS.md", "instructions.md"],
+        ".claude" => &[
+            "settings.json",
+            "settings.local.json",
+            "hooks",
+            "commands",
+            "agents",
+            "skills",
+            "plugins",
+            "CLAUDE.md",
+        ],
+        ".codex" => &[
+            "config.toml",
+            "hooks",
+            "prompts",
+            "rules",
+            "AGENTS.md",
+            "instructions.md",
+        ],
         _ => &[],
     }
 }
 
 /// The read-only carve-outs inside the vendor state dir `vdir` (see `pty_policy`).
 pub fn vendor_read_only_paths(vdir: &Path) -> Vec<PathBuf> {
-    let name = vdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    vendor_read_only_names(&name).iter().map(|n| vdir.join(n)).collect()
+    let name = vdir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    vendor_read_only_names(&name)
+        .iter()
+        .map(|n| vdir.join(n))
+        .collect()
 }
 
 // ── low-level PTY open ────────────────────────────────────────────────────────
@@ -402,7 +463,12 @@ pub fn open_pty_child(
     }
     let pty_system = native_pty_system();
     let pair = pty_system
-        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
         .map_err(|e| e.to_string())?;
 
     let mut cmd = CommandBuilder::new(&wrapped_argv[0]);
@@ -423,7 +489,12 @@ pub fn open_pty_child(
 
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    Ok(PtyChild { child, master: pair.master, writer, reader })
+    Ok(PtyChild {
+        child,
+        master: pair.master,
+        writer,
+        reader,
+    })
 }
 
 // ── dependency-free base64 (output event payload) ─────────────────────────────
@@ -442,8 +513,16 @@ pub fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
         out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { ALPHABET[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { ALPHABET[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -457,7 +536,10 @@ mod tests {
 
     fn unique_tmpdir() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let c = COUNTER.fetch_add(1, Ordering::Relaxed);
         let mut p = std::env::temp_dir();
         p.push(format!("braavolabs-pty-{n}-{c}"));
@@ -539,12 +621,25 @@ mod tests {
         let cwd = home.join("braavo-proj-xyz");
         let vdir = home.join(".claude");
         let pol = pty_policy(&cwd, Some(&vdir));
-        assert!(pol.allow_network, "a vendor CLI must reach its provider API");
+        assert!(
+            pol.allow_network,
+            "a vendor CLI must reach its provider API"
+        );
         assert!(pol.read_roots.contains(&cwd), "cwd is readable");
-        assert!(pol.read_roots.contains(&vdir), "the vendor state dir is readable");
-        assert_eq!(pol.write_roots, vec![cwd.clone(), vdir.clone()], "write = cwd + vendor dir");
+        assert!(
+            pol.read_roots.contains(&vdir),
+            "the vendor state dir is readable"
+        );
+        assert_eq!(
+            pol.write_roots,
+            vec![cwd.clone(), vdir.clone()],
+            "write = cwd + vendor dir"
+        );
         // The vendor profile must be a SAFE policy the host will enforce.
-        assert!(super::super::sandbox::validate(&pol).is_ok(), "pty_policy must validate");
+        assert!(
+            super::super::sandbox::validate(&pol).is_ok(),
+            "pty_policy must validate"
+        );
 
         // Without a vendor dir: still valid, write = cwd only.
         let pol2 = pty_policy(&cwd, None);
@@ -559,26 +654,49 @@ mod tests {
     fn pty_policy_carves_git_control_files_and_vendor_hooks_out_of_the_write_roots() {
         let home = PathBuf::from(std::env::var("HOME").expect("HOME set on unix"));
         let cwd = home.join("braavo-proj-ro");
-        for (vname, expect) in [(".claude", ["settings.json", "hooks", "commands", "CLAUDE.md"]), (".codex", ["config.toml", "hooks", "prompts", "AGENTS.md"])] {
+        for (vname, expect) in [
+            (
+                ".claude",
+                ["settings.json", "hooks", "commands", "CLAUDE.md"],
+            ),
+            (".codex", ["config.toml", "hooks", "prompts", "AGENTS.md"]),
+        ] {
             let vdir = home.join(vname);
             let pol = pty_policy(&cwd, Some(&vdir));
             for n in ["config", "config.worktree", "hooks", "info"] {
-                assert!(pol.read_only_subpaths.contains(&cwd.join(".git").join(n)), ".git/{n} is read-only");
+                assert!(
+                    pol.read_only_subpaths.contains(&cwd.join(".git").join(n)),
+                    ".git/{n} is read-only"
+                );
             }
             for n in expect {
-                assert!(pol.read_only_subpaths.contains(&vdir.join(n)), "{vname}/{n} is read-only");
+                assert!(
+                    pol.read_only_subpaths.contains(&vdir.join(n)),
+                    "{vname}/{n} is read-only"
+                );
             }
             // every carve-out sits inside a write root, and the policy still validates
             for ro in &pol.read_only_subpaths {
-                assert!(pol.write_roots.iter().any(|w| ro.starts_with(w)), "{ro:?} is under a write root");
+                assert!(
+                    pol.write_roots.iter().any(|w| ro.starts_with(w)),
+                    "{ro:?} is under a write root"
+                );
             }
             assert!(super::super::sandbox::validate(&pol).is_ok());
         }
         // history/credential files of the vendor dir are NOT carved out (the CLI must keep writing them)
         let pol = pty_policy(&cwd, Some(&home.join(".claude")));
-        assert!(!pol.read_only_subpaths.iter().any(|p| p.ends_with("projects") || p.ends_with(".credentials.json")));
+        assert!(!pol
+            .read_only_subpaths
+            .iter()
+            .any(|p| p.ends_with("projects") || p.ends_with(".credentials.json")));
         // an unknown vendor dir adds nothing but the git paths; no vendor dir → only the git paths
-        assert_eq!(pty_policy(&cwd, Some(&home.join(".other"))).read_only_subpaths.len(), 4);
+        assert_eq!(
+            pty_policy(&cwd, Some(&home.join(".other")))
+                .read_only_subpaths
+                .len(),
+            4
+        );
         assert_eq!(pty_policy(&cwd, None).read_only_subpaths.len(), 4);
     }
 
@@ -608,10 +726,21 @@ mod tests {
         let cwd = unique_tmpdir();
         let mut ids = vec![];
         for i in 0..MAX_PTY_SESSIONS {
-            let bundle = open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80)
-                .expect("open cat pty");
-            let PtyChild { child, master, writer, .. } = bundle;
-            let sess = Session::new(child, master, writer, "claude".into(), cwd.to_string_lossy().into());
+            let bundle =
+                open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80).expect("open cat pty");
+            let PtyChild {
+                child,
+                master,
+                writer,
+                ..
+            } = bundle;
+            let sess = Session::new(
+                child,
+                master,
+                writer,
+                "claude".into(),
+                cwd.to_string_lossy().into(),
+            );
             let id = format!("s{i}");
             state.register(id.clone(), sess).expect("under cap");
             ids.push(id);
@@ -619,8 +748,19 @@ mod tests {
         assert_eq!(state.running_count(), MAX_PTY_SESSIONS);
         // The (cap+1)th registration is refused — and its child is torn down.
         let overflow = open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80).unwrap();
-        let PtyChild { child, master, writer, .. } = overflow;
-        let sess = Session::new(child, master, writer, "claude".into(), cwd.to_string_lossy().into());
+        let PtyChild {
+            child,
+            master,
+            writer,
+            ..
+        } = overflow;
+        let sess = Session::new(
+            child,
+            master,
+            writer,
+            "claude".into(),
+            cwd.to_string_lossy().into(),
+        );
         let err = state
             .register("overflow".into(), sess)
             .expect_err("cap is full → must reject");
@@ -641,14 +781,29 @@ mod tests {
         let cwd = unique_tmpdir();
         let bundle = open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80).unwrap();
         let pid = bundle.child.process_id().expect("cat has a pid");
-        let PtyChild { child, master, writer, .. } = bundle;
-        let sess = Session::new(child, master, writer, "claude".into(), cwd.to_string_lossy().into());
+        let PtyChild {
+            child,
+            master,
+            writer,
+            ..
+        } = bundle;
+        let sess = Session::new(
+            child,
+            master,
+            writer,
+            "claude".into(),
+            cwd.to_string_lossy().into(),
+        );
         state.register("s".into(), sess).unwrap();
         assert_eq!(state.running_count(), 1);
 
         // Simulate the app-shutdown hook.
         state.kill_all();
-        assert_eq!(state.running_count(), 0, "no session may stay running after shutdown");
+        assert_eq!(
+            state.running_count(),
+            0,
+            "no session may stay running after shutdown"
+        );
 
         // The OS process is actually gone — `kill -0 <pid>` fails (ESRCH) once the
         // child has been killed + reaped.
@@ -670,7 +825,11 @@ mod tests {
     #[cfg(unix)]
     fn spawn_with_descendant(state: &PtyHostState, id: &str, cwd: &Path) -> (u32, u32) {
         let mut bundle = open_pty_child(
-            &["/bin/sh".to_string(), "-c".to_string(), "nohup sleep 300 >/dev/null 2>&1 & echo CHILD:$!; wait".to_string()],
+            &[
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "nohup sleep 300 >/dev/null 2>&1 & echo CHILD:$!; wait".to_string(),
+            ],
             cwd,
             &[],
             24,
@@ -683,17 +842,32 @@ mod tests {
         let mut chunk = [0u8; 256];
         let descendant = loop {
             let n = bundle.reader.read(&mut chunk).expect("read pty");
-            assert!(n > 0, "pty closed before the descendant pid was printed: {seen:?}");
+            assert!(
+                n > 0,
+                "pty closed before the descendant pid was printed: {seen:?}"
+            );
             seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
-            if let Some(pid) = seen
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("CHILD:").and_then(|p| p.trim().parse::<u32>().ok()))
-            {
+            if let Some(pid) = seen.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix("CHILD:")
+                    .and_then(|p| p.trim().parse::<u32>().ok())
+            }) {
                 break pid;
             }
         };
-        let PtyChild { child, master, writer, .. } = bundle;
-        let sess = Session::new(child, master, writer, "claude".into(), cwd.to_string_lossy().into());
+        let PtyChild {
+            child,
+            master,
+            writer,
+            ..
+        } = bundle;
+        let sess = Session::new(
+            child,
+            master,
+            writer,
+            "claude".into(),
+            cwd.to_string_lossy().into(),
+        );
         state.register(id.into(), sess).unwrap();
         (parent, descendant)
     }
@@ -728,7 +902,10 @@ mod tests {
         let (_parent, descendant) = spawn_with_descendant(&state, "s", &cwd);
         assert!(pid_alive(descendant), "the descendant runs before Kill");
         state.kill("s").unwrap();
-        assert!(gone_within(descendant, 3_000), "the vendor CLI's descendant must die with it (process group kill)");
+        assert!(
+            gone_within(descendant, 3_000),
+            "the vendor CLI's descendant must die with it (process group kill)"
+        );
         let _ = fs::remove_dir_all(&cwd);
     }
 
@@ -779,11 +956,24 @@ mod tests {
             let pid = bystander.id();
             // Any live PTY pair supplies the master/writer halves; only the child is the fake.
             let real = open_pty_child(&["/bin/cat".to_string()], &cwd, &[], 24, 80).unwrap();
-            let PtyChild { child: mut real_child, master, writer, .. } = real;
-            let mut session = Session::new(Box::new(ReapedChild(pid)), master, writer, "claude".into(), cwd.to_string_lossy().into());
+            let PtyChild {
+                child: mut real_child,
+                master,
+                writer,
+                ..
+            } = real;
+            let mut session = Session::new(
+                Box::new(ReapedChild(pid)),
+                master,
+                writer,
+                "claude".into(),
+                cwd.to_string_lossy().into(),
+            );
             session.state = ended;
             state.0.lock().unwrap().insert("s".into(), session);
-            state.kill("s").expect("kill of an ended session is still Ok for the caller");
+            state
+                .kill("s")
+                .expect("kill of an ended session is still Ok for the caller");
             // A signal lands a moment later: give a wrongly sent SIGKILL up to a second to show.
             let end = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
             while std::time::Instant::now() < end && bystander.try_wait().unwrap().is_none() {
@@ -794,7 +984,10 @@ mod tests {
             let _ = bystander.wait();
             let _ = real_child.kill();
             let _ = real_child.wait();
-            assert!(still_alive, "state {ended:?}: Kill must not signal the group a reaped pid now leads");
+            assert!(
+                still_alive,
+                "state {ended:?}: Kill must not signal the group a reaped pid now leads"
+            );
             let _ = fs::remove_dir_all(&cwd);
         }
     }
@@ -807,7 +1000,10 @@ mod tests {
         let (_parent, descendant) = spawn_with_descendant(&state, "s", &cwd);
         assert!(pid_alive(descendant));
         state.kill_all();
-        assert!(gone_within(descendant, 3_000), "shutdown must not leave a vendor descendant running");
+        assert!(
+            gone_within(descendant, 3_000),
+            "shutdown must not leave a vendor descendant running"
+        );
         let _ = fs::remove_dir_all(&cwd);
     }
 
@@ -841,7 +1037,10 @@ mod tests {
         )
         .expect("open echo pty");
         let out = read_to_end(&mut bundle.reader);
-        assert!(out.contains("pty-hi"), "PTY output must be readable: {out:?}");
+        assert!(
+            out.contains("pty-hi"),
+            "PTY output must be readable: {out:?}"
+        );
         let status = bundle.child.wait().expect("reap echo");
         assert!(status.success(), "echo must exit 0");
         let _ = fs::remove_dir_all(&cwd);
@@ -859,7 +1058,10 @@ mod tests {
         // cwd MUST live under $HOME — a /var/folders temp dir is (correctly)
         // rejected as a write root by validate, so we build a home-anchored dir.
         let home = PathBuf::from(std::env::var("HOME").expect("HOME set on macOS"));
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let cwd = home.join(format!("braavo-pty-test-{n}-{}", std::process::id()));
         fs::create_dir_all(&cwd).unwrap();
 
@@ -874,11 +1076,18 @@ mod tests {
             ("PATH".to_string(), "/usr/bin:/bin".to_string()),
             ("TERM".to_string(), "xterm-256color".to_string()),
         ];
-        let mut bundle = open_pty_child(&wrapped, &cwd, &env, 24, 80).expect("open sandboxed echo pty");
+        let mut bundle =
+            open_pty_child(&wrapped, &cwd, &env, 24, 80).expect("open sandboxed echo pty");
         let out = read_to_end(&mut bundle.reader);
-        assert!(out.contains("sandboxed-hi"), "sandboxed PTY output must be readable: {out:?}");
+        assert!(
+            out.contains("sandboxed-hi"),
+            "sandboxed PTY output must be readable: {out:?}"
+        );
         let status = bundle.child.wait().expect("reap sandboxed echo");
-        assert!(status.success(), "sandboxed echo must exit 0 under the vendor profile");
+        assert!(
+            status.success(),
+            "sandboxed echo must exit 0 under the vendor profile"
+        );
         let _ = fs::remove_dir_all(&cwd);
     }
 }

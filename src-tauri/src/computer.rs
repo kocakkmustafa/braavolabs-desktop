@@ -21,35 +21,104 @@ pub const SESSION_MAX_ACTIONS: u32 = 50;
 pub const SESSION_MAX_SECS: u64 = 15 * 60;
 
 pub const BLOCKED_APPS: &[&str] = &[
-    "com.apple.systempreferences", "com.apple.Settings", "com.apple.keychainaccess", "com.apple.Passwords",
-    "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "org.alacritty", "net.kovidgoyal.kitty",
-    "com.mitchellh.ghostty", "com.github.wez.wezterm", "co.zeit.hyper", "com.apple.ScriptEditor2", "com.apple.Automator",
-    "com.apple.shortcuts", "com.apple.AppStore", "com.apple.ActivityMonitor", "com.apple.DiskUtility", "com.apple.installer",
-    "com.apple.MigrateAssistant", "com.apple.SecurityAgent", "com.apple.loginwindow", "com.apple.LocalAuthentication.UIAgent",
-    "com.apple.coreautha", "com.apple.UserNotificationCenter", "com.apple.Passbook",
-    "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.LastPass",
-    "com.dashlane.dashlanephonefinal", "org.keepassxc.keepassxc", "com.yubico.yubioath",
+    "com.apple.systempreferences",
+    "com.apple.Settings",
+    "com.apple.keychainaccess",
+    "com.apple.Passwords",
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.Warp-Stable",
+    "org.alacritty",
+    "net.kovidgoyal.kitty",
+    "com.mitchellh.ghostty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "com.apple.ScriptEditor2",
+    "com.apple.Automator",
+    "com.apple.shortcuts",
+    "com.apple.AppStore",
+    "com.apple.ActivityMonitor",
+    "com.apple.DiskUtility",
+    "com.apple.installer",
+    "com.apple.MigrateAssistant",
+    "com.apple.SecurityAgent",
+    "com.apple.loginwindow",
+    "com.apple.LocalAuthentication.UIAgent",
+    "com.apple.coreautha",
+    "com.apple.UserNotificationCenter",
+    "com.apple.Passbook",
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.bitwarden.desktop",
+    "com.lastpass.LastPass",
+    "com.dashlane.dashlanephonefinal",
+    "org.keepassxc.keepassxc",
+    "com.yubico.yubioath",
     "com.braavolabs.desktop",
 ];
 
 pub const BROWSER_PREFIXES: &[&str] = &[
-    "com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.Browser",
-    "company.thebrowser.", "com.operasoftware.", "com.vivaldi.", "org.chromium.", "app.zen-browser.",
+    "com.apple.Safari",
+    "com.google.Chrome",
+    "org.mozilla.firefox",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "company.thebrowser.",
+    "com.operasoftware.",
+    "com.vivaldi.",
+    "org.chromium.",
+    "app.zen-browser.",
 ];
 
 /// Words that mark a finance or identity app (lower-case; matched against bundle id and name).
 pub const FINANCE_IDENTITY_WORDS: &[&str] = &[
-    "bank", "banka", "wallet", "cüzdan", "cuzdan", "crypto", "kripto", "coin", "paypal", "revolut", "ledger", "trezor",
-    "exodus", "kraken", "robinhood", "broker", "borsa", "trading", "edevlet", "e-devlet", "devlet", "identity", "kimlik",
-    "passport", "pasaport", "authenticator",
+    "bank",
+    "banka",
+    "wallet",
+    "cüzdan",
+    "cuzdan",
+    "crypto",
+    "kripto",
+    "coin",
+    "paypal",
+    "revolut",
+    "ledger",
+    "trezor",
+    "exodus",
+    "kraken",
+    "robinhood",
+    "broker",
+    "borsa",
+    "trading",
+    "edevlet",
+    "e-devlet",
+    "devlet",
+    "identity",
+    "kimlik",
+    "passport",
+    "pasaport",
+    "authenticator",
 ];
 /// Whole-word only (they are common inside other words).
 pub const FINANCE_IDENTITY_WHOLE: &[&str] = &["wise", "gov"];
 
-pub const BLOCKED_KEYS: &[&str] = &["cmd+space", "ctrl+space", "cmd+alt+escape", "cmd+ctrl+q", "cmd+shift+q", "cmd+alt+shift+q", "cmd+ctrl+power", "cmd+alt+power"];
+pub const BLOCKED_KEYS: &[&str] = &[
+    "cmd+space",
+    "ctrl+space",
+    "cmd+alt+escape",
+    "cmd+ctrl+q",
+    "cmd+shift+q",
+    "cmd+alt+shift+q",
+    "cmd+ctrl+power",
+    "cmd+alt+power",
+];
 
 fn words(s: &str) -> Vec<String> {
-    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Why an app can never be controlled (static text for the gate), or None.
@@ -66,7 +135,11 @@ pub fn blocked_reason(bundle_id: Option<&str>, name: Option<&str>) -> Option<&'s
     }
     for s in [Some(id), name].into_iter().flatten() {
         let lower = s.to_lowercase();
-        if FINANCE_IDENTITY_WORDS.iter().any(|w| lower.contains(w)) || words(s).iter().any(|w| FINANCE_IDENTITY_WHOLE.contains(&w.as_str())) {
+        if FINANCE_IDENTITY_WORDS.iter().any(|w| lower.contains(w))
+            || words(s)
+                .iter()
+                .any(|w| FINANCE_IDENTITY_WHOLE.contains(&w.as_str()))
+        {
             return Some("this looks like a finance or identity app and cannot be controlled");
         }
     }
@@ -74,7 +147,11 @@ pub fn blocked_reason(bundle_id: Option<&str>, name: Option<&str>) -> Option<&'s
 }
 
 /// The gate's hard-deny for computer.* (before anything is surfaced for approval).
-pub fn deny_reason(app: Option<&str>, interact_kind: Option<&str>, value: Option<&str>) -> Option<&'static str> {
+pub fn deny_reason(
+    app: Option<&str>,
+    interact_kind: Option<&str>,
+    value: Option<&str>,
+) -> Option<&'static str> {
     if let Some(r) = blocked_reason(app, None) {
         return Some(r);
     }
@@ -86,15 +163,28 @@ pub fn deny_reason(app: Option<&str>, interact_kind: Option<&str>, value: Option
 
 /// `{"allowApps": [...]}` from ~/.braavo/computer.json; anything malformed reads as empty.
 pub fn parse_allow(text: Option<&str>) -> Vec<String> {
-    let v: serde_json::Value = text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+    let v: serde_json::Value = text
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default();
     v.get("allowApps")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| s.trim().to_string()).filter(|s| is_bundle_id(s)).take(100).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| is_bundle_id(s))
+                .take(100)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 pub fn is_bundle_id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 200 && s.contains('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    !s.is_empty()
+        && s.len() <= 200
+        && s.contains('.')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
 }
 
 /// The System Settings privacy pane for a permission kind. Anything unknown means Accessibility.
@@ -129,7 +219,12 @@ pub struct SessionView {
 
 impl Session {
     pub fn new(id: String) -> Self {
-        Session { id, started: Instant::now(), actions: 0, read_granted: false }
+        Session {
+            id,
+            started: Instant::now(),
+            actions: 0,
+            read_granted: false,
+        }
     }
     /// Why the session cannot take another action, or None.
     pub fn exhausted(&self) -> Option<&'static str> {
@@ -158,15 +253,76 @@ impl Session {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn key_code(name: &str) -> Option<u16> {
     let letters = [
-        ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8), ("v", 9), ("b", 11),
-        ("q", 12), ("w", 13), ("e", 14), ("r", 15), ("y", 16), ("t", 17), ("1", 18), ("2", 19), ("3", 20), ("4", 21),
-        ("6", 22), ("5", 23), ("=", 24), ("9", 25), ("7", 26), ("-", 27), ("8", 28), ("0", 29), ("]", 30), ("o", 31),
-        ("u", 32), ("[", 33), ("i", 34), ("p", 35), ("l", 37), ("j", 38), ("'", 39), ("k", 40), (";", 41), ("\\", 42),
-        (",", 43), ("/", 44), ("n", 45), ("m", 46), (".", 47), ("`", 50),
-        ("return", 36), ("tab", 48), ("space", 49), ("delete", 51), ("backspace", 51), ("escape", 53),
-        ("forwarddelete", 117), ("home", 115), ("end", 119), ("pageup", 116), ("pagedown", 121),
-        ("left", 123), ("right", 124), ("down", 125), ("up", 126),
-        ("f1", 122), ("f2", 120), ("f3", 99), ("f4", 118), ("f5", 96), ("f6", 97), ("f7", 98), ("f8", 100),
+        ("a", 0),
+        ("s", 1),
+        ("d", 2),
+        ("f", 3),
+        ("h", 4),
+        ("g", 5),
+        ("z", 6),
+        ("x", 7),
+        ("c", 8),
+        ("v", 9),
+        ("b", 11),
+        ("q", 12),
+        ("w", 13),
+        ("e", 14),
+        ("r", 15),
+        ("y", 16),
+        ("t", 17),
+        ("1", 18),
+        ("2", 19),
+        ("3", 20),
+        ("4", 21),
+        ("6", 22),
+        ("5", 23),
+        ("=", 24),
+        ("9", 25),
+        ("7", 26),
+        ("-", 27),
+        ("8", 28),
+        ("0", 29),
+        ("]", 30),
+        ("o", 31),
+        ("u", 32),
+        ("[", 33),
+        ("i", 34),
+        ("p", 35),
+        ("l", 37),
+        ("j", 38),
+        ("'", 39),
+        ("k", 40),
+        (";", 41),
+        ("\\", 42),
+        (",", 43),
+        ("/", 44),
+        ("n", 45),
+        ("m", 46),
+        (".", 47),
+        ("`", 50),
+        ("return", 36),
+        ("tab", 48),
+        ("space", 49),
+        ("delete", 51),
+        ("backspace", 51),
+        ("escape", 53),
+        ("forwarddelete", 117),
+        ("home", 115),
+        ("end", 119),
+        ("pageup", 116),
+        ("pagedown", 121),
+        ("left", 123),
+        ("right", 124),
+        ("down", 125),
+        ("up", 126),
+        ("f1", 122),
+        ("f2", 120),
+        ("f3", 99),
+        ("f4", 118),
+        ("f5", 96),
+        ("f6", 97),
+        ("f7", 98),
+        ("f8", 100),
     ];
     letters.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
 }
@@ -199,7 +355,10 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[1..4] != b"PNG" {
         return None;
     }
-    Some((u32::from_be_bytes(png[16..20].try_into().ok()?), u32::from_be_bytes(png[20..24].try_into().ok()?)))
+    Some((
+        u32::from_be_bytes(png[16..20].try_into().ok()?),
+        u32::from_be_bytes(png[20..24].try_into().ok()?),
+    ))
 }
 
 // ── macOS host ──────────────────────────────────────────────────────────────
@@ -211,7 +370,10 @@ pub mod host {
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::display::CGDisplay;
-    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
+    use core_graphics::event::{
+        CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
+        ScrollEventUnit,
+    };
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use core_graphics::geometry::CGPoint;
     use std::process::Command;
@@ -222,7 +384,11 @@ pub mod host {
         fn AXIsProcessTrusted() -> u8;
         fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
         fn AXUIElementCreateSystemWide() -> CFTypeRef;
-        fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
+        fn AXUIElementCopyAttributeValue(
+            element: CFTypeRef,
+            attribute: CFStringRef,
+            value: *mut CFTypeRef,
+        ) -> i32;
     }
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -238,7 +404,10 @@ pub mod host {
     }
     /// Ask macOS to list the app in the pane (and show its own prompt once).
     pub fn request_accessibility() -> bool {
-        let opts = CFDictionary::from_CFType_pairs(&[(CFString::new("AXTrustedCheckOptionPrompt"), CFBoolean::true_value())]);
+        let opts = CFDictionary::from_CFType_pairs(&[(
+            CFString::new("AXTrustedCheckOptionPrompt"),
+            CFBoolean::true_value(),
+        )]);
         unsafe { AXIsProcessTrustedWithOptions(opts.as_CFTypeRef()) != 0 }
     }
     pub fn request_screen() -> bool {
@@ -247,7 +416,9 @@ pub mod host {
     pub fn open_settings(pane: &str) -> Result<(), String> {
         let anchor = super::settings_anchor(pane);
         Command::new("/usr/bin/open")
-            .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
+            .arg(format!(
+                "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+            ))
             .status()
             .map_err(|e| e.to_string())
             .map(|_| ())
@@ -258,8 +429,14 @@ pub mod host {
         use objc2_app_kit::NSWorkspace;
         let ws = NSWorkspace::sharedWorkspace();
         let app = ws.frontmostApplication()?;
-        let id = app.bundleIdentifier().map(|s| s.to_string()).unwrap_or_default();
-        let name = app.localizedName().map(|s| s.to_string()).unwrap_or_default();
+        let id = app
+            .bundleIdentifier()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let name = app
+            .localizedName()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
         Some((id, name))
     }
 
@@ -271,7 +448,12 @@ pub mod host {
             .runningApplications()
             .iter()
             .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
-            .filter_map(|a| Some((a.bundleIdentifier()?.to_string(), a.localizedName().map(|s| s.to_string()).unwrap_or_default())))
+            .filter_map(|a| {
+                Some((
+                    a.bundleIdentifier()?.to_string(),
+                    a.localizedName().map(|s| s.to_string()).unwrap_or_default(),
+                ))
+            })
             .collect();
         out.sort_by_key(|a| a.1.to_lowercase());
         out.dedup_by(|a, b| a.0 == b.0);
@@ -284,7 +466,12 @@ pub mod host {
         if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
             return true;
         }
-        if Command::new("/usr/bin/open").args(["-b", bundle_id]).status().map(|s| !s.success()).unwrap_or(true) {
+        if Command::new("/usr/bin/open")
+            .args(["-b", bundle_id])
+            .status()
+            .map(|s| !s.success())
+            .unwrap_or(true)
+        {
             return false;
         }
         let until = Instant::now() + Duration::from_millis(1500);
@@ -350,7 +537,12 @@ pub mod host {
     /// A PNG of the main display, through the system `screencapture` tool.
     pub fn screenshot() -> Result<Vec<u8>, String> {
         let path = std::env::temp_dir().join(format!("braavo-shot-{}.png", std::process::id()));
-        let ok = Command::new("/usr/sbin/screencapture").args(["-x", "-m", "-t", "png"]).arg(&path).status().map_err(|e| e.to_string())?.success();
+        let ok = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-m", "-t", "png"])
+            .arg(&path)
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
         let bytes = std::fs::read(&path).map_err(|e| e.to_string());
         let _ = std::fs::remove_file(&path);
         if !ok {
@@ -360,22 +552,34 @@ pub mod host {
     }
 
     fn source() -> Result<CGEventSource, String> {
-        CGEventSource::new(CGEventSourceStateID::HIDSystemState).map_err(|_| "no event source".to_string())
+        CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|_| "no event source".to_string())
     }
 
     pub fn click(x: f64, y: f64, kind: &str) -> Result<(), String> {
         let p = CGPoint::new(x, y);
         let (down, up, button) = if kind == "right_click" {
-            (CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right)
+            (
+                CGEventType::RightMouseDown,
+                CGEventType::RightMouseUp,
+                CGMouseButton::Right,
+            )
         } else {
-            (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left)
+            (
+                CGEventType::LeftMouseDown,
+                CGEventType::LeftMouseUp,
+                CGMouseButton::Left,
+            )
         };
-        let mv = CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, p, CGMouseButton::Left).map_err(|_| "mouse event")?;
+        let mv =
+            CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, p, CGMouseButton::Left)
+                .map_err(|_| "mouse event")?;
         mv.post(CGEventTapLocation::HID);
         let clicks = if kind == "double_click" { 2 } else { 1 };
         for n in 1..=clicks {
             for t in [down, up] {
-                let e = CGEvent::new_mouse_event(source()?, t, p, button).map_err(|_| "mouse event")?;
+                let e =
+                    CGEvent::new_mouse_event(source()?, t, p, button).map_err(|_| "mouse event")?;
                 e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n);
                 e.post(CGEventTapLocation::HID);
             }
@@ -408,9 +612,16 @@ pub mod host {
     }
 
     pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
-        let mv = CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, CGPoint::new(x, y), CGMouseButton::Left).map_err(|_| "mouse event")?;
+        let mv = CGEvent::new_mouse_event(
+            source()?,
+            CGEventType::MouseMoved,
+            CGPoint::new(x, y),
+            CGMouseButton::Left,
+        )
+        .map_err(|_| "mouse event")?;
         mv.post(CGEventTapLocation::HID);
-        let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, -dy, -dx, 0).map_err(|_| "scroll event")?;
+        let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, -dy, -dx, 0)
+            .map_err(|_| "scroll event")?;
         e.post(CGEventTapLocation::HID);
         Ok(())
     }
@@ -422,10 +633,18 @@ mod tests {
 
     #[test]
     fn blocks_system_security_browsers_finance_and_itself() {
-        for id in ["com.apple.Terminal", "com.apple.systempreferences", "com.1password.1password", "com.braavolabs.desktop", "COM.APPLE.KEYCHAINACCESS"] {
+        for id in [
+            "com.apple.Terminal",
+            "com.apple.systempreferences",
+            "com.1password.1password",
+            "com.braavolabs.desktop",
+            "COM.APPLE.KEYCHAINACCESS",
+        ] {
             assert!(blocked_reason(Some(id), None).is_some(), "{id}");
         }
-        assert!(blocked_reason(Some("com.google.Chrome.canary"), None).unwrap().contains("Braavo browser"));
+        assert!(blocked_reason(Some("com.google.Chrome.canary"), None)
+            .unwrap()
+            .contains("Braavo browser"));
         assert!(blocked_reason(Some("com.coinbase.app"), None).is_some());
         assert!(blocked_reason(Some("com.example.app"), Some("Ziraat Bankası")).is_some());
         assert!(blocked_reason(Some("uk.gov.verify"), None).is_some());
@@ -453,14 +672,22 @@ mod tests {
 
     #[test]
     fn reads_the_allow_list_and_drops_junk() {
-        assert_eq!(parse_allow(Some(r#"{"allowApps":["com.apple.Notes"," com.apple.TextEdit ","bad id","notadot"]}"#)), vec!["com.apple.Notes", "com.apple.TextEdit"]);
+        assert_eq!(
+            parse_allow(Some(
+                r#"{"allowApps":["com.apple.Notes"," com.apple.TextEdit ","bad id","notadot"]}"#
+            )),
+            vec!["com.apple.Notes", "com.apple.TextEdit"]
+        );
         assert!(parse_allow(Some("not json")).is_empty());
         assert!(parse_allow(None).is_empty());
     }
 
     #[test]
     fn parses_key_combinations() {
-        assert_eq!(parse_combo("cmd+shift+s"), Some((0x0010_0000 | 0x0002_0000, 1)));
+        assert_eq!(
+            parse_combo("cmd+shift+s"),
+            Some((0x0010_0000 | 0x0002_0000, 1))
+        );
         assert_eq!(parse_combo("return"), Some((0, 36)));
         assert_eq!(parse_combo("cmd+s+a"), None);
         assert_eq!(parse_combo("cmd+launchpad"), None);
@@ -486,13 +713,21 @@ mod tests {
         let front = host::frontmost();
         let apps = host::running_apps();
         let (w, h) = host::display_points();
-        println!("front={front:?} apps={} display={w}x{h} ax={} screen={} secure={}", apps.len(), host::accessibility_granted(), host::screen_granted(), host::focused_is_secure());
+        println!(
+            "front={front:?} apps={} display={w}x{h} ax={} screen={} secure={}",
+            apps.len(),
+            host::accessibility_granted(),
+            host::screen_granted(),
+            host::focused_is_secure()
+        );
         assert!(front.is_some() && !apps.is_empty() && w > 0.0 && h > 0.0);
     }
 
     #[test]
     fn reads_png_size() {
-        let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        let mut png = vec![
+            0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
         png.extend_from_slice(&2880u32.to_be_bytes());
         png.extend_from_slice(&1800u32.to_be_bytes());
         assert_eq!(png_size(&png), Some((2880, 1800)));

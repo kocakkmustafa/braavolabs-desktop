@@ -25,12 +25,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::future::{select, Either};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
-use futures_util::future::{select, Either};
 
 /// Connecting to a loopback port either succeeds at once or the daemon is down.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -68,14 +68,20 @@ pub struct Endpoint {
 
 impl fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Endpoint").field("port", &self.port).field("token", &"<redacted>").finish()
+        f.debug_struct("Endpoint")
+            .field("port", &self.port)
+            .field("token", &"<redacted>")
+            .finish()
     }
 }
 
 impl Endpoint {
     #[cfg(test)]
     pub fn for_test(port: u16, token: &str) -> Self {
-        Self { port, token: token.to_string() }
+        Self {
+            port,
+            token: token.to_string(),
+        }
     }
 }
 
@@ -89,14 +95,16 @@ fn valid_token(token: &str) -> bool {
 /// malformed files mean the daemon is not running (or not set up) — a single
 /// error code, never file contents.
 pub fn read_endpoint(dir: &Path) -> Result<Endpoint, String> {
-    let state = std::fs::read_to_string(dir.join("state.json")).map_err(|_| ERR_NOT_RUNNING.to_string())?;
+    let state =
+        std::fs::read_to_string(dir.join("state.json")).map_err(|_| ERR_NOT_RUNNING.to_string())?;
     let parsed: Value = serde_json::from_str(&state).map_err(|_| ERR_NOT_RUNNING.to_string())?;
     let port = parsed
         .get("port")
         .and_then(Value::as_u64)
         .filter(|p| (1..=65535).contains(p))
         .ok_or_else(|| ERR_NOT_RUNNING.to_string())? as u16;
-    let raw = std::fs::read_to_string(dir.join("token")).map_err(|_| ERR_NOT_RUNNING.to_string())?;
+    let raw =
+        std::fs::read_to_string(dir.join("token")).map_err(|_| ERR_NOT_RUNNING.to_string())?;
     let token = raw.trim().to_string();
     if !valid_token(&token) {
         return Err(ERR_NOT_RUNNING.to_string());
@@ -107,7 +115,10 @@ pub fn read_endpoint(dir: &Path) -> Result<Endpoint, String> {
 // ── route allow-list ─────────────────────────────────────────────────────────
 
 fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Query strings are built by the TS client with `encodeURIComponent`, so only
@@ -116,7 +127,10 @@ fn valid_query(query: &str, allowed_keys: &[&str]) -> bool {
     if query.len() > 2048 {
         return false;
     }
-    if !query.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~%&=+*".contains(&b)) {
+    if !query
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~%&=+*".contains(&b))
+    {
         return false;
     }
     query.split('&').filter(|p| !p.is_empty()).all(|pair| {
@@ -146,7 +160,9 @@ pub fn validate_route(method: &str, path_and_query: &str) -> Result<(), String> 
         ("GET", ["v1", "conversations"]) => query_ok(&["limit", "before", "agentId"]),
         ("POST", ["v1", "conversations"]) => query.is_none(),
         ("POST", ["v1", "conversations", "import"]) => query.is_none(),
-        ("GET" | "PATCH" | "DELETE", ["v1", "conversations", id]) => *id != "import" && valid_id(id) && query.is_none(),
+        ("GET" | "PATCH" | "DELETE", ["v1", "conversations", id]) => {
+            *id != "import" && valid_id(id) && query.is_none()
+        }
         ("POST", ["v1", "conversations", id, "abort"]) => valid_id(id) && query.is_none(),
         ("GET", ["v1", "search"]) => query_ok(&["q", "limit"]),
         // Company panel (D1/D2).
@@ -185,7 +201,13 @@ pub fn validate_route(method: &str, path_and_query: &str) -> Result<(), String> 
 
 /// Request bytes. Never an `Origin` header (the daemon refuses it), Host is the
 /// literal loopback address. The token appears only here.
-pub fn build_request(method: &str, path: &str, ep: &Endpoint, accept: &str, body: Option<&[u8]>) -> Vec<u8> {
+pub fn build_request(
+    method: &str,
+    path: &str,
+    ep: &Endpoint,
+    accept: &str,
+    body: Option<&[u8]>,
+) -> Vec<u8> {
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: {accept}\r\nConnection: close\r\n",
         port = ep.port,
@@ -215,7 +237,10 @@ pub struct ResponseHead {
 
 impl ResponseHead {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -240,7 +265,10 @@ pub fn parse_head(raw: &str) -> Result<ResponseHead, String> {
         .ok_or_else(|| format!("{ERR_PROTOCOL}: bad status code"))?;
     let headers = lines
         .filter(|l| !l.is_empty())
-        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
         .collect();
     Ok(ResponseHead { status, headers })
 }
@@ -261,9 +289,18 @@ pub enum ChunkState {
 
 impl BodyDecoder {
     pub fn for_head(head: &ResponseHead) -> Self {
-        if head.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
-            BodyDecoder::Chunked { state: ChunkState::Size, pending: Vec::new() }
-        } else if let Some(len) = head.header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+        if head
+            .header("transfer-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+        {
+            BodyDecoder::Chunked {
+                state: ChunkState::Size,
+                pending: Vec::new(),
+            }
+        } else if let Some(len) = head
+            .header("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
             BodyDecoder::Length { remaining: len }
         } else if head.status == 204 || head.status == 304 {
             BodyDecoder::Length { remaining: 0 }
@@ -274,7 +311,14 @@ impl BodyDecoder {
 
     /// True once the framing says the body is complete (EOF mode never is).
     pub fn done(&self) -> bool {
-        matches!(self, BodyDecoder::Length { remaining: 0 } | BodyDecoder::Chunked { state: ChunkState::Done, .. })
+        matches!(
+            self,
+            BodyDecoder::Length { remaining: 0 }
+                | BodyDecoder::Chunked {
+                    state: ChunkState::Done,
+                    ..
+                }
+        )
     }
 
     /// Feed raw socket bytes, appending decoded body bytes to `out`.
@@ -297,15 +341,22 @@ impl BodyDecoder {
                         ChunkState::Size => {
                             let Some(pos) = find_subslice(pending, b"\r\n") else {
                                 if pending.len() > 1024 {
-                                    return Err(format!("{ERR_PROTOCOL}: chunk size line too long"));
+                                    return Err(format!(
+                                        "{ERR_PROTOCOL}: chunk size line too long"
+                                    ));
                                 }
                                 return Ok(());
                             };
                             let line = String::from_utf8_lossy(&pending[..pos]).into_owned();
                             let hex = line.split(';').next().unwrap_or("").trim();
-                            let size = usize::from_str_radix(hex, 16).map_err(|_| format!("{ERR_PROTOCOL}: bad chunk size"))?;
+                            let size = usize::from_str_radix(hex, 16)
+                                .map_err(|_| format!("{ERR_PROTOCOL}: bad chunk size"))?;
                             pending.drain(..pos + 2);
-                            *state = if size == 0 { ChunkState::Done } else { ChunkState::Data(size) };
+                            *state = if size == 0 {
+                                ChunkState::Done
+                            } else {
+                                ChunkState::Data(size)
+                            };
                         }
                         ChunkState::Data(n) => {
                             if pending.is_empty() {
@@ -346,7 +397,10 @@ async fn connect(ep: &Endpoint) -> Result<TcpStream, String> {
 
 /// Read until the end of the headers; returns the head and any body bytes
 /// already received.
-async fn read_head<S: AsyncRead + Unpin>(stream: &mut S, idle: Duration) -> Result<(ResponseHead, Vec<u8>), String> {
+async fn read_head<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    idle: Duration,
+) -> Result<(ResponseHead, Vec<u8>), String> {
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 8192];
     let end = loop {
@@ -370,13 +424,20 @@ async fn read_head<S: AsyncRead + Unpin>(stream: &mut S, idle: Duration) -> Resu
 }
 
 /// Read a whole (bounded) body.
-async fn read_body<S: AsyncRead + Unpin>(stream: &mut S, head: &ResponseHead, initial: Vec<u8>) -> Result<Vec<u8>, String> {
+async fn read_body<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    head: &ResponseHead,
+    initial: Vec<u8>,
+) -> Result<Vec<u8>, String> {
     let mut decoder = BodyDecoder::for_head(head);
     let mut body = Vec::new();
     decoder.feed(&initial, &mut body)?;
     let mut tmp = [0u8; 8192];
     while !decoder.done() {
-        let n = stream.read(&mut tmp).await.map_err(|_| ERR_NOT_RUNNING.to_string())?;
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|_| ERR_NOT_RUNNING.to_string())?;
         if n == 0 {
             break;
         }
@@ -401,7 +462,9 @@ fn parse_json_body(bytes: &[u8]) -> Value {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Value::Null;
     }
-    serde_json::from_slice(bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).chars().take(500).collect()))
+    serde_json::from_slice(bytes).unwrap_or_else(|_| {
+        Value::String(String::from_utf8_lossy(bytes).chars().take(500).collect())
+    })
 }
 
 pub async fn request_on<S: AsyncRead + AsyncWrite + Unpin>(
@@ -412,27 +475,49 @@ pub async fn request_on<S: AsyncRead + AsyncWrite + Unpin>(
     body: Option<&Value>,
 ) -> Result<Reply, String> {
     let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
-    if bytes.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY_BYTES) {
+    if bytes
+        .as_ref()
+        .is_some_and(|b| b.len() > MAX_REQUEST_BODY_BYTES)
+    {
         return Err(format!("{ERR_PROTOCOL}: request body too large"));
     }
     let req = build_request(method, path, ep, "application/json", bytes.as_deref());
-    stream.write_all(&req).await.map_err(|_| ERR_NOT_RUNNING.to_string())?;
+    stream
+        .write_all(&req)
+        .await
+        .map_err(|_| ERR_NOT_RUNNING.to_string())?;
     let (head, initial) = read_head(stream, route_timeout(method, path)).await?;
     let raw = read_body(stream, &head, initial).await?;
-    Ok(Reply { status: head.status, body: parse_json_body(&raw) })
+    Ok(Reply {
+        status: head.status,
+        body: parse_json_body(&raw),
+    })
 }
 
 /// Whole-request bound per route: "run now" waits for the routine to finish.
 pub fn route_timeout(method: &str, path: &str) -> Duration {
-    let parts: Vec<&str> = path.split('?').next().unwrap_or("").trim_start_matches('/').split('/').collect();
+    let parts: Vec<&str> = path
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/')
+        .split('/')
+        .collect();
     match (method, parts.as_slice()) {
-        ("POST", ["v1", "routines", _, "run"]) | ("POST", ["v1", "tasks", _, "run"]) => RUN_ROUTINE_TIMEOUT,
+        ("POST", ["v1", "routines", _, "run"]) | ("POST", ["v1", "tasks", _, "run"]) => {
+            RUN_ROUTINE_TIMEOUT
+        }
         _ => REQUEST_TIMEOUT,
     }
 }
 
 /// One JSON request to an allow-listed route.
-pub async fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&Value>) -> Result<Reply, String> {
+pub async fn request(
+    ep: &Endpoint,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Reply, String> {
     validate_route(method, path)?;
     let fut = async {
         let mut stream = connect(ep).await?;
@@ -508,12 +593,18 @@ fn parse_event_block(block: &str) -> Option<StreamEvent> {
     }
     let joined = data.join("\n");
     let parsed = serde_json::from_str(&joined).unwrap_or(Value::String(joined));
-    Some(StreamEvent { event, data: parsed })
+    Some(StreamEvent {
+        event,
+        data: parsed,
+    })
 }
 
 /// Local status for a turn the user dropped (never sent by the daemon).
 fn cancelled_reply() -> Reply {
-    Reply { status: 499, body: serde_json::json!({ "error": "cancelled", "code": "cancelled" }) }
+    Reply {
+        status: 499,
+        body: serde_json::json!({ "error": "cancelled", "code": "cancelled" }),
+    }
 }
 
 /// Stream one turn on an already-connected socket. `emit` gets every event;
@@ -535,7 +626,10 @@ where
     let path = format!("/v1/conversations/{conversation_id}/messages");
     let body = serde_json::to_vec(&serde_json::json!({ "content": content })).unwrap_or_default();
     let req = build_request("POST", &path, ep, "text/event-stream", Some(&body));
-    stream.write_all(&req).await.map_err(|_| ERR_NOT_RUNNING.to_string())?;
+    stream
+        .write_all(&req)
+        .await
+        .map_err(|_| ERR_NOT_RUNNING.to_string())?;
     let (head, initial) = {
         let head = std::pin::pin!(read_head(stream, STREAM_IDLE_TIMEOUT));
         match select(head, &mut cancel).await {
@@ -543,10 +637,15 @@ where
             Either::Right(_) => return Ok(cancelled_reply()),
         }
     };
-    let is_sse = head.header("content-type").is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
+    let is_sse = head
+        .header("content-type")
+        .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
     if !(200..300).contains(&head.status) || !is_sse {
         let raw = read_body(stream, &head, initial).await?;
-        return Ok(Reply { status: head.status, body: parse_json_body(&raw) });
+        return Ok(Reply {
+            status: head.status,
+            body: parse_json_body(&raw),
+        });
     }
     let mut decoder = BodyDecoder::for_head(&head);
     let mut parser = SseParser::default();
@@ -557,7 +656,10 @@ where
     }
     let mut tmp = [0u8; 8192];
     while !decoder.done() {
-        let read = std::pin::pin!(tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.read(&mut tmp)));
+        let read = std::pin::pin!(tokio::time::timeout(
+            STREAM_IDLE_TIMEOUT,
+            stream.read(&mut tmp)
+        ));
         let n = match select(read, &mut cancel).await {
             Either::Left((Ok(Ok(n)), _)) => n,
             Either::Left((Ok(Err(_)), _)) => return Err(ERR_NOT_RUNNING.to_string()),
@@ -574,7 +676,10 @@ where
             emit(ev);
         }
     }
-    Ok(Reply { status: head.status, body: Value::Null })
+    Ok(Reply {
+        status: head.status,
+        body: Value::Null,
+    })
 }
 
 /// In-flight turns, keyed by conversation id, so the webview can drop a stream
@@ -606,7 +711,11 @@ impl DaemonStreams {
             Ok(mut map) => map.drain().map(|(_, tx)| tx).collect(),
             Err(_) => Vec::new(),
         };
-        drained.into_iter().map(|tx| tx.send(())).filter(Result::is_ok).count()
+        drained
+            .into_iter()
+            .map(|tx| tx.send(()))
+            .filter(Result::is_ok)
+            .count()
     }
 }
 
@@ -616,7 +725,9 @@ pub fn validate_turn(conversation_id: &str, content: &str) -> Result<(), String>
     }
     let chars = content.chars().count();
     if chars == 0 || chars > MAX_CONTENT_CHARS {
-        return Err(format!("{ERR_PROTOCOL}: content must be 1–{MAX_CONTENT_CHARS} characters"));
+        return Err(format!(
+            "{ERR_PROTOCOL}: content must be 1–{MAX_CONTENT_CHARS} characters"
+        ));
     }
     Ok(())
 }
@@ -643,24 +754,42 @@ pub const EVENTS_CANCELLED: &str = "cancelled";
 /// daemon closes the stream or `cancel` fires. The daemon sends no heartbeat,
 /// so there is no idle timeout once the stream is open: the only bound is the
 /// head (a daemon that never answers is reported as a timeout).
-pub async fn events_on<S, F>(stream: &mut S, ep: &Endpoint, mut cancel: oneshot::Receiver<()>, mut emit: F) -> Result<Reply, String>
+pub async fn events_on<S, F>(
+    stream: &mut S,
+    ep: &Endpoint,
+    mut cancel: oneshot::Receiver<()>,
+    mut emit: F,
+) -> Result<Reply, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     F: FnMut(StreamEvent),
 {
     let req = build_request("GET", "/v1/events", ep, "text/event-stream", None);
-    stream.write_all(&req).await.map_err(|_| ERR_NOT_RUNNING.to_string())?;
+    stream
+        .write_all(&req)
+        .await
+        .map_err(|_| ERR_NOT_RUNNING.to_string())?;
     let (head, initial) = {
         let head = std::pin::pin!(read_head(stream, REQUEST_TIMEOUT));
         match select(head, &mut cancel).await {
             Either::Left((r, _)) => r?,
-            Either::Right(_) => return Ok(Reply { status: 499, body: Value::String(EVENTS_CANCELLED.into()) }),
+            Either::Right(_) => {
+                return Ok(Reply {
+                    status: 499,
+                    body: Value::String(EVENTS_CANCELLED.into()),
+                })
+            }
         }
     };
-    let is_sse = head.header("content-type").is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
+    let is_sse = head
+        .header("content-type")
+        .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
     if !(200..300).contains(&head.status) || !is_sse {
         let raw = read_body(stream, &head, initial).await?;
-        return Ok(Reply { status: head.status, body: parse_json_body(&raw) });
+        return Ok(Reply {
+            status: head.status,
+            body: parse_json_body(&raw),
+        });
     }
     let mut decoder = BodyDecoder::for_head(&head);
     let mut parser = SseParser::default();
@@ -675,7 +804,12 @@ where
         let n = match select(read, &mut cancel).await {
             Either::Left((Ok(n), _)) => n,
             Either::Left((Err(_), _)) => break,
-            Either::Right(_) => return Ok(Reply { status: 499, body: Value::String(EVENTS_CANCELLED.into()) }),
+            Either::Right(_) => {
+                return Ok(Reply {
+                    status: 499,
+                    body: Value::String(EVENTS_CANCELLED.into()),
+                })
+            }
         };
         if n == 0 {
             break;
@@ -686,7 +820,10 @@ where
             emit(ev);
         }
     }
-    Ok(Reply { status: head.status, body: Value::String(EVENTS_ENDED.into()) })
+    Ok(Reply {
+        status: head.status,
+        body: Value::String(EVENTS_ENDED.into()),
+    })
 }
 
 /// Event subscriptions, keyed by a webview-chosen id; separate from turns so a
@@ -702,7 +839,10 @@ pub const MAX_FINDINGS_BYTES: u64 = 256 * 1024;
 /// Role names as the daemon writes them (`appendFinding` lower-cases and keeps
 /// `[a-z0-9-]`). Nothing else — no dots, slashes or upper case — is accepted.
 fn valid_role(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// `<home>/.braavo/memory/<companyId>/findings/<role>.md`, built only from the
@@ -711,7 +851,12 @@ pub fn findings_path(home: &Path, company_id: &str, role: &str) -> Result<PathBu
     if !valid_id(company_id) || !valid_role(role) {
         return Err(ERR_ROUTE.to_string());
     }
-    Ok(home.join(".braavo").join("memory").join(company_id).join("findings").join(format!("{role}.md")))
+    Ok(home
+        .join(".braavo")
+        .join("memory")
+        .join(company_id)
+        .join("findings")
+        .join(format!("{role}.md")))
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -727,28 +872,43 @@ pub struct Findings {
 pub fn read_findings(home: &Path, company_id: &str, role: &str) -> Result<Findings, String> {
     use std::io::{Read, Seek, SeekFrom};
     let path = findings_path(home, company_id, role)?;
-    let empty = Findings { text: String::new(), truncated: false };
-    let Ok(real) = std::fs::canonicalize(&path) else { return Ok(empty) };
-    let root = std::fs::canonicalize(home.join(".braavo").join("memory")).map_err(|_| ERR_ROUTE.to_string())?;
+    let empty = Findings {
+        text: String::new(),
+        truncated: false,
+    };
+    let Ok(real) = std::fs::canonicalize(&path) else {
+        return Ok(empty);
+    };
+    let root = std::fs::canonicalize(home.join(".braavo").join("memory"))
+        .map_err(|_| ERR_ROUTE.to_string())?;
     if !real.starts_with(&root) {
         return Err(ERR_ROUTE.to_string());
     }
     // Refuse non-files before opening: Windows fails File::open on a directory,
     // which would otherwise surface as "unreadable" instead of a refusal.
-    if !std::fs::metadata(&real).map(|m| m.is_file()).unwrap_or(false) {
+    if !std::fs::metadata(&real)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
         return Err(ERR_ROUTE.to_string());
     }
-    let mut file = std::fs::File::open(&real).map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
-    let meta = file.metadata().map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
+    let mut file =
+        std::fs::File::open(&real).map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
     if !meta.is_file() {
         return Err(ERR_ROUTE.to_string());
     }
     let truncated = meta.len() > MAX_FINDINGS_BYTES;
     if truncated {
-        file.seek(SeekFrom::Start(meta.len() - MAX_FINDINGS_BYTES)).map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
+        file.seek(SeekFrom::Start(meta.len() - MAX_FINDINGS_BYTES))
+            .map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FINDINGS_BYTES).read_to_end(&mut bytes).map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
+    file.take(MAX_FINDINGS_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|_| format!("{ERR_PROTOCOL}: findings unreadable"))?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if truncated {
         // Start at a whole line rather than mid-character / mid-sentence.
@@ -764,7 +924,10 @@ pub fn read_findings(home: &Path, company_id: &str, role: &str) -> Result<Findin
 use tauri::{AppHandle, Manager, State};
 
 fn endpoint_for(app: &AppHandle) -> Result<Endpoint, String> {
-    let home = app.path().home_dir().map_err(|_| ERR_NOT_RUNNING.to_string())?;
+    let home = app
+        .path()
+        .home_dir()
+        .map_err(|_| ERR_NOT_RUNNING.to_string())?;
     read_endpoint(&daemon_dir(&home))
 }
 
@@ -783,23 +946,49 @@ pub struct DaemonStatus {
 pub async fn daemon_status(app: AppHandle) -> DaemonStatus {
     let ep = match endpoint_for(&app) {
         Ok(ep) => ep,
-        Err(reason) => return DaemonStatus { running: false, version: None, reason: Some(reason) },
+        Err(reason) => {
+            return DaemonStatus {
+                running: false,
+                version: None,
+                reason: Some(reason),
+            }
+        }
     };
     match request(&ep, "GET", "/v1/health", None).await {
         Ok(Reply { status: 200, body }) => DaemonStatus {
             running: true,
-            version: body.get("version").and_then(Value::as_str).map(|v| v.chars().take(64).collect()),
+            version: body
+                .get("version")
+                .and_then(Value::as_str)
+                .map(|v| v.chars().take(64).collect()),
             reason: None,
         },
-        Ok(Reply { status: 401, .. }) => DaemonStatus { running: false, version: None, reason: Some("unauthorized".into()) },
-        Ok(Reply { status, .. }) => DaemonStatus { running: false, version: None, reason: Some(format!("status-{status}")) },
-        Err(reason) => DaemonStatus { running: false, version: None, reason: Some(reason) },
+        Ok(Reply { status: 401, .. }) => DaemonStatus {
+            running: false,
+            version: None,
+            reason: Some("unauthorized".into()),
+        },
+        Ok(Reply { status, .. }) => DaemonStatus {
+            running: false,
+            version: None,
+            reason: Some(format!("status-{status}")),
+        },
+        Err(reason) => DaemonStatus {
+            running: false,
+            version: None,
+            reason: Some(reason),
+        },
     }
 }
 
 /// Generic JSON call to an allow-listed chat route.
 #[tauri::command]
-pub async fn daemon_request(app: AppHandle, method: String, path: String, body: Option<Value>) -> Result<Reply, String> {
+pub async fn daemon_request(
+    app: AppHandle,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Result<Reply, String> {
     validate_route(&method, &path)?;
     let ep = endpoint_for(&app)?;
     request(&ep, &method, &path, body.as_ref()).await
@@ -819,7 +1008,10 @@ pub async fn daemon_send_message(
     let ep = endpoint_for(&app)?;
     let Some(cancel) = streams.register(&conversation_id) else {
         // Same shape as the daemon's own one-turn-per-conversation refusal.
-        return Ok(Reply { status: 409, body: serde_json::json!({ "error": "a turn is already streaming", "code": "busy" }) });
+        return Ok(Reply {
+            status: 409,
+            body: serde_json::json!({ "error": "a turn is already streaming", "code": "busy" }),
+        });
     };
     let result = stream_turn(&ep, &conversation_id, &content, cancel, |ev| {
         let _ = on_event.send(ev);
@@ -844,7 +1036,10 @@ pub async fn daemon_events_subscribe(
     }
     let ep = endpoint_for(&app)?;
     let Some(cancel) = subs.0.register(&subscription_id) else {
-        return Ok(Reply { status: 409, body: serde_json::json!({ "error": "already subscribed", "code": "busy" }) });
+        return Ok(Reply {
+            status: 409,
+            body: serde_json::json!({ "error": "already subscribed", "code": "busy" }),
+        });
     };
     let result = async {
         let mut stream = connect(&ep).await?;
@@ -859,14 +1054,24 @@ pub async fn daemon_events_subscribe(
 }
 
 #[tauri::command]
-pub fn daemon_events_unsubscribe(subs: State<'_, DaemonSubscriptions>, subscription_id: String) -> bool {
+pub fn daemon_events_unsubscribe(
+    subs: State<'_, DaemonSubscriptions>,
+    subscription_id: String,
+) -> bool {
     subs.0.cancel(&subscription_id)
 }
 
 /// The tail of `~/.braavo/memory/<companyId>/findings/<role>.md` (markdown).
 #[tauri::command]
-pub fn daemon_findings(app: AppHandle, company_id: String, role: String) -> Result<Findings, String> {
-    let home = app.path().home_dir().map_err(|_| ERR_NOT_RUNNING.to_string())?;
+pub fn daemon_findings(
+    app: AppHandle,
+    company_id: String,
+    role: String,
+) -> Result<Findings, String> {
+    let home = app
+        .path()
+        .home_dir()
+        .map_err(|_| ERR_NOT_RUNNING.to_string())?;
     read_findings(&home, &company_id, &role)
 }
 
@@ -882,7 +1087,10 @@ mod tests {
     use tokio::net::TcpListener;
 
     fn rt() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
     }
 
     const TOKEN: &str = "test-token-abcdefghijklmnopqrstuvwxyz";
@@ -901,12 +1109,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read_endpoint(&dir).unwrap_err(), ERR_NOT_RUNNING);
-        std::fs::write(dir.join("state.json"), r#"{"pid":1,"port":4321,"startedAt":"x","version":"1"}"#).unwrap();
-        assert_eq!(read_endpoint(&dir).unwrap_err(), ERR_NOT_RUNNING, "token missing");
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"pid":1,"port":4321,"startedAt":"x","version":"1"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_endpoint(&dir).unwrap_err(),
+            ERR_NOT_RUNNING,
+            "token missing"
+        );
         std::fs::write(dir.join("token"), "short\n").unwrap();
-        assert_eq!(read_endpoint(&dir).unwrap_err(), ERR_NOT_RUNNING, "token too short");
+        assert_eq!(
+            read_endpoint(&dir).unwrap_err(),
+            ERR_NOT_RUNNING,
+            "token too short"
+        );
         std::fs::write(dir.join("token"), "abcdefghijklmnop\r\nX-Evil: 1\n").unwrap();
-        assert_eq!(read_endpoint(&dir).unwrap_err(), ERR_NOT_RUNNING, "header injection refused");
+        assert_eq!(
+            read_endpoint(&dir).unwrap_err(),
+            ERR_NOT_RUNNING,
+            "header injection refused"
+        );
         std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
         let ep = read_endpoint(&dir).unwrap();
         assert_eq!(ep.port, 4321);
@@ -921,7 +1145,10 @@ mod tests {
             ("GET", "/v1/models"),
             ("GET", "/v1/health"),
             ("GET", "/v1/conversations"),
-            ("GET", "/v1/conversations?limit=50&before=2026-11-01T00%3A00%3A00.000Z"),
+            (
+                "GET",
+                "/v1/conversations?limit=50&before=2026-11-01T00%3A00%3A00.000Z",
+            ),
             ("POST", "/v1/conversations"),
             ("POST", "/v1/conversations/import"),
             ("GET", "/v1/conversations/cv_abc-1"),
@@ -958,7 +1185,7 @@ mod tests {
         }
         for (m, p) in [
             ("POST", "/v1/conversations/cv_abc/messages"), // turns only via the stream command
-            ("GET", "/v1/events"), // only via daemon_events_subscribe
+            ("GET", "/v1/events"),                         // only via daemon_events_subscribe
             // Company routes outside the panel contract stay closed.
             ("GET", "/v1/companies/co_1/org"),
             ("POST", "/v1/companies/co_1/agents"),
@@ -1014,7 +1241,14 @@ mod tests {
     #[test]
     fn request_has_no_origin_and_a_loopback_host() {
         let ep = Endpoint::for_test(9999, TOKEN);
-        let raw = String::from_utf8(build_request("POST", "/v1/conversations", &ep, "application/json", Some(b"{}"))).unwrap();
+        let raw = String::from_utf8(build_request(
+            "POST",
+            "/v1/conversations",
+            &ep,
+            "application/json",
+            Some(b"{}"),
+        ))
+        .unwrap();
         assert!(raw.starts_with("POST /v1/conversations HTTP/1.1\r\n"));
         assert!(raw.contains("\r\nHost: 127.0.0.1:9999\r\n"));
         assert!(!raw.to_ascii_lowercase().contains("origin:"));
@@ -1055,12 +1289,21 @@ mod tests {
         let mut p = SseParser::default();
         let mut events = p.feed(b": hi\n\nevent: delta\ndata: {\"te").unwrap();
         assert!(events.is_empty());
-        events.extend(p.feed(b"xt\":\"a\"}\n\nevent: done\r\ndata: {\"stopReason\":\"end_turn\"}\r\n\r\n").unwrap());
+        events.extend(
+            p.feed(b"xt\":\"a\"}\n\nevent: done\r\ndata: {\"stopReason\":\"end_turn\"}\r\n\r\n")
+                .unwrap(),
+        );
         assert_eq!(
             events,
             vec![
-                StreamEvent { event: "delta".into(), data: serde_json::json!({ "text": "a" }) },
-                StreamEvent { event: "done".into(), data: serde_json::json!({ "stopReason": "end_turn" }) },
+                StreamEvent {
+                    event: "delta".into(),
+                    data: serde_json::json!({ "text": "a" })
+                },
+                StreamEvent {
+                    event: "done".into(),
+                    data: serde_json::json!({ "stopReason": "end_turn" })
+                },
             ]
         );
         let raw = p.feed(b"data: line1\ndata: line2\n\n").unwrap();
@@ -1093,10 +1336,16 @@ mod tests {
                 req.extend_from_slice(&tmp[..n]);
                 if let Some(pos) = find_subslice(&req, b"\r\n\r\n") {
                     let head = String::from_utf8_lossy(&req[..pos]).to_string();
-                    let len = parse_head(&format!("HTTP/1.1 200 X\r\n{}", head.split_once("\r\n").map(|x| x.1).unwrap_or("")))
-                        .ok()
-                        .and_then(|h| h.header("content-length").and_then(|v| v.parse::<usize>().ok()))
-                        .unwrap_or(0);
+                    let len = parse_head(&format!(
+                        "HTTP/1.1 200 X\r\n{}",
+                        head.split_once("\r\n").map(|x| x.1).unwrap_or("")
+                    ))
+                    .ok()
+                    .and_then(|h| {
+                        h.header("content-length")
+                            .and_then(|v| v.parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
                     if req.len() >= pos + 4 + len {
                         break;
                     }
@@ -1120,26 +1369,49 @@ mod tests {
         let (port, server) = serve_once(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{\"conversation\":{\"id\":\"c\"}}");
         let ep = Endpoint::for_test(port, TOKEN);
         let body = serde_json::json!({ "provider": "ANTHROPIC", "model": "m" });
-        let reply = rt().block_on(request(&ep, "POST", "/v1/conversations", Some(&body))).unwrap();
-        assert_eq!(reply, Reply { status: 201, body: serde_json::json!({ "conversation": { "id": "c" } }) });
+        let reply = rt()
+            .block_on(request(&ep, "POST", "/v1/conversations", Some(&body)))
+            .unwrap();
+        assert_eq!(
+            reply,
+            Reply {
+                status: 201,
+                body: serde_json::json!({ "conversation": { "id": "c" } })
+            }
+        );
         let seen = server.join().unwrap();
         assert!(seen.contains(&format!("Authorization: Bearer {TOKEN}\r\n")));
         assert!(!seen.to_ascii_lowercase().contains("origin:"));
-        assert!(seen.ends_with(r#"{"model":"m","provider":"ANTHROPIC"}"#) || seen.ends_with(r#"{"provider":"ANTHROPIC","model":"m"}"#));
+        assert!(
+            seen.ends_with(r#"{"model":"m","provider":"ANTHROPIC"}"#)
+                || seen.ends_with(r#"{"provider":"ANTHROPIC","model":"m"}"#)
+        );
     }
 
     #[test]
     fn refused_route_never_connects() {
         let ep = Endpoint::for_test(1, TOKEN);
-        assert_eq!(rt().block_on(request(&ep, "GET", "/v1/events", None)).unwrap_err(), ERR_ROUTE);
+        assert_eq!(
+            rt().block_on(request(&ep, "GET", "/v1/events", None))
+                .unwrap_err(),
+            ERR_ROUTE
+        );
     }
 
     #[test]
     fn connection_refused_is_not_running() {
         // Bind then drop to get a (very likely) closed port.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let ep = Endpoint::for_test(port, TOKEN);
-        assert_eq!(rt().block_on(request(&ep, "GET", "/v1/models", None)).unwrap_err(), ERR_NOT_RUNNING);
+        assert_eq!(
+            rt().block_on(request(&ep, "GET", "/v1/models", None))
+                .unwrap_err(),
+            ERR_NOT_RUNNING
+        );
     }
 
     #[test]
@@ -1156,7 +1428,9 @@ mod tests {
         let ep = Endpoint::for_test(port, TOKEN);
         let (_tx, rx) = oneshot::channel();
         let mut seen = Vec::new();
-        let reply = rt().block_on(stream_turn(&ep, "cv_1", "hello", rx, |e| seen.push(e))).unwrap();
+        let reply = rt()
+            .block_on(stream_turn(&ep, "cv_1", "hello", rx, |e| seen.push(e)))
+            .unwrap();
         assert_eq!(reply.status, 200);
         let names: Vec<_> = seen.iter().map(|e| e.event.as_str()).collect();
         assert_eq!(names, ["message", "delta", "done"]);
@@ -1173,7 +1447,9 @@ mod tests {
         let ep = Endpoint::for_test(port, TOKEN);
         let (_tx, rx) = oneshot::channel();
         let mut seen = 0;
-        let reply = rt().block_on(stream_turn(&ep, "cv_1", "x", rx, |_| seen += 1)).unwrap();
+        let reply = rt()
+            .block_on(stream_turn(&ep, "cv_1", "x", rx, |_| seen += 1))
+            .unwrap();
         assert_eq!(reply.status, 409);
         assert_eq!(reply.body["code"], "busy");
         assert_eq!(seen, 0);
@@ -1281,19 +1557,43 @@ mod tests {
         let ep = read_endpoint(Path::new(&dir)).expect("daemon state + token");
         rt().block_on(async {
             let models = request(&ep, "GET", "/v1/models", None).await.unwrap();
-            assert_eq!(models.body["local"]["OLLAMA"][0], "fake-llm", "{:?}", models.body);
-            let created = request(&ep, "POST", "/v1/conversations", Some(&serde_json::json!({ "provider": "OLLAMA", "model": "fake-llm" }))).await.unwrap();
-            let id = created.body["conversation"]["id"].as_str().unwrap().to_string();
+            assert_eq!(
+                models.body["local"]["OLLAMA"][0], "fake-llm",
+                "{:?}",
+                models.body
+            );
+            let created = request(
+                &ep,
+                "POST",
+                "/v1/conversations",
+                Some(&serde_json::json!({ "provider": "OLLAMA", "model": "fake-llm" })),
+            )
+            .await
+            .unwrap();
+            let id = created.body["conversation"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
 
             // 1. A full turn: user message, deltas, usage, done.
             let (_tx, rx) = oneshot::channel();
             let mut events = Vec::new();
-            let reply = stream_turn(&ep, &id, "hi", rx, |e| events.push(e)).await.unwrap();
+            let reply = stream_turn(&ep, &id, "hi", rx, |e| events.push(e))
+                .await
+                .unwrap();
             assert_eq!(reply.status, 200, "{reply:?}");
             let names: Vec<_> = events.iter().map(|e| e.event.clone()).collect();
-            assert_eq!(names.first().map(String::as_str), Some("message"), "{names:?}");
+            assert_eq!(
+                names.first().map(String::as_str),
+                Some("message"),
+                "{names:?}"
+            );
             assert_eq!(names.last().map(String::as_str), Some("done"), "{names:?}");
-            let text: String = events.iter().filter(|e| e.event == "delta").filter_map(|e| e.data["text"].as_str()).collect();
+            let text: String = events
+                .iter()
+                .filter(|e| e.event == "delta")
+                .filter_map(|e| e.data["text"].as_str())
+                .collect();
             assert_eq!(text, "Hello from fake");
             assert_eq!(events.last().unwrap().data["stopReason"], "end_turn");
 
@@ -1302,7 +1602,9 @@ mod tests {
             let rx = streams.register(&id).unwrap();
             let mut partial = String::new();
             let slow = stream_turn(&ep, &id, "please be slow", rx, |e| {
-                if e.event == "delta" { partial.push_str(e.data["text"].as_str().unwrap_or("")); }
+                if e.event == "delta" {
+                    partial.push_str(e.data["text"].as_str().unwrap_or(""));
+                }
             });
             let probe = async {
                 tokio::time::sleep(Duration::from_millis(600)).await;
@@ -1319,7 +1621,9 @@ mod tests {
 
             // The daemon kept the partial answer as an aborted assistant message.
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let got = request(&ep, "GET", &format!("/v1/conversations/{id}"), None).await.unwrap();
+            let got = request(&ep, "GET", &format!("/v1/conversations/{id}"), None)
+                .await
+                .unwrap();
             let messages = got.body["messages"].as_array().unwrap();
             let last = messages.last().unwrap();
             assert_eq!(last["role"], "assistant", "{messages:?}");
@@ -1332,7 +1636,9 @@ mod tests {
             let slow2 = stream_turn(&ep, &id, "slow again", rx3, |e| tail.push(e));
             let aborter = async {
                 tokio::time::sleep(Duration::from_millis(400)).await;
-                request(&ep, "POST", &format!("/v1/conversations/{id}/abort"), None).await.unwrap()
+                request(&ep, "POST", &format!("/v1/conversations/{id}/abort"), None)
+                    .await
+                    .unwrap()
             };
             let (r2, aborted) = futures_util::future::join(slow2, aborter).await;
             assert_eq!(aborted.body["aborted"], true, "{aborted:?}");
@@ -1340,7 +1646,13 @@ mod tests {
             assert_eq!(tail.last().unwrap().event, "done", "{tail:?}");
             assert_eq!(tail.last().unwrap().data["stopReason"], "aborted");
 
-            assert_eq!(request(&ep, "DELETE", &format!("/v1/conversations/{id}"), None).await.unwrap().status, 204);
+            assert_eq!(
+                request(&ep, "DELETE", &format!("/v1/conversations/{id}"), None)
+                    .await
+                    .unwrap()
+                    .status,
+                204
+            );
         });
     }
 
@@ -1352,7 +1664,11 @@ mod tests {
     fn live_daemon_panel_e2e() {
         let dir = std::env::var("BRAAVO_E2E_DAEMON_DIR").expect("set BRAAVO_E2E_DAEMON_DIR");
         let ep = read_endpoint(Path::new(&dir)).expect("daemon state + token");
-        let home = Path::new(&dir).parent().and_then(Path::parent).expect("<HOME>/.braavo/daemon").to_path_buf();
+        let home = Path::new(&dir)
+            .parent()
+            .and_then(Path::parent)
+            .expect("<HOME>/.braavo/daemon")
+            .to_path_buf();
         rt().block_on(async {
             let list = request(&ep, "GET", "/v1/companies", None).await.unwrap();
             assert_eq!(list.status, 200, "{list:?}");
@@ -1361,7 +1677,9 @@ mod tests {
             let mut with_findings = 0;
             for c in &companies {
                 let id = c["id"].as_str().unwrap();
-                let panel = request(&ep, "GET", &format!("/v1/companies/{id}/panel"), None).await.unwrap();
+                let panel = request(&ep, "GET", &format!("/v1/companies/{id}/panel"), None)
+                    .await
+                    .unwrap();
                 assert_eq!(panel.status, 200, "{panel:?}");
                 assert!(panel.body["tree"].is_array() && panel.body["agents"].is_array());
                 let f = read_findings(&home, id, "market-analyst").unwrap();
@@ -1370,10 +1688,16 @@ mod tests {
                     assert!(f.text.contains("## "), "{f:?}");
                 }
             }
-            println!("companies: {}, with market-analyst findings: {with_findings}", companies.len());
+            println!(
+                "companies: {}, with market-analyst findings: {with_findings}",
+                companies.len()
+            );
 
             let id = companies[0]["id"].as_str().unwrap();
-            let panel = request(&ep, "GET", &format!("/v1/companies/{id}/panel"), None).await.unwrap().body;
+            let panel = request(&ep, "GET", &format!("/v1/companies/{id}/panel"), None)
+                .await
+                .unwrap()
+                .body;
             let agent = panel["agents"][0]["id"].as_str().unwrap().to_string();
             let routine = panel["routines"][0]["id"].as_str().map(str::to_string);
 
@@ -1387,14 +1711,37 @@ mod tests {
             };
             let act = async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                let paused = request(&ep, "PATCH", &format!("/v1/agents/{agent}"), Some(&serde_json::json!({ "status": "paused" }))).await.unwrap();
+                let paused = request(
+                    &ep,
+                    "PATCH",
+                    &format!("/v1/agents/{agent}"),
+                    Some(&serde_json::json!({ "status": "paused" })),
+                )
+                .await
+                .unwrap();
                 assert_eq!(paused.body["agent"]["status"], "paused", "{paused:?}");
-                let resumed = request(&ep, "PATCH", &format!("/v1/agents/{agent}"), Some(&serde_json::json!({ "status": "idle" }))).await.unwrap();
+                let resumed = request(
+                    &ep,
+                    "PATCH",
+                    &format!("/v1/agents/{agent}"),
+                    Some(&serde_json::json!({ "status": "idle" })),
+                )
+                .await
+                .unwrap();
                 assert_ne!(resumed.body["agent"]["status"], "paused");
-                let refused = request(&ep, "PATCH", &format!("/v1/agents/{agent}"), Some(&serde_json::json!({ "effort": "turbo" }))).await.unwrap();
+                let refused = request(
+                    &ep,
+                    "PATCH",
+                    &format!("/v1/agents/{agent}"),
+                    Some(&serde_json::json!({ "effort": "turbo" })),
+                )
+                .await
+                .unwrap();
                 assert_eq!(refused.status, 400, "{refused:?}");
                 if let Some(rt_id) = &routine {
-                    let run = request(&ep, "POST", &format!("/v1/routines/{rt_id}/run"), None).await.unwrap();
+                    let run = request(&ep, "POST", &format!("/v1/routines/{rt_id}/run"), None)
+                        .await
+                        .unwrap();
                     assert_eq!(run.status, 200, "{run:?}");
                     println!("run now: {}", run.body);
                 }
@@ -1405,19 +1752,33 @@ mod tests {
             assert_eq!(reply.unwrap().status, 499);
             let names: Vec<_> = events.iter().map(|e| e.event.as_str()).collect();
             println!("events: {names:?}");
-            assert!(names.contains(&"agent.status") && names.contains(&"company.changed"), "{names:?}");
+            assert!(
+                names.contains(&"agent.status") && names.contains(&"company.changed"),
+                "{names:?}"
+            );
             if routine.is_some() {
                 assert!(names.contains(&"routine.executed"), "{names:?}");
             }
             // Outside the panel contract: still refused before any connection.
-            assert_eq!(request(&ep, "GET", &format!("/v1/companies/{id}/org"), None).await.unwrap_err(), ERR_ROUTE);
+            assert_eq!(
+                request(&ep, "GET", &format!("/v1/companies/{id}/org"), None)
+                    .await
+                    .unwrap_err(),
+                ERR_ROUTE
+            );
         });
     }
 
     #[test]
     fn run_now_gets_a_longer_bound() {
-        assert_eq!(route_timeout("POST", "/v1/routines/rt_1/run"), RUN_ROUTINE_TIMEOUT);
-        assert_eq!(route_timeout("GET", "/v1/companies/co_1/panel"), REQUEST_TIMEOUT);
+        assert_eq!(
+            route_timeout("POST", "/v1/routines/rt_1/run"),
+            RUN_ROUTINE_TIMEOUT
+        );
+        assert_eq!(
+            route_timeout("GET", "/v1/companies/co_1/panel"),
+            REQUEST_TIMEOUT
+        );
         assert_eq!(route_timeout("PATCH", "/v1/agents/ag_1"), REQUEST_TIMEOUT);
     }
 
@@ -1449,7 +1810,11 @@ mod tests {
             ("co_1", &"r".repeat(65)),
             (&"c".repeat(129), "ceo"),
         ] {
-            assert_eq!(findings_path(home, company, role).unwrap_err(), ERR_ROUTE, "{company} {role}");
+            assert_eq!(
+                findings_path(home, company, role).unwrap_err(),
+                ERR_ROUTE,
+                "{company} {role}"
+            );
         }
     }
 
@@ -1457,20 +1822,42 @@ mod tests {
     fn read_findings_missing_tail_and_refusals() {
         let home = temp_home("read");
         // No memory dir at all: "no findings yet", not an error.
-        assert_eq!(read_findings(&home, "co_1", "market-analyst").unwrap(), Findings { text: String::new(), truncated: false });
+        assert_eq!(
+            read_findings(&home, "co_1", "market-analyst").unwrap(),
+            Findings {
+                text: String::new(),
+                truncated: false
+            }
+        );
         let dir = home.join(".braavo/memory/co_1/findings");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("market-analyst.md"), "## 2026-11-01 · Prices\n- a\n").unwrap();
+        std::fs::write(
+            dir.join("market-analyst.md"),
+            "## 2026-11-01 · Prices\n- a\n",
+        )
+        .unwrap();
         let got = read_findings(&home, "co_1", "market-analyst").unwrap();
-        assert_eq!(got, Findings { text: "## 2026-11-01 · Prices\n- a\n".into(), truncated: false });
+        assert_eq!(
+            got,
+            Findings {
+                text: "## 2026-11-01 · Prices\n- a\n".into(),
+                truncated: false
+            }
+        );
         // A large log returns only its tail, starting at a whole line.
-        let big = format!("{}\nLAST LINE\n", "x".repeat(MAX_FINDINGS_BYTES as usize + 100));
+        let big = format!(
+            "{}\nLAST LINE\n",
+            "x".repeat(MAX_FINDINGS_BYTES as usize + 100)
+        );
         std::fs::write(dir.join("release-tracker.md"), &big).unwrap();
         let tail = read_findings(&home, "co_1", "release-tracker").unwrap();
         assert!(tail.truncated);
         assert_eq!(tail.text, "LAST LINE\n");
         // Invalid ids never touch the disk.
-        assert_eq!(read_findings(&home, "co_1", "../token").unwrap_err(), ERR_ROUTE);
+        assert_eq!(
+            read_findings(&home, "co_1", "../token").unwrap_err(),
+            ERR_ROUTE
+        );
         // A directory where the file should be is refused, not read.
         std::fs::create_dir_all(dir.join("ceo.md")).unwrap();
         assert_eq!(read_findings(&home, "co_1", "ceo").unwrap_err(), ERR_ROUTE);
@@ -1486,7 +1873,10 @@ mod tests {
         let secret = home.join(".braavo/daemon-token-lookalike");
         std::fs::write(&secret, "do-not-read").unwrap();
         std::os::unix::fs::symlink(&secret, dir.join("market-analyst.md")).unwrap();
-        assert_eq!(read_findings(&home, "co_1", "market-analyst").unwrap_err(), ERR_ROUTE);
+        assert_eq!(
+            read_findings(&home, "co_1", "market-analyst").unwrap_err(),
+            ERR_ROUTE
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1509,8 +1899,17 @@ mod tests {
                 events_on(&mut stream, &ep, rx, |e| seen.push(e)).await
             })
             .unwrap();
-        assert_eq!(reply, Reply { status: 200, body: Value::String(EVENTS_ENDED.into()) });
-        assert_eq!(seen.iter().map(|e| e.event.as_str()).collect::<Vec<_>>(), ["company.changed", "agent.status"]);
+        assert_eq!(
+            reply,
+            Reply {
+                status: 200,
+                body: Value::String(EVENTS_ENDED.into())
+            }
+        );
+        assert_eq!(
+            seen.iter().map(|e| e.event.as_str()).collect::<Vec<_>>(),
+            ["company.changed", "agent.status"]
+        );
         assert_eq!(seen[1].data["status"], "paused");
         let req = server.join().unwrap();
         assert!(req.starts_with("GET /v1/events HTTP/1.1\r\n"));
@@ -1527,7 +1926,11 @@ mod tests {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut tmp = [0u8; 4096];
                 let _ = sock.read(&mut tmp).await;
-                sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: connected\n\n").await.unwrap();
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: connected\n\n",
+                )
+                .await
+                .unwrap();
                 let mut rest = [0u8; 16];
                 loop {
                     match sock.read(&mut rest).await {
@@ -1539,7 +1942,10 @@ mod tests {
             let ep = Endpoint::for_test(port, TOKEN);
             let subs = DaemonSubscriptions::default();
             let rx = subs.0.register("ev_1").unwrap();
-            assert!(subs.0.register("ev_1").is_none(), "one stream per subscription id");
+            assert!(
+                subs.0.register("ev_1").is_none(),
+                "one stream per subscription id"
+            );
             let run = async {
                 let mut stream = connect(&ep).await?;
                 events_on(&mut stream, &ep, rx, |_| {}).await
@@ -1549,7 +1955,13 @@ mod tests {
                 assert!(subs.0.cancel("ev_1"));
             };
             let (reply, _) = futures_util::future::join(run, stopper).await;
-            assert_eq!(reply.unwrap(), Reply { status: 499, body: Value::String(EVENTS_CANCELLED.into()) });
+            assert_eq!(
+                reply.unwrap(),
+                Reply {
+                    status: 499,
+                    body: Value::String(EVENTS_CANCELLED.into())
+                }
+            );
             assert!(server.await.unwrap(), "server saw the disconnect");
         });
     }
@@ -1576,6 +1988,9 @@ mod tests {
         assert!(validate_turn("cv_1", "").is_err());
         assert!(validate_turn("../x", "hi").is_err());
         assert!(validate_turn("cv_1", &"a".repeat(MAX_CONTENT_CHARS + 1)).is_err());
-        assert!(validate_turn("cv_1", &"ğ".repeat(MAX_CONTENT_CHARS)).is_ok(), "counted in characters, not bytes");
+        assert!(
+            validate_turn("cv_1", &"ğ".repeat(MAX_CONTENT_CHARS)).is_ok(),
+            "counted in characters, not bytes"
+        );
     }
 }

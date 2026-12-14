@@ -115,7 +115,10 @@ pub fn is_safe_http_url(url: Option<&str>) -> bool {
     // SAME input — e.g. "ht\ttp://x" is http in both, "java\tscript:x" is denied in
     // both. We remove only what WHATWG removes, so this stays a faithful (and still
     // fail-closed) mirror rather than an ad-hoc, drifting copy.
-    let stripped: String = raw.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let stripped: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
     let trimmed = stripped.trim_matches(|c: char| c <= ' ');
     // The scheme is the run before the first ':'. No ':' ⇒ not an absolute URL
     // (a bare "example.com" throws in `new URL`) ⇒ fail-closed.
@@ -196,7 +199,8 @@ pub fn is_loopback_ws_host(ws_url: &str) -> bool {
 /// reaches out beyond the local machine.
 pub async fn discover_ws_endpoint(port: u16) -> Result<String, String> {
     let body = http_get_json(port, "/json").await?;
-    pick_page_ws_url(&body).ok_or_else(|| "no CDP page target found on the DevTools endpoint".into())
+    pick_page_ws_url(&body)
+        .ok_or_else(|| "no CDP page target found on the DevTools endpoint".into())
 }
 
 /// Minimal loopback HTTP/1.1 GET returning the response body. Hand-rolled over a
@@ -214,7 +218,10 @@ async fn http_get_json(port: u16, path: &str) -> Result<String, String> {
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         );
-        stream.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
 
         // 1. Read until the end of the headers (CRLF CRLF).
         let mut buf: Vec<u8> = Vec::new();
@@ -316,9 +323,11 @@ pub fn pick_page_ws_url(body: &str) -> Option<String> {
         }
     }
     // …else any target that exposes a ws debugger url.
-    targets
-        .iter()
-        .find_map(|t| t.get("webSocketDebuggerUrl").and_then(Value::as_str).map(str::to_string))
+    targets.iter().find_map(|t| {
+        t.get("webSocketDebuggerUrl")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
 }
 
 // ── the CDP connection ────────────────────────────────────────────────────────
@@ -329,9 +338,49 @@ pub fn pick_page_ws_url(body: &str) -> Option<String> {
 pub struct CdpConnection {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     id: u64,
+    /// When set, every document request (including redirects) is paused with CDP
+    /// `Fetch` and judged by the URL policy before it may continue.
+    guard: Option<BrowserPolicy>,
 }
 
 impl CdpConnection {
+    /// Like `connect`, but also enables CDP request interception: every `Document`
+    /// request and redirect pauses at `Fetch.requestPaused` and is continued only if
+    /// the URL policy (resolve-then-check) allows it, else failed `BlockedByClient`.
+    /// Failing to enable interception fails the connect (fail-closed).
+    pub async fn connect_guarded(ws_url: &str, policy: BrowserPolicy) -> Result<Self, String> {
+        let mut conn = Self::connect(ws_url).await?;
+        conn.guard = Some(policy);
+        conn.send(
+            "Fetch.enable",
+            json!({ "patterns": [{ "resourceType": "Document", "requestStage": "Request" }] }),
+        )
+        .await
+        .map_err(|e| format!("request interception unavailable: {e}"))?;
+        Ok(conn)
+    }
+
+    /// Answer a `Fetch.requestPaused` event (no-op for any other frame). Written
+    /// fire-and-forget on the same socket: the reply's own response frame is skipped by
+    /// the id-matching loops, so the event loop never waits on it.
+    async fn handle_event(&mut self, v: &Value) {
+        if v.get("method").and_then(Value::as_str) != Some("Fetch.requestPaused") {
+            return;
+        }
+        let Some(policy) = self.guard.clone() else {
+            return;
+        };
+        let Some(cmd) = fetch_paused_decision(v, &policy, &system_resolver).await else {
+            return;
+        };
+        self.id += 1;
+        let payload = json!({ "id": self.id, "method": cmd.method, "params": cmd.params });
+        let _ = self
+            .ws
+            .send(Message::Text(payload.to_string().into()))
+            .await;
+    }
+
     /// Connect to a `ws://` / `wss://` DevTools page target and enable the domains
     /// we drive. Enabling `Page`/`Runtime` twice is harmless, so failures here are
     /// tolerated — the per-action methods surface any real protocol error.
@@ -343,7 +392,11 @@ impl CdpConnection {
             Ok(Err(e)) => return Err(format!("CDP connect failed: {e}")),
             Err(_) => return Err("CDP connect timed out".into()),
         };
-        let mut conn = CdpConnection { ws, id: 0 };
+        let mut conn = CdpConnection {
+            ws,
+            id: 0,
+            guard: None,
+        };
         let _ = conn.send("Page.enable", json!({})).await;
         let _ = conn.send("Runtime.enable", json!({})).await;
         Ok(conn)
@@ -386,12 +439,16 @@ impl CdpConnection {
             };
             if v.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(err) = v.get("error") {
-                    let msg = err.get("message").and_then(Value::as_str).unwrap_or("CDP error");
+                    let msg = err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("CDP error");
                     return Err(format!("CDP {method} error: {msg}"));
                 }
                 return Ok(v.get("result").cloned().unwrap_or(Value::Null));
             }
-            // an event or a different id — keep reading until our response arrives.
+            // an event or a different id — answer paused requests, keep reading until our response arrives.
+            self.handle_event(&v).await;
         }
     }
 
@@ -427,6 +484,7 @@ impl CdpConnection {
                         if v.get("method").and_then(Value::as_str) == Some("Page.loadEventFired") {
                             return;
                         }
+                        self.handle_event(&v).await;
                     }
                 }
                 Ok(Some(Ok(_))) => continue, // non-text frame — keep waiting
@@ -448,7 +506,9 @@ impl CdpConnection {
 
     /// A full-page PNG screenshot as a `data:image/png;base64,…` URI.
     pub async fn screenshot(&mut self) -> Result<String, String> {
-        let res = self.send("Page.captureScreenshot", json!({ "format": "png" })).await?;
+        let res = self
+            .send("Page.captureScreenshot", json!({ "format": "png" }))
+            .await?;
         let data = res
             .get("data")
             .and_then(Value::as_str)
@@ -508,7 +568,12 @@ impl CdpConnection {
     /// enters the governance/audit layer. Returns `{ok:true}` or, when the selector
     /// misses, `{ok:false, error:"selector not found"}` — a page-level outcome the
     /// caller reports as a normal result (the connection stays alive).
-    pub async fn interact(&mut self, kind: &str, selector: &str, value: Option<&str>) -> Result<Value, String> {
+    pub async fn interact(
+        &mut self,
+        kind: &str,
+        selector: &str,
+        value: Option<&str>,
+    ) -> Result<Value, String> {
         let sel = serde_json::to_string(selector).map_err(|e| e.to_string())?;
         let val = serde_json::to_string(value.unwrap_or("")).map_err(|e| e.to_string())?;
         let js = match kind {
@@ -535,8 +600,18 @@ impl CdpConnection {
 /// Banking, payment and government hosts denied until the user edits
 /// `~/.braavo/browser.json` (the same file and defaults as the daemon's agent browser).
 pub const DEFAULT_DENY: &[&str] = &[
-    "*.gov", "*.gov.tr", "*.gov.uk", "*.mil", "*.bank",
-    "turkiye.gov.tr", "paypal.com", "stripe.com", "iyzico.com", "papara.com", "wise.com", "revolut.com",
+    "*.gov",
+    "*.gov.tr",
+    "*.gov.uk",
+    "*.mil",
+    "*.bank",
+    "turkiye.gov.tr",
+    "paypal.com",
+    "stripe.com",
+    "iyzico.com",
+    "papara.com",
+    "wise.com",
+    "revolut.com",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -547,19 +622,32 @@ pub struct BrowserPolicy {
 
 impl Default for BrowserPolicy {
     fn default() -> Self {
-        BrowserPolicy { allow: vec![], deny: DEFAULT_DENY.iter().map(|s| s.to_string()).collect() }
+        BrowserPolicy {
+            allow: vec![],
+            deny: DEFAULT_DENY.iter().map(|s| s.to_string()).collect(),
+        }
     }
 }
 
 /// Parse `browser.json`; a missing or broken file (or a missing `deny`) keeps the defaults.
 pub fn parse_policy(text: Option<&str>) -> BrowserPolicy {
-    let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return BrowserPolicy::default() };
+    let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else {
+        return BrowserPolicy::default();
+    };
     let list = |key: &str| -> Option<Vec<String>> {
         v.get(key)?.as_array().map(|a| {
-            a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).take(500).collect()
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .take(500)
+                .collect()
         })
     };
-    BrowserPolicy { allow: list("allow").unwrap_or_default(), deny: list("deny").unwrap_or_else(|| BrowserPolicy::default().deny) }
+    BrowserPolicy {
+        allow: list("allow").unwrap_or_default(),
+        deny: list("deny").unwrap_or_else(|| BrowserPolicy::default().deny),
+    }
 }
 
 /// "example.com" = the domain and its subdomains; "*.gov" = suffix; "*" = anything.
@@ -575,73 +663,256 @@ pub fn host_matches(host: &str, pattern: &str) -> bool {
     h == p || h.ends_with(&format!(".{p}"))
 }
 
-fn is_private_host(host: &str) -> bool {
-    let h = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal") {
-        return true;
-    }
-    match h.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() || (a == 100 && (64..=127).contains(&b))
-        }
-        Ok(std::net::IpAddr::V6(ip)) => {
-            let s = ip.segments();
-            let v4_private = |v4: std::net::Ipv4Addr| {
-                let [a, b, ..] = v4.octets();
-                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || (a == 100 && (64..=127).contains(&b))
+/// True when `ip` is an IPv4 address the Braavo browser must never reach: loopback,
+/// RFC 1918 private, link-local (cloud metadata), unspecified, multicast, broadcast,
+/// 0.0.0.0/8, CGNAT 100.64.0.0/10, 192.0.0.0/24, benchmarking 198.18.0.0/15 and the
+/// reserved 240.0.0.0/4 block.
+fn ipv4_is_blocked(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240
+}
+
+/// The single pure IP-class check shared by literal hosts, resolved addresses and
+/// redirect targets. IPv6 forms that hide an IPv4 address (mapped `::ffff:`,
+/// compatible `::`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are judged by the
+/// embedded IPv4 address.
+pub fn ip_is_blocked(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => ipv4_is_blocked(v4),
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let embedded = |hi: u16, lo: u16| {
+                std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
             };
-            let embedded = |hi: u16, lo: u16| std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
-            ip.is_loopback() || ip.is_unspecified() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xff00) == 0xff00
-                // IPv4 hidden in IPv6: mapped ::ffff:, compatible ::, NAT64 64:ff9b::/96, 6to4 2002::/16.
-                || ip.to_ipv4_mapped().is_some_and(v4_private)
-                || (s[..6].iter().all(|x| *x == 0) && v4_private(embedded(s[6], s[7])))
-                || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) && v4_private(embedded(s[6], s[7])))
-                || (s[0] == 0x2002 && v4_private(embedded(s[1], s[2])))
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (s[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
+                || (s[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+                || (s[0] & 0xff00) == 0xff00 // multicast
+                || v6.to_ipv4_mapped().is_some_and(ipv4_is_blocked)
+                || (s[..6].iter().all(|x| *x == 0) && ipv4_is_blocked(embedded(s[6], s[7])))
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) && ipv4_is_blocked(embedded(s[6], s[7])))
+                || (s[0] == 0x2002 && ipv4_is_blocked(embedded(s[1], s[2])))
         }
-        Err(_) => !h.contains('.'),
     }
 }
 
-/// Why the Braavo browser may not open `url` (after `is_safe_http_url`), or None.
-/// Host-side twin of the daemon's `blockedReason`: private hosts never, then deny, then allow.
-pub fn policy_block_reason(url: &str, policy: &BrowserPolicy) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return Some("URLs with credentials are blocked".into());
+/// Domain names that are local by construction (no DNS answer can make them public).
+fn is_private_domain(domain: &str) -> bool {
+    let h = domain.trim_end_matches('.').to_ascii_lowercase();
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+        || !h.contains('.')
+}
+
+/// What the static (no-DNS) half of the policy learned about a URL.
+#[derive(Debug, PartialEq)]
+enum StaticVerdict {
+    /// Literal public IP, already allowed by every list.
+    Allowed,
+    /// A domain that passed the static lists; its resolved addresses must still be checked.
+    NeedsResolution(String),
+}
+
+/// Parse with the WHATWG parser (so `127.1`, `0x7f.1`, `0177.0.0.1`, `2130706433`,
+/// `0x7f000001` all become their canonical IPv4) and judge the host from the parsed
+/// `Host`, never from string pieces.
+fn static_verdict(raw: &str, policy: &BrowserPolicy) -> Result<StaticVerdict, String> {
+    let blocked_private = || "local and private addresses are blocked".to_string();
+    let trimmed = raw.trim();
+    let rest = trimmed.split_once("://").map(|(_, r)| r).unwrap_or(trimmed);
+    if rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .contains('@')
+    {
+        return Err("URLs with credentials are blocked".into());
     }
-    let host = if authority.starts_with('[') {
-        authority.split(']').next().map(|h| format!("{h}]")).unwrap_or_default()
-    } else {
-        authority.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| authority.to_string())
+    let url = url::Url::parse(trimmed).map_err(|_| "URL could not be parsed".to_string())?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err("only http and https addresses are allowed".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("URLs with credentials are blocked".into());
+    }
+    let (host_text, domain) = match url.host() {
+        None => return Err(blocked_private()),
+        Some(url::Host::Ipv4(ip)) => {
+            if ip_is_blocked(std::net::IpAddr::V4(ip)) {
+                return Err(blocked_private());
+            }
+            (ip.to_string(), None)
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if ip_is_blocked(std::net::IpAddr::V6(ip)) {
+                return Err(blocked_private());
+            }
+            (ip.to_string(), None)
+        }
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            if d.is_empty() || is_private_domain(&d) {
+                return Err(blocked_private());
+            }
+            (d.clone(), Some(d))
+        }
     };
-    if host.is_empty() || is_private_host(&host) {
-        return Some("local and private addresses are blocked".into());
+    if let Some(p) = policy.deny.iter().find(|p| host_matches(&host_text, p)) {
+        return Err(format!("blocked by the browser deny list ({p})"));
     }
-    if let Some(p) = policy.deny.iter().find(|p| host_matches(&host, p)) {
-        return Some(format!("blocked by the browser deny list ({p})"));
+    if !policy.allow.is_empty() && !policy.allow.iter().any(|p| host_matches(&host_text, p)) {
+        return Err("not on the browser allow list".into());
     }
-    if !policy.allow.is_empty() && !policy.allow.iter().any(|p| host_matches(&host, p)) {
-        return Some("not on the browser allow list".into());
+    Ok(match domain {
+        Some(d) => StaticVerdict::NeedsResolution(d),
+        None => StaticVerdict::Allowed,
+    })
+}
+
+/// Why the Braavo browser may not open `url` (after `is_safe_http_url`), or None.
+/// Static half only (no name resolution): use `policy_block_reason_resolved` before
+/// actually navigating. Stricter than the daemon's `blockedReason` it started from:
+/// the host parses with the WHATWG parser and checks the canonical address.
+pub fn policy_block_reason(url: &str, policy: &BrowserPolicy) -> Option<String> {
+    static_verdict(url, policy).err()
+}
+
+/// Static policy, then resolve-then-check: EVERY address the resolver returns for a
+/// domain must be public; one private answer (DNS rebinding, mixed lists) blocks, and a
+/// resolver failure or an empty answer fails closed. The resolver is injected so tests
+/// never touch the network.
+pub async fn policy_block_reason_resolved<R, Fut>(
+    url: &str,
+    policy: &BrowserPolicy,
+    resolver: &R,
+) -> Option<String>
+where
+    R: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>>,
+{
+    match static_verdict(url, policy) {
+        Err(reason) => Some(reason),
+        Ok(StaticVerdict::Allowed) => None,
+        Ok(StaticVerdict::NeedsResolution(domain)) => {
+            match tokio::time::timeout(RESOLVE_TIMEOUT, resolver(domain)).await {
+                Ok(Ok(addrs)) if !addrs.is_empty() => {
+                    if addrs.iter().any(|ip| ip_is_blocked(*ip)) {
+                        Some("host resolves to a local or private address".into())
+                    } else {
+                        None
+                    }
+                }
+                Ok(Ok(_)) => Some("host could not be resolved".into()),
+                Ok(Err(_)) | Err(_) => Some("host could not be resolved".into()),
+            }
+        }
     }
-    None
+}
+
+/// Production resolver: the system resolver via tokio. Returns every address.
+pub async fn system_resolver(host: String) -> Result<Vec<std::net::IpAddr>, String> {
+    let addrs = tokio::net::lookup_host((host.as_str(), 443))
+        .await
+        .map_err(|e| format!("resolve failed: {e}"))?;
+    Ok(addrs.map(|a| a.ip()).collect())
+}
+
+/// Bound on one name resolution so a slow resolver cannot stall the CDP event loop.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The CDP answer to one `Fetch.requestPaused` event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchCommand {
+    pub method: &'static str,
+    pub params: Value,
+}
+
+/// Pure decision for a `Fetch.requestPaused` event JSON: allowed → `Fetch.continueRequest`,
+/// blocked / malformed → `Fetch.failRequest` (`BlockedByClient`). A malformed event with no
+/// usable request id yields `None` (nothing can be answered).
+pub async fn fetch_paused_decision<R, Fut>(
+    event: &Value,
+    policy: &BrowserPolicy,
+    resolver: &R,
+) -> Option<FetchCommand>
+where
+    R: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>>,
+{
+    let params = event.get("params")?;
+    let request_id = params
+        .get("requestId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let url = params
+        .get("request")
+        .and_then(|r| r.get("url"))
+        .and_then(Value::as_str);
+    let blocked = match url {
+        Some(u) => policy_block_reason_resolved(u, policy, resolver)
+            .await
+            .is_some(),
+        None => true,
+    };
+    Some(if blocked {
+        FetchCommand {
+            method: "Fetch.failRequest",
+            params: json!({ "requestId": request_id, "errorReason": "BlockedByClient" }),
+        }
+    } else {
+        FetchCommand {
+            method: "Fetch.continueRequest",
+            params: json!({ "requestId": request_id }),
+        }
+    })
 }
 
 /// A Chromium-family browser to run with the Braavo profile (Chrome, Chromium, Edge, Brave).
 pub fn chromium_candidates() -> Vec<std::path::PathBuf> {
     let mut out = vec![];
     #[cfg(target_os = "macos")]
-    for app in ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"] {
-        out.push(std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}")));
+    for app in [
+        "Google Chrome",
+        "Chromium",
+        "Microsoft Edge",
+        "Brave Browser",
+    ] {
+        out.push(std::path::PathBuf::from(format!(
+            "/Applications/{app}.app/Contents/MacOS/{app}"
+        )));
     }
     #[cfg(target_os = "windows")]
-    for base in [std::env::var("ProgramFiles").ok(), std::env::var("ProgramFiles(x86)").ok(), std::env::var("LOCALAPPDATA").ok()].into_iter().flatten() {
+    for base in [
+        std::env::var("ProgramFiles").ok(),
+        std::env::var("ProgramFiles(x86)").ok(),
+        std::env::var("LOCALAPPDATA").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         out.push(std::path::PathBuf::from(&base).join("Google\\Chrome\\Application\\chrome.exe"));
         out.push(std::path::PathBuf::from(&base).join("Microsoft\\Edge\\Application\\msedge.exe"));
     }
     #[cfg(target_os = "linux")]
-    for bin in ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"] {
+    for bin in [
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/microsoft-edge",
+    ] {
         out.push(std::path::PathBuf::from(bin));
     }
     out
@@ -661,12 +932,20 @@ pub fn launch_args(profile: &std::path::Path) -> Vec<String> {
 }
 
 /// Poll `DevToolsActivePort` (first line = port) until the browser has written it.
-pub async fn wait_devtools_port(profile: &std::path::Path, timeout: Duration) -> Result<u16, String> {
+pub async fn wait_devtools_port(
+    profile: &std::path::Path,
+    timeout: Duration,
+) -> Result<u16, String> {
     let file = profile.join("DevToolsActivePort");
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         if let Ok(text) = std::fs::read_to_string(&file) {
-            if let Some(port) = text.lines().next().and_then(|l| l.trim().parse::<u16>().ok()).filter(|p| *p > 0) {
+            if let Some(port) = text
+                .lines()
+                .next()
+                .and_then(|l| l.trim().parse::<u16>().ok())
+                .filter(|p| *p > 0)
+            {
                 return Ok(port);
             }
         }
@@ -683,21 +962,230 @@ mod tests {
     #[test]
     fn braavo_browser_policy_blocks_private_deny_and_off_allow_list() {
         let def = BrowserPolicy::default();
-        assert_eq!(policy_block_reason("https://example.com/pricing", &def), None);
-        for url in ["http://localhost:3000", "http://127.0.0.1/", "http://169.254.169.254/latest", "http://10.0.0.1", "http://[::1]:8080/", "http://router.local", "http://intranet/",
-            "http://[::ffff:7f00:1]/", "http://[::7f00:1]/", "http://[64:ff9b::a9fe:a9fe]/", "http://[2002:c0a8:101::1]/", "http://[ff02::1]/"] {
-            assert!(policy_block_reason(url, &def).unwrap().contains("private"), "{url}");
+        assert_eq!(
+            policy_block_reason("https://example.com/pricing", &def),
+            None
+        );
+        for url in [
+            "http://localhost:3000",
+            "http://127.0.0.1/",
+            "http://169.254.169.254/latest",
+            "http://10.0.0.1",
+            "http://[::1]:8080/",
+            "http://router.local",
+            "http://intranet/",
+            "http://[::ffff:7f00:1]/",
+            "http://[::7f00:1]/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[2002:c0a8:101::1]/",
+            "http://[ff02::1]/",
+        ] {
+            assert!(
+                policy_block_reason(url, &def).unwrap().contains("private"),
+                "{url}"
+            );
         }
-        assert!(policy_block_reason("https://user:pw@example.com", &def).unwrap().contains("credentials"));
+        assert!(policy_block_reason("https://user:pw@example.com", &def)
+            .unwrap()
+            .contains("credentials"));
         assert_eq!(policy_block_reason("http://[2606:4700::1111]/", &def), None);
-        assert_eq!(policy_block_reason("http://[64:ff9b::808:808]/", &def), None);
-        assert!(policy_block_reason("https://www.paypal.com/signin", &def).unwrap().contains("deny list (paypal.com)"));
-        assert!(policy_block_reason("https://www.turkiye.gov.tr", &def).unwrap().contains("deny list"));
+        assert_eq!(
+            policy_block_reason("http://[64:ff9b::808:808]/", &def),
+            None
+        );
+        assert!(policy_block_reason("https://www.paypal.com/signin", &def)
+            .unwrap()
+            .contains("deny list (paypal.com)"));
+        assert!(policy_block_reason("https://www.turkiye.gov.tr", &def)
+            .unwrap()
+            .contains("deny list"));
         let allow = parse_policy(Some(r#"{"allow":["Rival.example"],"deny":[]}"#));
-        assert_eq!(policy_block_reason("https://docs.rival.example/x", &allow), None);
-        assert!(policy_block_reason("https://other.example", &allow).unwrap().contains("allow list"));
+        assert_eq!(
+            policy_block_reason("https://docs.rival.example/x", &allow),
+            None
+        );
+        assert!(policy_block_reason("https://other.example", &allow)
+            .unwrap()
+            .contains("allow list"));
         assert_eq!(parse_policy(Some("{broken")), BrowserPolicy::default());
-        assert_eq!(parse_policy(Some(r#"{"allow":["a.com"]}"#)).deny, BrowserPolicy::default().deny);
+        assert_eq!(
+            parse_policy(Some(r#"{"allow":["a.com"]}"#)).deny,
+            BrowserPolicy::default().deny
+        );
+    }
+
+    #[test]
+    fn braavo_browser_blocks_whatwg_ip_forms_and_new_ranges() {
+        let def = BrowserPolicy::default();
+        for url in [
+            "http://127.1/",
+            "http://0x7f.1/",
+            "http://0177.0.0.1/",
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:7f00:1]/",
+            "http://0/",
+            "http://0.0.0.0/",
+            "http://169.254.169.254/",
+            "http://100.64.0.1/",
+            "http://198.18.0.1/",
+            "http://198.19.255.254/",
+            "http://192.0.0.8/",
+            "http://240.0.0.1/",
+            "http://255.255.255.255/",
+            "http://localhost./",
+            "http://LOCALHOST/",
+            "http://0.1.2.3/",
+            "http://[::]/",
+        ] {
+            assert!(
+                policy_block_reason(url, &def).is_some(),
+                "{url} must be blocked"
+            );
+        }
+        for url in [
+            "https://example.com/",
+            "http://8.8.8.8/",
+            "http://198.20.0.1/",
+            "http://192.0.1.1/",
+        ] {
+            assert_eq!(
+                policy_block_reason(url, &def),
+                None,
+                "{url} must pass the static check"
+            );
+        }
+        assert!(policy_block_reason("http://@example.com/", &def)
+            .unwrap()
+            .contains("credentials"));
+        assert!(policy_block_reason("ftp://example.com/", &def).is_some());
+    }
+
+    fn run<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn fake(
+        answer: Result<Vec<std::net::IpAddr>, String>,
+    ) -> impl Fn(String) -> std::future::Ready<Result<Vec<std::net::IpAddr>, String>> {
+        move |_| std::future::ready(answer.clone())
+    }
+
+    fn ip(s: &str) -> std::net::IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn braavo_browser_blocks_names_that_resolve_to_private_addresses() {
+        let def = BrowserPolicy::default();
+        let url = "https://public-looking.example/";
+        assert_eq!(
+            run(policy_block_reason_resolved(
+                url,
+                &def,
+                &fake(Ok(vec![ip("93.184.216.34")]))
+            )),
+            None
+        );
+        assert!(run(policy_block_reason_resolved(
+            url,
+            &def,
+            &fake(Ok(vec![ip("10.0.0.5")]))
+        ))
+        .unwrap()
+        .contains("private"));
+        assert!(run(policy_block_reason_resolved(
+            url,
+            &def,
+            &fake(Ok(vec![ip("93.184.216.34"), ip("10.0.0.5")]))
+        ))
+        .is_some());
+        assert!(run(policy_block_reason_resolved(
+            url,
+            &def,
+            &fake(Ok(vec![ip("93.184.216.34"), ip("::ffff:127.0.0.1")]))
+        ))
+        .is_some());
+        assert!(run(policy_block_reason_resolved(
+            url,
+            &def,
+            &fake(Err("nxdomain".into()))
+        ))
+        .is_some());
+        assert!(run(policy_block_reason_resolved(url, &def, &fake(Ok(vec![])))).is_some());
+        // literal IPs never reach the resolver; a static block short-circuits too
+        assert!(run(policy_block_reason_resolved(
+            "http://0x7f.1/",
+            &def,
+            &fake(Ok(vec![ip("8.8.8.8")]))
+        ))
+        .is_some());
+        assert_eq!(
+            run(policy_block_reason_resolved(
+                "http://8.8.8.8/",
+                &def,
+                &fake(Err("unused".into()))
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn braavo_browser_fetch_paused_decides_continue_or_fail() {
+        let def = BrowserPolicy::default();
+        let ev = |url: &str| json!({ "method": "Fetch.requestPaused", "params": { "requestId": "r1", "request": { "url": url }, "resourceType": "Document" } });
+        let public = fake(Ok(vec![ip("93.184.216.34")]));
+        let fail = run(fetch_paused_decision(
+            &ev("http://169.254.169.254/latest"),
+            &def,
+            &public,
+        ))
+        .unwrap();
+        assert_eq!(fail.method, "Fetch.failRequest");
+        assert_eq!(
+            fail.params,
+            json!({ "requestId": "r1", "errorReason": "BlockedByClient" })
+        );
+        let ok = run(fetch_paused_decision(
+            &ev("https://example.com/next"),
+            &def,
+            &public,
+        ))
+        .unwrap();
+        assert_eq!(ok.method, "Fetch.continueRequest");
+        assert_eq!(ok.params, json!({ "requestId": "r1" }));
+        // a public-looking name that resolves private is failed
+        let private = fake(Ok(vec![ip("10.0.0.5")]));
+        assert_eq!(
+            run(fetch_paused_decision(
+                &ev("https://example.com/"),
+                &def,
+                &private
+            ))
+            .unwrap()
+            .method,
+            "Fetch.failRequest"
+        );
+        // malformed: missing url -> fail; missing request id -> nothing to answer
+        let no_url = json!({ "method": "Fetch.requestPaused", "params": { "requestId": "r2" } });
+        assert_eq!(
+            run(fetch_paused_decision(&no_url, &def, &public))
+                .unwrap()
+                .method,
+            "Fetch.failRequest"
+        );
+        assert!(run(fetch_paused_decision(
+            &json!({ "params": {} }),
+            &def,
+            &public
+        ))
+        .is_none());
+        assert!(run(fetch_paused_decision(&json!("garbage"), &def, &public)).is_none());
     }
 
     #[test]
@@ -712,11 +1200,23 @@ mod tests {
     fn braavo_browser_reads_the_devtools_port_file() {
         let dir = std::env::temp_dir().join(format!("braavo-devtools-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("DevToolsActivePort"), "54321\n/devtools/browser/abc\n").unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        assert_eq!(rt.block_on(wait_devtools_port(&dir, Duration::from_millis(300))), Ok(54321));
+        std::fs::write(
+            dir.join("DevToolsActivePort"),
+            "54321\n/devtools/browser/abc\n",
+        )
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        assert_eq!(
+            rt.block_on(wait_devtools_port(&dir, Duration::from_millis(300))),
+            Ok(54321)
+        );
         std::fs::remove_file(dir.join("DevToolsActivePort")).unwrap();
-        assert!(rt.block_on(wait_devtools_port(&dir, Duration::from_millis(200))).is_err());
+        assert!(rt
+            .block_on(wait_devtools_port(&dir, Duration::from_millis(200)))
+            .is_err());
     }
     use super::*;
 
@@ -738,7 +1238,9 @@ mod tests {
         assert!(!is_safe_http_url(Some("javascript:alert(1)")));
         assert!(!is_safe_http_url(Some("data:text/html,<h1>x</h1>")));
         assert!(!is_safe_http_url(Some("chrome://settings")));
-        assert!(!is_safe_http_url(Some("chrome-extension://abcdef/page.html")));
+        assert!(!is_safe_http_url(Some(
+            "chrome-extension://abcdef/page.html"
+        )));
         assert!(!is_safe_http_url(Some("about:blank")));
     }
 
@@ -775,7 +1277,7 @@ mod tests {
         assert!(is_loopback_ws_host("ws://localhost:9222/x"));
         assert!(is_loopback_ws_host("wss://[::1]:9222/x"));
         assert!(is_loopback_ws_host("WS://127.0.0.1:9222/x")); // scheme case-insensitive
-        // Non-loopback hosts are refused — the SSRF / LAN-pivot cases.
+                                                               // Non-loopback hosts are refused — the SSRF / LAN-pivot cases.
         assert!(!is_loopback_ws_host("ws://10.0.0.5:9222"));
         assert!(!is_loopback_ws_host("ws://169.254.169.254/")); // cloud metadata
         assert!(!is_loopback_ws_host("ws://evil.example/x"));
@@ -788,10 +1290,19 @@ mod tests {
 
     #[test]
     fn ws_host_extracts_host_stripping_userinfo_port_and_brackets() {
-        assert_eq!(ws_host("ws://127.0.0.1:9222/x").as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            ws_host("ws://127.0.0.1:9222/x").as_deref(),
+            Some("127.0.0.1")
+        );
         assert_eq!(ws_host("wss://[::1]:9222/x").as_deref(), Some("::1"));
-        assert_eq!(ws_host("ws://user:pass@localhost:9222/x").as_deref(), Some("localhost"));
-        assert_eq!(ws_host("ws://EXAMPLE.com/x").as_deref(), Some("example.com"));
+        assert_eq!(
+            ws_host("ws://user:pass@localhost:9222/x").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            ws_host("ws://EXAMPLE.com/x").as_deref(),
+            Some("example.com")
+        );
         assert_eq!(ws_host("http://127.0.0.1/x"), None);
     }
 
@@ -808,7 +1319,10 @@ mod tests {
         let huge = "x".repeat(MAX_EVAL_RESULT_BYTES + 100);
         let capped = cap_eval_value(json!(huge));
         let s = capped.as_str().unwrap();
-        assert!(s.ends_with("…[truncated]"), "over-long result is marked truncated");
+        assert!(
+            s.ends_with("…[truncated]"),
+            "over-long result is marked truncated"
+        );
         assert!(s.len() <= MAX_EVAL_RESULT_BYTES + "…[truncated]".len());
         assert!(s.len() < huge.len(), "the result was actually shortened");
     }
@@ -832,7 +1346,10 @@ mod tests {
         // No page target, but a ws url exists → fall back to it. And the array is
         // wrapped in HTTP headers + a trailing chunk marker, which the slice ignores.
         let body = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[{\"type\":\"other\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:9/x\"}]\r\n0\r\n\r\n";
-        assert_eq!(pick_page_ws_url(body).as_deref(), Some("ws://127.0.0.1:9/x"));
+        assert_eq!(
+            pick_page_ws_url(body).as_deref(),
+            Some("ws://127.0.0.1:9/x")
+        );
     }
 
     #[test]
@@ -848,8 +1365,14 @@ mod tests {
     fn parse_content_length_is_case_insensitive_and_space_tolerant() {
         assert_eq!(parse_content_length("Content-Length:2108\r\n"), Some(2108));
         assert_eq!(parse_content_length("content-length: 42\r\n"), Some(42));
-        assert_eq!(parse_content_length("HTTP/1.1 200 OK\r\nCONTENT-LENGTH:7\r\n"), Some(7));
-        assert_eq!(parse_content_length("Content-Type: application/json\r\n"), None);
+        assert_eq!(
+            parse_content_length("HTTP/1.1 200 OK\r\nCONTENT-LENGTH:7\r\n"),
+            Some(7)
+        );
+        assert_eq!(
+            parse_content_length("Content-Type: application/json\r\n"),
+            None
+        );
     }
 
     #[test]
@@ -879,7 +1402,10 @@ mod tests {
         }
 
         // Unique temp user-data-dir (Chrome writes DevToolsActivePort there).
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let udd = std::env::temp_dir().join(format!("braavo-cdp-{n}-{}", std::process::id()));
         fs::create_dir_all(&udd).unwrap();
 
@@ -906,7 +1432,11 @@ mod tests {
             let mut found = None;
             while Instant::now() < deadline {
                 if let Ok(text) = fs::read_to_string(&file) {
-                    if let Some(p) = text.lines().next().and_then(|l| l.trim().parse::<u16>().ok()) {
+                    if let Some(p) = text
+                        .lines()
+                        .next()
+                        .and_then(|l| l.trim().parse::<u16>().ok())
+                    {
                         if p != 0 {
                             found = Some(p);
                             break;
@@ -941,8 +1471,14 @@ mod tests {
         let _ = fs::remove_dir_all(&udd);
 
         let (final_url, loc, two, dom) = outcome.expect("CDP smoke should drive headless Chrome");
-        assert!(final_url.starts_with("data:text/html"), "navigate returns the final url: {final_url}");
-        assert!(loc.starts_with("data:text/html"), "location.href reflects the navigation: {loc}");
+        assert!(
+            final_url.starts_with("data:text/html"),
+            "navigate returns the final url: {final_url}"
+        );
+        assert!(
+            loc.starts_with("data:text/html"),
+            "location.href reflects the navigation: {loc}"
+        );
         assert_eq!(two, json!(2), "eval(1+1) returns 2 by-value");
         assert!(dom.contains("hi"), "dom read sees the page body: {dom}");
     }

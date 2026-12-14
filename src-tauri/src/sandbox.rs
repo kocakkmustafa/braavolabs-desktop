@@ -155,14 +155,34 @@ const HOME_CONTAINERS: &[&str] = &["users", "home"];
 pub(crate) fn is_sensitive_dir(cwd: &str) -> bool {
     let p = canonicalize_path(cwd).to_lowercase();
     const EXACT: &[&str] = &[
-        "/", "/etc", "/var", "/usr", "/bin", "/sbin", "/lib", "/boot", "/dev", "/proc", "/sys",
-        "/root", "c:", "c:/windows", "c:/windows/system32",
+        "/",
+        "/etc",
+        "/var",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/boot",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/root",
+        "c:",
+        "c:/windows",
+        "c:/windows/system32",
     ];
     if EXACT.contains(&p.as_str()) {
         return true;
     }
     const PREFIX: &[&str] = &[
-        "/etc/", "/root/", "/boot/", "/dev/", "/proc/", "/sys/", "/var/root/", "c:/windows/",
+        "/etc/",
+        "/root/",
+        "/boot/",
+        "/dev/",
+        "/proc/",
+        "/sys/",
+        "/var/root/",
+        "c:/windows/",
     ];
     let p_slash = format!("{p}/");
     if PREFIX.iter().any(|pre| p_slash.starts_with(pre)) {
@@ -174,7 +194,8 @@ pub(crate) fn is_sensitive_dir(cwd: &str) -> bool {
     if segs.iter().any(|s| SINGLES.contains(s)) {
         return true;
     }
-    segs.windows(2).any(|w| w[0] == ".config" && w[1] == "gcloud")
+    segs.windows(2)
+        .any(|w| w[0] == ".config" && w[1] == "gcloud")
 }
 
 /// A WRITE grant is safe only if it's a real project/scratch subtree, not a
@@ -247,14 +268,26 @@ fn names_secret_read_segment(canon_path: &str) -> bool {
     let lc = canon_path.to_lowercase();
     let segs: Vec<&str> = lc.split('/').filter(|s| !s.is_empty()).collect();
     const DOTFILE_SECRETS: &[&str] = &[
-        ".ssh", ".aws", ".gnupg", ".gpg", ".kube", ".docker", ".config", ".netrc",
-        ".git-credentials", ".npmrc", ".password-store",
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".gpg",
+        ".kube",
+        ".docker",
+        ".config",
+        ".netrc",
+        ".git-credentials",
+        ".npmrc",
+        ".password-store",
     ];
     if segs.iter().any(|s| DOTFILE_SECRETS.contains(s)) {
         return true;
     }
     // library/keychains
-    if segs.windows(2).any(|w| w[0] == "library" && w[1] == "keychains") {
+    if segs
+        .windows(2)
+        .any(|w| w[0] == "library" && w[1] == "keychains")
+    {
         return true;
     }
     // library/application support/<profile>/(cookies|login data)
@@ -283,7 +316,9 @@ pub fn validate(p: &SandboxPolicy) -> Result<(), String> {
     for w in &p.write_roots {
         let ws = path_str(w);
         if !is_safe_write_root(&ws) {
-            return Err(format!("unsafe write root (system/home/too-broad/dirty): {ws}"));
+            return Err(format!(
+                "unsafe write root (system/home/too-broad/dirty): {ws}"
+            ));
         }
     }
     for r in &p.read_roots {
@@ -363,11 +398,17 @@ pub fn to_seatbelt_profile(p: &SandboxPolicy) -> Result<String, String> {
         "(allow file-read* (literal \"/\"))".to_string(),
     ];
     if !read.is_empty() {
-        let subs: Vec<String> = read.iter().map(|r| format!("(subpath {})", sbpl_quote(r))).collect();
+        let subs: Vec<String> = read
+            .iter()
+            .map(|r| format!("(subpath {})", sbpl_quote(r)))
+            .collect();
         lines.push(format!("(allow file-read* {})", subs.join(" ")));
     }
     if !write.is_empty() {
-        let subs: Vec<String> = write.iter().map(|w| format!("(subpath {})", sbpl_quote(w))).collect();
+        let subs: Vec<String> = write
+            .iter()
+            .map(|w| format!("(subpath {})", sbpl_quote(w)))
+            .collect();
         lines.push(format!("(allow file-write* {})", subs.join(" ")));
     }
     // Read-only carve-outs AFTER the write allow: in SBPL the last matching rule wins,
@@ -375,7 +416,11 @@ pub fn to_seatbelt_profile(p: &SandboxPolicy) -> Result<String, String> {
     // sits inside a write root. Path-based, so a path that does not exist yet is
     // denied as well.
     if !p.read_only_subpaths.is_empty() {
-        let subs: Vec<String> = p.read_only_subpaths.iter().map(|r| format!("(subpath {})", sbpl_quote(&path_str(r)))).collect();
+        let subs: Vec<String> = p
+            .read_only_subpaths
+            .iter()
+            .map(|r| format!("(subpath {})", sbpl_quote(&path_str(r))))
+            .collect();
         lines.push(format!("(deny file-write* {})", subs.join(" ")));
     }
     // Network + socket creation are covered by (deny default); only opened on grant.
@@ -392,7 +437,11 @@ pub fn to_seatbelt_profile(p: &SandboxPolicy) -> Result<String, String> {
 /// first write root (the project dir), never the real $HOME.
 #[cfg(any(target_os = "linux", test))]
 fn sandbox_env_args(p: &SandboxPolicy) -> Vec<String> {
-    let home = p.write_roots.first().map(|w| path_str(w)).unwrap_or_else(|| "/tmp".to_string());
+    let home = p
+        .write_roots
+        .first()
+        .map(|w| path_str(w))
+        .unwrap_or_else(|| "/tmp".to_string());
     vec![
         "--clearenv".to_string(),
         "--setenv".to_string(),
@@ -479,9 +528,16 @@ pub fn describe_sandbox(p: &SandboxPolicy) -> String {
     let write = if p.write_roots.is_empty() {
         "(nothing)".to_string()
     } else {
-        p.write_roots.iter().map(|w| path_str(w)).collect::<Vec<_>>().join(", ")
+        p.write_roots
+            .iter()
+            .map(|w| path_str(w))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
-    let sys: Vec<String> = SYSTEM_READ_ROOTS.iter().map(|r| canonicalize_path(r).to_lowercase()).collect();
+    let sys: Vec<String> = SYSTEM_READ_ROOTS
+        .iter()
+        .map(|r| canonicalize_path(r).to_lowercase())
+        .collect();
     let extra: Vec<String> = p
         .read_roots
         .iter()
@@ -509,9 +565,13 @@ fn resolve_required(root: &Path) -> Result<PathBuf, String> {
     if has_control_chars(&raw) {
         return Err(format!("sandbox root has control characters: {raw}"));
     }
-    let real = fs::canonicalize(root).map_err(|e| format!("cannot resolve sandbox root {raw}: {e}"))?;
+    let real =
+        fs::canonicalize(root).map_err(|e| format!("cannot resolve sandbox root {raw}: {e}"))?;
     if has_control_chars(&real.to_string_lossy()) {
-        return Err(format!("resolved sandbox root has control characters: {}", real.display()));
+        return Err(format!(
+            "resolved sandbox root has control characters: {}",
+            real.display()
+        ));
     }
     Ok(real)
 }
@@ -530,7 +590,10 @@ fn resolve_optional(root: &Path) -> Result<Option<PathBuf>, String> {
     match fs::canonicalize(root) {
         Ok(real) => {
             if has_control_chars(&real.to_string_lossy()) {
-                return Err(format!("resolved sandbox root has control characters: {}", real.display()));
+                return Err(format!(
+                    "resolved sandbox root has control characters: {}",
+                    real.display()
+                ));
             }
             Ok(Some(real))
         }
@@ -622,7 +685,9 @@ pub fn wrap_command(argv: &[String], policy: &SandboxPolicy) -> Result<Vec<Strin
     const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
     let profile = to_seatbelt_profile(policy)?;
     if !Path::new(SANDBOX_EXEC).is_file() {
-        return Err(format!("{SANDBOX_EXEC} not found — refusing to run unsandboxed"));
+        return Err(format!(
+            "{SANDBOX_EXEC} not found — refusing to run unsandboxed"
+        ));
     }
     let mut out = Vec::with_capacity(argv.len() + 4);
     out.push(SANDBOX_EXEC.to_string());
@@ -641,7 +706,10 @@ pub fn wrap_command(argv: &[String], policy: &SandboxPolicy) -> Result<Vec<Strin
     let exe = ["/usr/bin/bwrap", "/usr/local/bin/bwrap"]
         .into_iter()
         .find(|p| Path::new(p).is_file())
-        .ok_or_else(|| "bwrap not found in /usr/bin or /usr/local/bin — refusing to run unsandboxed".to_string())?;
+        .ok_or_else(|| {
+            "bwrap not found in /usr/bin or /usr/local/bin — refusing to run unsandboxed"
+                .to_string()
+        })?;
     let bwrap_args = to_bubblewrap_args(policy)?;
     let mut out = Vec::with_capacity(bwrap_args.len() + argv.len() + 2);
     out.push(exe.to_string());
@@ -723,7 +791,11 @@ mod tests {
     #[test]
     fn windows_shell_fails_closed_with_fixed_message() {
         for os in ["windows", "freebsd", "unknown"] {
-            assert_eq!(require_sandbox_for(os), Err(SANDBOX_UNSUPPORTED.to_string()), "{os}");
+            assert_eq!(
+                require_sandbox_for(os),
+                Err(SANDBOX_UNSUPPORTED.to_string()),
+                "{os}"
+            );
         }
         assert!(SANDBOX_UNSUPPORTED.contains("fail-closed"));
         assert_eq!(require_sandbox_for("macos"), Ok(SandboxSupport::Seatbelt));
@@ -747,7 +819,10 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{SystemTime, UNIX_EPOCH};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let c = COUNTER.fetch_add(1, Ordering::Relaxed);
         let mut p = std::env::temp_dir();
         p.push(format!("braavolabs-sandbox-{n}-{c}"));
@@ -765,10 +840,16 @@ mod tests {
         assert!(!p.allow_network);
         assert!(p.read_roots.contains(&cwd));
         for sys in SYSTEM_READ_ROOTS {
-            assert!(p.read_roots.iter().any(|r| r == Path::new(sys)), "reads {sys}");
+            assert!(
+                p.read_roots.iter().any(|r| r == Path::new(sys)),
+                "reads {sys}"
+            );
         }
         for leaky in ["/private", "/var", "/tmp", "/Users/me", "/Users"] {
-            assert!(!p.read_roots.iter().any(|r| r == Path::new(leaky)), "must not read {leaky}");
+            assert!(
+                !p.read_roots.iter().any(|r| r == Path::new(leaky)),
+                "must not read {leaky}"
+            );
         }
         assert!(validate(&p).is_ok());
     }
@@ -777,7 +858,12 @@ mod tests {
 
     #[test]
     fn safe_write_root_accepts_real_project_subtrees() {
-        for ok in ["/Users/me/project", "/home/x/proj", "/tmp/scratch/build", "/Users/me/a/b"] {
+        for ok in [
+            "/Users/me/project",
+            "/home/x/proj",
+            "/tmp/scratch/build",
+            "/Users/me/a/b",
+        ] {
             assert!(is_safe_write_root(ok), "{ok}");
         }
     }
@@ -791,7 +877,12 @@ mod tests {
 
     #[test]
     fn safe_write_root_rejects_windows_home_and_system() {
-        for bad in ["C:/Users", "C:/Users/me", "C:\\Users\\me", "C:/Windows/System32"] {
+        for bad in [
+            "C:/Users",
+            "C:/Users/me",
+            "C:\\Users\\me",
+            "C:/Windows/System32",
+        ] {
             assert!(!is_safe_write_root(bad), "{bad}");
         }
         assert!(is_safe_write_root("C:/Users/me/project"));
@@ -799,7 +890,13 @@ mod tests {
 
     #[test]
     fn safe_write_root_rejects_system_trees_at_any_depth() {
-        for bad in ["/usr/local/bin", "/Library/LaunchAgents", "/etc/cron.d", "/opt", "/var/root"] {
+        for bad in [
+            "/usr/local/bin",
+            "/Library/LaunchAgents",
+            "/etc/cron.d",
+            "/opt",
+            "/var/root",
+        ] {
             assert!(!is_safe_write_root(bad), "{bad}");
         }
     }
@@ -828,7 +925,10 @@ mod tests {
 
     #[test]
     fn validate_rejects_unsafe_write_root_with_honest_reason() {
-        let p = SandboxPolicy { write_roots: vec![PathBuf::from("/Users/me")], ..policy() };
+        let p = SandboxPolicy {
+            write_roots: vec![PathBuf::from("/Users/me")],
+            ..policy()
+        };
         let err = validate(&p).unwrap_err();
         assert!(err.contains("unsafe write root"), "{err}");
     }
@@ -865,7 +965,10 @@ mod tests {
         }
         // A deeper home subdir (not the whole home, not under the write root) is fine.
         let ok = SandboxPolicy {
-            read_roots: vec![PathBuf::from("/usr"), PathBuf::from("/Users/me/shared-docs")],
+            read_roots: vec![
+                PathBuf::from("/usr"),
+                PathBuf::from("/Users/me/shared-docs"),
+            ],
             ..policy()
         };
         assert!(validate(&ok).is_ok());
@@ -874,7 +977,10 @@ mod tests {
     #[test]
     fn validate_rejects_nonabsolute_traversal_control_read_root() {
         for bad in ["usr", "/a/../etc", "/u\n(x)"] {
-            let p = SandboxPolicy { read_roots: vec![PathBuf::from(bad)], ..policy() };
+            let p = SandboxPolicy {
+                read_roots: vec![PathBuf::from(bad)],
+                ..policy()
+            };
             assert!(validate(&p).is_err(), "{bad}");
         }
     }
@@ -911,7 +1017,10 @@ mod tests {
 
     #[test]
     fn seatbelt_grants_network_only_when_allowed() {
-        let p = SandboxPolicy { allow_network: true, ..policy() };
+        let p = SandboxPolicy {
+            allow_network: true,
+            ..policy()
+        };
         let prof = to_seatbelt_profile(&p).unwrap();
         assert!(prof.contains("(allow network*)"));
         assert!(prof.contains("(allow system-socket)"));
@@ -919,9 +1028,15 @@ mod tests {
 
     #[test]
     fn seatbelt_errors_rather_than_emit_unsafe_profile() {
-        let p = SandboxPolicy { write_roots: vec![PathBuf::from("/etc")], ..policy() };
+        let p = SandboxPolicy {
+            write_roots: vec![PathBuf::from("/etc")],
+            ..policy()
+        };
         assert!(to_seatbelt_profile(&p).is_err());
-        let p2 = SandboxPolicy { write_roots: vec![PathBuf::from("/Users/me")], ..policy() };
+        let p2 = SandboxPolicy {
+            write_roots: vec![PathBuf::from("/Users/me")],
+            ..policy()
+        };
         assert!(to_seatbelt_profile(&p2).is_err());
     }
 
@@ -936,7 +1051,10 @@ mod tests {
         };
         let prof = to_seatbelt_profile(&p).unwrap();
         assert!(prof.contains("\\\""), "embedded quote must be escaped");
-        assert!(!prof.contains("\n(allow default)"), "must NOT become a top-level directive");
+        assert!(
+            !prof.contains("\n(allow default)"),
+            "must NOT become a top-level directive"
+        );
         assert_eq!(sbpl_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
     }
 
@@ -945,24 +1063,40 @@ mod tests {
     #[test]
     fn bubblewrap_unshares_clears_env_binds_reads_and_writes() {
         let args = to_bubblewrap_args(&policy()).unwrap();
-        for flag in ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net", "--clearenv"] {
+        for flag in [
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-net",
+            "--clearenv",
+        ] {
             assert!(args.iter().any(|a| a == flag), "{flag}");
         }
         assert!(args.windows(2).any(|w| w == ["--cap-drop", "ALL"]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "HOME", CWD]));
-        assert!(args.windows(3).any(|w| w == ["--ro-bind-try", "/usr", "/usr"]));
+        assert!(args
+            .windows(3)
+            .any(|w| w == ["--ro-bind-try", "/usr", "/usr"]));
         assert!(args.windows(3).any(|w| w == ["--bind-try", CWD, CWD]));
     }
 
     #[test]
     fn bubblewrap_omits_unshare_net_when_network_allowed() {
-        let p = SandboxPolicy { allow_network: true, ..policy() };
-        assert!(!to_bubblewrap_args(&p).unwrap().contains(&"--unshare-net".to_string()));
+        let p = SandboxPolicy {
+            allow_network: true,
+            ..policy()
+        };
+        assert!(!to_bubblewrap_args(&p)
+            .unwrap()
+            .contains(&"--unshare-net".to_string()));
     }
 
     #[test]
     fn bubblewrap_errors_on_unsafe_policy() {
-        let p = SandboxPolicy { write_roots: vec![PathBuf::from("/usr/local/bin")], ..policy() };
+        let p = SandboxPolicy {
+            write_roots: vec![PathBuf::from("/usr/local/bin")],
+            ..policy()
+        };
         assert!(to_bubblewrap_args(&p).is_err());
     }
 
@@ -977,9 +1111,13 @@ mod tests {
         let args = to_bubblewrap_args(&p).unwrap();
         // The minimal --dev mount survives, but the host /dev is NOT ro-bound over it.
         assert!(args.windows(2).any(|w| w == ["--dev", "/dev"]));
-        assert!(args.windows(3).any(|w| w == ["--ro-bind-try", "/usr", "/usr"]));
+        assert!(args
+            .windows(3)
+            .any(|w| w == ["--ro-bind-try", "/usr", "/usr"]));
         assert!(
-            !args.windows(3).any(|w| w == ["--ro-bind-try", "/dev", "/dev"]),
+            !args
+                .windows(3)
+                .any(|w| w == ["--ro-bind-try", "/dev", "/dev"]),
             "host /dev must not override the minimal --dev"
         );
     }
@@ -1023,7 +1161,10 @@ mod tests {
     #[test]
     fn describe_does_not_hide_a_nonsystem_read_behind_a_count() {
         let p = SandboxPolicy {
-            read_roots: vec![PathBuf::from("/usr"), PathBuf::from("/Users/me/secrets-cache")],
+            read_roots: vec![
+                PathBuf::from("/usr"),
+                PathBuf::from("/Users/me/secrets-cache"),
+            ],
             write_roots: vec![PathBuf::from(CWD)],
             allow_network: false,
             read_only_subpaths: vec![],
@@ -1058,7 +1199,10 @@ mod tests {
         // TS check could never have seen through it.
         assert_eq!(resolved.write_roots[0], fs::canonicalize(&secret).unwrap());
         // And validation on the RESOLVED path rejects the secret target.
-        assert!(validate(&resolved).is_err(), "resolved secret write root must be rejected");
+        assert!(
+            validate(&resolved).is_err(),
+            "resolved secret write root must be rejected"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1072,7 +1216,10 @@ mod tests {
             allow_network: false,
             read_only_subpaths: vec![],
         };
-        assert!(resolve_policy(&p).is_err(), "an unresolvable write root must fail closed");
+        assert!(
+            resolve_policy(&p).is_err(),
+            "an unresolvable write root must fail closed"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1089,7 +1236,10 @@ mod tests {
             read_only_subpaths: vec![],
         };
         let resolved = resolve_policy(&p).expect("present roots resolve");
-        assert_eq!(resolved.read_roots, vec![fs::canonicalize(&present).unwrap()]);
+        assert_eq!(
+            resolved.read_roots,
+            vec![fs::canonicalize(&present).unwrap()]
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1112,7 +1262,10 @@ mod tests {
     fn wrap_command_macos_wraps_argv_in_sandbox_exec() {
         let argv = vec!["echo".to_string(), "hi".to_string()];
         let wrapped = wrap_command(&argv, &policy()).expect("sandbox-exec present on macOS");
-        assert!(wrapped[0].contains("sandbox-exec"), "first element is the sandbox-exec binary");
+        assert!(
+            wrapped[0].contains("sandbox-exec"),
+            "first element is the sandbox-exec binary"
+        );
         assert!(wrapped.contains(&"-p".to_string()));
         assert!(wrapped.contains(&"--".to_string()));
         // The user's argv survives verbatim after the `--` separator.
@@ -1126,7 +1279,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn wrap_command_macos_fails_closed_on_unsafe_policy() {
-        let bad = SandboxPolicy { write_roots: vec![PathBuf::from("/etc")], ..policy() };
+        let bad = SandboxPolicy {
+            write_roots: vec![PathBuf::from("/etc")],
+            ..policy()
+        };
         assert!(wrap_command(&["ls".to_string()], &bad).is_err());
     }
 
@@ -1134,7 +1290,10 @@ mod tests {
 
     fn policy_with_ro() -> SandboxPolicy {
         SandboxPolicy {
-            read_only_subpaths: vec![PathBuf::from("/Users/me/project/.git/hooks"), PathBuf::from("/Users/me/project/.git/config")],
+            read_only_subpaths: vec![
+                PathBuf::from("/Users/me/project/.git/hooks"),
+                PathBuf::from("/Users/me/project/.git/config"),
+            ],
             ..policy()
         }
     }
@@ -1144,19 +1303,33 @@ mod tests {
         let prof = to_seatbelt_profile(&policy_with_ro()).unwrap();
         let allow = prof.find("(allow file-write*").expect("write allow");
         let deny = prof.find("(deny file-write*").expect("carve-out deny");
-        assert!(deny > allow, "the deny must come AFTER the allow (SBPL: last matching rule wins)");
+        assert!(
+            deny > allow,
+            "the deny must come AFTER the allow (SBPL: last matching rule wins)"
+        );
         assert!(prof.contains("(subpath \"/Users/me/project/.git/hooks\")"));
         assert!(prof.contains("(subpath \"/Users/me/project/.git/config\")"));
         // no carve-outs → no deny line at all (profile unchanged for every other caller)
-        assert!(!to_seatbelt_profile(&policy()).unwrap().contains("(deny file-write*"));
+        assert!(!to_seatbelt_profile(&policy())
+            .unwrap()
+            .contains("(deny file-write*"));
     }
 
     #[test]
     fn bubblewrap_ro_binds_carve_outs_after_the_rw_binds() {
         let args = to_bubblewrap_args(&policy_with_ro()).unwrap();
-        let rw = args.iter().position(|a| a == "--bind-try").expect("rw bind");
-        let ro = args.iter().rposition(|a| a == "--ro-bind-try").expect("ro bind");
-        assert!(ro > rw, "carve-out binds come after the rw bind they sit under");
+        let rw = args
+            .iter()
+            .position(|a| a == "--bind-try")
+            .expect("rw bind");
+        let ro = args
+            .iter()
+            .rposition(|a| a == "--ro-bind-try")
+            .expect("ro bind");
+        assert!(
+            ro > rw,
+            "carve-out binds come after the rw bind they sit under"
+        );
         assert_eq!(args[ro + 1], "/Users/me/project/.git/config");
         assert_eq!(args[ro + 2], "/Users/me/project/.git/config");
         assert!(args.contains(&"/Users/me/project/.git/hooks".to_string()));
@@ -1164,8 +1337,15 @@ mod tests {
 
     #[test]
     fn carve_outs_must_be_absolute_and_clean() {
-        for bad in ["relative/.git", "/Users/me/project/../.git", "/Users/me/pro\nject/.git"] {
-            let p = SandboxPolicy { read_only_subpaths: vec![PathBuf::from(bad)], ..policy() };
+        for bad in [
+            "relative/.git",
+            "/Users/me/project/../.git",
+            "/Users/me/pro\nject/.git",
+        ] {
+            let p = SandboxPolicy {
+                read_only_subpaths: vec![PathBuf::from(bad)],
+                ..policy()
+            };
             assert!(validate(&p).is_err(), "{bad:?} must be refused");
             assert!(to_seatbelt_profile(&p).is_err());
         }
@@ -1178,10 +1358,17 @@ mod tests {
         // `git init` inside a session creates `.git`: the deny must already cover the path.
         let cwd = home_test_dir();
         let real = fs::canonicalize(&cwd).unwrap();
-        let p = SandboxPolicy { read_only_subpaths: vec![cwd.join(".git").join("hooks")], ..default_policy(&cwd) };
+        let p = SandboxPolicy {
+            read_only_subpaths: vec![cwd.join(".git").join("hooks")],
+            ..default_policy(&cwd)
+        };
         let r = resolve_policy(&p).expect("home-anchored write root resolves");
-        assert!(r.read_only_subpaths.contains(&real.join(".git").join("hooks")),
-            "a not-yet-existing carve-out is kept under its resolved parent: {:?}", r.read_only_subpaths);
+        assert!(
+            r.read_only_subpaths
+                .contains(&real.join(".git").join("hooks")),
+            "a not-yet-existing carve-out is kept under its resolved parent: {:?}",
+            r.read_only_subpaths
+        );
         let _ = fs::remove_dir_all(&cwd);
     }
 
@@ -1189,13 +1376,26 @@ mod tests {
     #[test]
     fn carve_out_below_a_symlinked_write_root_is_resolved_even_when_git_does_not_exist() {
         let real_dir = home_test_dir();
-        let link = real_dir.parent().unwrap().join(format!("braavo-link-{}", std::process::id()));
+        let link = real_dir
+            .parent()
+            .unwrap()
+            .join(format!("braavo-link-{}", std::process::id()));
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(&real_dir, &link).unwrap();
-        let p = SandboxPolicy { read_only_subpaths: vec![link.join(".git").join("hooks")], ..default_policy(&link) };
+        let p = SandboxPolicy {
+            read_only_subpaths: vec![link.join(".git").join("hooks")],
+            ..default_policy(&link)
+        };
         let r = resolve_policy(&p).expect("symlinked home-anchored write root resolves");
-        let want = fs::canonicalize(&real_dir).unwrap().join(".git").join("hooks");
-        assert!(r.read_only_subpaths.contains(&want), "denied spelling starts from the real directory: {:?}", r.read_only_subpaths);
+        let want = fs::canonicalize(&real_dir)
+            .unwrap()
+            .join(".git")
+            .join("hooks");
+        assert!(
+            r.read_only_subpaths.contains(&want),
+            "denied spelling starts from the real directory: {:?}",
+            r.read_only_subpaths
+        );
         let _ = fs::remove_file(&link);
         let _ = fs::remove_dir_all(&real_dir);
     }
@@ -1211,27 +1411,80 @@ mod tests {
         fs::create_dir_all(cwd.join(".git/hooks")).unwrap();
         fs::write(cwd.join(".git/config"), "[core]\n").unwrap();
         let pol = SandboxPolicy {
-            read_only_subpaths: vec![cwd.join(".git/hooks"), cwd.join(".git/config"), cwd.join(".git/future")],
+            read_only_subpaths: vec![
+                cwd.join(".git/hooks"),
+                cwd.join(".git/config"),
+                cwd.join(".git/future"),
+            ],
             ..default_policy(&cwd)
         };
         let resolved = resolve_policy(&pol).expect("resolves");
         let touch = |path: &Path| -> bool {
-            let w = wrap_command(&["/usr/bin/touch".to_string(), path.to_string_lossy().into_owned()], &resolved).unwrap();
-            Command::new(&w[0]).args(&w[1..]).current_dir(&cwd).status().unwrap().success()
+            let w = wrap_command(
+                &[
+                    "/usr/bin/touch".to_string(),
+                    path.to_string_lossy().into_owned(),
+                ],
+                &resolved,
+            )
+            .unwrap();
+            Command::new(&w[0])
+                .args(&w[1..])
+                .current_dir(&cwd)
+                .status()
+                .unwrap()
+                .success()
         };
         // ordinary writes inside the write root, including the rest of `.git` (so the CLI can still commit), stay allowed
         assert!(touch(&cwd.join("work.txt")), "plain file in cwd");
         assert!(touch(&cwd.join(".git/index")), "git index stays writable");
         // the carve-outs are not writable: existing file, new file in an existing dir, and a path that does not exist yet
-        assert!(!touch(&cwd.join(".git/hooks/pre-commit")), "no hook may be planted");
+        assert!(
+            !touch(&cwd.join(".git/hooks/pre-commit")),
+            "no hook may be planted"
+        );
         assert!(!cwd.join(".git/hooks/pre-commit").exists());
         let before = fs::read_to_string(cwd.join(".git/config")).unwrap();
-        let w = wrap_command(&["/bin/sh".to_string(), "-c".to_string(), format!("echo '[core]\nfsmonitor=evil' >> '{}'", cwd.join(".git/config").display())], &resolved).unwrap();
-        let st = Command::new(&w[0]).args(&w[1..]).current_dir(&cwd).status().unwrap();
+        let w = wrap_command(
+            &[
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                format!(
+                    "echo '[core]\nfsmonitor=evil' >> '{}'",
+                    cwd.join(".git/config").display()
+                ),
+            ],
+            &resolved,
+        )
+        .unwrap();
+        let st = Command::new(&w[0])
+            .args(&w[1..])
+            .current_dir(&cwd)
+            .status()
+            .unwrap();
         assert!(!st.success(), "appending to .git/config is denied");
-        assert_eq!(fs::read_to_string(cwd.join(".git/config")).unwrap(), before, ".git/config is unchanged");
-        let mk = wrap_command(&["/bin/mkdir".to_string(), cwd.join(".git/future").to_string_lossy().into_owned()], &resolved).unwrap();
-        assert!(!Command::new(&mk[0]).args(&mk[1..]).current_dir(&cwd).status().unwrap().success(), "a not-yet-existing carve-out is denied as well");
+        assert_eq!(
+            fs::read_to_string(cwd.join(".git/config")).unwrap(),
+            before,
+            ".git/config is unchanged"
+        );
+        let mk = wrap_command(
+            &[
+                "/bin/mkdir".to_string(),
+                cwd.join(".git/future").to_string_lossy().into_owned(),
+            ],
+            &resolved,
+        )
+        .unwrap();
+        assert!(
+            !Command::new(&mk[0])
+                .args(&mk[1..])
+                .current_dir(&cwd)
+                .status()
+                .unwrap()
+                .success(),
+            "a not-yet-existing carve-out is denied as well"
+        );
         assert!(!cwd.join(".git/future").exists());
         let _ = fs::remove_dir_all(&cwd);
     }
@@ -1248,7 +1501,10 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
         static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
         let home = std::env::var("HOME").expect("HOME is set on macOS");
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         // SystemTime can repeat across parallel tests on macOS. A process-local
         // sequence prevents one test from deleting another test's write root.
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
@@ -1292,11 +1548,18 @@ mod tests {
         // Write INSIDE cwd → allowed (cwd is the sole write root).
         let inside = cwd.join("probe.txt");
         let w_in = wrap_command(
-            &["/usr/bin/touch".to_string(), inside.to_string_lossy().into_owned()],
+            &[
+                "/usr/bin/touch".to_string(),
+                inside.to_string_lossy().into_owned(),
+            ],
             &resolved,
         )
         .unwrap();
-        let ok = Command::new(&w_in[0]).args(&w_in[1..]).current_dir(&cwd).status().unwrap();
+        let ok = Command::new(&w_in[0])
+            .args(&w_in[1..])
+            .current_dir(&cwd)
+            .status()
+            .unwrap();
         assert!(ok.success(), "touch inside cwd must succeed");
         assert!(inside.is_file(), "the file must actually exist inside cwd");
 
@@ -1307,13 +1570,26 @@ mod tests {
             .join(format!("braavo-outside-{}.txt", std::process::id()));
         let _ = fs::remove_file(&outside);
         let w_out = wrap_command(
-            &["/usr/bin/touch".to_string(), outside.to_string_lossy().into_owned()],
+            &[
+                "/usr/bin/touch".to_string(),
+                outside.to_string_lossy().into_owned(),
+            ],
             &resolved,
         )
         .unwrap();
-        let denied = Command::new(&w_out[0]).args(&w_out[1..]).current_dir(&cwd).status().unwrap();
-        assert!(!denied.success(), "touch outside cwd must be denied by the sandbox");
-        assert!(!outside.is_file(), "the outside file must NOT have been created");
+        let denied = Command::new(&w_out[0])
+            .args(&w_out[1..])
+            .current_dir(&cwd)
+            .status()
+            .unwrap();
+        assert!(
+            !denied.success(),
+            "touch outside cwd must be denied by the sandbox"
+        );
+        assert!(
+            !outside.is_file(),
+            "the outside file must NOT have been created"
+        );
 
         let _ = fs::remove_file(&outside);
         let _ = fs::remove_dir_all(&cwd);

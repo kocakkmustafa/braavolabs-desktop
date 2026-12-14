@@ -39,6 +39,8 @@ portable-pty = "0.9"
 # futures-util gives the Sink/Stream (send/next) extension traits it needs.
 tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# BRA-130: WHATWG URL parsing for the browser URL policy (already in the lockfile via tauri).
+url = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 

@@ -193,6 +193,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

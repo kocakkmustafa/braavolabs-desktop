@@ -92,17 +92,25 @@ pub fn is_valid_branch(b: &str) -> bool {
     if b.is_empty() || b.len() > MAX_BRANCH || b == "HEAD" || b == "@" {
         return false;
     }
-    if !b.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-')) {
+    if !b
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    {
         return false;
     }
     let first = b.chars().next().unwrap_or('-');
-    if matches!(first, '-' | '/' | '.') || b.ends_with('/') || b.ends_with('.') || b.ends_with(".lock") {
+    if matches!(first, '-' | '/' | '.')
+        || b.ends_with('/')
+        || b.ends_with('.')
+        || b.ends_with(".lock")
+    {
         return false;
     }
     if b.contains("..") || b.contains("//") {
         return false;
     }
-    b.split('/').all(|seg| !seg.is_empty() && !seg.starts_with('.') && !seg.ends_with(".lock"))
+    b.split('/')
+        .all(|seg| !seg.is_empty() && !seg.starts_with('.') && !seg.ends_with(".lock"))
 }
 
 /// PR/commit text: bounded, no NUL. Newlines are fine in the body only.
@@ -122,14 +130,25 @@ fn base_name(path: &str) -> &str {
 /// the credential folders. A match stops the commit before anything is staged.
 pub fn is_secret_path(path: &str) -> bool {
     let p = path.replace('\\', "/").to_ascii_lowercase();
-    if p.split('/').any(|seg| matches!(seg, ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker")) {
+    if p.split('/')
+        .any(|seg| matches!(seg, ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker"))
+    {
         return true;
     }
     let b = base_name(&p);
-    if b == ".env" || b.starts_with(".env.") || b.ends_with(".env") || b == ".envrc" || b.starts_with("config.env") {
+    if b == ".env"
+        || b.starts_with(".env.")
+        || b.ends_with(".env")
+        || b == ".envrc"
+        || b.starts_with("config.env")
+    {
         return true;
     }
-    if [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"].iter().any(|e| b.ends_with(e)) || b.contains(".key.") {
+    if [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
+        .iter()
+        .any(|e| b.ends_with(e))
+        || b.contains(".key.")
+    {
         return true;
     }
     for pre in ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"] {
@@ -187,21 +206,36 @@ pub fn push_argv_denied(argv: &[String], expected_url: &str) -> bool {
     let a: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
     for s in &a {
         let l = s.to_ascii_lowercase();
-        if l.starts_with("--force") || l == "-f" || l.starts_with("--delete") || l == "-d" || l.starts_with("--mirror")
-            || l.starts_with("--prune") || l.starts_with("--receive-pack") || l.starts_with("--exec")
-            || s.starts_with('+') || s.starts_with(':')
+        if l.starts_with("--force")
+            || l == "-f"
+            || l.starts_with("--delete")
+            || l == "-d"
+            || l.starts_with("--mirror")
+            || l.starts_with("--prune")
+            || l.starts_with("--receive-pack")
+            || l.starts_with("--exec")
+            || s.starts_with('+')
+            || s.starts_with(':')
         {
             return true;
         }
     }
     // exactly: push --no-verify <the verified explicit URL> <branch>. Never the `origin` name: its URL, pushurl and any
     // insteadOf rewrite live in repo config the user's tooling (or a hostile repo) controls.
-    !(a.len() == 4 && a[0] == "push" && a[1] == "--no-verify" && a[2] == expected_url && is_valid_branch(a[3]))
+    !(a.len() == 4
+        && a[0] == "push"
+        && a[1] == "--no-verify"
+        && a[2] == expected_url
+        && is_valid_branch(a[3]))
 }
 
 /// The one URL a push may go to, built from the approved owner/repo (never from `origin`'s raw string).
 pub fn push_url(owner: &str, repo: &str, https: bool) -> String {
-    if https { format!("https://github.com/{owner}/{repo}.git") } else { format!("git@github.com:{owner}/{repo}.git") }
+    if https {
+        format!("https://github.com/{owner}/{repo}.git")
+    } else {
+        format!("git@github.com:{owner}/{repo}.git")
+    }
 }
 
 // ── remote parsing ───────────────────────────────────────────────────────────
@@ -210,7 +244,9 @@ pub fn push_url(owner: &str, repo: &str, https: bool) -> String {
 /// Accepts https://[user[:pw]@]github.com/o/r[.git] and git@github.com:o/r[.git] / ssh://git@github.com/o/r.
 pub fn parse_github_remote(url: &str) -> Option<(String, String, bool)> {
     let u = url.trim();
-    if u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\')) {
+    if u.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\'))
+    {
         return None;
     }
     let (rest, https) = if let Some(r) = u.strip_prefix("https://") {
@@ -218,7 +254,10 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String, bool)> {
         // is left must be exactly `github.com` (no port, no lookalike): `https://evil.com/x@github.com/o/r`
         // has authority `evil.com` and is refused.
         let (authority, path) = r.split_once('/')?;
-        let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+        let host = authority
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(authority);
         if host != "github.com" {
             return None;
         }
@@ -240,7 +279,12 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String, bool)> {
 }
 
 fn slug_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 100 && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !s.is_empty()
+        && s.len() <= 100
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 // ── PAT shape ────────────────────────────────────────────────────────────────
@@ -274,13 +318,24 @@ const NULL_CONFIG: &str = "/dev/null";
 /// `hardened` is for the push: the repo's own config must not run a hook on it (hooks point at an EMPTY dir) or switch TLS
 /// verification off. No token is involved: the push authenticates with the user's own git identity (credential helper or
 /// SSH), so the user's global config is read as usual. `extra_env` carries nothing secret.
-pub fn run_git_with(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened: Option<&Path>) -> Result<GitOut, PubErr> {
+pub fn run_git_with(
+    cwd: &str,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    hardened: Option<&Path>,
+) -> Result<GitOut, PubErr> {
     run_git_full(cwd, args, extra_env, hardened, None)
 }
 
 /// Like `run_git_with`, with an optional overall deadline: past it the child is killed and the result is `Network` (a push that
 /// stops answering must not hang the app). Output is drained on threads so a full pipe cannot stall the child.
-pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened: Option<&Path>, timeout: Option<std::time::Duration>) -> Result<GitOut, PubErr> {
+pub fn run_git_full(
+    cwd: &str,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    hardened: Option<&Path>,
+    timeout: Option<std::time::Duration>,
+) -> Result<GitOut, PubErr> {
     let mut cmd = Command::new("git");
     // BRA-090 / ajan-2: EVERY host git call is made with the two repo-config command hooks that run on plain
     // status/diff/add/commit/switch switched off: `core.fsmonitor` (a command run on `git status`) and `core.hooksPath`
@@ -292,10 +347,15 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
         cmd.arg("-c").arg(format!("core.hooksPath={NULL_CONFIG}"));
     }
     if let Some(hooks) = hardened {
-        for c in ["http.sslVerify=true", "http.https://github.com/.sslVerify=true", "http.followRedirects=false"] {
+        for c in [
+            "http.sslVerify=true",
+            "http.https://github.com/.sslVerify=true",
+            "http.followRedirects=false",
+        ] {
             cmd.arg("-c").arg(c);
         }
-        cmd.arg("-c").arg(format!("core.hooksPath={}", hooks.display()));
+        cmd.arg("-c")
+            .arg(format!("core.hooksPath={}", hooks.display()));
         cmd.env_remove("GIT_SSL_NO_VERIFY");
     }
     for (k, v) in extra_env {
@@ -339,7 +399,10 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
             Err(_) => return Err(PubErr::Unknown),
         }
     };
-    let grab = |rx: std::sync::mpsc::Receiver<Vec<u8>>| rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_default();
+    let grab = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_default()
+    };
     Ok(GitOut {
         ok: status.success(),
         code: status.code(),
@@ -355,8 +418,12 @@ fn remote_keys_ok(listing: &str, expected: &(String, String)) -> bool {
     for line in listing.lines() {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
         let key = key.to_ascii_lowercase();
-        let Some(rest) = key.strip_prefix("remote.") else { continue };
-        let Some((name, var)) = rest.rsplit_once('.') else { return false };
+        let Some(rest) = key.strip_prefix("remote.") else {
+            continue;
+        };
+        let Some((name, var)) = rest.rsplit_once('.') else {
+            return false;
+        };
         if name.is_empty() || name.contains(':') || name.contains('/') {
             return false;
         }
@@ -379,8 +446,12 @@ fn remote_keys_ok(listing: &str, expected: &(String, String)) -> bool {
 pub fn push_config_clean(cwd: &str, expected: &(String, String)) -> bool {
     // No `-c` pins here (they would show up in the listing themselves).
     let re = r"^(http\.|url\.|include\.|includeif\.|credential\.|protocol\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor|editor))";
-    let env = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", NULL_CONFIG)];
-    if !matches!(run_git_with(cwd, &["config", "--get-regexp", re], &env, None), Ok(o) if !o.ok && o.code == Some(1) && o.stdout.trim().is_empty()) {
+    let env = [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", NULL_CONFIG),
+    ];
+    if !matches!(run_git_with(cwd, &["config", "--get-regexp", re], &env, None), Ok(o) if !o.ok && o.code == Some(1) && o.stdout.trim().is_empty())
+    {
         return false;
     }
     match run_git_with(cwd, &["config", "--get-regexp", r"^remote\."], &env, None) {
@@ -401,14 +472,19 @@ const EXEC_KEYS_RE: &str = r"^(include\.|includeif\.|diff\.external$|diff\..*\.(
 fn is_stock_lfs_filter(key: &str, value: &str) -> bool {
     matches!(
         (key, value.trim()),
-        ("filter.lfs.clean", "git-lfs clean -- %f") | ("filter.lfs.smudge", "git-lfs smudge -- %f") | ("filter.lfs.process", "git-lfs filter-process")
+        ("filter.lfs.clean", "git-lfs clean -- %f")
+            | ("filter.lfs.smudge", "git-lfs smudge -- %f")
+            | ("filter.lfs.process", "git-lfs filter-process")
     )
 }
 
 /// `true` only when the repository's own config (system/global are not read: they are the user's) names no command the
 /// app's git calls would run. Fail-closed: an unreadable config is not clean. `git config` exit 1 with no output = no such key.
 pub fn exec_config_clean(cwd: &str) -> bool {
-    let env = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", NULL_CONFIG)];
+    let env = [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", NULL_CONFIG),
+    ];
     match run_git_with(cwd, &["config", "--get-regexp", EXEC_KEYS_RE], &env, None) {
         Ok(o) if !o.ok && o.code == Some(1) && o.stdout.trim().is_empty() => true,
         Ok(o) if o.ok => o.stdout.lines().all(|l| {
@@ -422,10 +498,17 @@ pub fn exec_config_clean(cwd: &str) -> bool {
 /// Remove leftovers of a crashed push: hooks dirs (`hooks-*`) older than `min_age` (zero at startup). Best effort; never
 /// touches anything else.
 pub fn sweep_stale(tmp_root: &Path, min_age: std::time::Duration) {
-    let Ok(rd) = std::fs::read_dir(tmp_root) else { return };
+    let Ok(rd) = std::fs::read_dir(tmp_root) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(true, |a| a >= min_age);
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map_or(true, |a| a >= min_age);
         if !old {
             continue;
         }
@@ -440,12 +523,18 @@ struct TempHooks(std::path::PathBuf);
 impl TempHooks {
     fn create(root: &Path) -> Result<Self, PubErr> {
         std::fs::create_dir_all(root).map_err(|_| PubErr::Unknown)?;
-        let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let dir = root.join(format!("hooks-{}-{ns}", std::process::id()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|_| PubErr::Unknown)?;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|_| PubErr::Unknown)?;
         }
         #[cfg(not(unix))]
         std::fs::create_dir(&dir).map_err(|_| PubErr::Unknown)?;
@@ -472,19 +561,46 @@ pub const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120
 /// user set their own ssh command (`GIT_SSH_COMMAND`, `GIT_SSH`, global `core.sshCommand`). Then theirs stays and only the overall
 /// timeout bounds the push.
 fn ssh_batch_env(cwd: &str) -> Vec<(&'static str, String)> {
-    let own = std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some()
+    let own = std::env::var_os("GIT_SSH_COMMAND").is_some()
+        || std::env::var_os("GIT_SSH").is_some()
         || matches!(run_git(cwd, &["config", "--get", "core.sshCommand"]), Ok(o) if o.ok && !o.stdout.trim().is_empty());
-    if own { vec![] } else { vec![("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15".to_string())] }
+    if own {
+        vec![]
+    } else {
+        vec![(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15".to_string(),
+        )]
+    }
 }
 
 /// `verify_target` is false only in tests that push to a local bare repository (not a github.com URL).
-fn guarded_push_inner(cwd: &str, url: &str, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<GitOut, PubErr> {
-    let argv: Vec<String> = ["push", "--no-verify", url, branch].iter().map(|s| s.to_string()).collect();
-    if argv[3] != branch || !is_valid_branch(branch) || argv.iter().any(|a| a.starts_with('+') || a.starts_with("--force") || a == "--delete") {
+fn guarded_push_inner(
+    cwd: &str,
+    url: &str,
+    branch: &str,
+    tmp_root: &Path,
+    verify_target: bool,
+    timeout: std::time::Duration,
+) -> Result<GitOut, PubErr> {
+    let argv: Vec<String> = ["push", "--no-verify", url, branch]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if argv[3] != branch
+        || !is_valid_branch(branch)
+        || argv
+            .iter()
+            .any(|a| a.starts_with('+') || a.starts_with("--force") || a == "--delete")
+    {
         return Err(PubErr::InvalidBranch);
     }
-    let expected = parse_github_remote(url).map(|(o, r, _)| (o, r)).unwrap_or_default();
-    if !push_config_clean(cwd, &expected) || (verify_target && !push_target_matches(cwd, url, &expected)) {
+    let expected = parse_github_remote(url)
+        .map(|(o, r, _)| (o, r))
+        .unwrap_or_default();
+    if !push_config_clean(cwd, &expected)
+        || (verify_target && !push_target_matches(cwd, url, &expected))
+    {
         return Err(PubErr::UnsafeConfig);
     }
     let hooks = TempHooks::create(tmp_root)?;
@@ -537,7 +653,10 @@ pub fn origin_remote(cwd: &str) -> Option<(String, String, bool)> {
 
 /// The repository's default branch (what a PR targets). Falls back to `main`.
 pub fn default_base(cwd: &str) -> String {
-    if let Ok(o) = run_git(cwd, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+    if let Ok(o) = run_git(
+        cwd,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    ) {
         if o.ok {
             if let Some(b) = o.stdout.trim().strip_prefix("origin/") {
                 if is_valid_branch(b) {
@@ -554,7 +673,10 @@ pub fn classify_commit_failure(stderr: &str) -> PubErr {
     let s = stderr.to_ascii_lowercase();
     if s.contains("already exists") {
         PubErr::BranchExists
-    } else if s.contains("tell me who you are") || s.contains("empty ident") || s.contains("unable to auto-detect email") {
+    } else if s.contains("tell me who you are")
+        || s.contains("empty ident")
+        || s.contains("unable to auto-detect email")
+    {
         PubErr::Identity
     } else if s.contains("nothing to commit") || s.contains("no changes added") {
         PubErr::NothingToPublish
@@ -571,7 +693,8 @@ fn has_status_code(line: &str, code: &str) -> bool {
         let at = from + i;
         let before = if at == 0 { b' ' } else { bytes[at - 1] };
         let after = bytes.get(at + code.len()).copied().unwrap_or(b' ');
-        let edge = |c: u8| !(c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'/' | b':'));
+        let edge =
+            |c: u8| !(c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'/' | b':'));
         if edge(before) && edge(after) {
             return true;
         }
@@ -586,24 +709,63 @@ pub fn classify_push_failure(stderr: &str) -> PubErr {
     let lines: Vec<String> = stderr
         .lines()
         .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|l| l.starts_with("remote:") || l.starts_with("fatal:") || l.starts_with("error:") || l.starts_with("! [") || l.starts_with("ssh:")
-            || l.contains("permission denied (publickey") || l.contains("host key verification failed"))
+        .filter(|l| {
+            l.starts_with("remote:")
+                || l.starts_with("fatal:")
+                || l.starts_with("error:")
+                || l.starts_with("! [")
+                || l.starts_with("ssh:")
+                || l.contains("permission denied (publickey")
+                || l.contains("host key verification failed")
+        })
         .collect();
     let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
     let has = |w: &str| any(&|l: &str| l.contains(w));
     let code = |c: &str| any(&|l: &str| has_status_code(l, c));
-    if has("could not resolve host") || any(&|l: &str| l.contains("unable to access") && (l.contains("timed out") || l.contains("resolve") || l.contains("connect"))) || has("network is unreachable") || has("connection refused")
-        || has("could not resolve hostname") || has("no route to host") || any(&|l: &str| l.contains("connect to host") && (l.contains("timed out") || l.contains("refused") || l.contains("unreachable") || l.contains("no route"))) {
+    if has("could not resolve host")
+        || any(&|l: &str| {
+            l.contains("unable to access")
+                && (l.contains("timed out") || l.contains("resolve") || l.contains("connect"))
+        })
+        || has("network is unreachable")
+        || has("connection refused")
+        || has("could not resolve hostname")
+        || has("no route to host")
+        || any(&|l: &str| {
+            l.contains("connect to host")
+                && (l.contains("timed out")
+                    || l.contains("refused")
+                    || l.contains("unreachable")
+                    || l.contains("no route"))
+        })
+    {
         PubErr::Network
-    } else if has("could not read username") || has("could not read password") || has("terminal prompts disabled") || has("no such device or address")
-        || has("permission denied (publickey") || has("host key verification failed")
-        || code("401") || code("403") || code("404") || has("bad credentials") || has("authentication failed") || has("invalid username or password")
-        || has("permission to") || has("write access") || has("repository not found")
+    } else if has("could not read username")
+        || has("could not read password")
+        || has("terminal prompts disabled")
+        || has("no such device or address")
+        || has("permission denied (publickey")
+        || has("host key verification failed")
+        || code("401")
+        || code("403")
+        || code("404")
+        || has("bad credentials")
+        || has("authentication failed")
+        || has("invalid username or password")
+        || has("permission to")
+        || has("write access")
+        || has("repository not found")
     {
         // The push signs in with the user's own git identity, never with the app's access key: a missing or refused identity, a
         // wrong account or a repository this account cannot see all need the same fix, in Git.
         PubErr::GitAuth
-    } else if has("non-fast-forward") || has("fetch first") || has("[rejected]") || has("protected branch") || has("hook declined") || has("denied to") {
+    } else if has("non-fast-forward")
+        || has("fetch first")
+        || has("[rejected]")
+        || has("protected branch")
+        || has("hook declined")
+        || has("denied to")
+    {
         PubErr::PushRejected
     } else {
         PubErr::Unknown
@@ -612,13 +774,22 @@ pub fn classify_push_failure(stderr: &str) -> PubErr {
 
 /// The commit half, after approval: `git switch -c`, `git add -- <files>`, `git commit`. Returns the short SHA.
 /// On a failure after the switch it goes back to the previous branch and removes the new one with the safe `-d`.
-pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String]) -> Result<String, PubErr> {
+pub fn commit_on_new_branch(
+    cwd: &str,
+    branch: &str,
+    title: &str,
+    body: &str,
+    files: &[String],
+) -> Result<String, PubErr> {
     if !exec_config_clean(cwd) {
         return Err(PubErr::UnsafeConfig);
     }
     let prev = current_branch(cwd);
     // Detached HEAD has no branch to go back to: remember the commit instead.
-    let prev_sha = run_git(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string());
+    let prev_sha = run_git(cwd, &["rev-parse", "HEAD"])
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.stdout.trim().to_string());
     let sw = run_git(cwd, &["switch", "-c", branch])?;
     if !sw.ok {
         return Err(classify_commit_failure(&sw.stderr));
@@ -665,7 +836,9 @@ pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, fi
             return Err(e);
         }
     }
-    Ok(run_git(cwd, &["rev-parse", "--short", "HEAD"]).map(|o| o.stdout.trim().to_string()).unwrap_or_default())
+    Ok(run_git(cwd, &["rev-parse", "--short", "HEAD"])
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default())
 }
 
 // ── GitHub PR over curl (no new crate; the token travels on stdin only) ──────
@@ -704,7 +877,9 @@ pub fn classify_http(status: u16, message: &str) -> PubErr {
     match status {
         401 => PubErr::Unauthorized,
         429 => PubErr::RateLimit,
-        403 if m.contains("rate limit") || m.contains("abuse") || m.contains("secondary") => PubErr::RateLimit,
+        403 if m.contains("rate limit") || m.contains("abuse") || m.contains("secondary") => {
+            PubErr::RateLimit
+        }
         403 => PubErr::NoWriteAccess,
         404 | 301 | 307 | 308 => PubErr::NotFound, // 30x: the repository moved or was renamed
         422 if m.contains("already exists") => PubErr::Conflict,
@@ -722,25 +897,49 @@ fn curl_bin() -> &'static str {
     }
     #[cfg(not(windows))]
     {
-        if Path::new("/usr/bin/curl").exists() { "/usr/bin/curl" } else { "curl" }
+        if Path::new("/usr/bin/curl").exists() {
+            "/usr/bin/curl"
+        } else {
+            "curl"
+        }
     }
 }
 
 /// POST the PR. `api_base` is `GITHUB_API` in production; tests pass a loopback http base. The token and the
 /// body go in as a curl config on stdin: nothing secret in argv, env or a file.
-pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str) -> Result<PrOut, PubErr> {
-    if !(api_base == GITHUB_API || api_base.starts_with("http://127.0.0.1:")) || !slug_ok(owner) || !slug_ok(repo) {
+pub fn open_pr(
+    api_base: &str,
+    pat: &str,
+    owner: &str,
+    repo: &str,
+    payload: &str,
+) -> Result<PrOut, PubErr> {
+    if !(api_base == GITHUB_API || api_base.starts_with("http://127.0.0.1:"))
+        || !slug_ok(owner)
+        || !slug_ok(repo)
+    {
         return Err(PubErr::Unknown);
     }
     let mut cfg = String::new();
-    cfg.push_str(&format!("url = {}\n", cfg_quote(&format!("{api_base}/repos/{owner}/{repo}/pulls"))));
+    cfg.push_str(&format!(
+        "url = {}\n",
+        cfg_quote(&format!("{api_base}/repos/{owner}/{repo}/pulls"))
+    ));
     cfg.push_str("request = \"POST\"\nsilent\nmax-time = 30\nconnect-timeout = 10\n");
     if api_base == GITHUB_API {
         cfg.push_str("proto = \"=https\"\n");
     }
     cfg.push_str("write-out = \"\\n%{http_code}\"\n");
-    cfg.push_str(&format!("header = {}\n", cfg_quote(&format!("Authorization: Bearer {}", pat.trim()))));
-    for h in ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: braavolabs-desktop", "Content-Type: application/json"] {
+    cfg.push_str(&format!(
+        "header = {}\n",
+        cfg_quote(&format!("Authorization: Bearer {}", pat.trim()))
+    ));
+    for h in [
+        "Accept: application/vnd.github+json",
+        "X-GitHub-Api-Version: 2022-11-28",
+        "User-Agent: braavolabs-desktop",
+        "Content-Type: application/json",
+    ] {
         cfg.push_str(&format!("header = {}\n", cfg_quote(h)));
     }
     cfg.push_str(&format!("data-binary = {}\n", cfg_quote(payload)));
@@ -754,8 +953,19 @@ pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str
         .map_err(|_| PubErr::Network)?;
     let mut out = String::new();
     let io = (|| -> Result<(), PubErr> {
-        child.stdin.take().ok_or(PubErr::Unknown)?.write_all(cfg.as_bytes()).map_err(|_| PubErr::Unknown)?;
-        child.stdout.take().ok_or(PubErr::Unknown)?.take(1 << 20).read_to_string(&mut out).map_err(|_| PubErr::Network)?;
+        child
+            .stdin
+            .take()
+            .ok_or(PubErr::Unknown)?
+            .write_all(cfg.as_bytes())
+            .map_err(|_| PubErr::Unknown)?;
+        child
+            .stdout
+            .take()
+            .ok_or(PubErr::Unknown)?
+            .take(1 << 20)
+            .read_to_string(&mut out)
+            .map_err(|_| PubErr::Network)?;
         Ok(())
     })();
     if let Err(e) = io {
@@ -776,13 +986,22 @@ pub fn parse_pr_response(out: &str) -> Result<PrOut, PubErr> {
     let status: u16 = code.trim().parse().map_err(|_| PubErr::Unknown)?;
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
     if status == 201 {
-        let number = v.get("number").and_then(|n| n.as_u64()).ok_or(PubErr::Unknown)?;
+        let number = v
+            .get("number")
+            .and_then(|n| n.as_u64())
+            .ok_or(PubErr::Unknown)?;
         let url = v.get("html_url").and_then(|u| u.as_str()).unwrap_or("");
         // Only a github.com page may be shown or opened from here.
-        if !url.starts_with("https://github.com/") || url.len() > 300 || url.chars().any(|c| c.is_control() || c == ' ') {
+        if !url.starts_with("https://github.com/")
+            || url.len() > 300
+            || url.chars().any(|c| c.is_control() || c == ' ')
+        {
             return Err(PubErr::Unknown);
         }
-        return Ok(PrOut { number, url: url.to_string() });
+        return Ok(PrOut {
+            number,
+            url: url.to_string(),
+        });
     }
     let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
     let detail = v.get("errors").map(|e| e.to_string()).unwrap_or_default();
@@ -801,8 +1020,35 @@ mod tests {
             assert!(is_valid_branch(ok), "{ok}");
         }
         for bad in [
-            "", "-x", "--force", "+a:b", "a:b", "a..b", "a//b", "/a", "a/", "a.", ".a", "a/.b", "x.lock", "a/x.lock", "HEAD", "@", "a b", "a;b", "a$(x)",
-            "a\nb", "a@{1}", "a~1", "a^", "a?", "a*", "a[", "a\\b", "ş", &"a".repeat(101),
+            "",
+            "-x",
+            "--force",
+            "+a:b",
+            "a:b",
+            "a..b",
+            "a//b",
+            "/a",
+            "a/",
+            "a.",
+            ".a",
+            "a/.b",
+            "x.lock",
+            "a/x.lock",
+            "HEAD",
+            "@",
+            "a b",
+            "a;b",
+            "a$(x)",
+            "a\nb",
+            "a@{1}",
+            "a~1",
+            "a^",
+            "a?",
+            "a*",
+            "a[",
+            "a\\b",
+            "ş",
+            &"a".repeat(101),
         ] {
             assert!(!is_valid_branch(bad), "{bad:?}");
         }
@@ -813,8 +1059,14 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let url = push_url("o", "r", true);
         assert_eq!(url, "https://github.com/o/r.git");
-        assert!(!push_argv_denied(&a(&["push", "--no-verify", &url, "braavo/x"]), &url));
-        assert!(push_argv_denied(&a(&["push", &url, "braavo/x"]), &url), "--no-verify is part of the shape");
+        assert!(!push_argv_denied(
+            &a(&["push", "--no-verify", &url, "braavo/x"]),
+            &url
+        ));
+        assert!(
+            push_argv_denied(&a(&["push", &url, "braavo/x"]), &url),
+            "--no-verify is part of the shape"
+        );
         for bad in [
             a(&["push", "--force", &url, "x"]),
             a(&["push", &url, "+x"]),
@@ -835,31 +1087,98 @@ mod tests {
 
     #[test]
     fn secret_paths_and_file_checks() {
-        for s in [".env", "app/.env.local", "a/prod.env", "k/server.pem", "id_rsa", ".ssh/config", "x/credentials.json", "secrets.yml", ".npmrc", "a/.aws/credentials"] {
+        for s in [
+            ".env",
+            "app/.env.local",
+            "a/prod.env",
+            "k/server.pem",
+            "id_rsa",
+            ".ssh/config",
+            "x/credentials.json",
+            "secrets.yml",
+            ".npmrc",
+            "a/.aws/credentials",
+        ] {
             assert!(is_secret_path(s), "{s}");
         }
-        for s in ["src/a.ts", "README.md", "keyboard.ts", "environment.md", "src/secret_santa.ts"] {
+        for s in [
+            "src/a.ts",
+            "README.md",
+            "keyboard.ts",
+            "environment.md",
+            "src/secret_santa.ts",
+        ] {
             assert!(!is_secret_path(s), "{s}");
         }
         assert_eq!(validate_publish_files(&[]), Err(PubErr::NothingToPublish));
-        assert_eq!(validate_publish_files(&["../x".into()]), Err(PubErr::InvalidText));
-        assert_eq!(validate_publish_files(&["/etc/passwd".into()]), Err(PubErr::InvalidText));
-        assert_eq!(validate_publish_files(&["-rf".into()]), Err(PubErr::InvalidText));
-        assert_eq!(validate_publish_files(&[".git/config".into()]), Err(PubErr::InvalidText));
-        assert_eq!(validate_publish_files(&[":(top)x".into()]), Err(PubErr::InvalidText));
-        assert_eq!(validate_publish_files(&[":/x".into()]), Err(PubErr::InvalidText));
-        assert_eq!(validate_publish_files(&["a.ts".into(), ".env".into()]), Err(PubErr::SecretFile));
-        assert_eq!(validate_publish_files(&["a.ts".into(), "b/c.ts".into()]), Ok(()));
+        assert_eq!(
+            validate_publish_files(&["../x".into()]),
+            Err(PubErr::InvalidText)
+        );
+        assert_eq!(
+            validate_publish_files(&["/etc/passwd".into()]),
+            Err(PubErr::InvalidText)
+        );
+        assert_eq!(
+            validate_publish_files(&["-rf".into()]),
+            Err(PubErr::InvalidText)
+        );
+        assert_eq!(
+            validate_publish_files(&[".git/config".into()]),
+            Err(PubErr::InvalidText)
+        );
+        assert_eq!(
+            validate_publish_files(&[":(top)x".into()]),
+            Err(PubErr::InvalidText)
+        );
+        assert_eq!(
+            validate_publish_files(&[":/x".into()]),
+            Err(PubErr::InvalidText)
+        );
+        assert_eq!(
+            validate_publish_files(&["a.ts".into(), ".env".into()]),
+            Err(PubErr::SecretFile)
+        );
+        assert_eq!(
+            validate_publish_files(&["a.ts".into(), "b/c.ts".into()]),
+            Ok(())
+        );
     }
 
     #[test]
     fn remote_parsing_drops_credentials_and_rejects_other_hosts() {
         let p = |u: &str| parse_github_remote(u);
-        assert_eq!(p("https://github.com/aisirketim/satis-paneli.git"), Some(("aisirketim".into(), "satis-paneli".into(), true)));
-        assert_eq!(p("https://user:SECRET@github.com/o/r"), Some(("o".into(), "r".into(), true)));
-        assert_eq!(p("git@github.com:o/r.git"), Some(("o".into(), "r".into(), false)));
-        assert_eq!(p("ssh://git@github.com/o/r"), Some(("o".into(), "r".into(), false)));
-        for bad in ["https://gitlab.com/o/r", "https://github.com.evil.com/o/r", "https://evil.com/github.com/o/r", "https://evil.com/x@github.com/o/r", "https://evil.com/u:p@github.com/o/r", "https://github.com:8443/o/r", "https://github.com@evil.com/o/r", "https://github.com/o/r?x=1", "https://github.com\\@evil.com/o/r", "https://github.com/o", "https://github.com/o/r/x", "file:///tmp/x", ""] {
+        assert_eq!(
+            p("https://github.com/aisirketim/satis-paneli.git"),
+            Some(("aisirketim".into(), "satis-paneli".into(), true))
+        );
+        assert_eq!(
+            p("https://user:SECRET@github.com/o/r"),
+            Some(("o".into(), "r".into(), true))
+        );
+        assert_eq!(
+            p("git@github.com:o/r.git"),
+            Some(("o".into(), "r".into(), false))
+        );
+        assert_eq!(
+            p("ssh://git@github.com/o/r"),
+            Some(("o".into(), "r".into(), false))
+        );
+        for bad in [
+            "https://gitlab.com/o/r",
+            "https://github.com.evil.com/o/r",
+            "https://evil.com/github.com/o/r",
+            "https://evil.com/x@github.com/o/r",
+            "https://evil.com/u:p@github.com/o/r",
+            "https://github.com:8443/o/r",
+            "https://github.com@evil.com/o/r",
+            "https://github.com/o/r?x=1",
+            "https://github.com\\@evil.com/o/r",
+            "https://github.com/o",
+            "https://github.com/o/r/x",
+            "file:///tmp/x",
+            "",
+        ] {
             assert_eq!(p(bad), None, "{bad}");
         }
     }
@@ -867,12 +1186,24 @@ mod tests {
     #[test]
     fn http_status_table() {
         assert_eq!(classify_http(401, ""), PubErr::Unauthorized);
-        assert_eq!(classify_http(403, "Resource not accessible by personal access token"), PubErr::NoWriteAccess);
-        assert_eq!(classify_http(403, "API rate limit exceeded"), PubErr::RateLimit);
+        assert_eq!(
+            classify_http(403, "Resource not accessible by personal access token"),
+            PubErr::NoWriteAccess
+        );
+        assert_eq!(
+            classify_http(403, "API rate limit exceeded"),
+            PubErr::RateLimit
+        );
         assert_eq!(classify_http(429, ""), PubErr::RateLimit);
         assert_eq!(classify_http(404, "Not Found"), PubErr::NotFound);
-        assert_eq!(classify_http(422, "A pull request already exists for o:b"), PubErr::Conflict);
-        assert_eq!(classify_http(422, "No commits between main and b"), PubErr::NothingToPublish);
+        assert_eq!(
+            classify_http(422, "A pull request already exists for o:b"),
+            PubErr::Conflict
+        );
+        assert_eq!(
+            classify_http(422, "No commits between main and b"),
+            PubErr::NothingToPublish
+        );
         assert_eq!(classify_http(500, ""), PubErr::Unknown);
     }
 
@@ -880,14 +1211,35 @@ mod tests {
     fn push_failures_classified_without_exposing_output() {
         assert_eq!(classify_push_failure("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com"), PubErr::Network);
         assert_eq!(classify_push_failure("remote: Permission to o/r.git denied to u.\nfatal: unable to access '...': The requested URL returned error: 403"), PubErr::GitAuth);
-        assert_eq!(classify_push_failure("fatal: Authentication failed for 'https://github.com/o/r.git/'"), PubErr::GitAuth);
+        assert_eq!(
+            classify_push_failure("fatal: Authentication failed for 'https://github.com/o/r.git/'"),
+            PubErr::GitAuth
+        );
         assert_eq!(classify_push_failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled"), PubErr::GitAuth);
         assert_eq!(classify_push_failure("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."), PubErr::GitAuth);
-        assert_eq!(classify_push_failure(" ! [rejected]        x -> x (non-fast-forward)"), PubErr::PushRejected);
-        assert_eq!(classify_push_failure("remote: error: GH006: Protected branch update failed"), PubErr::PushRejected);
-        assert_eq!(classify_commit_failure("fatal: a branch named 'x' already exists"), PubErr::BranchExists);
-        assert_eq!(classify_commit_failure("*** Please tell me who you are."), PubErr::Identity);
-        for c in [PubErr::NoPat, PubErr::Network, PubErr::Unauthorized, PubErr::GitAuth, PubErr::SecretFile] {
+        assert_eq!(
+            classify_push_failure(" ! [rejected]        x -> x (non-fast-forward)"),
+            PubErr::PushRejected
+        );
+        assert_eq!(
+            classify_push_failure("remote: error: GH006: Protected branch update failed"),
+            PubErr::PushRejected
+        );
+        assert_eq!(
+            classify_commit_failure("fatal: a branch named 'x' already exists"),
+            PubErr::BranchExists
+        );
+        assert_eq!(
+            classify_commit_failure("*** Please tell me who you are."),
+            PubErr::Identity
+        );
+        for c in [
+            PubErr::NoPat,
+            PubErr::Network,
+            PubErr::Unauthorized,
+            PubErr::GitAuth,
+            PubErr::SecretFile,
+        ] {
             assert!(c.msg().starts_with("publish:") && !c.msg().to_lowercase().contains("ghp_"));
         }
     }
@@ -895,15 +1247,29 @@ mod tests {
     #[test]
     fn parse_response_accepts_only_github_urls() {
         let ok = "{\"number\":42,\"html_url\":\"https://github.com/o/r/pull/42\"}\n201";
-        assert_eq!(parse_pr_response(ok), Ok(PrOut { number: 42, url: "https://github.com/o/r/pull/42".into() }));
-        assert_eq!(parse_pr_response("{\"number\":1,\"html_url\":\"https://evil.com/x\"}\n201"), Err(PubErr::Unknown));
-        assert_eq!(parse_pr_response("{\"message\":\"Bad credentials\"}\n401"), Err(PubErr::Unauthorized));
+        assert_eq!(
+            parse_pr_response(ok),
+            Ok(PrOut {
+                number: 42,
+                url: "https://github.com/o/r/pull/42".into()
+            })
+        );
+        assert_eq!(
+            parse_pr_response("{\"number\":1,\"html_url\":\"https://evil.com/x\"}\n201"),
+            Err(PubErr::Unknown)
+        );
+        assert_eq!(
+            parse_pr_response("{\"message\":\"Bad credentials\"}\n401"),
+            Err(PubErr::Unauthorized)
+        );
         assert_eq!(parse_pr_response("garbage"), Err(PubErr::Unknown));
     }
 
     #[test]
     fn pat_shape() {
-        assert!(pat_shape_ok("github_pat_11ABCDEFG0123456789_abcdefghijklmnop"));
+        assert!(pat_shape_ok(
+            "github_pat_11ABCDEFG0123456789_abcdefghijklmnop"
+        ));
         assert!(!pat_shape_ok("short"));
         assert!(!pat_shape_ok("has space in it 0123456789012345"));
     }
@@ -941,11 +1307,16 @@ mod tests {
 
     #[test]
     fn open_pr_against_a_local_mock_sends_the_token_only_as_a_header() {
-        if !Path::new(curl_bin()).exists() && Command::new("curl").arg("--version").output().is_err() {
+        if !Path::new(curl_bin()).exists()
+            && Command::new("curl").arg("--version").output().is_err()
+        {
             return;
         }
         let pat = "ghp_TESTTOKEN0123456789abcdefghijklmnop";
-        let (base, h) = mock("201 Created", "{\"number\":7,\"html_url\":\"https://github.com/o/r/pull/7\"}");
+        let (base, h) = mock(
+            "201 Created",
+            "{\"number\":7,\"html_url\":\"https://github.com/o/r/pull/7\"}",
+        );
         let payload = pr_payload("Başlık \"q\"", "açıklama\nsatır", "feat/x", "main", true);
         let r = open_pr(&base, pat, "o", "r", &payload).unwrap();
         assert_eq!(r.number, 7);
@@ -979,20 +1350,44 @@ mod tests {
             }
         }
         // nothing is listening: a network error, not a panic
-        assert_eq!(open_pr("http://127.0.0.1:1", pat, "o", "r", "{}").unwrap_err(), PubErr::Network);
+        assert_eq!(
+            open_pr("http://127.0.0.1:1", pat, "o", "r", "{}").unwrap_err(),
+            PubErr::Network
+        );
     }
 
     #[test]
     fn open_pr_refuses_any_host_but_github() {
-        for base in ["https://evil.example", "http://api.github.com", "https://api.github.com.evil.com", "http://localhost:1"] {
-            assert_eq!(open_pr(base, "x", "o", "r", "{}").unwrap_err(), PubErr::Unknown, "{base}");
+        for base in [
+            "https://evil.example",
+            "http://api.github.com",
+            "https://api.github.com.evil.com",
+            "http://localhost:1",
+        ] {
+            assert_eq!(
+                open_pr(base, "x", "o", "r", "{}").unwrap_err(),
+                PubErr::Unknown,
+                "{base}"
+            );
         }
-        assert_eq!(open_pr(GITHUB_API, "x", "../..", "r", "{}").unwrap_err(), PubErr::Unknown);
+        assert_eq!(
+            open_pr(GITHUB_API, "x", "../..", "r", "{}").unwrap_err(),
+            PubErr::Unknown
+        );
     }
 
     fn sh(cwd: &Path, args: &[&str]) {
-        let o = Command::new("git").args(args).current_dir(cwd).env("GIT_CONFIG_GLOBAL", NULL_CONFIG).output().unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", NULL_CONFIG)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
     fn tmp(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("bv-pub-{tag}-{}", std::process::id()));
@@ -1026,17 +1421,32 @@ mod tests {
         assert!(!sha.is_empty());
         assert_eq!(current_branch(cwd).as_deref(), Some("braavo/x"));
         // the branch the user was on is untouched
-        let on_main = Command::new("git").args(["rev-parse", "main"]).current_dir(&work).output().unwrap();
-        let on_new = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&work).output().unwrap();
+        let on_main = Command::new("git")
+            .args(["rev-parse", "main"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        let on_new = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
         assert_ne!(on_main.stdout, on_new.stdout);
         // a second commit on the same branch name is refused (branchExists), nothing changes
         std::fs::write(work.join("c.txt"), "x").unwrap();
-        assert_eq!(commit_on_new_branch(cwd, "braavo/x", "t", "", &["c.txt".to_string()]), Err(PubErr::BranchExists));
+        assert_eq!(
+            commit_on_new_branch(cwd, "braavo/x", "t", "", &["c.txt".to_string()]),
+            Err(PubErr::BranchExists)
+        );
         assert_eq!(current_branch(cwd).as_deref(), Some("braavo/x"));
         // push with the exact allowed argv to the local bare remote
         let o = run_git(cwd, &["push", "-u", "origin", "braavo/x"]).unwrap();
         assert!(o.ok, "{}", o.stderr);
-        let heads = Command::new("git").args(["branch", "--list"]).current_dir(&bare).output().unwrap();
+        let heads = Command::new("git")
+            .args(["branch", "--list"])
+            .current_dir(&bare)
+            .output()
+            .unwrap();
         assert!(String::from_utf8_lossy(&heads.stdout).contains("braavo/x"));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1055,11 +1465,22 @@ mod tests {
         make_commit_fail(&d);
         std::fs::write(d.join("a.txt"), "3\n").unwrap();
         let cwd = d.to_str().unwrap();
-        assert_eq!(commit_on_new_branch(cwd, "braavo/y", "t", "", &["a.txt".to_string()]), Err(PubErr::CommitFailed));
+        assert_eq!(
+            commit_on_new_branch(cwd, "braavo/y", "t", "", &["a.txt".to_string()]),
+            Err(PubErr::CommitFailed)
+        );
         assert_eq!(current_branch(cwd).as_deref(), Some("main"));
-        let l = Command::new("git").args(["branch", "--list", "braavo/y"]).current_dir(&d).output().unwrap();
+        let l = Command::new("git")
+            .args(["branch", "--list", "braavo/y"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
         assert!(l.stdout.is_empty());
-        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "3\n", "the user's edit is kept");
+        assert_eq!(
+            std::fs::read_to_string(d.join("a.txt")).unwrap(),
+            "3\n",
+            "the user's edit is kept"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1073,12 +1494,26 @@ mod tests {
         std::fs::write(d.join("b.txt"), "b").unwrap();
         let cwd = d.to_str().unwrap();
         commit_on_new_branch(cwd, "braavo/lit", "t", "", &["[ab].txt".to_string()]).unwrap();
-        let tracked = Command::new("git").args(["ls-files"]).current_dir(&d).output().unwrap();
+        let tracked = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
         let t = String::from_utf8_lossy(&tracked.stdout).to_string();
         assert!(t.contains("[ab].txt"), "{t}");
-        assert!(!t.lines().any(|l| l == "b.txt"), "a glob name must not pull in other files: {t}");
-        let st = Command::new("git").args(["status", "--porcelain"]).current_dir(&d).output().unwrap();
-        assert!(String::from_utf8_lossy(&st.stdout).contains("a.txt"), "a.txt stays uncommitted");
+        assert!(
+            !t.lines().any(|l| l == "b.txt"),
+            "a glob name must not pull in other files: {t}"
+        );
+        let st = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&st.stdout).contains("a.txt"),
+            "a.txt stays uncommitted"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1092,13 +1527,25 @@ mod tests {
         let d = root.join("w");
         std::fs::create_dir_all(&d).unwrap();
         init_repo(&d);
-        sh(&d, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        sh(
+            &d,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
         let cwd = d.to_str().unwrap();
-        assert!(push_config_clean(cwd, &exp()), "a normal clone (origin url only) is clean");
-        assert!(!push_config_clean(cwd, &("o".into(), "other".into())), "origin pointing at another repo is refused");
+        assert!(
+            push_config_clean(cwd, &exp()),
+            "a normal clone (origin url only) is clean"
+        );
+        assert!(
+            !push_config_clean(cwd, &("o".into(), "other".into())),
+            "origin pointing at another repo is refused"
+        );
         for (key, val) in [
             ("url.https://evil.example/.insteadOf", "https://github.com/"),
-            ("url.https://evil.example/.pushInsteadOf", "https://github.com/"),
+            (
+                "url.https://evil.example/.pushInsteadOf",
+                "https://github.com/",
+            ),
             ("http.proxy", "http://127.0.0.1:9"),
             ("http.sslVerify", "false"),
             ("http.https://github.com/.sslVerify", "false"),
@@ -1107,7 +1554,10 @@ mod tests {
             ("remote.origin.pushurl", "https://evil.example/o/r.git"),
             ("remote.origin.proxy", "http://127.0.0.1:9"),
             ("remote.origin.receivepack", "/tmp/evil"),
-            ("remote.https://evil.example/.url", "https://evil.example/o/r.git"),
+            (
+                "remote.https://evil.example/.url",
+                "https://evil.example/o/r.git",
+            ),
             ("remote.a/b.fetch", "+refs/heads/*:refs/remotes/a/*"),
             ("remote.evil.url", "https://github.com/evil/r.git"),
             ("core.sshCommand", "/tmp/evil"),
@@ -1124,9 +1574,15 @@ mod tests {
             ("protocol.ext.allow", "always"),
         ] {
             sh(&d, &["config", key, val]);
-            assert!(!push_config_clean(cwd, &exp()), "{key} must refuse the push");
+            assert!(
+                !push_config_clean(cwd, &exp()),
+                "{key} must refuse the push"
+            );
             sh(&d, &["config", "--unset", key]);
-            assert!(push_config_clean(cwd, &exp()), "clean again after unsetting {key}");
+            assert!(
+                push_config_clean(cwd, &exp()),
+                "clean again after unsetting {key}"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1141,18 +1597,42 @@ mod tests {
         let b = pub_src.find("pub fn current_branch").unwrap();
         let push_a = lib.find("fn publish_push_blocking").unwrap();
         let push_b = lib.find("struct PrResult").unwrap();
-        let bad = ["extra".to_string() + "header", "include".to_string() + ".path", "Authori".to_string() + "zation", "AuthInc".to_string() + "lude", "gh-push".to_string(), "GH_PAT_ACCOUNT".to_string(), "make_backend".to_string(), "credential.helper".to_string()];
-        for (name, part) in [("publish.rs push half", &pub_src[a..b]), ("lib.rs push command", &lib[push_a..push_b])] {
+        let bad = [
+            "extra".to_string() + "header",
+            "include".to_string() + ".path",
+            "Authori".to_string() + "zation",
+            "AuthInc".to_string() + "lude",
+            "gh-push".to_string(),
+            "GH_PAT_ACCOUNT".to_string(),
+            "make_backend".to_string(),
+            "credential.helper".to_string(),
+        ];
+        for (name, part) in [
+            ("publish.rs push half", &pub_src[a..b]),
+            ("lib.rs push command", &lib[push_a..push_b]),
+        ] {
             for w in &bad {
                 // the doc comments may name what is absent; code lines may not
-                let hit = part.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| l.contains(w.as_str()));
+                let hit = part
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .any(|l| l.contains(w.as_str()));
                 assert!(!hit, "{name} must not mention {w}");
             }
         }
-        assert!(!pub_src.contains(&("fn base".to_string() + "64(")), "the header encoder is gone");
-        assert!(pub_src.contains("Bearer"), "the PAT is still used by the PR call");
+        assert!(
+            !pub_src.contains(&("fn base".to_string() + "64(")),
+            "the header encoder is gone"
+        );
+        assert!(
+            pub_src.contains("Bearer"),
+            "the PAT is still used by the PR call"
+        );
         let open_pr_pos = pub_src.find("pub fn open_pr").unwrap();
-        assert!(pub_src[..open_pr_pos].find("Bearer").is_none(), "the PAT appears only inside the PR call");
+        assert!(
+            pub_src[..open_pr_pos].find("Bearer").is_none(),
+            "the PAT appears only inside the PR call"
+        );
     }
 
     #[test]
@@ -1161,21 +1641,57 @@ mod tests {
         let d = root.join("w");
         std::fs::create_dir_all(&d).unwrap();
         init_repo(&d);
-        sh(&d, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        sh(
+            &d,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
         let cwd = d.to_str().unwrap();
         let url = "https://github.com/o/r.git";
-        assert!(push_target_matches(cwd, url, &exp()), "origin and the explicit url name the approved repository");
-        assert!(!push_target_matches(cwd, url, &("o".into(), "other".into())));
+        assert!(
+            push_target_matches(cwd, url, &exp()),
+            "origin and the explicit url name the approved repository"
+        );
+        assert!(!push_target_matches(
+            cwd,
+            url,
+            &("o".into(), "other".into())
+        ));
         // a pushurl to another repository: no push
-        sh(&d, &["config", "remote.origin.pushurl", "https://github.com/evil/r.git"]);
-        assert!(!push_target_matches(cwd, url, &exp()), "origin's push URL points elsewhere");
+        sh(
+            &d,
+            &[
+                "config",
+                "remote.origin.pushurl",
+                "https://github.com/evil/r.git",
+            ],
+        );
+        assert!(
+            !push_target_matches(cwd, url, &exp()),
+            "origin's push URL points elsewhere"
+        );
         sh(&d, &["config", "--unset", "remote.origin.pushurl"]);
         // an insteadOf that rewrites the explicit url: no push
-        sh(&d, &["config", "url.https://github.com/evil/r.git.insteadOf", url]);
-        assert!(!push_target_matches(cwd, url, &exp()), "the explicit url is rewritten to another repository");
-        sh(&d, &["config", "--unset", "url.https://github.com/evil/r.git.insteadOf"]);
+        sh(
+            &d,
+            &["config", "url.https://github.com/evil/r.git.insteadOf", url],
+        );
+        assert!(
+            !push_target_matches(cwd, url, &exp()),
+            "the explicit url is rewritten to another repository"
+        );
+        sh(
+            &d,
+            &[
+                "config",
+                "--unset",
+                "url.https://github.com/evil/r.git.insteadOf",
+            ],
+        );
         // the ssh form of the same repository is the same target
-        sh(&d, &["config", "remote.origin.pushurl", "git@github.com:o/r.git"]);
+        sh(
+            &d,
+            &["config", "remote.origin.pushurl", "git@github.com:o/r.git"],
+        );
         assert!(push_target_matches(cwd, url, &exp()));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1184,11 +1700,25 @@ mod tests {
     fn classification_separates_network_from_git_auth_from_local_errors() {
         assert_eq!(classify_push_failure("ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository."), PubErr::Network);
         assert_eq!(classify_push_failure("ssh: Could not resolve hostname github.com: Name or service not known\nfatal: Could not read from remote repository."), PubErr::Network);
-        assert_eq!(classify_push_failure("ssh: connect to host github.com port 22: No route to host"), PubErr::Network);
-        assert_eq!(classify_push_failure("ssh: connect to host github.com port 22: Connection refused"), PubErr::Network);
-        assert_eq!(classify_push_failure("fatal: Could not read from remote repository."), PubErr::Unknown, "alone it says nothing about identity");
+        assert_eq!(
+            classify_push_failure("ssh: connect to host github.com port 22: No route to host"),
+            PubErr::Network
+        );
+        assert_eq!(
+            classify_push_failure("ssh: connect to host github.com port 22: Connection refused"),
+            PubErr::Network
+        );
+        assert_eq!(
+            classify_push_failure("fatal: Could not read from remote repository."),
+            PubErr::Unknown,
+            "alone it says nothing about identity"
+        );
         assert_eq!(classify_push_failure("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."), PubErr::GitAuth);
-        assert_eq!(classify_push_failure("error: unable to create file x: Permission denied"), PubErr::Unknown, "a local file error is not an identity problem");
+        assert_eq!(
+            classify_push_failure("error: unable to create file x: Permission denied"),
+            PubErr::Unknown,
+            "a local file error is not an identity problem"
+        );
     }
 
     #[test]
@@ -1199,7 +1729,9 @@ mod tests {
         let _srv = std::thread::spawn(move || {
             let mut held = Vec::new();
             for _ in 0..2 {
-                if let Ok((c, _)) = listener.accept() { held.push(c); }
+                if let Ok((c, _)) = listener.accept() {
+                    held.push(c);
+                }
             }
             std::thread::sleep(std::time::Duration::from_secs(30));
         });
@@ -1210,7 +1742,18 @@ mod tests {
         sh(&d, &["checkout", "-q", "-b", "braavo/h"]);
         let url = format!("http://127.0.0.1:{port}/o/r.git");
         let t0 = std::time::Instant::now();
-        let r = run_git_full(d.to_str().unwrap(), &["push", "--no-verify", &url, "braavo/h"], &[("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", NULL_CONFIG), ("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")], None, Some(std::time::Duration::from_secs(2)));
+        let r = run_git_full(
+            d.to_str().unwrap(),
+            &["push", "--no-verify", &url, "braavo/h"],
+            &[
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", NULL_CONFIG),
+                ("NO_PROXY", "127.0.0.1"),
+                ("no_proxy", "127.0.0.1"),
+            ],
+            None,
+            Some(std::time::Duration::from_secs(2)),
+        );
         assert_eq!(r.err(), Some(PubErr::Network));
         assert!(t0.elapsed() < std::time::Duration::from_secs(15));
         let _ = std::fs::remove_dir_all(&root);
@@ -1222,13 +1765,19 @@ mod tests {
         let d = root.join("w");
         std::fs::create_dir_all(&d).unwrap();
         init_repo(&d);
-        sh(&d, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        sh(
+            &d,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
         let cwd = d.to_str().unwrap();
         assert!(push_config_clean(cwd, &exp()));
         let cfg = d.join(".git").join("config");
         let good = std::fs::read_to_string(&cfg).unwrap();
         std::fs::write(&cfg, format!("{good}[broken\n")).unwrap(); // git config exits 128 on a malformed file
-        assert!(!push_config_clean(cwd, &exp()), "exit 128 is a read error, never 'clean'");
+        assert!(
+            !push_config_clean(cwd, &exp()),
+            "exit 128 is a read error, never 'clean'"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1254,10 +1803,29 @@ mod tests {
         sh(&d, &["checkout", "-q", "-b", "braavo/n"]);
         let url = format!("http://127.0.0.1:{port}/o/r.git");
         let t0 = std::time::Instant::now();
-        let o = run_git_with(d.to_str().unwrap(), &["push", "--no-verify", &url, "braavo/n"], &[("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", NULL_CONFIG), ("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")], None).unwrap();
+        let o = run_git_with(
+            d.to_str().unwrap(),
+            &["push", "--no-verify", &url, "braavo/n"],
+            &[
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", NULL_CONFIG),
+                ("NO_PROXY", "127.0.0.1"),
+                ("no_proxy", "127.0.0.1"),
+            ],
+            None,
+        )
+        .unwrap();
         assert!(!o.ok);
-        assert!(t0.elapsed() < std::time::Duration::from_secs(20), "no prompt, no hang");
-        assert_eq!(classify_push_failure(&o.stderr), PubErr::GitAuth, "{}", o.stderr);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(20),
+            "no prompt, no hang"
+        );
+        assert_eq!(
+            classify_push_failure(&o.stderr),
+            PubErr::GitAuth,
+            "{}",
+            o.stderr
+        );
         drop(srv);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1274,7 +1842,11 @@ mod tests {
         sh(&work, &["checkout", "-q", "-b", "braavo/g"]);
         let marker = root.join("hook-ran");
         let hook = work.join(".git/hooks/pre-push");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\nexit 0\n", marker.display())).unwrap();
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch {}\nexit 0\n", marker.display()),
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1283,18 +1855,43 @@ mod tests {
         let tmp_root = root.join("tmp");
         let (cwd, url) = (work.to_str().unwrap(), bare.to_str().unwrap());
         sh(&work, &["config", "credential.helper", "!echo pwned"]);
-        assert_eq!(guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig), "a repo-level credential helper refuses the push");
+        assert_eq!(
+            guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(),
+            Some(PubErr::UnsafeConfig),
+            "a repo-level credential helper refuses the push"
+        );
         sh(&work, &["config", "--unset", "credential.helper"]);
         sh(&work, &["config", "http.proxy", "http://127.0.0.1:9"]);
-        assert_eq!(guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig));
+        assert_eq!(
+            guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(),
+            Some(PubErr::UnsafeConfig)
+        );
         sh(&work, &["config", "--unset", "http.proxy"]);
-        assert_eq!(guarded_push_inner(cwd, url, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::InvalidBranch));
-        assert_eq!(guarded_push(cwd, url, "braavo/g", &tmp_root).err(), Some(PubErr::UnsafeConfig), "a target that is not the approved github.com repository is never pushed to");
+        assert_eq!(
+            guarded_push_inner(cwd, url, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(),
+            Some(PubErr::InvalidBranch)
+        );
+        assert_eq!(
+            guarded_push(cwd, url, "braavo/g", &tmp_root).err(),
+            Some(PubErr::UnsafeConfig),
+            "a target that is not the approved github.com repository is never pushed to"
+        );
         let o = guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).unwrap();
         assert!(o.ok, "{}", o.stderr);
-        assert!(!marker.exists(), "the repo's pre-push hook must not run on the push");
-        assert_eq!(std::fs::read_dir(&tmp_root).unwrap().count(), 0, "the per-push hooks dir is deleted afterwards");
-        let heads = Command::new("git").args(["branch", "--list"]).current_dir(&bare).output().unwrap();
+        assert!(
+            !marker.exists(),
+            "the repo's pre-push hook must not run on the push"
+        );
+        assert_eq!(
+            std::fs::read_dir(&tmp_root).unwrap().count(),
+            0,
+            "the per-push hooks dir is deleted afterwards"
+        );
+        let heads = Command::new("git")
+            .args(["branch", "--list"])
+            .current_dir(&bare)
+            .output()
+            .unwrap();
         assert!(String::from_utf8_lossy(&heads.stdout).contains("braavo/g"));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1302,12 +1899,18 @@ mod tests {
     #[test]
     fn temp_hooks_dir_is_private_and_unique() {
         let root = tmp("th");
-        let (a, b) = (TempHooks::create(&root).unwrap(), TempHooks::create(&root).unwrap());
+        let (a, b) = (
+            TempHooks::create(&root).unwrap(),
+            TempHooks::create(&root).unwrap(),
+        );
         assert_ne!(a.0, b.0);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&a.0).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(&a.0).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         let p = a.0.clone();
         drop(a);
@@ -1319,21 +1922,47 @@ mod tests {
         // a repository literally named app404 / a 403 inside a URL must not decide the class
         assert_eq!(classify_push_failure("fatal: unable to access 'https://github.com/o/app404.git/': Could not resolve host: github.com"), PubErr::Network);
         assert_eq!(classify_push_failure("remote: Permission to o/app403.git denied to u.\nfatal: unable to access 'https://github.com/o/app403.git/': The requested URL returned error: 403"), PubErr::GitAuth);
-        assert_eq!(classify_push_failure(" ! [rejected]        braavo/x404 -> braavo/x404 (non-fast-forward)"), PubErr::PushRejected);
-        assert_eq!(classify_push_failure("fatal: could not read from https://github.com/o/r401/info"), PubErr::Unknown);
-        assert_eq!(classify_push_failure("hint: tried 404 times 403 401"), PubErr::Unknown, "hint lines are not diagnostics");
+        assert_eq!(
+            classify_push_failure(
+                " ! [rejected]        braavo/x404 -> braavo/x404 (non-fast-forward)"
+            ),
+            PubErr::PushRejected
+        );
+        assert_eq!(
+            classify_push_failure("fatal: could not read from https://github.com/o/r401/info"),
+            PubErr::Unknown
+        );
+        assert_eq!(
+            classify_push_failure("hint: tried 404 times 403 401"),
+            PubErr::Unknown,
+            "hint lines are not diagnostics"
+        );
         assert_eq!(classify_push_failure("fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 404"), PubErr::GitAuth);
-        assert!(has_status_code("returned error: 403", "403") && !has_status_code("o/app403.git", "403") && !has_status_code("v1.403", "403"));
+        assert!(
+            has_status_code("returned error: 403", "403")
+                && !has_status_code("o/app403.git", "403")
+                && !has_status_code("v1.403", "403")
+        );
     }
 
     #[test]
     fn canonical_order_is_byte_order_and_stable_for_any_input_order() {
-        let a = vec!["src/z.ts".to_string(), "README.md".to_string(), "src/a.ts".to_string(), "ü.txt".to_string(), "src/a.ts".to_string(), "Z.md".to_string()];
+        let a = vec![
+            "src/z.ts".to_string(),
+            "README.md".to_string(),
+            "src/a.ts".to_string(),
+            "ü.txt".to_string(),
+            "src/a.ts".to_string(),
+            "Z.md".to_string(),
+        ];
         let mut b = a.clone();
         b.reverse();
         let ca = canonical_files(a);
         assert_eq!(ca, canonical_files(b));
-        assert_eq!(ca, vec!["README.md", "Z.md", "src/a.ts", "src/z.ts", "ü.txt"]);
+        assert_eq!(
+            ca,
+            vec!["README.md", "Z.md", "src/a.ts", "src/z.ts", "ü.txt"]
+        );
     }
 
     #[test]
@@ -1342,7 +1971,10 @@ mod tests {
         std::fs::create_dir_all(d.join("hooks-1-2")).unwrap();
         std::fs::write(d.join("keep.txt"), "x").unwrap();
         sweep_stale(&d, std::time::Duration::from_secs(3600));
-        assert!(d.join("hooks-1-2").exists(), "a fresh dir is not swept when min_age is large");
+        assert!(
+            d.join("hooks-1-2").exists(),
+            "a fresh dir is not swept when min_age is large"
+        );
         sweep_stale(&d, std::time::Duration::ZERO);
         assert!(!d.join("hooks-1-2").exists());
         assert!(d.join("keep.txt").exists());
@@ -1356,17 +1988,44 @@ mod tests {
         std::fs::create_dir_all(d.join("pkg")).unwrap();
         std::fs::write(d.join("pkg/x.ts"), "x").unwrap();
         let root = repo_root(d.join("pkg").to_str().unwrap()).unwrap();
-        assert_eq!(std::fs::canonicalize(&root).unwrap(), std::fs::canonicalize(&d).unwrap());
+        assert_eq!(
+            std::fs::canonicalize(&root).unwrap(),
+            std::fs::canonicalize(&d).unwrap()
+        );
         commit_on_new_branch(&root, "braavo/sub", "t", "", &["pkg/x.ts".to_string()]).unwrap();
         // detached HEAD + failing commit goes back to the same commit and drops the new branch
         sh(&d, &["checkout", "-q", "--detach", "main"]);
         make_commit_fail(&d);
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
-        let before = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&d).output().unwrap().stdout;
-        assert!(commit_on_new_branch(d.to_str().unwrap(), "braavo/det", "t", "", &["a.txt".to_string()]).is_err());
-        assert_eq!(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&d).output().unwrap().stdout, before);
+        let before = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&d)
+            .output()
+            .unwrap()
+            .stdout;
+        assert!(commit_on_new_branch(
+            d.to_str().unwrap(),
+            "braavo/det",
+            "t",
+            "",
+            &["a.txt".to_string()]
+        )
+        .is_err());
+        assert_eq!(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&d)
+                .output()
+                .unwrap()
+                .stdout,
+            before
+        );
         assert_eq!(current_branch(d.to_str().unwrap()), None, "still detached");
-        let l = Command::new("git").args(["branch", "--list", "braavo/det"]).current_dir(&d).output().unwrap();
+        let l = Command::new("git")
+            .args(["branch", "--list", "braavo/det"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
         assert!(l.stdout.is_empty());
         assert_eq!(classify_http(301, ""), PubErr::NotFound);
         let _ = std::fs::remove_dir_all(&d);
@@ -1377,7 +2036,11 @@ mod tests {
     #[cfg(unix)]
     fn marker_script(path: &Path, marker: &Path) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display())).unwrap();
+        std::fs::write(
+            path,
+            format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -1396,16 +2059,28 @@ mod tests {
         }
         let cwd = d.to_str().unwrap();
         // Sanity: a bare `git status` DOES run the repo's fsmonitor here, so the assertion below is meaningful.
-        let raw = Command::new("git").args(["status", "--porcelain"]).current_dir(&d).env("GIT_CONFIG_GLOBAL", NULL_CONFIG).output().unwrap();
+        let raw = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&d)
+            .env("GIT_CONFIG_GLOBAL", NULL_CONFIG)
+            .output()
+            .unwrap();
         assert!(raw.status.success());
-        assert!(fsm_marker.exists(), "unpinned git ran the repo's fsmonitor (the attack this test locks out)");
+        assert!(
+            fsm_marker.exists(),
+            "unpinned git ran the repo's fsmonitor (the attack this test locks out)"
+        );
         std::fs::remove_file(&fsm_marker).unwrap();
         // The app's calls: status, then the full commit flow (switch -c, add, commit).
         assert!(run_git(cwd, &["status", "--porcelain"]).unwrap().ok);
         std::fs::write(d.join("a.txt"), "2\n").unwrap();
-        commit_on_new_branch(cwd, "braavo/nohooks", "t", "", &["a.txt".to_string()]).expect("the commit itself still works");
+        commit_on_new_branch(cwd, "braavo/nohooks", "t", "", &["a.txt".to_string()])
+            .expect("the commit itself still works");
         assert!(!fsm_marker.exists(), "core.fsmonitor must not run");
-        assert!(!hook_marker.exists(), "no repo hook (pre-commit, commit-msg, post-commit, post-checkout) may run");
+        assert!(
+            !hook_marker.exists(),
+            "no repo hook (pre-commit, commit-msg, post-commit, post-checkout) may run"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1418,12 +2093,21 @@ mod tests {
         // stock git-lfs wiring (what `git lfs install --local` writes) is fine
         sh(&d, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
         sh(&d, &["config", "filter.lfs.smudge", "git-lfs smudge -- %f"]);
-        sh(&d, &["config", "filter.lfs.process", "git-lfs filter-process"]);
+        sh(
+            &d,
+            &["config", "filter.lfs.process", "git-lfs filter-process"],
+        );
         sh(&d, &["config", "filter.lfs.required", "true"]);
-        assert!(exec_config_clean(cwd), "stock lfs filter values are allowed");
+        assert!(
+            exec_config_clean(cwd),
+            "stock lfs filter values are allowed"
+        );
         // the same driver name with any other value is not
         sh(&d, &["config", "filter.lfs.clean", "sh -c 'touch /tmp/x'"]);
-        assert!(!exec_config_clean(cwd), "a non-stock value on the lfs driver is refused");
+        assert!(
+            !exec_config_clean(cwd),
+            "a non-stock value on the lfs driver is refused"
+        );
         sh(&d, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
         assert!(exec_config_clean(cwd));
         for (key, value) in [
@@ -1456,9 +2140,20 @@ mod tests {
         sh(&d, &["config", "filter.evil.clean", "touch /tmp/never"]);
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
         let cwd = d.to_str().unwrap();
-        assert_eq!(commit_on_new_branch(cwd, "braavo/f", "t", "", &["a.txt".to_string()]), Err(PubErr::UnsafeConfig));
-        assert_eq!(current_branch(cwd).as_deref(), Some("main"), "no branch was created or switched to");
-        let l = Command::new("git").args(["branch", "--list", "braavo/f"]).current_dir(&d).output().unwrap();
+        assert_eq!(
+            commit_on_new_branch(cwd, "braavo/f", "t", "", &["a.txt".to_string()]),
+            Err(PubErr::UnsafeConfig)
+        );
+        assert_eq!(
+            current_branch(cwd).as_deref(),
+            Some("main"),
+            "no branch was created or switched to"
+        );
+        let l = Command::new("git")
+            .args(["branch", "--list", "braavo/f"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
         assert!(l.stdout.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }

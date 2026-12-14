@@ -1,6 +1,10 @@
 //! Presentation only. Locale selection never changes approval authority.
-pub const LOCALES: [&str; 14] = ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"];
-fn index(locale: &str) -> usize { LOCALES.iter().position(|v| *v == locale).unwrap_or(0) }
+pub const LOCALES: [&str; 14] = [
+    "en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans",
+];
+fn index(locale: &str) -> usize {
+    LOCALES.iter().position(|v| *v == locale).unwrap_or(0)
+}
 pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
     let translations: Option<[&str; 14]> = match key {
         "title" => Some(["Braavolabs — approval required", "Braavolabs — onay gerekli", "Braavolabs — se requiere aprobación", "Braavolabs — aprovação necessária", "Braavolabs — Zustimmung erforderlich", "Braavolabs — approbation requise", "Braavolabs — 承認が必要です", "Braavolabs — الموافقة مطلوبة", "Braavolabs — approvazione necessaria", "Braavolabs — 승인 필요", "Braavolabs — persetujuan diperlukan", "Braavolabs — wymagana zgoda", "Braavolabs — अनुमोदन आवश्यक", "Braavolabs — 需要审批"]),
@@ -20,20 +24,32 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
         "mcp_scope" => Some(["Local OS process, inherited environment snapshot and ordinary filesystem/network access; this is not a sandbox or a verified cloud account. Single use; expires in 120 seconds.", "Yerel işletim sistemi işlemi; devralınmış ortam anlık görüntüsü ve normal dosya/ağ erişimi. Sandbox veya doğrulanmış bulut hesabı değildir. Tek kullanım; 120 saniyede sona erer.", "Proceso local del sistema, entorno heredado congelado y acceso normal a archivos y red; no es un entorno aislado ni una cuenta de nube verificada. Un solo uso; vence en 120 segundos.", "Processo local do sistema, ambiente herdado congelado e acesso normal a arquivos e rede; não é um sandbox nem uma conta de nuvem verificada. Uso único; expira em 120 segundos.", "Lokaler Betriebssystemprozess mit eingefrorener geerbter Umgebung und normalem Datei-/Netzwerkzugriff; keine Sandbox und kein verifiziertes Cloudkonto. Einmalig; läuft nach 120 Sekunden ab.", "Processus local avec environnement hérité figé et accès normal aux fichiers et au réseau ; ni bac à sable ni compte cloud vérifié. Usage unique ; expire dans 120 secondes.", "ローカルOSプロセスです。継承環境のスナップショットと通常のファイル・ネットワークアクセスを使用します。サンドボックスや確認済みクラウドアカウントではありません。1回限り、120秒で失効します。", "عملية محلية للنظام مع لقطة ثابتة للبيئة الموروثة والوصول المعتاد للملفات والشبكة؛ ليست بيئة معزولة أو حساب سحابي موثّق. استخدام واحد وتنتهي خلال 120 ثانية.", "Processo locale del sistema operativo, con istantanea dell'ambiente ereditato e normale accesso a file e rete; non è una sandbox né un account cloud verificato. Monouso; scade dopo 120 secondi.", "로컬 OS 프로세스로, 상속된 환경의 스냅샷과 일반 파일 및 네트워크 접근 권한을 사용합니다. 샌드박스나 확인된 클라우드 계정이 아닙니다. 일회용이며 120초 후 만료됩니다.", "Proses OS lokal dengan snapshot lingkungan yang diwarisi serta akses file dan jaringan biasa; bukan sandbox atau akun cloud terverifikasi. Sekali pakai; kedaluwarsa dalam 120 detik.", "Lokalny proces systemu z migawką odziedziczonego środowiska i zwykłym dostępem do plików oraz sieci; nie jest to sandbox ani zweryfikowane konto w chmurze. Jednorazowe; wygasa po 120 sekundach.", "स्थानीय OS प्रक्रिया, विरासत में मिले परिवेश के स्नैपशॉट और सामान्य फ़ाइल व नेटवर्क पहुँच के साथ; यह sandbox या सत्यापित क्लाउड खाता नहीं है। एक बार उपयोग; 120 सेकंड में समाप्त।", "本地操作系统进程，使用继承环境的快照及常规文件和网络访问权限；并非沙箱或已验证的云账户。仅限单次使用，120 秒后失效。"]),
         _ => None,
     };
-    translations.map(|values| values[index(locale)]).unwrap_or(key)
+    translations
+        .map(|values| values[index(locale)])
+        .unwrap_or(key)
 }
 pub fn body(locale: &str, enforced: &str) -> String {
-    enforced.lines().map(|line| {
-        if line == message("en", "mcp_scope") { return message(locale, "mcp_scope").to_string(); }
-        if let Some((label, value)) = line.split_once(": ") {
-            // Only labels change. The complete JSON-quoted effective values do not.
-            format!("{}: {}", message(locale, label), value)
-        } else { line.to_string() }
-    }).collect::<Vec<_>>().join("\n")
+    enforced
+        .lines()
+        .map(|line| {
+            if line == message("en", "mcp_scope") {
+                return message(locale, "mcp_scope").to_string();
+            }
+            if let Some((label, value)) = line.split_once(": ") {
+                // Only labels change. The complete JSON-quoted effective values do not.
+                format!("{}: {}", message(locale, label), value)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
-#[cfg(test)] mod tests {
+#[cfg(test)]
+mod tests {
     use super::*;
-    #[test] fn all_locales_have_native_buttons_and_do_not_rewrite_arguments() {
+    #[test]
+    fn all_locales_have_native_buttons_and_do_not_rewrite_arguments() {
         for locale in LOCALES {
             assert_ne!(message(locale, "title"), "title");
             assert_ne!(message(locale, "intro"), "intro");
@@ -44,7 +60,8 @@ pub fn body(locale: &str, enforced: &str) -> String {
             assert!(body(locale, input).ends_with("{\"value\":\"Allow: ABC \\n 日本語\"}"));
         }
     }
-    #[test] fn unknown_locale_uses_english_and_unknown_labels_remain_verbatim() {
+    #[test]
+    fn unknown_locale_uses_english_and_unknown_labels_remain_verbatim() {
         assert_eq!(message("zh-Hant", "title"), message("en", "title"));
         assert_eq!(message("unknown", "Allow"), "Allow");
         let input = "Unknown: {\"secret\":\"path: /tmp/日本語\"}\nargv: [\"Allow: value\",\"رفض\"]";

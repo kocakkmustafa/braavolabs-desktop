@@ -20,15 +20,28 @@ impl Scope {
         self.stamp_at(Instant::now(), lifetime)
     }
     fn stamp_at(&self, now: Instant, lifetime: Duration) -> Stamp {
-        Stamp { epoch: self.epoch, registry: self.registry, expires: now + lifetime }
+        Stamp {
+            epoch: self.epoch,
+            registry: self.registry,
+            expires: now + lifetime,
+        }
     }
-    pub fn revoke(&mut self) { self.epoch = self.epoch.checked_add(1).expect("approval epoch exhausted"); }
-    pub fn registry_changed(&mut self) { self.registry = self.registry.checked_add(1).expect("registry epoch exhausted"); }
+    pub fn revoke(&mut self) {
+        self.epoch = self.epoch.checked_add(1).expect("approval epoch exhausted");
+    }
+    pub fn registry_changed(&mut self) {
+        self.registry = self
+            .registry
+            .checked_add(1)
+            .expect("registry epoch exhausted");
+    }
     pub fn current(&self, stamp: Stamp, registry_bound: bool) -> bool {
         self.current_at(stamp, registry_bound, Instant::now())
     }
     fn current_at(&self, stamp: Stamp, registry_bound: bool, now: Instant) -> bool {
-        self.epoch == stamp.epoch && (!registry_bound || self.registry == stamp.registry) && now < stamp.expires
+        self.epoch == stamp.epoch
+            && (!registry_bound || self.registry == stamp.registry)
+            && now < stamp.expires
     }
 }
 
