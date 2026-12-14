@@ -6001,21 +6001,34 @@ mod browser_real_host_tests {
 
     /// The commands build `BrowserHostDeps` from the `AppHandle`; pin that wiring: the
     /// user's policy file, the real shared resolver, the audit ledger. (CRLF-agnostic.)
+    /// Line comments are dropped before matching and block comments are refused, so a
+    /// commented-out call does not count; each binding appears once (no shadowing), every
+    /// field is matched up to its separator, and the loader body is pinned exactly.
     #[test]
     fn braavo_browser_commands_wire_the_real_dependencies() {
+        fn live(code: &str) -> String {
+            assert!(!code.contains("/*"), "no block comments in the pinned wiring");
+            code.lines().map(|l| l.find("//").map_or(l, |i| &l[..i])).collect::<Vec<_>>().join("\n")
+        }
         let src: String = include_str!("lib.rs").replace("\r\n", "\n");
         for sig in ["async fn browser_connect(", "async fn browser_dispatch("] {
             let s = src.find(sig).unwrap_or_else(|| panic!("{sig} missing"));
-            let body = &src[s..s + src[s..].find("\n}").unwrap()];
+            let body = live(&src[s..s + src[s..].find("\n}").unwrap()]);
             assert!(body.contains("let policy = || load_browser_policy(&app);"), "{sig}: user policy loader");
-            assert!(body.contains("resolver: browser::system_shared_resolver()"), "{sig}: real resolver");
-            assert!(body.contains("audit_append(&app, gate, kind, \"-\", outcome, summary, ts)"), "{sig}: audit ledger");
-            assert!(body.contains("policy: &policy"), "{sig}: policy passed through");
-            assert!(body.contains("audit: &audit"), "{sig}: audit passed through");
-            assert!(!body.contains("BrowserPolicy::default()"), "{sig}: must not hardcode the default policy");
+            assert!(body.contains("resolver: browser::system_shared_resolver(),"), "{sig}: real resolver");
+            assert!(body.contains("audit_append(&app, gate, kind, \"-\", outcome, summary, ts);"), "{sig}: audit ledger");
+            assert!(body.contains("policy: &policy,"), "{sig}: policy passed through");
+            assert!(body.contains("audit: &audit,"), "{sig}: audit passed through");
+            for binding in ["let policy", "let audit", "let deps"] {
+                assert_eq!(body.matches(binding).count(), 1, "{sig}: `{binding}` bound once (no shadowing)");
+            }
+            for banned in ["Default", "parse_policy", "..", "load_browser_policy_from"] {
+                assert!(!body.contains(banned), "{sig}: must not build its own policy or deps (`{banned}`)");
+            }
         }
-        let loader = &src[src.find("fn load_browser_policy(").unwrap()..];
-        let loader = &loader[..loader.find("\n}").unwrap()];
-        assert!(loader.contains("load_browser_policy_from(app.path().home_dir().ok().as_deref())"));
+        let s = src.find("fn load_browser_policy(").unwrap();
+        let loader = live(&src[s..s + src[s..].find("\n}").unwrap()]);
+        let lines: Vec<&str> = loader.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, ["load_browser_policy_from(app.path().home_dir().ok().as_deref())"], "loader body is exactly the file read");
     }
 }
