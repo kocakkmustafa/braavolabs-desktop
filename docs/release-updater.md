@@ -34,5 +34,11 @@ Yol A: macOS Developer ID imzalı + notarize, Windows kod imzasız, Linux AppIma
 }
 ```
 
+## Linux çıktısını doğrulama (BRA-015)
+`Release (Linux)` iş akışı (`v*` etiketi ya da elle başlatma) `.deb` ve `.AppImage` yanında `SHA256SUMS.txt` üretir, yüklemeden önce `sha256sum -c` ile denetler ve her pakete Sigstore imzalı yapı kökeni kaydı (GitHub artifact attestation) bağlar. İmza anahtarı ya da sır gerekmez.
+- Özet: indirilen dosyaların yanında `sha256sum -c SHA256SUMS.txt` → her satır `OK`.
+- İmza: `gh attestation verify <dosya> --repo kocakkmustafa/braavolabs-desktop` → kayıt bu depo, bu iş akışı ve bu commit'le eşleşir.
+- Sürüm sayfasına iş akışı çıktısındaki `SHA256SUMS.txt` aynen yüklenir (adım 6).
+
 ## Geri alma
 Yanlış sürümde silmek yerine `latest.json`'ı önceki sürümü gösterecek biçimde yeniden yükle ya da daha yüksek numaralı düzeltme yayımla (updater yalnız ileri gider). Önceki sürümler silinmez.
