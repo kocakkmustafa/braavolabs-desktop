@@ -43,6 +43,8 @@ tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13", features = ["stream"] } # YENI-17: host-side API client (already in the tree via tauri)
 base64 = "0.22"
+# BRA-130: WHATWG URL parsing for the browser URL policy (already in the lockfile via tauri).
+url = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 
@@ -75,3 +77,7 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# BRA-130: paused-clock tests for the resolution bound (feature of the tokio already used; no new crate).
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

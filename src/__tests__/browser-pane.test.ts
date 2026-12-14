@@ -26,13 +26,11 @@ describe("Braavo browser pane (plan 5.1)", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("checks the URL policy host-side before the token is spent, and launches with its own profile", () => {
+  // The "policy check before the token is spent" ORDER is proven by Rust behaviour tests
+  // (browser_wiring_tests braavo_flow_* and browser_real_host_tests braavo_real_host_*),
+  // not by source text here. This test only pins the launch wiring.
+  it("launches the Braavo browser with its own profile", () => {
     const lib = readFileSync(new URL("../../src-tauri/src/lib.rs", import.meta.url), "utf8");
-    const dispatch = lib.slice(lib.indexOf("async fn browser_dispatch("));
-    const policy = dispatch.indexOf("policy_block_reason");
-    const spend = dispatch.indexOf("try_consume_token");
-    expect(policy).toBeGreaterThan(0);
-    expect(spend).toBeGreaterThan(policy);
     expect(lib).toMatch(/join\("browser-profile"\)/);
     expect(lib).toContain("browser_launch,");
   });
