@@ -34,7 +34,23 @@ jobs:
         continue-on-error: true
         run: pnpm format:check
       - run: pnpm build
-      - run: pnpm test
+      - name: Webview tests and coverage floors (BRA-069)
+        run: pnpm run test:coverage
+      - name: Webview coverage summary
+        run: |
+          node <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          const { total } = require("./coverage/coverage-summary.json");
+          console.log("### Webview test coverage");
+          console.log("| Metric | Covered / total | Percent |");
+          console.log("| --- | ---: | ---: |");
+          for (const metric of ["statements", "branches", "functions", "lines"]) {
+            const data = total[metric];
+            if (!(data.total > 0) || !Number.isFinite(data.pct)) {
+              throw new Error(`Missing coverage data for ${metric}`);
+            }
+            console.log(`| ${metric} | ${data.covered} / ${data.total} | ${data.pct}% |`);
+          }
+          NODE
       - name: Rust count gate self-test (BRA-549)
         run: node --test scripts/require-rust-test-count.test.mjs
   rust:
