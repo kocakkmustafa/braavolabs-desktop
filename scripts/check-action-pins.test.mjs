@@ -242,6 +242,33 @@ test("tag and anchor prefixes on a uses key are skipped", () => {
   assert.equal(r.violations.length, 4);
 });
 
+test("a quote glued to `:` or `?` is plain text and does not hide a later uses key", () => {
+  for (const glued of [`x:'y`, `x:"y`, `a?'b`]) {
+    const q = glued.includes("'") ? "'" : '"';
+    const r = checkPins(raw(`      - { name: ${glued}, uses: a/b@v1, z: w${q} }\n`));
+    assert.equal(r.uses, 1, glued);
+    assert.equal(r.violations.length, 1, glued);
+  }
+  // a quote after `:` + space (or JSON-style after a quoted key) still opens a string
+  const hidden = checkPins(raw(`      - { name: 'y, uses: a/b@v1', z: w }\n      - {"name":"y, uses: a/b@v1"}\n`));
+  assert.equal(hidden.uses, 0);
+});
+
+test("an unclosed quote is plain text: later uses keys are still found", () => {
+  const r = checkPins(raw(`      - { name: 'y, uses: a/b@v1 }\n`));
+  assert.equal(r.uses, 1);
+  assert.equal(r.violations.length, 1);
+  const c = checkPins(raw(`      - uses: a/b@v1 # it's 'x\n`));
+  assert.equal(c.uses, 1);
+  assert.equal(c.violations.length, 1);
+});
+
+test("an unclosed quote does not stop comment stripping (block scalar header is still recognised)", () => {
+  const r = checkPins(raw(`      - a: 'b: | # note\n          uses: x@v1\n      - uses: actions/checkout@${SHA} # v4\n`));
+  assert.equal(r.uses, 1);
+  assert.deepEqual(r.violations, []);
+});
+
 test("entry check falls back to resolved paths when realpath fails (import, no run)", () => {
   const code = `process.argv[1] = "/nonexistent-dir/none.mjs"; await import(${JSON.stringify(SCRIPT)});`;
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
@@ -304,4 +331,33 @@ test("valid pinned forms do not false-positive", () => {
     const r = checkPins(raw(s + (s.includes("uses: ") && !s.includes("run:") ? "" : `      - uses: actions/checkout@${SHA} # v4\n`)));
     assert.deepEqual(r.violations, [], s);
   }
+});
+
+test("a pinned composite action cannot substitute for a missing workflow", () => {
+  const root = repo({ ".github/actions/foo/action.yml": wf(`actions/cache@${SHA} # v4`) });
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no workflow files/);
+});
+
+test("a pinned composite action cannot mask zero uses in a workflow", () => {
+  const root = repo({
+    ".github/workflows/ci.yaml": "jobs:\n  a:\n    steps:\n      - run: echo hi\n",
+    ".github/actions/foo/action.yml": wf(`actions/cache@${SHA} # v4`),
+  });
+  assert.deepEqual(checkPins(root), { files: 2, uses: 1, violations: [] });
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no uses/);
+});
+
+test("only a YAML comment outside quoted flow values supplies a version", () => {
+  for (const name of ['"Build #7"', "'Build #7'", '"Build #7 }"', 'Build#7']) {
+    const step = `      - { uses: "actions/checkout@${SHA}", name: ${name} }`;
+    const r = checkPins(raw(step + "\n"));
+    assert.equal(r.uses, 1);
+    assert.equal(r.violations.length, 1, name);
+    assert.deepEqual(checkPins(raw(step + " # v4\n")).violations, []);
+  }
+  assert.equal(checkPins(raw(`      - uses: "actions/checkout@${SHA} # v4"\n`)).violations.length, 1);
 });
