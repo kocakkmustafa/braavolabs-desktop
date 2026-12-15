@@ -25,6 +25,15 @@ export default defineConfig({
     // no LLM-in-the-loop).
     environment: "node",
     globals: true,
+    // BRA-069: count the entire webview, including UI modules never imported by node tests.
+    coverage: {
+      provider: "v8",
+      // Whole percentage points from the initial full-suite run. Raise as tests land.
+      thresholds: { statements: 56, branches: 60, functions: 65, lines: 57 },
+      reporter: ["text-summary", "json-summary"],
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/__tests__/**", "src/**/*.test.{ts,tsx}", "src/**/*.d.ts"],
+    },
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
   },
 });

@@ -12,6 +12,7 @@
     "lint:biome": "biome lint src",
     "format:check": "biome format src",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "dev:ui": "vite",
     "tauri": "tauri",
     "tauri:dev": "echo 'human gate: run `pnpm tauri dev` from the desktop package directory (needs a GUI session)'",
@@ -35,6 +36,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
+    "@vitest/coverage-v8": "4.1.12",
     "typescript": "^5.7.0",
     "vite": "^6.4.5",
     "vitest": "^4.1.12"

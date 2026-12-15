@@ -433,6 +433,7 @@ screen-reader or native WebView acceptance.
 ```bash
 # From this repository's root; use each run's report for current test counts.
 pnpm test                               # vitest
+pnpm run test:coverage                  # Webview TS/TSX including unimported modules, see coverage/coverage-summary.json
 pnpm build                              # tsc --noEmit && vite build → dist/
 pnpm lint                               # tsc --noEmit
 
