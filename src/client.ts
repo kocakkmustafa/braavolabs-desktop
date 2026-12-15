@@ -21,6 +21,7 @@ import { withinRequestBudget } from "./request-budget";
  *   GET  /memory?companyId=…  → company-scoped memory rows (right-inspector panel)
  */
 import { type Config, saveConfig } from "./config";
+import { createHostFetch } from "./host-api";
 import type { InboxBucket, JobReceipt, JobRunRow } from "./jobTypes";
 import { parseCompareSelectionOptions, type CompareSelectionOptions, type ModelSelection } from "./compare-selection";
 
@@ -209,7 +210,7 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   const owner = captureSession(cfg);
   const authed = opts.auth !== false;
   const save = opts.save ?? saveConfig;
-  const doFetch: FetchLike = opts.fetchImpl ?? (globalThis.fetch as FetchLike);
+  const doFetch: FetchLike = opts.fetchImpl ?? (createHostFetch(owner.apiUrl) as FetchLike | null) ?? (globalThis.fetch as FetchLike);
 
   const req = (tok?: string) => {
     assertSession(cfg, owner);

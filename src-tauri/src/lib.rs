@@ -32,6 +32,7 @@
 //! mid-migration can only leave the old file behind (safe to retry), never lose
 //! a secret.
 
+mod api_proxy;
 mod auth_clear;
 mod action_scope;
 mod bounded_io;
@@ -81,23 +82,13 @@ mod publish;
 // BRA-UI-11: open a release page in the system browser (manual install; no updater); see external.rs.
 mod external;
 
-/// Token bundle mirrored to the CLI's config field names ({token, refreshToken})
-/// so the two clients share one mental model. Serialized as camelCase so the
-/// JS store (store.ts) reads `token` / `refreshToken` directly.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct Secrets {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    refresh_token: Option<String>,
-}
 
 // ── Secret backend abstraction ───────────────────────────────────────────────
 
 const VAULT_SERVICE: &str = "braavolabs-desktop";
-const ACCT_TOKEN: &str = "auth.token";
-const ACCT_REFRESH: &str = "auth.refreshToken";
+// The stored-session account names live inside `api_proxy::gate` (YENI-17 r7).
+#[cfg(test)]
+use api_proxy::{ACCT_REFRESH, ACCT_TOKEN};
 
 /// Keychain account name for a BYOK provider's secret.
 fn byok_account(provider: &str) -> String {
@@ -265,17 +256,11 @@ fn migrate_legacy(backend: &dyn SecretBackend, config_dir: &Path) -> Result<(), 
     if auth_clear::may_migrate_auth(config_dir)? {
         let secrets_file = config_dir.join("secrets.json");
         if let Ok(bytes) = fs::read(&secrets_file) {
-            match serde_json::from_slice::<Secrets>(&bytes) {
-                Ok(s) => {
-                    if let Some(t) = s.token {
-                        backend.set(ACCT_TOKEN, &t)?; // file intact if this errors
-                    }
-                    if let Some(r) = s.refresh_token {
-                        backend.set(ACCT_REFRESH, &r)?;
-                    }
-                    let _ = fs::remove_file(&secrets_file); // only after successful set(s)
-                }
-                Err(_) => quarantine_corrupt(&secrets_file),
+            // The gate parses the file and stores the pair (file intact if a set errors).
+            if api_proxy::migrate_legacy_secrets(backend, &bytes)? {
+                let _ = fs::remove_file(&secrets_file); // only after successful set(s)
+            } else {
+                quarantine_corrupt(&secrets_file);
             }
         }
     }
@@ -316,53 +301,12 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn secure_store_get(app: AppHandle) -> Result<Secrets, String> {
+fn secure_store_clear(app: AppHandle, gov: State<'_, Governance>, api: State<'_, api_proxy::ApiState>) -> Result<(), String> {
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
-    if auth_clear::is_signed_out(&dir)? {
-        return Ok(Secrets { token: None, refresh_token: None });
-    }
-    migrate_legacy(backend.as_ref(), &dir)?;
-    Ok(Secrets {
-        token: backend.get(ACCT_TOKEN)?,
-        refresh_token: backend.get(ACCT_REFRESH)?,
-    })
-}
-
-#[tauri::command]
-fn secure_store_set(
-    app: AppHandle,
-    token: Option<String>,
-    refresh_token: Option<String>,
-    gov: State<'_, Governance>,
-) -> Result<(), String> {
-    gov.0.lock().map_err(|_| "gate poisoned")?.invalidate_all();
-    let dir = config_dir(&app)?;
-    let backend = make_backend(&dir);
-    if token.is_none() && refresh_token.is_none() {
-        return auth_clear::clear_auth(&dir, [ACCT_TOKEN, ACCT_REFRESH], |account| backend.delete(account));
-    }
-    // Per-account set/delete mirrors the old whole-struct write: a field passed
-    // as None clears that account (the previous code stored a struct with the
-    // field absent, i.e. logged out of that token).
-    set_or_delete(backend.as_ref(), ACCT_TOKEN, token)?;
-    set_or_delete(backend.as_ref(), ACCT_REFRESH, refresh_token)?;
-    auth_clear::allow_rehydrate(&dir)
-}
-
-fn set_or_delete(backend: &dyn SecretBackend, account: &str, value: Option<String>) -> Result<(), String> {
-    match value {
-        Some(v) => backend.set(account, &v),
-        None => backend.delete(account),
-    }
-}
-
-#[tauri::command]
-fn secure_store_clear(app: AppHandle, gov: State<'_, Governance>) -> Result<(), String> {
-    gov.0.lock().map_err(|_| "gate poisoned")?.invalidate_all();
-    let dir = config_dir(&app)?;
-    let backend = make_backend(&dir);
-    auth_clear::clear_auth(&dir, [ACCT_TOKEN, ACCT_REFRESH], |account| backend.delete(account))
+    // Same path as the host-side sign-out: bumps the credential epoch so a refresh
+    // already in flight cannot write its result back after this clear.
+    api_proxy::clear_local(&api, &dir, backend.as_ref(), &gov)
 }
 
 /// Honest backend indicator for the UI ("OS keychain" vs "encrypted file").
@@ -3833,7 +3777,7 @@ mod secret_store_tests {
         // Seed the pre-S-010 plaintext files.
         fs::write(
             dir.join("secrets.json"),
-            serde_json::to_vec(&Secrets { token: Some("legacy-tok".into()), refresh_token: Some("legacy-ref".into()) }).unwrap(),
+            serde_json::to_vec(&serde_json::json!({ "token": "legacy-tok", "refreshToken": "legacy-ref" })).unwrap(),
         ).unwrap();
         let mut legacy_keys = BTreeMap::new();
         legacy_keys.insert("anthropic".to_string(), "sk-ant-legacy-secret-9999".to_string());
@@ -3902,6 +3846,52 @@ mod secret_store_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Backend that fails writes of one account only.
+    struct FailsOn(&'static str, MockBackend);
+    impl SecretBackend for FailsOn {
+        fn set(&self, a: &str, s: &str) -> Result<(), String> {
+            if a == self.0 {
+                return Err("keychain unavailable".into());
+            }
+            self.1.set(a, s)
+        }
+        fn get(&self, a: &str) -> Result<Option<String>, String> {
+            self.1.get(a)
+        }
+        fn delete(&self, a: &str) -> Result<(), String> {
+            self.1.delete(a)
+        }
+        fn secure(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn migration_of_secrets_json_does_not_swallow_a_refresh_write_error() {
+        // N5a: the refresh write fails -> the error propagates and the file survives.
+        let dir = tmpdir();
+        fs::write(dir.join("secrets.json"), br#"{"token":"legacy-a","refreshToken":"legacy-r"}"#).unwrap();
+        let be = FailsOn(ACCT_REFRESH, MockBackend::new(true));
+        assert!(migrate_legacy(&be, &dir).is_err(), "a failed refresh write was swallowed");
+        assert!(dir.join("secrets.json").exists(), "legacy file deleted after a failed migration");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_of_secrets_json_writes_each_token_to_its_own_account_only() {
+        // N5b: token -> auth.token, refresh -> auth.refreshToken; nothing else is written.
+        let dir = tmpdir();
+        fs::write(dir.join("secrets.json"), br#"{"token":"legacy-a","refreshToken":"legacy-r"}"#).unwrap();
+        let be = MockBackend::new(true);
+        migrate_legacy(&be, &dir).unwrap();
+        let snap = be.snapshot();
+        assert_eq!(snap.len(), 2, "{:?}", snap.keys().collect::<Vec<_>>());
+        assert_eq!(snap.get(ACCT_TOKEN).map(String::as_str), Some("legacy-a"));
+        assert_eq!(snap.get(ACCT_REFRESH).map(String::as_str), Some("legacy-r"));
+        assert!(!dir.join("secrets.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn migration_quarantines_a_corrupt_legacy_file_instead_of_deleting_it() {
         // A truncated write from an older crash produces unparseable JSON. It
@@ -3928,16 +3918,6 @@ mod secret_store_tests {
         // so anything under 13 chars shows nothing.
         assert_eq!(mask_key("abcdefghi"), "…"); // 9 chars → fully hidden
         assert_eq!(mask_key("hunter1234567"), "hunt…4567"); // 13 chars → revealed
-    }
-
-    #[test]
-    fn set_or_delete_mirrors_whole_struct_semantics() {
-        let be = MockBackend::new(true);
-        set_or_delete(&be, ACCT_TOKEN, Some("t1".into())).unwrap();
-        assert_eq!(be.get(ACCT_TOKEN).unwrap(), Some("t1".into()));
-        // Passing None for a field clears that account (logged out of it).
-        set_or_delete(&be, ACCT_TOKEN, None).unwrap();
-        assert_eq!(be.get(ACCT_TOKEN).unwrap(), None);
     }
 
     #[test]
@@ -5069,6 +5049,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build()) // BRA-UI-11c: signed updates (pubkey in tauri.conf.json; verification cannot be turned off)
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         .manage(Governance(Mutex::new(GateState::default())))
+        .manage(api_proxy::ApiState::default()) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
@@ -5076,9 +5057,11 @@ pub fn run() {
         .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
         .manage(ComputerState::default()) // plan 5.8: the computer-control session
         .invoke_handler(tauri::generate_handler![
-            secure_store_get,
-            secure_store_set,
             secure_store_clear,
+            api_proxy::auth_session,
+            api_proxy::api_request,
+            api_proxy::api_stream,
+            api_proxy::api_cancel,
             secret_backend_secure,
             key_add,
             key_list,

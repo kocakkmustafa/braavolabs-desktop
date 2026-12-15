@@ -13,26 +13,31 @@ describe("createMemoryStore (dev/test fallback — never touches disk)", () => {
   });
 });
 
-describe("createTauriStore (delegates to the Rust secret command)", () => {
-  it("maps get/set/clear onto invoke with the CLI-parity field names", async () => {
+describe("createTauriStore (credential is host-held)", () => {
+  it("get returns only a placeholder marker, set never calls the host, clear does", async () => {
     const calls: any[] = [];
     const invoke = vi.fn(async (cmd: string, args?: any) => {
       calls.push({ cmd, args });
-      if (cmd === "secure_store_get") return { token: "tok", refreshToken: "ref" };
+      if (cmd === "auth_session") return { signedIn: true, placeholder: "h.p.x" };
       return null;
     });
     const s = createTauriStore(invoke);
-    expect(await s.get()).toEqual({ token: "tok", refreshToken: "ref" });
+    expect(await s.get()).toEqual({ token: "h.p.x" });
     await s.set({ token: "n", refreshToken: "m" });
     await s.clear();
-    expect(calls.map((c) => c.cmd)).toEqual(["secure_store_get", "secure_store_set", "secure_store_clear"]);
-    expect(calls[1].args).toEqual({ token: "n", refreshToken: "m" });
+    expect(calls.map((c) => c.cmd)).toEqual(["auth_session", "secure_store_clear"]);
+    expect(JSON.stringify(calls)).not.toContain('"m"');
   });
 
-  it("tolerates a null get() result (no stored secrets yet)", async () => {
+  it("never asks the host for a token getter", async () => {
+    const invoke = vi.fn(async () => ({ signedIn: false }));
+    await createTauriStore(invoke).get();
+    expect(invoke.mock.calls.map((c: any) => c[0])).not.toContain("secure_store_get");
+  });
+
+  it("tolerates a null get() result (no stored session yet)", async () => {
     const invoke = vi.fn(async () => null);
-    const s = createTauriStore(invoke);
-    expect(await s.get()).toEqual({});
+    expect(await createTauriStore(invoke).get()).toEqual({});
   });
 });
 
