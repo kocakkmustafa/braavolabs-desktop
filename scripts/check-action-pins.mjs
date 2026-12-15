@@ -32,8 +32,8 @@ const ESCAPES = {
   "\\": "\\",
   N: "\x85",
   _: "\xa0",
-  L: " ",
-  P: " ",
+  L: "\u2028",
+  P: "\u2029",
 };
 
 function walk(dir, out) {
@@ -108,13 +108,18 @@ function decodeQuoted(raw, q) {
 
 const dashPrefix = (line) => /^\s*(?:-\s+)*/.exec(line)[0];
 
-// A quote opens only at the start of a scalar or key: line/item start, or after `{ [ , : ?` (plus spaces).
+// A quote opens only at the start of a scalar or key: line/item start, after `{ [ ,` (plus spaces), or after
+// `: ` / `? ` (a space is required; `x:'y` is a plain scalar).
 // A quote in the middle of a plain scalar is plain text.
 function opensQuote(line, k, startCol) {
   if (k <= startCol) return true;
   let p = k - 1;
   while (p >= startCol && /\s/.test(line[p])) p -= 1;
-  return p < startCol || OPENS_QUOTE.test(line[p]);
+  if (p < startCol) return true;
+  if (!OPENS_QUOTE.test(line[p])) return false;
+  if (line[p] === "{" || line[p] === "[" || line[p] === ",") return true;
+  // after `:` or `?` a quote opens only past a space, or right after a quoted key (`{"a":"b"}`)
+  return p < k - 1 || (line[p] === ":" && /["']/.test(line[p - 1] ?? ""));
 }
 
 function stripComment(line) {
