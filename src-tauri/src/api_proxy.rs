@@ -1759,7 +1759,7 @@ mod tests {
         assert!(choose_base("https://host.example/", Some("https://host.example"), true).is_ok());
         assert!(choose_base("https://evil.example", Some("https://host.example"), true).is_err());
         // Adoption locks the bare-host base too.
-        let dir = tmpdir();
+        let dir = legacy_session_dir();
         let be = signed_in_backend("access-value-0001", "refresh-value-0001");
         select_base(&ApiState::default(), &dir, &be, "https://host.example").unwrap();
         assert_eq!(read_locked_base(&dir).as_deref(), Some("https://host.example/"));
@@ -1942,9 +1942,68 @@ mod tests {
 
     // Adoption ----------------------------------------------------------------
 
+    fn legacy_session_dir() -> std::path::PathBuf {
+        let dir = tmpdir();
+        // v1.1.0 wrote this exact marker when it saved a login.
+        std::fs::write(dir.join("auth-legacy-disabled"), b"disabled\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn bad_lock_never_allows_adoption_or_anonymous_send() {
+        let a = Fake::start(|_| json("{}"));
+        let state = ApiState::default();
+        for bytes in [b"".as_slice(), b" \n\t", b"\xff", b"invalid"] {
+            let dir = legacy_session_dir();
+            let path = dir.join(BASE_FILE);
+            std::fs::write(&path, bytes).unwrap();
+            let be = signed_in_backend("old", "oldr");
+            let r = run(perform_request(&state, &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
+            assert!(r.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let here = resolve_url(&parse_base(&a.api()).unwrap(), "/runs").unwrap();
+            let r = run(gate::send(&state, &dir, outgoing_to(here), None, None));
+            assert!(matches!(r, Err(SendError::Refused(_))));
+        }
+        assert!(a.hits().is_empty());
+    }
+
+    #[test]
+    fn missing_lock_requires_a_one_time_legacy_marker() {
+        let be = signed_in_backend("old", "oldr");
+        let base = "https://host.example";
+        let adopted = legacy_session_dir();
+        let existing = legacy_session_dir();
+        lock(&existing, base);
+        let fresh = tmpdir();
+        auth_clear::allow_rehydrate(&fresh).unwrap();
+        for dir in [adopted, existing] {
+            select_base(&ApiState::default(), &dir, &be, base).unwrap();
+            std::fs::remove_file(dir.join(BASE_FILE)).unwrap();
+            assert!(select_base(&ApiState::default(), &dir, &be, "https://other.example").is_err());
+            assert!(!dir.join(BASE_FILE).exists());
+        }
+        for dir in [tmpdir(), fresh] {
+            let path = dir.join(BASE_FILE);
+            assert!(select_base(&ApiState::default(), &dir, &be, "https://other.example").is_err());
+            assert!(!path.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_lock_is_not_missing() {
+        let dir = legacy_session_dir();
+        let path = dir.join(BASE_FILE);
+        std::os::unix::fs::symlink(dir.join("absent"), &path).unwrap();
+        let be = signed_in_backend("old", "oldr");
+        assert!(select_base(&ApiState::default(), &dir, &be, "https://other.example").is_err());
+        assert!(path.is_symlink());
+    }
+
     #[test]
     fn unregistered_base_is_adopted_and_locked_on_the_first_request() {
-        let dir = tmpdir();
+        let dir = legacy_session_dir();
         let be = signed_in_backend("old", "oldr");
         let a = Fake::start(|_| json("{}"));
         let evil = Fake::start(|_| json("{}"));
@@ -1961,7 +2020,7 @@ mod tests {
 
     #[test]
     fn adoption_is_refused_when_the_lock_cannot_be_written() {
-        let dir = tmpdir();
+        let dir = legacy_session_dir();
         // A directory squatting on the lock path makes the write fail.
         std::fs::create_dir(dir.join(BASE_FILE)).unwrap();
         let be = signed_in_backend("old", "oldr");
@@ -1973,7 +2032,7 @@ mod tests {
 
     #[test]
     fn refresh_token_only_session_locks_the_base_and_refreshes_only_there() {
-        let dir = tmpdir();
+        let dir = legacy_session_dir();
         let be = MemBackend::new(&[(ACCT_REFRESH, "oldr")]);
         let a = Fake::start(|req| {
             if req.starts_with("POST /api/v1/auth/refresh") {
@@ -2726,7 +2785,7 @@ mod tests {
         // Old session (credentials, no lock). select_base has read "no lock" and is
         // paused; a login on base A lands; then select_base locks E. A and its
         // token must never end up under E's lock.
-        let dir = tmpdir();
+        let dir = legacy_session_dir();
         let be = signed_in_backend("old-access-0001", "old-refresh-0001");
         let (state, g) = (ApiState::default(), gov());
         let e_api = "http://127.0.0.1:9/api/v1";
@@ -2784,7 +2843,7 @@ mod tests {
         // the user signs out, then the request picks its base: it must not write a
         // lock for a session that no longer exists (it would block the next sign-in
         // on another base).
-        let dir = tmpdir();
+        let dir = legacy_session_dir();
         let (read_tx, read_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let be = SignOutAfterFirstRead {
