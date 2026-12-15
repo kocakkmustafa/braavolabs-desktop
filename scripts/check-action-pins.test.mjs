@@ -242,6 +242,33 @@ test("tag and anchor prefixes on a uses key are skipped", () => {
   assert.equal(r.violations.length, 4);
 });
 
+test("a quote glued to `:` or `?` is plain text and does not hide a later uses key", () => {
+  for (const glued of [`x:'y`, `x:"y`, `a?'b`]) {
+    const q = glued.includes("'") ? "'" : '"';
+    const r = checkPins(raw(`      - { name: ${glued}, uses: a/b@v1, z: w${q} }\n`));
+    assert.equal(r.uses, 1, glued);
+    assert.equal(r.violations.length, 1, glued);
+  }
+  // a quote after `:` + space (or JSON-style after a quoted key) still opens a string
+  const hidden = checkPins(raw(`      - { name: 'y, uses: a/b@v1', z: w }\n      - {"name":"y, uses: a/b@v1"}\n`));
+  assert.equal(hidden.uses, 0);
+});
+
+test("an unclosed quote is plain text: later uses keys are still found", () => {
+  const r = checkPins(raw(`      - { name: 'y, uses: a/b@v1 }\n`));
+  assert.equal(r.uses, 1);
+  assert.equal(r.violations.length, 1);
+  const c = checkPins(raw(`      - uses: a/b@v1 # it's 'x\n`));
+  assert.equal(c.uses, 1);
+  assert.equal(c.violations.length, 1);
+});
+
+test("an unclosed quote does not stop comment stripping (block scalar header is still recognised)", () => {
+  const r = checkPins(raw(`      - a: 'b: | # note\n          uses: x@v1\n      - uses: actions/checkout@${SHA} # v4\n`));
+  assert.equal(r.uses, 1);
+  assert.deepEqual(r.violations, []);
+});
+
 test("entry check falls back to resolved paths when realpath fails (import, no run)", () => {
   const code = `process.argv[1] = "/nonexistent-dir/none.mjs"; await import(${JSON.stringify(SCRIPT)});`;
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
