@@ -25,6 +25,13 @@ export default defineConfig({
     // no LLM-in-the-loop).
     environment: "node",
     globals: true,
+    // BRA-069: count the entire webview, including UI modules never imported by node tests.
+    coverage: {
+      provider: "v8",
+      reporter: ["text-summary", "json-summary"],
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/__tests__/**", "src/**/*.test.{ts,tsx}", "src/**/*.d.ts"],
+    },
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
   },
 });
