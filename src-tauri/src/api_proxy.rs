@@ -14,9 +14,8 @@
 //!   backslashes, `..` escapes and a different origin are refused.
 //! - **The API base is locked while any credential exists** (access OR refresh
 //!   token). It may be chosen (https, or http on loopback) only while signed out;
-//!   a session saved before the lock existed has its base adopted and persisted
-//!   on the first request (fail-closed: if the lock cannot be written the request
-//!   is refused).
+//!   only a missing lock with a pre-lock login marker permits one adoption.
+//!   Damaged locks and unmarked credentials require local sign-out.
 //! - **One exit for every credential** (`gate`): bearer, replay, refresh POST and
 //!   sign-out body are attached only in `gate::send`, only from a
 //!   `CheckedCredential`, and only while the request's session epoch is current
@@ -563,10 +562,20 @@ fn should_refresh(status: StatusCode, authed: bool, has_refresh: bool, norm: &st
 
 // ── Credential access (host only) ────────────────────────────────────────────
 
-
-
-fn read_locked_base(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(BASE_FILE)).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+/// Only an absent directory entry is missing. In particular a dangling link
+/// or a file that disappears between inspection and read is a hard failure.
+fn read_locked_base(dir: &Path) -> Result<Option<String>, &'static str> {
+    const FAILED: &str = "Could not read the API base lock";
+    let path = dir.join(BASE_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() => {}
+        _ => return Err(FAILED),
+    }
+    let value = std::fs::read_to_string(path).map_err(|_| FAILED)?;
+    let base = value.trim();
+    parse_base(base)?;
+    Ok(Some(base.to_owned()))
 }
 
 /// Persist the lock (write-then-rename). An error means the lock does NOT exist.
@@ -593,13 +602,23 @@ fn select_base(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, reques
     // Any credential (access OR refresh) locks the base.
     let early = gate::has_credentials(dir, backend)?;
     let _gate = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
-    let locked = read_locked_base(dir);
+    let locked = read_locked_base(dir)?;
     let has_credentials = if early && locked.is_none() { gate::has_credentials(dir, backend)? } else { early };
     // Test-only pause (runs under the adoption gate): a login may try to slip in here.
     state.checkpoint("adopt");
     let base = choose_base(requested, locked.as_deref(), has_credentials)?;
-    if has_credentials && locked.is_none() {
-        lock_base(dir, &base)?;
+    if has_credentials {
+        let legacy = auth_clear::has_legacy_login(dir)?;
+        if locked.is_none() {
+            if !legacy {
+                return Err("Missing API base lock. Sign out and sign in again.".into());
+            }
+            lock_base(dir, &base)?;
+        }
+        // Also retire the old marker for sessions already locked by #79.
+        if legacy {
+            auth_clear::require_base_lock(dir)?;
+        }
     }
     Ok(base)
 }
@@ -607,7 +626,7 @@ fn select_base(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, reques
 /// The lock must exist and match `base` before any credential is sent to it.
 /// Fixed error texts (r12), so a gate refusal carries no runtime value.
 fn ensure_locked(dir: &Path, base: &Url) -> Result<(), &'static str> {
-    match read_locked_base(dir) {
+    match read_locked_base(dir)? {
         Some(l) if same_base(&parse_base(&l)?, base) => Ok(()),
         Some(_) => Err("API base is locked while signed in"),
         None => Err("API base is not locked"),
@@ -1083,7 +1102,7 @@ mod gate {
     /// destination must be an allowed API base shape (https, or http on loopback).
     fn check_anonymous_target(dir: &Path, url: &Url) -> Result<(), SendError> {
         const REFUSED: &str = "Request must remain inside the configured API";
-        match read_locked_base(dir) {
+        match read_locked_base(dir).map_err(SendError::Refused)? {
             Some(l) => {
                 let locked = parse_base(&l).map_err(SendError::Refused)?;
                 if inside_base(&locked, url) {
@@ -1762,7 +1781,7 @@ mod tests {
         let dir = legacy_session_dir();
         let be = signed_in_backend("access-value-0001", "refresh-value-0001");
         select_base(&ApiState::default(), &dir, &be, "https://host.example").unwrap();
-        assert_eq!(read_locked_base(&dir).as_deref(), Some("https://host.example/"));
+        assert_eq!(read_locked_base(&dir).unwrap().as_deref(), Some("https://host.example/"));
         assert!(select_base(&ApiState::default(), &dir, &be, "https://evil.example").is_err());
         ensure_locked(&dir, &root).unwrap();
         assert!(ensure_locked(&dir, &parse_base("https://evil.example").unwrap()).is_err());
@@ -2008,9 +2027,9 @@ mod tests {
         let a = Fake::start(|_| json("{}"));
         let evil = Fake::start(|_| json("{}"));
         // Old session: credentials, no `api-base` record.
-        assert!(read_locked_base(&dir).is_none());
+        assert!(read_locked_base(&dir).unwrap().is_none());
         run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
-        assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()), "first request must persist the lock");
+        assert_eq!(read_locked_base(&dir).unwrap().as_deref(), Some(a.api().as_str()), "first request must persist the lock");
         // apiUrl later changed by a script: nothing goes to the other base.
         let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("2", &evil.api(), "GET", "/runs")));
         assert!(r.is_err());
@@ -2019,15 +2038,28 @@ mod tests {
     }
 
     #[test]
-    fn adoption_is_refused_when_the_lock_cannot_be_written() {
-        let dir = legacy_session_dir();
-        // A directory squatting on the lock path makes the write fail.
-        std::fs::create_dir(dir.join(BASE_FILE)).unwrap();
-        let be = signed_in_backend("old", "oldr");
+    fn adoption_fails_on_a_non_file_lock_or_failed_write() {
         let a = Fake::start(|_| json("{}"));
-        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
-        assert!(r.is_err(), "fail closed");
+        for name in [BASE_FILE.to_owned(), format!("{BASE_FILE}.tmp")] {
+            let dir = legacy_session_dir();
+            std::fs::create_dir(dir.join(name)).unwrap();
+            let be = signed_in_backend("old", "oldr");
+            let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
+            assert!(r.is_err());
+        }
         assert!(a.hits().is_empty(), "no credential may be sent without a lock");
+    }
+
+    #[test]
+    fn local_sign_out_can_clear_a_broken_lock() {
+        let state = ApiState::default();
+        let dir = legacy_session_dir();
+        let be = signed_in_backend("old", "oldr");
+        lock(&dir, "");
+        assert!(select_base(&state, &dir, &be, "https://host.example").is_err());
+        clear_local(&state, &dir, &be, &gov()).unwrap();
+        assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
+        assert!(select_base(&state, &dir, &be, "https://other.example").is_ok());
     }
 
     #[test]
@@ -2046,7 +2078,7 @@ mod tests {
         let evil = Fake::start(|_| json("{}"));
         let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
         assert_eq!(r.status, 200);
-        assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()));
+        assert_eq!(read_locked_base(&dir).unwrap().as_deref(), Some(a.api().as_str()));
         let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("2", &evil.api(), "GET", "/runs")));
         assert!(r.is_err());
         assert!(evil.hits().is_empty());
@@ -2117,14 +2149,14 @@ mod tests {
             assert!(!r.body.contains("RR") && !r.body.contains(&access), "{}", r.body);
             assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some(access.as_str()));
             assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("RR"));
-            assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()));
+            assert_eq!(read_locked_base(&dir).unwrap().as_deref(), Some(a.api().as_str()));
         }
     }
 
     #[test]
     fn login_stores_nothing_when_the_lock_cannot_be_written() {
         let dir = tmpdir();
-        std::fs::create_dir(dir.join(BASE_FILE)).unwrap();
+        std::fs::create_dir(dir.join(format!("{BASE_FILE}.tmp"))).unwrap();
         let be = MemBackend::new(&[]);
         let a = Fake::start(|_| json(r#"{"token":"a.b.c","refreshToken":"RR"}"#));
         let mut rq = request("1", &a.api(), "POST", "/auth/login");
@@ -2320,7 +2352,7 @@ mod tests {
                     });
                 }
             });
-            let locked = read_locked_base(&dir).unwrap();
+            let locked = read_locked_base(&dir).unwrap().unwrap();
             let owner = if locked.contains("a.example") { "A" } else { "B" };
             assert_eq!(be.val(ACCT_TOKEN), Some(format!("token-{owner}-value")), "round {i}: lock {locked}");
             assert_eq!(be.val(ACCT_REFRESH), Some(format!("refresh-{owner}-value")), "round {i}");
@@ -2799,7 +2831,7 @@ mod tests {
             x.join().unwrap().unwrap();
             y.join().unwrap();
         });
-        let locked = read_locked_base(&dir).unwrap();
+        let locked = read_locked_base(&dir).unwrap().unwrap();
         let token = be.val(ACCT_TOKEN).unwrap();
         if token == "access-A-0001" {
             assert!(locked.contains("a.example"), "A's token sits under {locked}");
@@ -2859,7 +2891,7 @@ mod tests {
             let _ = x.join().unwrap();
         });
         assert!(be.inner.val(ACCT_TOKEN).is_none() && be.inner.val(ACCT_REFRESH).is_none());
-        assert!(read_locked_base(&dir).is_none(), "a lock was written for a signed-out session");
+        assert!(read_locked_base(&dir).unwrap().is_none(), "a lock was written for a signed-out session");
     }
 
     #[test]
@@ -2915,7 +2947,7 @@ mod tests {
         let a = login_server("A");
         let b = login_server("B");
         run(perform_request(&state, &dir, &be, &g, &login_request("1", &a.api()))).unwrap();
-        assert_eq!(read_locked_base(&dir).as_deref(), Some(a.api().as_str()));
+        assert_eq!(read_locked_base(&dir).unwrap().as_deref(), Some(a.api().as_str()));
         let logout_api = if network_up_at_logout {
             a.api()
         } else {
@@ -2928,12 +2960,12 @@ mod tests {
         }
         let _ = run(perform_request(&state, &dir, &be, &g, &request("2", &logout_api, "POST", "/auth/logout")));
         assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none());
-        assert!(read_locked_base(&dir).is_none(), "the base lock must go with the credentials");
+        assert!(read_locked_base(&dir).unwrap().is_none(), "the base lock must go with the credentials");
         // Advanced settings: another base. Sign-in there must work and lock B.
         let r = run(perform_request(&state, &dir, &be, &g, &login_request("3", &b.api())));
         assert!(r.is_ok(), "sign-in on another base after sign-out: {:?}", r.as_ref().err());
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-B-0001"));
-        assert_eq!(read_locked_base(&dir).as_deref(), Some(b.api().as_str()), "the new token must be locked to B");
+        assert_eq!(read_locked_base(&dir).unwrap().as_deref(), Some(b.api().as_str()), "the new token must be locked to B");
         // While signed in again, nothing (not even anonymously) leaves the locked base.
         let mut anon = request("4", &a.api(), "GET", "/runs");
         anon.auth = Some(false);
@@ -2960,7 +2992,7 @@ mod tests {
         lock(&dir, &a.api());
         let _ = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs")));
         assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "a dead refresh token drops the pair");
-        assert!(read_locked_base(&dir).is_none(), "the lock outlived the credentials");
+        assert!(read_locked_base(&dir).unwrap().is_none(), "the lock outlived the credentials");
     }
 
     #[test]

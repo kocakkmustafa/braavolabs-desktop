@@ -17,9 +17,26 @@ pub fn is_signed_out(dir: &Path) -> Result<bool, String> {
 pub fn may_migrate_auth(dir: &Path) -> Result<bool, String> {
     Ok(!marker_exists(dir, LEGACY_BLOCK)? && !is_signed_out(dir)?)
 }
+// v1.1.0 wrote this exact value on login. A missing marker is not evidence
+// of a pre-lock session. Keep blocking secrets.json after upgrading the marker.
+pub fn has_legacy_login(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(LEGACY_BLOCK);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => fs::read(path)
+            .map(|bytes| bytes == b"disabled\n")
+            .map_err(|_| "Could not check saved login state.".into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        _ => Err("Could not check saved login state.".into()),
+    }
+}
+
+pub fn require_base_lock(dir: &Path) -> Result<(), String> {
+    fs::write(dir.join(LEGACY_BLOCK), b"base-locked\n").map_err(|_| "Could not save signed-in state.".into())
+}
+
 pub fn allow_rehydrate(dir: &Path) -> Result<(), String> {
     // A fresh login must never be overwritten by a retained legacy account.
-    fs::write(dir.join(LEGACY_BLOCK), b"disabled\n").map_err(|_| "Could not save signed-in state.".to_string())?;
+    require_base_lock(dir)?;
     match fs::remove_file(dir.join(MARKER)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -29,7 +46,7 @@ pub fn allow_rehydrate(dir: &Path) -> Result<(), String> {
 pub fn clear_auth(dir: &Path, accounts: [&str; 2], mut delete: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
     // Persist intent before touching the backend; retained credentials must not
     // silently restore a signed-out session after a failed deletion/restart.
-    let mut failed = fs::write(dir.join(LEGACY_BLOCK), b"disabled\n").is_err();
+    let mut failed = require_base_lock(dir).is_err();
     failed |= fs::write(dir.join(MARKER), b"signed-out\n").is_err();
     for account in accounts { if delete(account).is_err() { failed = true; } }
     if failed { Err(FAILURE.into()) } else { Ok(()) }
