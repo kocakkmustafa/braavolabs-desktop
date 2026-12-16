@@ -27,6 +27,20 @@ describe("resolveOllamaHost", () => {
 });
 
 describe("listOllamaModels (GET /api/tags)", () => {
+  it("recovers on retry after an interrupted model list without exposing response fragments", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => { throw new SyntaxError("private fragment"); } })
+      .mockResolvedValueOnce(resp(200, { models: [{ name: "phi3" }] }));
+    const discover = () => resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl });
+    await expect(discover()).rejects.toBeInstanceOf(OllamaUnreachableError);
+    await expect(discover()).resolves.toBe("phi3");
+  });
+
+  it("skips invalid entries before choosing the first usable model", async () => {
+    const fetchImpl = async () => resp(200, { models: [null, { name: 42 }, { name: "  " }, { name: "phi3" }] });
+    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).resolves.toBe("phi3");
+  });
+
   it("returns installed model names and drops empties", async () => {
     const fetchImpl = vi.fn(async (url: string) => {
       expect(url).toBe("http://localhost:11434/api/tags");
@@ -113,6 +127,11 @@ describe("ollamaChat (POST /api/chat, stream:false)", () => {
     });
     await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "test", "hello", { fetchImpl, signal: controller.signal }))
       .rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("keeps the HTTP status when the error body is interrupted", async () => {
+    const fetchImpl = async () => ({ ok: false, status: 503, json: async () => { throw new SyntaxError("private fragment"); } });
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "phi3", "x", { fetchImpl })).rejects.toThrow(/^Ollama request failed \(503\)$/);
   });
 
   it("surfaces the server error string on a non-ok response", async () => {
