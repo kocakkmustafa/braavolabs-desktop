@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { applyLocale, getLocale, makeT } from "../i18n";
+import { applyLocale, getLocale, LOCALES, makeT } from "../i18n";
 import {
   DEFAULT_OLLAMA_HOST,
   resolveOllamaHost,
@@ -155,5 +155,28 @@ describe("resolveOllamaModel", () => {
   it("throws (never guesses a name) when nothing is installed", async () => {
     const fetchImpl = vi.fn(async () => resp(200, { models: [] }));
     await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(/No local Ollama models/);
+  });
+});
+
+describe("local chat recovery messages", () => {
+  it.each(LOCALES.filter(locale => locale !== "en"))("localizes both errors in %s and preserves command and HTTP code", async locale => {
+    const previous = getLocale();
+    try {
+      applyLocale(locale);
+      const t = makeT(locale);
+      const command = "ollama pull <model>";
+      const missing = t("chat.localNoModels", { command });
+      const failed = t("chat.localRequestFailed", { status: "503" });
+      await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, {
+        fetchImpl: async () => resp(200, { models: [] }),
+      })).rejects.toThrow(new Error(missing));
+      await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "phi3", "x", {
+        fetchImpl: async () => resp(503, {}),
+      })).rejects.toThrow(new Error(failed));
+      expect(missing).toContain(command);
+      expect(failed).toContain("503");
+      expect(missing).not.toBe(makeT("en")("chat.localNoModels", { command }));
+      expect(failed).not.toBe(makeT("en")("chat.localRequestFailed", { status: "503" }));
+    } finally { applyLocale(previous); }
   });
 });

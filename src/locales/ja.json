@@ -183,6 +183,8 @@
   "chat.companyNeeded": "比較には稼働中の会社が必要です。会社IDを入力するか、カスケードに切り替えてください。",
   "chat.localModel": "モデル（省略可）",
   "chat.directModel": "モデル（上書き、省略可）",
+  "chat.localNoModels": "Ollama モデルがインストールされていません。モデル名を指定して {command} を実行し、もう一度お試しください。",
+  "chat.localRequestFailed": "Ollama へのリクエストに失敗しました ({status})",
   "chat.localUnreachable": "Ollamaに接続できません。{host}で実行されていますか？",
   "chat.noKey": "{provider}のキーが保存されていません。BYOKキーから追加してください。",
   "chat.localSource": "ローカル · Ollama",

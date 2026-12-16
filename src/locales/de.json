@@ -183,6 +183,8 @@
   "chat.companyNeeded": "Vergleichen erfordert ein aktives Unternehmen. Unternehmens-ID eingeben oder zu Kaskade wechseln.",
   "chat.localModel": "Modell (optional)",
   "chat.directModel": "Modell (optionale Überschreibung)",
+  "chat.localNoModels": "Kein Ollama-Modell installiert. Führen Sie {command} mit dem Modellnamen aus und versuchen Sie es erneut.",
+  "chat.localRequestFailed": "Ollama-Anfrage fehlgeschlagen ({status})",
   "chat.localUnreachable": "Ollama nicht erreichbar — läuft es auf {host}?",
   "chat.noKey": "Kein Schlüssel für {provider} gespeichert. Unter BYOK-Schlüssel hinzufügen.",
   "chat.localSource": "Lokal · Ollama",

@@ -183,6 +183,8 @@
   "chat.companyNeeded": "比较需要活跃公司。请输入公司 ID 或切换到级联。",
   "chat.localModel": "模型（可选）",
   "chat.directModel": "模型（可选覆盖）",
+  "chat.localNoModels": "尚未安装 Ollama 模型。请指定模型名称，运行 {command} 后重试。",
+  "chat.localRequestFailed": "Ollama 请求失败 ({status})",
   "chat.localUnreachable": "无法连接 Ollama — 是否正在 {host} 上运行？",
   "chat.noKey": "未保存 {provider} 密钥。请在 BYOK 密钥中添加。",
   "chat.localSource": "本地 · Ollama",

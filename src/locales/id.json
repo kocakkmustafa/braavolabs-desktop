@@ -183,6 +183,8 @@
   "chat.companyNeeded": "Perbandingan memerlukan perusahaan aktif. Masukkan ID perusahaan atau beralih ke Kaskade.",
   "chat.localModel": "Model (opsional)",
   "chat.directModel": "Model (pengganti opsional)",
+  "chat.localNoModels": "Belum ada model Ollama yang terpasang. Jalankan {command} dengan nama model, lalu coba lagi.",
+  "chat.localRequestFailed": "Permintaan ke Ollama gagal ({status})",
   "chat.localUnreachable": "Ollama tidak terjangkau — apakah berjalan di {host}?",
   "chat.noKey": "Tidak ada kunci {provider} tersimpan. Tambahkan di Kunci BYOK.",
   "chat.localSource": "Lokal · Ollama",

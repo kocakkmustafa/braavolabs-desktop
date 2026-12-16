@@ -183,6 +183,8 @@
   "chat.companyNeeded": "La comparación requiere una empresa activa. Ingresa un ID de empresa o cambia a Cascada.",
   "chat.localModel": "Modelo (opcional)",
   "chat.directModel": "Modelo (reemplazo opcional)",
+  "chat.localNoModels": "No hay modelos de Ollama instalados. Ejecuta {command} con el nombre del modelo y vuelve a intentarlo.",
+  "chat.localRequestFailed": "Falló la solicitud a Ollama ({status})",
   "chat.localUnreachable": "No se puede acceder a Ollama — ¿está ejecutándose en {host}?",
   "chat.noKey": "No hay clave de {provider} guardada. Agrégala en Claves BYOK.",
   "chat.localSource": "Local · Ollama",

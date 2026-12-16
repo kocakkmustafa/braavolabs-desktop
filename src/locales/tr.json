@@ -183,6 +183,8 @@
   "chat.companyNeeded": "Karşılaştırma aktif bir şirket gerektirir. Şirket ID gir ya da Kademeli'ye geç.",
   "chat.localModel": "Model (opsiyonel)",
   "chat.directModel": "Model (opsiyonel override)",
+  "chat.localNoModels": "Kurulu Ollama modeli yok. {command} komutunu model adıyla çalıştırıp tekrar deneyin.",
+  "chat.localRequestFailed": "Ollama isteği başarısız oldu ({status})",
   "chat.localUnreachable": "Ollama erişilemiyor — {host} üzerinde çalışıyor mu?",
   "chat.noKey": "{provider} için kayıtlı anahtar yok. BYOK anahtarları'ndan ekle.",
   "chat.localSource": "Yerel · Ollama",

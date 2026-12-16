@@ -183,6 +183,8 @@
   "chat.companyNeeded": "तुलना के लिए सक्रिय कंपनी चाहिए। कंपनी ID दर्ज करें या कैस्केड चुनें।",
   "chat.localModel": "मॉडल (वैकल्पिक)",
   "chat.directModel": "मॉडल (वैकल्पिक बदलाव)",
+  "chat.localNoModels": "कोई Ollama मॉडल इंस्टॉल नहीं है। मॉडल के नाम के साथ {command} चलाएँ और फिर से कोशिश करें।",
+  "chat.localRequestFailed": "Ollama अनुरोध विफल हुआ ({status})",
   "chat.localUnreachable": "Ollama से संपर्क नहीं हो सका — क्या यह {host} पर चल रहा है?",
   "chat.noKey": "{provider} की कुंजी सहेजी नहीं गई है। BYOK कुंजियों में जोड़ें।",
   "chat.localSource": "स्थानीय · Ollama",
