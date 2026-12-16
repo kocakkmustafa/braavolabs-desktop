@@ -18,11 +18,13 @@ export interface UpdaterHandle {
   rawJson?: Record<string, unknown>;
   download(onProgress: (downloaded: number, total: number | null) => void): Promise<void>;
   install(): Promise<void>;
+  /** Release the native update and any outstanding downloaded bytes. */
+  close(): Promise<void>;
 }
 export interface UpdaterBackend {
   /** The newer release, or null when there is none. A missing/unreadable latest.json rejects. */
-  check(): Promise<UpdaterHandle | null>;
-  restart(): Promise<void>;
+  check(isActive: () => boolean): Promise<UpdaterHandle | null>;
+  restart(isActive: () => boolean): Promise<void>;
 }
 
 export type EnginePhase = "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "failed";
@@ -71,6 +73,8 @@ export interface UpdateEngine {
   restart(): Promise<void>;
   /** "Later": hide the banner for this version. */
   dismiss(): void;
+  /** Stop accepting actions and release resources once any native operation settles. */
+  dispose(): void;
 }
 
 function store(deps: EngineDeps): Storage2 | undefined {
@@ -86,45 +90,73 @@ export function createUpdateEngine(deps: EngineDeps): UpdateEngine {
   let st: EngineState = { phase: "idle", dismissed: false };
   let handle: UpdaterHandle | null = null;
   let busy = false;
+  let disposed = false;
+  // A lazy plugin import can outlive the UI. Recheck at the native dispatch boundary.
+  const isActive = () => !disposed;
   let installed = false; // install() succeeded: a retry after a failed restart must not install again
 
+  const release = () => {
+    const previous = handle;
+    handle = null;
+    // Cleanup is best effort. Never surface a host error or block the next check on it.
+    try { void previous?.close().catch(() => {}); } catch { /* host unavailable */ }
+  };
+  const finish = () => {
+    busy = false;
+    if (disposed || st.phase === "current" || st.failure === "check" || st.failure === "signature") release();
+  };
   const set = (next: Omit<EngineState, "dismissed">) => {
+    if (disposed) return;
     st = { ...next, dismissed: !!next.version && rd(store(deps), UPDATE_DISMISSED_KEY) === next.version };
-    for (const fn of [...subs]) { try { fn(st); } catch { /* a listener must not break the others */ } }
+    for (const fn of [...subs]) {
+      if (disposed) break;
+      try { fn(st); } catch { /* a listener must not break the others */ }
+    }
   };
 
   return {
     state: () => st,
-    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    subscribe(fn) { if (!disposed) subs.add(fn); return () => subs.delete(fn); },
+    dispose() {
+      disposed = true;
+      subs.clear();
+      // download() may still attach bytes to this handle, so close only after it settles.
+      if (!busy) release();
+    },
 
     async check() {
-      if (busy || st.phase === "downloading" || st.phase === "ready") return;
+      if (disposed || busy || st.phase === "downloading" || st.phase === "ready") return;
       busy = true;
+      release();
+      installed = false;
       const at = now();
       wr(store(deps), UPDATE_LAST_KEY, String(at));
       set({ phase: "checking", lastCheck: at });
       try {
-        const h = await deps.backend.check();
-        const v = h ? parseSemver(h.version) : null;
-        if (!h) { handle = null; set({ phase: "current", lastCheck: at }); }
-        else if (!v || !cur || compareSemver(v, cur) <= 0) { handle = null; set({ phase: "current", lastCheck: at }); }
-        else if (!downloadLinksOk(h.rawJson, h.version)) { handle = null; set({ phase: "failed", failure: "check", lastCheck: at }); }
-        else { handle = h; installed = false; set({ phase: "available", version: h.version, lastCheck: at }); }
+        if (disposed) return;
+        handle = await deps.backend.check(isActive);
+        if (disposed) return;
+        const v = handle && parseSemver(handle.version);
+        if (!handle || !v || !cur || compareSemver(v, cur) <= 0) set({ phase: "current", lastCheck: at });
+        else if (!downloadLinksOk(handle.rawJson, handle.version)) set({ phase: "failed", failure: "check", lastCheck: at });
+        else set({ phase: "available", version: handle.version, lastCheck: at });
       } catch {
-        handle = null;
         set({ phase: "failed", failure: "check", lastCheck: at });
       } finally {
-        busy = false;
+        finish();
       }
     },
 
     async download() {
-      if (busy || !handle || (st.phase !== "available" && !(st.phase === "failed" && st.failure === "download"))) return;
+      if (disposed || busy || !handle || (st.phase !== "available" && !(st.phase === "failed" && st.failure === "download"))) return;
       busy = true;
       const { version, lastCheck } = st;
+      let active = true; // each retry owns a distinct progress callback
       set({ phase: "downloading", version, percent: null, lastCheck });
       try {
+        if (disposed) return;
         await handle.download((done, total) => {
+          if (!active || disposed || st.phase !== "downloading") return;
           const pct = total && total > 0 ? Math.max(0, Math.min(100, Math.floor((done / total) * 100))) : null;
           set({ phase: "downloading", version, percent: pct, lastCheck });
         });
@@ -132,25 +164,33 @@ export function createUpdateEngine(deps: EngineDeps): UpdateEngine {
       } catch (e) {
         set({ phase: "failed", version, failure: isSignatureError(e) ? "signature" : "download", lastCheck });
       } finally {
-        busy = false;
+        active = false;
+        finish();
       }
     },
 
     async restart() {
-      if (busy || !handle || (st.phase !== "ready" && !(st.phase === "failed" && st.failure === "install"))) return;
+      if (disposed || busy || (st.phase !== "ready" && !(st.phase === "failed" && st.failure === "install"))) return;
       busy = true;
       const { version, lastCheck } = st;
       try {
-        if (!installed) { await handle.install(); installed = true; }
-        await deps.backend.restart();
+        if (!installed) {
+          if (!handle) return;
+          await handle.install();
+          installed = true;
+          // Tauri 2.14.1 consumes the bytes on install, but keeps the update resource.
+          release();
+        }
+        if (!disposed) await deps.backend.restart(isActive);
       } catch (e) {
         set({ phase: "failed", version, failure: isSignatureError(e) ? "signature" : "install", lastCheck });
       } finally {
-        busy = false;
+        finish();
       }
     },
 
     dismiss() {
+      if (disposed) return;
       if (st.version) wr(store(deps), UPDATE_DISMISSED_KEY, st.version);
       set({ phase: st.phase, version: st.version, percent: st.percent, failure: st.failure, lastCheck: st.lastCheck });
     },
@@ -166,8 +206,9 @@ export function tauriBackend(): UpdaterBackend | null {
   const inTauri = typeof globalThis === "object" && "__TAURI_INTERNALS__" in globalThis;
   if (!inTauri) return null;
   return {
-    async check() {
+    async check(isActive) {
       const { check } = await import("@tauri-apps/plugin-updater");
+      if (!isActive()) return null;
       const u = await check();
       if (!u) return null;
       return {
@@ -181,11 +222,12 @@ export function tauriBackend(): UpdaterBackend | null {
           });
         },
         install: () => u.install(),
+        close: () => u.close(),
       };
     },
-    async restart() {
+    async restart(isActive) {
       const { relaunch } = await import("@tauri-apps/plugin-process");
-      await relaunch();
+      if (isActive()) await relaunch();
     },
   };
 }
