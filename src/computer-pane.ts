@@ -63,6 +63,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let statusFailed = false;
   let preview = 0;
   let previewApp = "";
+  let target: { sessionId: string; id: string } | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   const clearPreview = () => {
@@ -183,12 +184,39 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         }
       });
       const pick = el("select", "company-input") as HTMLSelectElement;
-      for (const id of s.allowApps) { const o = el("option", "", s.apps.find(a => a.bundleId === id)?.name || id) as HTMLOptionElement; o.value = id; pick.append(o); }
-      if (previewApp) pick.value = previewApp;
+      pick.setAttribute("aria-label", t("computer.apps"));
+      // A focus refresh retires the image, not the user's choice. Never
+      // silently switch to another allowed app when a target is lost.
+      const previous = target ? (target.sessionId === session.id ? target.id : "") : s.allowApps[0];
+      const selected = previewApp || previous;
+      const id = selected && canRead(s, selected) ? selected : "";
+      target = { sessionId: session.id, id };
+      if (!id) {
+        const placeholder = el("option", "", t("computer.apps"));
+        placeholder.value = "";
+        placeholder.disabled = true;
+        pick.append(placeholder);
+      }
+      for (const appId of s.allowApps) {
+        const option = el("option", "", s.apps.find(a => a.bundleId === appId)?.name || appId);
+        option.value = appId;
+        option.disabled = !canRead(s, appId);
+        pick.append(option);
+      }
+      pick.value = id;
       const test = el("button", "set-btn", t("computer.testShot"));
-      pick.addEventListener("change", clearPreview);
-      test.disabled = !ready || !session.id;
-      test.addEventListener("click", () => void screenshot({ bundleId: pick.value, name: pick.selectedOptions[0]?.textContent ?? undefined }));
+      const current = () => !disposed && state === s && session.id === s.session?.id && sessionBox.contains(pick);
+      pick.addEventListener("change", () => {
+        if (!current()) return;
+        clearPreview();
+        target = { sessionId: session.id, id: pick.value };
+        test.disabled = !pick.value || !canRead(s, pick.value);
+      });
+      test.disabled = !id;
+      test.addEventListener("click", () => {
+        if (!current() || test.disabled || !pick.value || target?.id !== pick.value) return;
+        void screenshot({ bundleId: pick.value, name: pick.selectedOptions[0]?.textContent ?? undefined });
+      });
       const row = el("div", "cp-inline"); row.append(pick, test, stop);
       sessionBox.append(banner, row);
     } else {
