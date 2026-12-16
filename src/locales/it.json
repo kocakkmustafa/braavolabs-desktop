@@ -256,6 +256,7 @@
   "sessions.corrupt": "La cronologia salvata è danneggiata o illeggibile. L'originale è conservato; esportalo per il recupero. Le nuove modifiche restano solo in memoria.",
   "chat.stopped": "Richieste locali interrotte. Il lavoro remoto può comunque terminare e generare costi.",
   "kill.doneNative": "Approvazioni dell'host revocate; richiesto l'arresto dei processi gestiti.",
+  "kill.failedBrowser": "La connessione al browser potrebbe essere ancora attiva. Riprova ad arrestarla.",
   "kill.failedNative": "Arresto dell'host non confermato. Le azioni native potrebbero essere ancora attive.",
   "native.syncFailed": "Impossibile impostare la lingua dei dialoghi nativi. Le conferme potrebbero essere in inglese.",
   "common.retryClear": "Riprova a eliminare le credenziali salvate",

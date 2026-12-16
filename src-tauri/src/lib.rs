@@ -2422,6 +2422,8 @@ struct BrowserResult {
 /// completed dispatch had already put back, wrongly dropping the NEXT one).
 #[derive(Default)]
 struct BrowserSession {
+    // Returned with the launch endpoint, before the webview queues browser_connect.
+    stop_epoch: u64,
     // Dropping this sender wakes the opening socket and invalidates its install ticket.
     opening: Option<tokio::sync::oneshot::Sender<()>>,
     conn: Option<browser::CdpConnection>,
@@ -2516,6 +2518,7 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        s.stop_epoch = s.stop_epoch.wrapping_add(1);
         let opening = s.opening.take().is_some_and(|tx| !tx.is_closed());
         let outcome = disconnect_decision(s.conn.is_some(), s.in_flight);
         match outcome {
@@ -2527,8 +2530,15 @@ impl BrowserHostState {
         Ok(outcome)
     }
 
-    fn begin_connect(&self) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
+    fn stop_epoch(&self) -> Result<u64, String> {
+        self.0.lock().map(|s| s.stop_epoch).map_err(|_| "browser state poisoned".into())
+    }
+
+    fn begin_connect(&self, stop_epoch: u64) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        if stop_epoch != s.stop_epoch {
+            return Err("browser connection cancelled".into());
+        }
         if s.in_flight || s.opening.as_ref().is_some_and(|tx| !tx.is_closed()) {
             return Err("browser busy".into());
         }
@@ -2629,6 +2639,13 @@ async fn browser_drive(
 #[derive(Default)]
 pub struct BrowserLaunchState(Mutex<Option<std::process::Child>>);
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserTarget {
+    cdp_url: String,
+    stop_epoch: String,
+}
+
 /// Start (or reuse) a Chromium-family browser with the app's own profile
 /// (`<app config>/browser-profile`: separate cookies, history and sign-ins from the
 /// user's everyday browser) and return its loopback page-target WebSocket URL for
@@ -2638,8 +2655,10 @@ async fn browser_launch(
     app: AppHandle,
     gov: State<'_, Governance>,
     launch: State<'_, BrowserLaunchState>,
+    state: State<'_, BrowserHostState>,
     ts: Option<u64>,
-) -> Result<String, String> {
+) -> Result<BrowserTarget, String> {
+    let stop_epoch = state.stop_epoch()?.to_string();
     let ts = ts.unwrap_or(0);
     let profile = app.path().app_config_dir().map_err(|e| e.to_string())?.join("browser-profile");
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
@@ -2665,7 +2684,7 @@ async fn browser_launch(
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
     }
-    Ok(ws)
+    Ok(BrowserTarget { cdp_url: ws, stop_epoch })
 }
 
 /// Discover a page target's WebSocket debugger URL from a loopback DevTools HTTP
@@ -2697,6 +2716,7 @@ async fn browser_connect(
     gov: State<'_, Governance>,
     state: State<'_, BrowserHostState>,
     cdp_url: String,
+    stop_epoch: String,
     ts: Option<u64>,
 ) -> Result<(), String> {
     let policy = || load_browser_policy(&app);
@@ -2704,7 +2724,8 @@ async fn browser_connect(
         audit_append(&app, gate, kind, "-", outcome, summary, ts);
     };
     let deps = BrowserHostDeps { gov: gov.inner(), state: state.inner(), policy: &policy, resolver: browser::system_shared_resolver(), audit: &audit, ts: ts.unwrap_or(0) };
-    let host = RealConnectHost { deps };
+    let stop_epoch = stop_epoch.parse::<u64>().map_err(|_| "invalid browser launch")?;
+    let host = RealConnectHost { deps, stop_epoch };
     browser_connect_flow(&host, &cdp_url).await
 }
 
@@ -2786,6 +2807,7 @@ impl BrowserHostDeps<'_> {
 }
 
 struct RealConnectHost<'a> {
+    stop_epoch: u64,
     deps: BrowserHostDeps<'a>,
 }
 
@@ -2794,7 +2816,7 @@ impl ConnectHost for RealConnectHost<'_> {
 
     async fn open_checked(&self, url: &str) -> Result<(Self::Conn, Option<String>), String> {
         use futures_util::future::{select, Either};
-        let mut ticket = self.deps.state.begin_connect()?;
+        let mut ticket = self.deps.state.begin_connect(self.stop_epoch)?;
         let opener = GuardedOpener { policy: (self.deps.policy)(), resolver: self.deps.resolver.clone() };
         let open = Box::pin(opener.open(url));
         let (conn, parked) = match select(&mut ticket, open).await {
@@ -5708,7 +5730,7 @@ mod browser_real_host_tests {
         }
 
         fn connect(&self) -> Result<(), String> {
-            self.with_deps(|deps| self.run(browser_connect_flow(&RealConnectHost { deps }, &self.url)))
+            self.with_deps(|deps| self.run(browser_connect_flow(&RealConnectHost { stop_epoch: deps.state.stop_epoch().unwrap(), deps }, &self.url)))
         }
 
         fn dispatch(&self, token: &str, action: Value) -> Result<BrowserResult, String> {
@@ -5766,11 +5788,26 @@ mod browser_real_host_tests {
     }
 
     #[test]
+    fn queued_browser_connect_cannot_start_after_stop() {
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| {
+            let host = RealConnectHost { stop_epoch: deps.state.stop_epoch().unwrap(), deps };
+            let queued = browser_connect_flow(&host, &rig.url);
+            rig.state.request_disconnect().unwrap();
+            assert!(rig.run(queued).is_err());
+        });
+        assert!(rig.methods().is_empty());
+        assert!(!rig.has_conn());
+        rig.connect().unwrap();
+        assert!(rig.has_conn());
+    }
+
+    #[test]
     fn stop_during_browser_connect_prevents_late_install() {
         use futures_util::FutureExt;
         let rig = Rig::new("https://example.com/");
         rig.with_deps(|deps| rig.run(async {
-            let host = RealConnectHost { deps };
+            let host = RealConnectHost { stop_epoch: deps.state.stop_epoch().unwrap(), deps };
             let mut pending = Box::pin(browser_connect_flow(&host, &rig.url));
             assert!(pending.as_mut().now_or_never().is_none());
             assert_eq!(rig.state.request_disconnect().unwrap(), DisconnectOutcome::CancelledOpen);
@@ -5787,7 +5824,7 @@ mod browser_real_host_tests {
         rig.with_deps(|deps| rig.run(async {
             let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("ws://{}/devtools/page/x", silent.local_addr().unwrap());
-            let host = RealConnectHost { deps };
+            let host = RealConnectHost { stop_epoch: deps.state.stop_epoch().unwrap(), deps };
             let mut pending = Box::pin(browser_connect_flow(&host, &url));
             assert!(pending.as_mut().now_or_never().is_none());
             let (_socket, _) = silent.accept().await.unwrap();
@@ -5805,7 +5842,7 @@ mod browser_real_host_tests {
     fn stop_during_browser_install_wins_even_after_page_check() {
         let rig = Rig::new("https://example.com/");
         rig.with_deps(|deps| {
-            let host = RealConnectHost { deps };
+            let host = RealConnectHost { stop_epoch: deps.state.stop_epoch().unwrap(), deps };
             let (checked, _) = rig.run(host.open_checked(&rig.url)).unwrap();
             assert_eq!(rig.state.request_disconnect().unwrap(), DisconnectOutcome::CancelledOpen);
             assert!(host.store(checked).is_err());

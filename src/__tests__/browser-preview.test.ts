@@ -22,9 +22,10 @@ async function fixture() {
   const addToMessage = vi.fn();
   const dispatch = vi.fn(async (op: string) => ({ ok: true, value: op === "navigate" ? "https://first.invalid/" : "sample" }));
   const gate = vi.fn(async () => ({ ok: true as const, token: "fixture" }));
+  const connect = vi.fn();
   const pane = createBrowserPane({
     t: makeT("en"), gate, addToMessage,
-    invoke: async (cmd, args) => cmd === "browser_dispatch" ? dispatch((args?.action as { op: string }).op) : "fixture",
+    invoke: async (cmd, args) => cmd === "browser_dispatch" ? dispatch((args?.action as { op: string }).op) : cmd === "browser_launch" ? { cdpUrl: "fixture", stopEpoch: "7" } : connect(args),
     parse: () => ({ title: "Example", body: { textContent: "sample" }, querySelectorAll: () => [] }) as unknown as Document,
   });
   const root = pane.element as unknown as Stub;
@@ -32,7 +33,7 @@ async function fixture() {
   const input = root.all().find(n => n.className.includes("bp-url"))!;
   const add = () => result.all().find(n => n.textContent === "Add to message")!.handlers.get("click")!;
   await pane.open();
-  return { pane, input, result, add, addToMessage, dispatch, gate };
+  return { pane, connect, input, result, add, addToMessage, dispatch, gate };
 }
 
 it("never labels a page with a typed but unvisited URL", async () => {
@@ -120,4 +121,9 @@ it("ignores a late DOM response after Stop and reopen", async () => {
   await pending;
   expect(f.result.hidden).toBe(true);
   expect(f.result.children).toHaveLength(0);
+});
+
+it("binds the queued connection to the native launch generation", async () => {
+  const f = await fixture();
+  expect(f.connect).toHaveBeenCalledWith(expect.objectContaining({ cdpUrl: "fixture", stopEpoch: "7" }));
 });
