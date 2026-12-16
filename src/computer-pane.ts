@@ -57,6 +57,32 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const session = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
+  let disposed = false;
+  let stopping = false;
+  let statusRequest = 0;
+  let preview = 0;
+  let previewApp = "";
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+
+  const clearPreview = () => {
+    preview++;
+    previewApp = "";
+    shot.hidden = true;
+    shot.removeAttribute("src");
+    say("");
+  };
+  const resetSession = () => {
+    clearTimeout(expiry);
+    session.id = "";
+    session.readGranted = false;
+    clearPreview();
+  };
+  const active = (s: ComputerStatus["session"]) =>
+    !!s && s.remainingSecs > 0 && s.actions < s.maxActions;
+  const canRead = (s: ComputerStatus, id: string) =>
+    s.supported && s.accessibility && s.screenRecording && active(s.session)
+    && s.allowApps.includes(id) && !s.apps.some(a => a.bundleId === id && a.blocked);
+
   const permCard = (key: "screen" | "accessibility", granted: boolean) => {
     const card = el("div", "cc-perm");
     const head = el("div", "cp-row-between");
@@ -75,9 +101,36 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     return card;
   };
 
+  // One host write at a time. Keep later checkbox changes relative to the latest selection.
+  let desiredApps: Set<string> | null = null;
+  let savingApps = false;
+  async function saveApps() {
+    if (savingApps) return;
+    savingApps = true;
+    statusRequest++;
+    try {
+      // Unmount retires the UI, not an already accepted change (including a revocation).
+      while (desiredApps) {
+        const sent: Set<string> = desiredApps;
+        try {
+          await invoke("computer_set_allow", { apps: [...sent] });
+        } catch (e) {
+          if (!disposed) say(message(e), true);
+        }
+        if (desiredApps === sent) desiredApps = null;
+      }
+      if (!disposed) {
+        appsBox.replaceChildren();
+        await refresh();
+      }
+    } finally {
+      savingApps = false;
+    }
+  }
+
   const renderApps = (s: ComputerStatus) => {
     appsBox.replaceChildren(el("div", "rail-section-label", t("computer.apps")), el("p", "cp-hint", t("computer.appsNote")));
-    const allowed = new Set(s.allowApps);
+    const allowed = desiredApps ?? new Set(s.allowApps);
     const known = new Set(s.apps.map(a => a.bundleId));
     const rows = [...s.apps, ...s.allowApps.filter(id => !known.has(id)).map(id => ({ bundleId: id, name: id, blocked: null }))];
     for (const a of rows) {
@@ -85,8 +138,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const box = el("input") as HTMLInputElement;
       box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked;
       box.addEventListener("change", () => {
-        const next = rows.filter(r => r.bundleId === a.bundleId ? box.checked : allowed.has(r.bundleId)).map(r => r.bundleId);
-        void invoke("computer_set_allow", { apps: next }).then(refresh, e => say(message(e), true));
+        if (disposed || state !== s || box.disabled || !appsBox.contains(box)) return;
+        clearPreview();
+        const next = new Set(desiredApps ?? allowed);
+        if (box.checked) next.add(a.bundleId); else next.delete(a.bundleId);
+        desiredApps = next;
+        void saveApps();
       });
       label.append(box, el("span", "", a.name || a.bundleId), ltr(el("span", "cp-sub mono", a.bundleId)));
       if (a.blocked) label.append(el("span", "cp-sub", `· ${a.blocked}`));
@@ -97,18 +154,39 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const renderSession = (s: ComputerStatus) => {
     sessionBox.replaceChildren();
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
-    if (s.session) {
-      session.id = s.session.id; session.readGranted = s.session.readGranted;
+    if (s.session && active(s.session)) {
+      session.id = s.session.id;
+      session.readGranted = s.session.readGranted;
+      expiry = setTimeout(() => {
+        resetSession();
+        renderSession({ ...s, session: null });
+      }, s.session.remainingSecs * 1000);
       const banner = el("div", "cc-banner", t("computer.active", {
         actions: String(s.session.actions), max: String(s.session.maxActions),
         minutes: String(Math.floor(s.session.remainingSecs / 60)), seconds: String(s.session.remainingSecs % 60).padStart(2, "0"),
       }));
       banner.setAttribute("role", "status");
       const stop = el("button", "set-btn cc-stop", t("computer.stop"));
-      stop.addEventListener("click", () => void invoke("computer_session_stop", { ts: Date.now() }).then(() => { session.id = ""; return refresh(); }, e => say(message(e), true)));
+      stop.addEventListener("click", async () => {
+        if (disposed || stopping || state !== s) return;
+        stopping = true;
+        statusRequest++;
+        resetSession();
+        stop.disabled = true;
+        try { await invoke("computer_session_stop", { ts: Date.now() }); }
+        catch (e) { say(message(e), true); }
+        finally {
+          stopping = false;
+          stop.disabled = false;
+          await refresh();
+        }
+      });
       const pick = el("select", "company-input") as HTMLSelectElement;
       for (const id of s.allowApps) { const o = el("option", "", s.apps.find(a => a.bundleId === id)?.name || id) as HTMLOptionElement; o.value = id; pick.append(o); }
+      if (previewApp) pick.value = previewApp;
       const test = el("button", "set-btn", t("computer.testShot"));
+      pick.addEventListener("change", clearPreview);
+      test.disabled = !ready || !session.id;
       test.addEventListener("click", () => void screenshot({ bundleId: pick.value, name: pick.selectedOptions[0]?.textContent ?? undefined }));
       const row = el("div", "cp-inline"); row.append(pick, test, stop);
       sessionBox.append(banner, row);
@@ -121,28 +199,60 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
-  async function refresh(): Promise<void> {
+  async function refresh(): Promise<boolean> {
+    if (disposed || stopping) return false;
+    const request = ++statusRequest;
     try {
-      state = (await invoke("computer_status")) as ComputerStatus;
-      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return; }
+      const fresh = (await invoke("computer_status")) as ComputerStatus;
+      if (disposed || request !== statusRequest) return false;
+      clearTimeout(expiry);
+      if (!active(fresh.session) || fresh.session?.id !== session.id || !fresh.supported) {
+        resetSession();
+      } else if (previewApp && !canRead(fresh, previewApp)) {
+        clearPreview();
+      }
+      state = fresh;
+      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
-    } catch (e) { say(message(e), true); }
+      return true;
+    } catch (e) {
+      if (disposed || request !== statusRequest) return false;
+      resetSession();
+      say(message(e), true);
+      return false;
+    }
   }
 
   async function screenshot(app: TargetApp): Promise<void> {
-    if (!session.id || !app.bundleId) return;
+    if (disposed || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
+    clearPreview();
+    previewApp = app.bundleId;
+    const request = preview;
+    // An approval belongs to the session that requested it, even if the host replaces it while waiting.
+    const snapshot = { ...session };
+    const current = () => request === preview && snapshot.id === session.id;
     say(t("computer.working"));
     try {
-      const out = await governedComputer({ op: "screenshot" }, app, session, deps.gate, driver);
+      const out = await governedComputer({ op: "screenshot" }, app, snapshot, deps.gate, {
+        dispatch: async (...args) => current() ? driver.dispatch(...args) : { ok: false },
+      });
+      if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
+      const applied = await refresh();
+      if (!current()) return;
+      if (!applied) { clearPreview(); return; }
       if (!out.result.ok || !out.result.png) { say(out.result.error ?? t("computer.failed"), true); return; }
       shot.src = `data:image/png;base64,${out.result.png}`; shot.hidden = false;
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
-    } catch (e) { say(message(e), true); }
-    await refresh();
+    } catch (e) { if (current()) say(message(e), true); }
   }
 
-  return { element: root, refresh, screenshot, session };
+  function dispose() {
+    disposed = true;
+    statusRequest++;
+    resetSession();
+  }
+  return { element: root, refresh, screenshot, session, dispose };
 }
