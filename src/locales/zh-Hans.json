@@ -256,6 +256,7 @@
   "sessions.corrupt": "已保存的历史损坏或无法读取。原始数据已保留，请导出以便恢复。新更改仅存于内存。",
   "chat.stopped": "本地请求已停止。远程任务仍可能完成并产生费用。",
   "kill.doneNative": "主机审批已撤销，已请求停止受管进程。",
+  "kill.failedComputer": "电脑控制可能仍处于启用状态。请再次尝试停止。",
   "kill.failedBrowser": "浏览器连接可能仍然有效。请再次尝试停止。",
   "kill.failedNative": "无法确认主机取消结果。原生操作可能仍在运行。",
   "native.syncFailed": "无法设置原生对话框语言。原生确认可能使用英语。",
