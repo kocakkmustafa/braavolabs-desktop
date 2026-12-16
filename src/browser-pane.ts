@@ -120,9 +120,12 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
     connected = false;
     say(t("browser.opening"));
     try {
-      const cdpUrl = (await invoke("browser_launch", { ts: Date.now() })) as string;
+      const { cdpUrl, stopEpoch } = await invoke("browser_launch", { ts: Date.now() }) as {
+        cdpUrl: string;
+        stopEpoch: string;
+      };
       if (!current()) return;
-      await invoke("browser_connect", { cdpUrl, ts: Date.now() });
+      await invoke("browser_connect", { cdpUrl, stopEpoch, ts: Date.now() });
       if (!current()) return;
       connected = true; say(t("browser.connected"));
     } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
