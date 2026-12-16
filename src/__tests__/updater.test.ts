@@ -199,7 +199,9 @@ describe("signed update resource lifetime", () => {
     };
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke, transformCallback: () => 42 });
     vi.stubGlobal("window", globalThis);
-    const e = engine(tauriBackend()!);
+    const native = tauriBackend();
+    if (!native) throw new Error("missing backend");
+    const e = engine(native);
     await e.check(); await e.download();
     expect(e.state().phase).toBe("ready");
     e.dispose(); e.dispose();
@@ -239,18 +241,36 @@ describe("signed update resource lifetime", () => {
     const close = vi.fn(async () => {});
     const download = vi.fn(async () => {});
     const check = vi.fn(() => gate.promise);
-    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: { check, restart: vi.fn() } }, flagOn)!;
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: { check, restart: vi.fn() } }, flagOn);
+    if (!ui?.engine) throw new Error("missing engine");
     const seen = vi.fn();
-    ui.engine!.subscribe(seen);
+    ui.engine.subscribe(seen);
     ui.dispose();
     gate.resolve(handle({ close, download }));
     await flush();
-    await ui.engine!.download(); await ui.engine!.check();
+    await ui.engine.download(); await ui.engine.check();
     expect(close).toHaveBeenCalledOnce();
     expect(check).toHaveBeenCalledOnce();
     expect(download).not.toHaveBeenCalled();
     expect(seen).not.toHaveBeenCalled();
-    expect(ui.engine!.state().phase).toBe("checking");
+    expect(ui.engine.state().phase).toBe("checking");
+  });
+
+  it.each(["checking", "downloading"])("stops dispatch if a %s listener disposes synchronously", async phase => {
+    const close = vi.fn(async () => {});
+    const download = vi.fn(async () => {});
+    const { b, check } = backend(handle({ close, download }));
+    const e = engine(b);
+    if (phase === "downloading") await e.check();
+    const seen = vi.fn();
+    e.subscribe(() => e.dispose());
+    e.subscribe(seen);
+    if (phase === "checking") await e.check();
+    else await e.download();
+    expect(seen).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledTimes(phase === "checking" ? 0 : 1);
+    expect(download).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(phase === "checking" ? 0 : 1);
   });
 
   it.each(["download", "install"] as const)("defers release during %s and never starts another operation after disposal", async stage => {
