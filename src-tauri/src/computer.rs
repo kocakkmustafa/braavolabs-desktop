@@ -453,6 +453,31 @@ fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map(|_| ())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
+    current()?;
+    let chars: Vec<char> = text.chars().collect();
+    for chunk in chars.chunks(16) {
+        send(&chunk.iter().collect::<String>())?;
+    }
+    Ok(())
+}
+
+#[test]
+fn computer_stop_between_text_chunks_prevents_further_input() {
+    let stopped = std::cell::Cell::new(false);
+    let mut sent = Vec::new();
+    let result = type_chunks("1234567890123456discard", || {
+        if stopped.get() { Err("stopped".into()) } else { Ok(()) }
+    }, |s| {
+        sent.push(s.to_string());
+        stopped.set(true);
+        Ok(())
+    });
+    assert_eq!(sent, ["1234567890123456"]);
+    assert!(result.is_err());
+}
+
 // ── macOS host ──────────────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
@@ -706,19 +731,16 @@ pub mod host {
         Ok(())
     }
 
-    pub fn type_text(text: &str) -> Result<(), String> {
-        // A unicode string per key event; chunks keep each event small.
-        let chars: Vec<char> = text.chars().collect();
-        for chunk in chars.chunks(16) {
-            let s: String = chunk.iter().collect();
+    pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        super::type_chunks(text, current, |s| {
             for down in [true, false] {
                 let e = CGEvent::new_keyboard_event(source()?, 0, down).map_err(|_| "key event")?;
-                e.set_string(&s);
+                e.set_string(s);
                 e.post(CGEventTapLocation::HID);
             }
             std::thread::sleep(Duration::from_millis(8));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn key(flags: u64, code: u16) -> Result<(), String> {

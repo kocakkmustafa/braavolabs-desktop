@@ -5084,8 +5084,7 @@ async fn computer_dispatch(
                     if host::focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
-                    current()?;
-                    host::type_text(value.as_deref().unwrap_or(""))?;
+                    host::type_text(value.as_deref().unwrap_or(""), current)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {

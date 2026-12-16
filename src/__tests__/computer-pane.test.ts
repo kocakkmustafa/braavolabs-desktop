@@ -173,13 +173,15 @@ describe("computer pane preview lifetime", () => {
   });
   it("expires the preview even when there is no subsequent refresh", async () => {
     vi.useFakeTimers();
-    const { pane, shot, root } = await setup();
+    const { pane, shot, root, startSession } = await setup();
     await pane.screenshot(app);
     expect(shot.hidden).toBe(false);
     vi.advanceTimersByTime(30_000);
     expect(root.all().some(n => n.textContent === "Start session")).toBe(true);
     expect(shot.src).toBeUndefined();
     expect(pane.session.id).toBe("");
+    root.all().find(n => n.textContent === "Start session")!.handlers.get("click")!();
+    expect(startSession).toHaveBeenCalledOnce();
   });
   it("requires an applied status after dispatch even when a new refresh is pending", async () => {
     const { pane, shot, state, status } = await setup();
