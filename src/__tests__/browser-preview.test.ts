@@ -77,3 +77,20 @@ it("does not mix a pending navigation with another read", async () => {
   f.add()();
   expect(f.addToMessage.mock.calls[0][0]).toContain('url="https://first.invalid/"');
 });
+
+it.each(["reset", "dispose"] as const)("retires pending approval on %s without dispatching", async method => {
+  const f = await fixture();
+  let finish!: () => void;
+  f.gate.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ok: true, token: "fixture" });
+  }));
+  const pending = f.pane.read();
+  f.pane[method]();
+  finish();
+  await pending;
+  expect(f.dispatch).not.toHaveBeenCalled();
+  expect(f.result.hidden).toBe(true);
+  await f.pane.open();
+  await f.pane.read();
+  expect(f.dispatch).toHaveBeenCalledTimes(method === "reset" ? 1 : 0);
+});

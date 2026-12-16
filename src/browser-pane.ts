@@ -50,6 +50,7 @@ export interface BrowserPaneDeps {
   t: Translator;
   invoke: Invoke;
   gate: GateFn;
+  stopping?: () => boolean;
   /** Put text into the chat composer (the user still sends it). */
   addToMessage(text: string): void;
   parse?: (html: string) => Document;
@@ -80,61 +81,106 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
 
   let connected = false;
   let currentUrl = "";
-  const setConnected = (on: boolean) => { connected = on; goBtn.disabled = !on; readBtn.disabled = !on; };
-  setConnected(false);
+  let busy = false;
+  let disposed = false;
+  let revision = 0;
+  const syncButtons = () => {
+    openBtn.disabled = busy || disposed;
+    goBtn.disabled = readBtn.disabled = busy || !connected || disposed;
+  };
+  syncButtons();
+  const retire = () => {
+    revision++;
+    result.hidden = true;
+    result.replaceChildren();
+  };
+  const reset = () => {
+    retire();
+    connected = false;
+    currentUrl = "";
+    busy = false;
+    status.textContent = "";
+    syncButtons();
+  };
+  const begin = () => {
+    retire();
+    busy = true;
+    syncButtons();
+    const started = revision;
+    const current = () => started === revision;
+    const guarded: BrowserDriver = {
+      dispatch: (action, token) => current() ? driver.dispatch(action, token) : Promise.resolve({ ok: false }),
+    };
+    return { current, guarded, finish() { if (current()) { busy = false; syncButtons(); } } };
+  };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
   const message = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 300);
 
   const open = async () => {
-    openBtn.disabled = true; say(t("browser.opening"));
+    if (busy || disposed || deps.stopping?.()) return;
+    const { current, finish } = begin();
+    connected = false;
+    currentUrl = "";
+    say(t("browser.opening"));
     try {
       const cdpUrl = (await invoke("browser_launch", { ts: Date.now() })) as string;
+      if (!current()) return;
       await invoke("browser_connect", { cdpUrl, ts: Date.now() });
-      setConnected(true); say(t("browser.connected"));
-    } catch (e) { setConnected(false); say(t("browser.failed", { detail: message(e) }), true); }
-    finally { openBtn.disabled = false; }
+      if (!current()) return;
+      connected = true; say(t("browser.connected"));
+    } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
+    finally { finish(); }
   };
 
   const go = async () => {
     const url = urlInput.value.trim();
-    if (!connected || !url) return;
+    if (!connected || !url || busy || disposed || deps.stopping?.()) return;
+    const { current, guarded, finish } = begin();
+    currentUrl = "";
     say(t("browser.working"));
     try {
-      const out = await governedBrowser({ op: "navigate", url }, deps.gate, driver);
+      const out = await governedBrowser({ op: "navigate", url }, deps.gate, guarded);
+      if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
       if (!out.result.ok) { say(t("browser.failed", { detail: out.result.error ?? "" }), true); return; }
       currentUrl = typeof out.result.value === "string" ? out.result.value : url;
-      urlInput.value = currentUrl;
+      if (urlInput.value.trim() === url) urlInput.value = currentUrl;
       say(t("browser.loaded", { url: currentUrl }));
-    } catch (e) { say(t("browser.failed", { detail: message(e) }), true); }
+    } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
+    finally { finish(); }
   };
 
   const read = async () => {
-    if (!connected) return;
+    if (!connected || busy || disposed || deps.stopping?.()) return;
+    const { current, guarded, finish } = begin();
     say(t("browser.working"));
     try {
-      const out = await governedBrowser({ op: "read", what: "dom" }, deps.gate, driver);
+      const out = await governedBrowser({ op: "read", what: "dom" }, deps.gate, guarded);
+      if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
       if (!out.result.ok || typeof out.result.value !== "string") { say(t("browser.failed", { detail: out.result.error ?? "" }), true); return; }
       const page = pageText(out.result.value, deps.parse);
-      const url = currentUrl || urlInput.value.trim();
+      const url = currentUrl;
       result.replaceChildren();
       const badge = el("span", "bp-untrusted mono", t("browser.untrusted"));
       const head = el("div", "cp-row-between");
       const add = el("button", "set-btn", t("browser.addToMessage"));
-      add.addEventListener("click", () => deps.addToMessage(fenceUntrusted(url, page.title, page.text)));
+      add.addEventListener("click", () => {
+        if (current()) deps.addToMessage(fenceUntrusted(url, page.title, page.text));
+      });
       head.append(el("div", "company-name", page.title || url), add);
       const body = el("pre", "bp-text");
       body.textContent = page.text.slice(0, 6_000) + (page.text.length > 6_000 ? "\n…" : "");
       result.append(badge, head, body);
       result.hidden = false;
       say(t("browser.readDone", { chars: String(page.text.length) }));
-    } catch (e) { say(t("browser.failed", { detail: message(e) }), true); }
+    } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
+    finally { finish(); }
   };
 
   openBtn.addEventListener("click", () => void open());
   goBtn.addEventListener("click", () => void go());
   readBtn.addEventListener("click", () => void read());
   urlInput.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) void go(); });
-  return { element: root, open, go, read };
+  return { element: root, open, go, read, reset, dispose() { disposed = true; reset(); } };
 }

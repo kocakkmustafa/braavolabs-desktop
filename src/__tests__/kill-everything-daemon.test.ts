@@ -20,6 +20,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
+    activeBrowserReset: vi.fn(),
     activeDispatchStopper: () => { order.push("fence"); },
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0, stopEpoch: 0,
@@ -38,6 +39,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
 describe("killEverything + daemon (actual ui.ts function)", () => {
   it("rejects approvals, fences the native dialog, tells the phone, stops the daemon, tells the phone the result, THEN tears the relay down", async () => {
     const { order, ctx, result } = run(async () => ({ kind: "stopped", runs: 3, approvals: 1 }));
+    expect(ctx.activeBrowserReset).toHaveBeenCalledOnce();
     expect(ctx.stopsRunning).toBe(1);                                         // set before the first await: the phone is refused from the first moment
     expect(await result).toMatchObject({ approvals: 2, native: true, relay: "stopped", daemon: { kind: "stopped", runs: 3, approvals: 1 } });
     expect(ctx.stopsRunning).toBe(0);                                         // and released when the stop is over
