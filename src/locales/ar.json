@@ -183,6 +183,8 @@
   "chat.companyNeeded": "تتطلّب المقارنة شركة نشطة. أدخل معرّف الشركة أو انتقل إلى التتابع.",
   "chat.localModel": "النموذج (اختياري)",
   "chat.directModel": "النموذج (تجاوز اختياري)",
+  "chat.localNoModels": "لا توجد نماذج Ollama مثبّتة. شغّل الأمر ⁦{command}⁩ باسم النموذج ثم أعد المحاولة.",
+  "chat.localRequestFailed": "فشل الطلب إلى Ollama ({status})",
   "chat.localUnreachable": "يتعذّر الوصول إلى Ollama — هل يعمل على {host}؟",
   "chat.noKey": "لا يوجد مفتاح محفوظ لـ{provider}. أضفه ضمن مفاتيح BYOK.",
   "chat.localSource": "محلي · Ollama",

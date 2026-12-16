@@ -183,6 +183,8 @@
   "chat.companyNeeded": "비교에는 활성 회사가 필요합니다. 회사 ID를 입력하거나 캐스케이드로 전환하세요.",
   "chat.localModel": "모델(선택 사항)",
   "chat.directModel": "모델(선택적으로 재정의)",
+  "chat.localNoModels": "설치된 Ollama 모델이 없습니다. 모델 이름을 지정해 {command} 명령을 실행한 후 다시 시도하세요.",
+  "chat.localRequestFailed": "Ollama 요청 실패 ({status})",
   "chat.localUnreachable": "Ollama에 연결할 수 없습니다 — {host}에서 실행 중인가요?",
   "chat.noKey": "저장된 {provider} 키가 없습니다. BYOK 키에서 추가하세요.",
   "chat.localSource": "로컬 · Ollama",

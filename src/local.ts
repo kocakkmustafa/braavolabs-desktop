@@ -97,7 +97,7 @@ export async function ollamaChat(
   if (!res.ok) {
     const body = await boundedJson(res, signal).catch(() => null);
     signal.throwIfAborted();
-    throw new Error(typeof body?.error === "string" && body.error.trim() ? body.error : `Ollama request failed (${res.status})`);
+    throw new Error(typeof body?.error === "string" && body.error.trim() ? body.error : makeT(getLocale())("chat.localRequestFailed", { status: String(res.status) }));
   }
   // A 2xx response can still be partial or invalid. Parsing errors may quote
   // private output, so only send a localized message to the UI and history.
@@ -126,7 +126,7 @@ export async function resolveOllamaModel(
   if (explicit) return explicit;
   const models = await listOllamaModels(host, o);
   if (!models.length) {
-    throw new Error("No local Ollama models installed. Run: ollama pull <model>");
+    throw new Error(makeT(getLocale())("chat.localNoModels", { command: "ollama pull <model>" }));
   }
   return models[0];
 }

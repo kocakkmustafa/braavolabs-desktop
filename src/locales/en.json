@@ -183,6 +183,8 @@
   "chat.companyNeeded": "Compare needs an active company. Enter a Company ID or switch to Cascade.",
   "chat.localModel": "Model (optional)",
   "chat.directModel": "Model (optional override)",
+  "chat.localNoModels": "No local Ollama models installed. Run {command} with the model name, then try again.",
+  "chat.localRequestFailed": "Ollama request failed ({status})",
   "chat.localUnreachable": "Ollama not reachable — is it running on {host}?",
   "chat.noKey": "No {provider} key stored. Add one under BYOK keys.",
   "chat.localSource": "Local · Ollama",
