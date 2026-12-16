@@ -19,7 +19,7 @@ type Nav = {
 export interface SetupDeps {
   t: Translate;
   invoke?: Invoke;
-  vault: KeyVault;
+  vault: Pick<KeyVault, "list" | "add">;
   providers: readonly string[];
   nav?: Nav;
   storage?: Storage2;

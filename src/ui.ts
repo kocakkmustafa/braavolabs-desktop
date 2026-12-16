@@ -1312,7 +1312,7 @@ export function renderWorkspace(deps: UiDeps): void {
   // BRA-UI-11: first-run setup, behind a default-OFF flag (bv.flags.setup = "1"). Flag off: nothing below is created.
   let setupUi: ReturnType<typeof mountSetup> | null = null;
   if (isSetupEnabled() && !isSetupDone()) {
-    const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, vault: deps.vault, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog });
+    const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog });
     root.append(setup.element);
   }
 
@@ -1348,7 +1348,7 @@ export function renderWorkspace(deps: UiDeps): void {
   });
   const secModels = el("div", "sheet-sec");
   secModels.append(
-    keysSec,
+    keysSec.element,
     setRow(t("settings.vendorCli"), t("settings.vendorCliSub"), openCodeBtn),
   );
 
@@ -1608,6 +1608,7 @@ export function renderWorkspace(deps: UiDeps): void {
   let releaseSettingsFocus: (() => void) | undefined;
   sheet.setAttribute("aria-label", t("settings.title"));
   const setSettings = (open: boolean) => {
+    if (!open) keysSec.clearSecret();
     settingsOpen = open;
     syncUpdateAnnouncements();
     backdrop.style.display = open ? "flex" : "none";
@@ -2766,6 +2767,7 @@ export function renderWorkspace(deps: UiDeps): void {
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
+    keysSec.dispose();
     computerPane?.dispose();
     mcpSec.dispose();
     update?.dispose();
@@ -3159,7 +3161,7 @@ function renderAuditRow(e: AuditEntry, t: (key: string) => string): HTMLElement 
  * masked fingerprint the vault returns). The secret input is cleared the instant
  * a key is added so it never lingers in the DOM.
  */
-function renderKeysSection(deps: UiDeps): HTMLElement {
+function renderKeysSection(deps: UiDeps) {
   const { t, vault } = deps;
   const sec = el("div", "keys-sec");
   sec.append(el("div", "rail-section-label", t("keys.title")));
@@ -3167,10 +3169,17 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
   const listEl = el("div", "keys-list");
   const emptyEl = el("div", "keys-empty", t("keys.empty"));
 
+  let disposed = false;
+  let revision = 0;
   const refresh = async () => {
+    const request = ++revision;
     listEl.innerHTML = "";
     let entries;
-    try { entries = await vault.list(); } catch { listEl.append(el("div", "keys-empty", t("keys.failed"))); return; }
+    try { entries = await vault.list(); } catch {
+      if (!disposed && request === revision) listEl.append(el("div", "keys-empty", t("keys.failed")));
+      return;
+    }
+    if (disposed || request !== revision) return;
     if (!entries.length) {
       listEl.append(emptyEl);
       return;
@@ -3184,10 +3193,8 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
       const rm = el("button", "key-remove", "×");
       rm.title = t("keys.remove"); rm.setAttribute("aria-label", `${t("keys.remove")} · ${e.provider}`);
       rm.addEventListener("click", () => {
-        void (async () => {
-          try { await vault.remove(e.provider); await refresh(); }
-          catch { listEl.append(el("div", "keys-empty", t("keys.failed"))); }
-        })();
+        if (request !== revision) return;
+        void mutate(() => vault.remove(e.provider)).catch(reportFailure);
       });
       row.append(rm);
       listEl.append(row);
@@ -3208,18 +3215,28 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
   secretInput.autocomplete = "off";
 
   const addBtn = el("button", "key-add-btn", t("keys.add"));
-  const doAdd = async () => {
-    const secret = secretInput.value.trim();
-    if (!secret) return;
-    addBtn.disabled = true;
+  const clearSecret = () => { secretInput.value = ""; };
+  const reportFailure = () => {
+    if (!disposed) listEl.append(el("div", "keys-empty", t("keys.failed")));
+  };
+  // Setup can close before its write completes. Share one pending write
+  // and refresh the masked list even if the wizard has already closed.
+  const mutate = async (write: () => Promise<void>) => {
+    if (disposed || addBtn.disabled) throw new Error("Key settings unavailable");
+    addBtn.disabled = providerSel.disabled = secretInput.disabled = true;
     try {
-      await vault.add(providerSel.value, secret);
-      secretInput.value = ""; // never linger a raw secret in the DOM
-      await refresh();
-    } catch { listEl.append(el("div", "keys-empty", t("keys.failed"))); } finally {
-      secretInput.value = "";
-      addBtn.disabled = false;
+      await write();
+      if (!disposed) void refresh();
+    } finally {
+      addBtn.disabled = providerSel.disabled = secretInput.disabled = false;
     }
+  };
+  const doAdd = async () => {
+    if (disposed || addBtn.disabled) return;
+    const provider = providerSel.value;
+    const secret = secretInput.value.trim();
+    clearSecret();
+    if (secret) await mutate(() => vault.add(provider, secret)).catch(reportFailure);
   };
   addBtn.addEventListener("click", () => void doAdd());
   secretInput.addEventListener("keydown", (e) => {
@@ -3233,7 +3250,12 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
 
   sec.append(listEl, addRow, note);
   void refresh();
-  return sec;
+  return {
+    element: sec,
+    clearSecret,
+    addFromSetup: (provider: string, secret: string) => mutate(() => vault.add(provider, secret)),
+    dispose() { disposed = true; clearSecret(); },
+  };
 }
 
 /**
