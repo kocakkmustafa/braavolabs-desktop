@@ -561,6 +561,51 @@ describe("setup flow (flag on)", () => {
     expect(el.text()).not.toContain(t("setup.perm.footWait"));
     expect(el.text()).toContain(t("setup.sum.keyLater"));
   });
+  it("retries a failed save on the submitted provider with a cleared, focused input", async () => {
+    stubDom();
+    const add = vi.fn(async (_provider: string, _value: string) => {}).mockRejectedValueOnce(new Error("synthetic"));
+    const ui = mountSetup({ t, vault: { ...createMemoryKeyVault(), add }, providers: ["anthropic", "openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    const input = el.all().find(e => e.tag === "input")!;
+    el.all().find(e => e.tag === "select")!.value = "openai";
+    input.value = "first";
+    el.button(t("setup.key.save")).click(); await flush();
+    expect(el.all().find(e => e.tag === "select")!.value).toBe("openai");
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    input.value = "second";
+    el.button(t("setup.key.save")).click(); await flush();
+    expect(add.mock.calls).toEqual([["openai", "first"], ["openai", "second"]]);
+    expect(el.text()).toContain("openai key saved");
+    ui.dispose();
+  });
+
+  it.each([true, false])("keeps the key form usable across a delayed permission result (save first: %s)", async saveFirst => {
+    stubDom();
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => { finish = resolve; });
+    const invoke = async (cmd: string) => cmd === "computer_status" ? status() : wait;
+    const add = vi.fn(async (_provider: string, _value: string) => {});
+    const ui = mountSetup({ t, invoke, vault: { ...createMemoryKeyVault(), add }, providers: ["anthropic", "openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button("Allow").click();
+    el.button(t("setup.skipComputer")).click();
+    const input = el.all().find(e => e.tag === "input")!;
+    el.all().find(e => e.tag === "select")!.value = "openai";
+    input.value = "synthetic";
+    if (!saveFirst) {
+      finish(); await flush();
+      expect(el.all().find(e => e.tag === "input")).toBe(input);
+    }
+    el.button(t("setup.key.save")).click(); await flush();
+    expect(add).toHaveBeenCalledExactlyOnceWith("openai", "synthetic");
+    finish(); await flush();
+    expect(el.text()).toContain("openai key saved");
+    ui.dispose();
+  });
+
   it("a failed key save shows a plain message and never the key", async () => {
     stubDom();
     const vault = { ...createMemoryKeyVault(), add: async () => { throw new Error("boom sk-secret-xyz"); } };
