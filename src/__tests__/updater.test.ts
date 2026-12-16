@@ -370,6 +370,30 @@ describe("signed update resource lifetime", () => {
 });
 
 describe("engine banner and About", () => {
+  it("does not repaint banner announcements for chunks at the same percentage", async () => {
+    stubDom();
+    let report!: Parameters<UpdaterHandle["download"]>[0];
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const download: UpdaterHandle["download"] = async progress => { report = progress; await gate; };
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: backend(handle({ download })).b }, flagOn);
+    if (!ui) throw new Error("Expected the updater to be enabled");
+    await flush();
+    const banner = ui.banner as unknown as El;
+    const paint = vi.spyOn(banner, "replaceChildren");
+    banner.button("Download").click();
+    report(1, null);
+    expect(paint).toHaveBeenCalledTimes(1);
+    report(300, 1000);
+    report(309, 1000);
+    expect(paint).toHaveBeenCalledTimes(2);
+    expect(banner.text()).toContain("30%");
+    report(310, 1000);
+    expect(banner.text()).toContain("31%");
+    finish(); await flush();
+    expect(banner.hasButton("Restart")).toBe(true);
+    ui.dispose();
+  });
   it("shows the texts of each step; Download and Restart need a press; Later hides", async () => {
     stubDom();
     const install = vi.fn(async () => {});

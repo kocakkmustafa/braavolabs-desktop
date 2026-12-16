@@ -1561,8 +1561,12 @@ export function renderWorkspace(deps: UiDeps): void {
   const pageTabs = new Map<SettingsPageId, HTMLButtonElement>();
   const pagePanels = new Map<SettingsPageId, HTMLElement>();
   let currentPage: SettingsPageId = SETTINGS_PAGE_IDS[0];
+  const syncUpdateAnnouncements = () => {
+    update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
+  };
   const showPage = (id: SettingsPageId, focus = false) => {
     currentPage = id;
+    syncUpdateAnnouncements();
     for (const pid of SETTINGS_PAGE_IDS) {
       const on = pid === id;
       const tab = pageTabs.get(pid)!, panel = pagePanels.get(pid)!;
@@ -1597,6 +1601,7 @@ export function renderWorkspace(deps: UiDeps): void {
   sheet.setAttribute("aria-label", t("settings.title"));
   const setSettings = (open: boolean) => {
     settingsOpen = open;
+    syncUpdateAnnouncements();
     backdrop.style.display = open ? "flex" : "none";
     releaseSettingsFocus?.(); releaseSettingsFocus = undefined;
     if (open) { releaseSettingsFocus = containDialog(sheet, () => setSettings(false)); sheetClose.focus(); }

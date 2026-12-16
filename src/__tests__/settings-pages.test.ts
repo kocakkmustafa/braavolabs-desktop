@@ -40,3 +40,10 @@ it("ayarlar penceresi tablist/tabpanel, yön eşitleme ve tüm mevcut işlev bö
     expect(src).toContain(needle);
   expect(src).toContain('"tablist"'); expect(src).toContain('"tabpanel"'); expect(src).toContain("nextSettingsPage");
 });
+
+it("hands banner announcements to About only while that settings page is visible", () => {
+  const src = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+  expect(src).toContain('update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite")');
+  expect(src).toMatch(/currentPage = id;\s*syncUpdateAnnouncements\(\);/);
+  expect(src).toMatch(/settingsOpen = open;\s*syncUpdateAnnouncements\(\);/);
+});

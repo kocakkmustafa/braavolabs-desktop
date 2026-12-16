@@ -72,8 +72,13 @@ export function mountUpdate(deps: UpdateUiDeps, flagStorage?: FlagStorage): Upda
     acts.append(dl, later);
     banner.replaceChildren(make("span", "update-glyph", "↓"), text, acts);
   };
+  let lastProgress: EngineState | undefined;
   const paintEngineBanner = (s: EngineState) => {
     const show = engineBannerVisible(s);
+    // Each native chunk triggers a callback, including when the total is unknown.
+    const progress = show && s.phase === "downloading" ? s : undefined;
+    if (progress && lastProgress && progress.version === lastProgress.version && progress.percent === lastProgress.percent) return;
+    lastProgress = progress;
     banner.hidden = !show;
     if (!show) { banner.replaceChildren(); return; }
     const version = s.version!;
