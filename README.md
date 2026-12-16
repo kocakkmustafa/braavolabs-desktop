@@ -6,10 +6,9 @@ the same Braavolabs server that powers the CLI, in a warm-graphite three-pane UI
 Support: [support@yulalab.com](mailto:support@yulalab.com).
 
 > **Server = orchestration.** The Braavolabs server owns multi-model routing,
-> cascade, and savings. The desktop adds two **Lane-A** side-channels that do
-> NOT touch the server — **Local (Ollama)** and **BYOK Direct** — but even these
-> carry no AI/orchestration logic in the Rust host: dispatch and provider request
-> shaping live in the frontend TypeScript; the host is a thin secret-store pipe.
+> cascade, and savings. **Local (Ollama)** and **BYOK Direct** send prompts
+> directly to Ollama or the selected provider. The TypeScript frontend prepares
+> these requests and the Rust host handles key storage.
 
 ---
 
@@ -77,21 +76,23 @@ desktop/
 
 ### Panes
 
-- **Left rail** — connection status, New chat, memory-vault link, **BYOK keys**
-  (masked list + add/remove), **Lane-B · your CLIs** (claude/codex detection +
-  ToS-risk + launch command), savings summary.
-- **Center** — multi-model chat, four source lanes. Server: **Cascade** (sync
+- **Left rail** — New chat, session history, connection status, savings and Settings.
+  Manage **BYOK keys** under **Settings → Models and keys**.
+- **Code → Your CLIs** — check whether `claude` or `codex` is installed, review
+  the vendor risk note and copy the launch command for your own terminal.
+- **Center** — multi-model chat with five modes. Server: **Cascade** (sync
   `/research/cascade`) and **Compare** (async `/research/compare` → poll
   `/research/:id`, ember "N faces thinking" spinner) — each candidate an arc-rim
   card, final synthesis card, ember `≈ saved $X` footer shown **only when the
-  server reports a real positive figure** (never fabricated). Lane-A (server
-  bypass): **Local** (Ollama) and **Direct** (BYOK provider) — see below.
-- **Right inspector** — two tabs. **Inspector**: last call's tier / model /
+  server reports a real positive figure** (never fabricated). **Local** (Ollama)
+  and **Direct** (BYOK provider) bypass the server. **Daemon** sends your
+  message to the local `braavo` daemon.
+- **Right inspector** — three tabs. **Inspector**: last call's tier / model /
   provider / confidence / escalated / cost breakdown (cascade), or per-model /
   synthesis / cost (compare). **Activity**: the governance **Policy** table
   (which kinds auto-run vs. ask) + the append-only **audit** ledger (newest
-  first). Side-effecting lanes (Direct, Lane-B launch) carry a `governed` badge
-  and pop the **approval modal** before running.
+  first). **Changes** shows files changed in the selected Git repository.
+  Sending a Direct request and revealing a CLI launch command both require approval.
 
 Design tokens live in `src/styles.css` (system "Ilık Grafit"): a warm grey scale
 (dark `--bg: #121110`, light `--bg: #ece9e4`), no accent colour; the primary button
@@ -133,10 +134,10 @@ Base URL: `VITE_BRAAVOLABS_API_URL` at build time, else `https://braavolabs.com/
 
 ---
 
-## Lane-A — Local (Ollama) & BYOK Direct (server-bypassing)
+## Local (Ollama) and BYOK Direct
 
-The chat composer has four source lanes: **Cascade** and **Compare** hit the
-Braavolabs server (above); **Local** and **Direct** bypass it entirely.
+Choose **Local** or **Direct** to send a prompt without routing it through the
+Braavolabs server.
 
 ### Local · Ollama (`local.ts`)
 
@@ -190,21 +191,20 @@ and `frame-ancestors 'none'` are preserved.
 
 ---
 
-## Lane-B · your own CLIs (SAFE-SPAWN)
+## Your CLIs
 
-Lane-B lets Braavolabs run **your OWN, already-signed-in vendor CLI** (`claude` /
-`codex`) instead of a key or the Braavolabs server. It is a thin, opaque passthrough —
-NOT a re-implementation of the vendor and NOT an OAuth client. The contract
-(ported from the CLI's adversarially-verified `forge/spawn.ts`; enforced by
-construction in `src/spawn.ts` + `src-tauri/src/lib.rs`):
+Sign in to `claude` or `codex` using the vendor's CLI. Open **Code → Your CLIs**
+in Braavolabs to get the command for your terminal. The desktop app does not
+read the session output. The implementation in `src/spawn.ts` and
+`src-tauri/src/lib.rs` follows the CLI's `forge/spawn.ts` contract.
 
 | # | Rule | How it's enforced |
 |---|---|---|
-| a | **No vendor OAuth.** You must have logged in with the official binary yourself. | Lane-B never initiates/brokers a vendor sign-in — there is no auth code path. |
+| a | **No vendor OAuth.** You must have logged in with the official binary yourself. | Braavolabs does not sign you in to the vendor. |
 | b | **Only the official binary is a target; launch is an argv ARRAY.** | `buildLaunchCommand` returns `{argv, cliDelegation}` arrays — never a shell string, so `"hi; rm -rf /"` stays one inert element (no injection seam). |
 | c | **A vendor session's stdout/stderr is OPAQUE.** | The desktop never opens a vendor session in-process; the real interactive run is delegated to `braavo spawn`, which uses `stdio:"inherit"` and captures/parses nothing. |
 | d | **Token/cookie files are NEVER touched.** | Detection (`spawn_probe`) probes ONLY `PATH` + neutral bin prefixes (`knownPaths` — homebrew, `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin` for codex). It never reads `~/.claude*`, `~/.codex*`, `auth.json`, or any config dir. Version comes from `<bin> --version` only. |
-| f | **Per-vendor ToS-risk is surfaced.** | `VENDOR_SPECS.risk` — claude = *SAFE, volatile*; codex = *SAFE, lowest risk* — shown steel in the rail. |
+| f | **Per-vendor ToS-risk is surfaced.** | `VENDOR_SPECS.risk` — claude = *SAFE, volatile*; codex = *SAFE, lowest risk* — shown under **Your CLIs**. |
 | g | **Absent binary degrades to the API-key path.** | `spawnFallbackMessage` → "use API key → Direct" (`braavo direct anthropic\|openai …`); never a fabricated result. |
 
 ### Detection + launch-command in the UI; a sandboxed PTY host in Rust
@@ -215,9 +215,10 @@ does the two safe things and **delegates the interactive session to the proven C
 1. **Detect** — the Rust `spawn_probe` command answers *installed? which path?
    what version?* and NOTHING else. Its discovery mirrors the TS `knownPaths`
    contract (neutral paths only) and it never streams a vendor session.
-2. **Launch** — the rail's **Copy launch command** reveals the argv and copies
-   `braavo spawn <vendor>`, which you paste into your terminal. That CLI path
-   already implements the opaque `stdio:"inherit"` passthrough (rules b, c).
+2. **Copy launch command** — after approval, Braavolabs shows
+   `braavo spawn <vendor>` and tries to copy it. If clipboard access fails,
+   copy the displayed command yourself. Run it in your terminal. The CLI uses
+   `stdio:"inherit"` (rules b, c).
 
 The Rust host additionally contains a real PTY implementation (`pty_spawn`,
 `pty_write`, `pty_resize`, `pty_kill` in `src-tauri/src/lib.rs`, built on the
@@ -287,8 +288,8 @@ what actually runs. Generic fields are sanitized to a bounded line; MCP uses
 complete JSON-quoted fields and refuses a preview that cannot fit so the webview can't inject fake dialog
 chrome. The in-app arc-rim modal remains a rich preview, but the native dialog is
 the **trust anchor** — a webview can neither forge an OS click nor control what the
-dialog says. The Lane-A Direct, Lane-B launch, and Local lanes funnel through this
-gate.
+dialog says. The policy gate applies to Direct and Local requests and to showing
+a CLI launch command.
 
 > **Human gate:** the native dialog's actual rendering and click flow require
 > verification in a GUI session (`cargo tauri dev`). Host wiring, fail-closed
@@ -490,7 +491,7 @@ today, but only after a real, provider-bound, human-approved grant).
   `cargo tauri build` produces native artifacts; successful compilation does not
   establish GUI or signed-distribution acceptance. (`pnpm --filter
   @braavolabs/desktop dev:ui` serves just the frontend in a browser.)
-- **Live Lane-A dispatch** — driving a real Ollama daemon (Local) or a real BYOK
+- **Live Local and Direct requests** — driving a real Ollama daemon (Local) or a real BYOK
   key against a provider (Direct) needs those services present; the request
   shaping is unit-tested with injected fetch, but an end-to-end round-trip is a
   GUI/live-service gate.
