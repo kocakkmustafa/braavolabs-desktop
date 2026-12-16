@@ -29,9 +29,9 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
     stopDaemonWork, settleWithin, STOP_STEP_TIMEOUT_MS,
     setTimeout: (...a: Parameters<typeof setTimeout>) => setTimeout(...a), clearTimeout: (...a: Parameters<typeof clearTimeout>) => clearTimeout(...a),
     Date, Promise,
-    globalThis: opts.browser ? { __TAURI__: { core: { invoke: async () => { order.push("browser"); return opts.browser!(); } } } } : {},
+    globalThis: opts.browser ? { __TAURI__: { core: { invoke: (cmd: string) => { order.push(cmd); return opts.browser!(); } } } } : {},
   };
-  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void> }) => Promise<{ approvals: number; native: boolean; relay: string; daemon: DaemonStopOutcome }>;
+  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void> }) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
   const start = () => killEverything({ invalidate: opts.invalidate ?? (async () => { order.push("native"); }) });
   return { order, ctx, start, result: start() };
 }
@@ -94,23 +94,41 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     expect(order.at(-1)).toBe("relay");
   });
 
+  it("sends browser disconnect before awaiting authority revocation", async () => {
+    const pending = deferredReply<void>();
+    const { order, result } = run(null, { invalidate: () => pending.promise, browser: async () => undefined });
+    const immediate = order.slice();
+    pending.resolve();
+    expect(immediate).toEqual(["approvals", "fence", "browser_disconnect"]);
+    expect(await result).toMatchObject({ browser: "requested", native: true });
+  });
+
+  it.each(["throw", "reject"])("reports a browser %s without losing the other Stop steps", async mode => {
+    const { result } = run(null, { browser: () => {
+      if (mode === "throw") throw new Error("offline");
+      return Promise.reject(new Error("offline"));
+    } });
+    expect(await result).toMatchObject({ browser: "failed", native: true, relay: "stopped" });
+  });
+
   it("negative (BRA-260 review a): a phone teardown that never returns is reported as 'failed' after the limit, and the browser step still runs", async () => {
     vi.useFakeTimers();
     const { order, result } = run(async () => ({ kind: "stopped", runs: 0, approvals: 0 }), { relay: () => new Promise<void>(() => {}), browser: async () => undefined });
     await vi.advanceTimersByTimeAsync(STOP_STEP_TIMEOUT_MS + 100);
     expect(await result).toMatchObject({ relay: "failed" });
-    expect(order.at(-1)).toBe("browser");
+    expect(order.filter(step => step === "browser_disconnect")).toHaveLength(1);
+    expect(order.indexOf("browser_disconnect")).toBeLessThan(order.indexOf("daemon(flag on)"));
   });
 
   it("negative (BRA-260 review a): a browser disconnect that never returns does not hold Stop; worst case is bounded", async () => {
     vi.useFakeTimers();
     const { ctx, result } = run(async () => ({ kind: "stopped", runs: 0, approvals: 0 }), { browser: () => new Promise<unknown>(() => {}) });
     await vi.advanceTimersByTimeAsync(STOP_STEP_TIMEOUT_MS + 100);
-    expect(await result).toMatchObject({ daemon: { kind: "stopped" } });
+    expect(await result).toMatchObject({ browser: "failed", daemon: { kind: "stopped" } });
     expect(ctx.stopsRunning).toBe(0);
   });
 
-  it("the worst case is measured, not added up: with EVERY step hanging (native, both phone lines, daemon, relay, browser) Stop still ends within 25 s of virtual time", async () => {
+  it("the worst case is measured, not added up: with EVERY step hanging (native, both phone lines, daemon, relay, browser) Stop still ends within 20 s of virtual time", async () => {
     vi.useFakeTimers();
     const never = () => new Promise<never>(() => {});
     const { ctx, result } = run(never, { invalidate: never, relay: never, browser: never, audit: never });
@@ -120,9 +138,9 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     while (!settled && Date.now() - t0 < 60_000) await vi.advanceTimersByTimeAsync(100);
     const elapsed = Date.now() - t0;
     expect(settled).toBe(true);
-    expect(elapsed).toBeLessThanOrEqual(25_000);
-    // 4 s native + 1.5 s phone + 8 s daemon + 1.5 s phone + 4 s relay + 4 s browser = 23 s: a step that lost its limit would show here
-    expect(elapsed).toBeGreaterThanOrEqual(23_000);
+    expect(elapsed).toBeLessThanOrEqual(20_000);
+    // 4 s native and browser together + 1.5 s phone + 8 s daemon + 1.5 s phone + 4 s relay = 19 s: a step that lost its limit would show here
+    expect(elapsed).toBeGreaterThanOrEqual(19_000);
     expect(ctx.stopsRunning).toBe(0);
   });
 });
