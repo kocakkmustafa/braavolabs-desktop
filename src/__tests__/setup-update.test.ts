@@ -263,6 +263,14 @@ describe("permission rows come from real reports", () => {
     expect(computerReady(mapPermissions({ supported: true, accessibility: true, screenRecording: true }, "prompt", none, none))).toBe(true);
     expect(computerReady(mapPermissions(host, "granted", none, none))).toBe(false);
   });
+  it("never infers readiness from missing, duplicate or unsupported host permissions", () => {
+    const screen = { id: "screen", state: "granted" } as const;
+    expect(computerReady([])).toBe(false);
+    expect(computerReady([screen])).toBe(false);
+    expect(computerReady([screen, screen, { id: "microphone", state: "granted" }])).toBe(false);
+    expect(computerReady(mapPermissions({ supported: false, accessibility: true, screenRecording: true }, "granted", none, none))).toBe(false);
+    expect(summarize({ supported: true, rows: [], keyProvider: null }, makeT("en"))[0].tone).not.toBe("done");
+  });
   it("reads an unknown host answer defensively and plans the steps", () => {
     expect(readHostStatus(null)).toBeNull();
     expect(readHostStatus({ accessibility: true })).toBeNull();
@@ -359,6 +367,99 @@ describe("setup flow (flag on)", () => {
     el.button("Fix").click();
     expect(el.text()).toContain("Give Valar permissions");
   });
+  it("loses readiness on an unreadable refresh and recovers only after explicit grants", async () => {
+    stubDom();
+    let focus!: () => void;
+    vi.stubGlobal("addEventListener", (event: string, fn: () => void) => { if (event === "focus") focus = fn; });
+    const granted = status({ screenRecording: true, accessibility: true });
+    const invoke = vi.fn().mockResolvedValueOnce(granted).mockRejectedValueOnce(new Error("unreadable")).mockResolvedValueOnce(granted);
+    const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.text()).toContain(t("setup.perm.footReady"));
+    focus(); await flush();
+    expect(el.text()).not.toContain(t("setup.perm.footReady"));
+    expect(el.hasButton(t("setup.next"))).toBe(false);
+    expect(el.hasButton(t("setup.skipComputer"))).toBe(true);
+    el.button(t("panel.retry")).click(); await flush();
+    expect(el.text()).toContain(t("setup.perm.footReady"));
+    ui.dispose();
+  });
+  it("ignores an earlier grant that arrives after a newer permission check", async () => {
+    stubDom();
+    let focus!: () => void;
+    vi.stubGlobal("addEventListener", (event: string, fn: () => void) => { if (event === "focus") focus = fn; });
+    let late!: (value: unknown) => void;
+    const invoke = vi.fn().mockResolvedValueOnce(status())
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; })).mockResolvedValueOnce(status());
+    const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    focus(); focus(); await flush();
+    late(status({ accessibility: true, screenRecording: true })); await flush();
+    expect(el.text()).not.toContain(t("setup.perm.footReady"));
+    expect(el.hasButton(t("setup.skipComputer"))).toBe(true);
+    ui.dispose();
+  });
+  it("summarizes an existing provider using only known names from the masked list", async () => {
+    stubDom();
+    const vault = { ...createMemoryKeyVault(), get: vi.fn(), list: vi.fn(async () => [
+      { provider: "untrusted-label", masked: "hidden" }, { provider: "openai", masked: "hidden" },
+    ]) };
+    const ui = mountSetup({ t, invoke: async () => status({ supported: false }), vault, providers: ["anthropic", "openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.text()).toContain("openai key saved");
+    expect(el.text()).not.toMatch(/untrusted-label|hidden|No key added yet/);
+    expect(el.all().some(e => e.tag === "input")).toBe(false);
+    expect(vault.list).toHaveBeenCalledOnce();
+    expect(vault.get).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+  it("keeps the key step and Fix available when only an unknown provider exists", async () => {
+    stubDom();
+    const vault = { ...createMemoryKeyVault(), list: async () => [{ provider: "untrusted-label", masked: "hidden" }] };
+    const ui = mountSetup({ t, invoke: async () => status({ supported: false }), vault, providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.hasButton(t("setup.key.save"))).toBe(true);
+    el.button(t("setup.key.later")).click();
+    expect(el.text()).toContain(t("common.unknown"));
+    expect(el.text()).not.toMatch(/untrusted-label|hidden|key saved|No key added yet/);
+    el.button(t("setup.fix")).click();
+    expect(el.hasButton(t("setup.key.save"))).toBe(true);
+    ui.dispose();
+  });
+  it("summarizes the submitted provider even if selection changes during save", async () => {
+    stubDom();
+    let finish!: () => void;
+    const add = vi.fn((_provider: string, _value: string) => new Promise<void>(resolve => { finish = resolve; }));
+    const ui = mountSetup({ t, vault: { ...createMemoryKeyVault(), add }, providers: ["anthropic", "openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    const select = el.all().find(e => e.tag === "select")!;
+    select.value = "openai";
+    el.all().find(e => e.tag === "input")!.value = "synthetic-value";
+    el.button(t("setup.key.save")).click();
+    select.value = "anthropic";
+    finish(); await flush();
+    expect(add).toHaveBeenCalledExactlyOnceWith("openai", "synthetic-value");
+    expect(el.text()).toContain("openai key saved");
+    expect(el.text()).not.toMatch(/anthropic key saved|synthetic-value/);
+    ui.dispose();
+  });
+  it("does not turn failed checks into an unsupported host or an empty vault", async () => {
+    stubDom();
+    const vault = { ...createMemoryKeyVault(), list: async () => { throw Error("synthetic failure"); } };
+    const ui = mountSetup({ t, invoke: async () => null, vault, providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.key.later")).click();
+    expect(el.text()).not.toContain(t("setup.sum.macOnly"));
+    expect(el.text()).not.toContain(t("setup.sum.keyLater"));
+    expect(el.all().filter(e => e.textContent === t("common.unknown"))).toHaveLength(2);
+    ui.dispose();
+  });
   it("off macOS the permission step does not exist and the summary says macOS only", async () => {
     stubDom();
     const ui = mountSetup({ t, invoke: async () => status({ supported: false }), vault: createMemoryKeyVault(), providers: ["anthropic"], storage: mem() });
@@ -368,6 +469,8 @@ describe("setup flow (flag on)", () => {
     expect(el.text()).toContain("Model provider key");
     el.button("Add later").click();
     expect(el.text()).toContain("Computer control is available on macOS only.");
+    expect(el.text()).not.toContain(t("setup.perm.footWait"));
+    expect(el.text()).toContain(t("setup.sum.keyLater"));
   });
   it("a failed key save shows a plain message and never the key", async () => {
     stubDom();

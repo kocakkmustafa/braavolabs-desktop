@@ -54,6 +54,7 @@ export function readHostStatus(raw: unknown): HostStatus | null {
 
 /** The three rows from real reports. `asked` = rows the user pressed "Allow" on; `later` = rows postponed. */
 export function mapPermissions(host: HostStatus, mic: MicReport, asked: ReadonlySet<PermId>, later: ReadonlySet<PermId>): PermRow[] {
+  if (!host.supported) return [];
   const granted: Record<PermId, boolean> = { screen: host.screenRecording, accessibility: host.accessibility, microphone: mic === "granted" };
   return PERM_IDS.map(id => {
     if (granted[id]) return { id, state: "granted" as const };
@@ -67,7 +68,11 @@ export function mapPermissions(host: HostStatus, mic: MicReport, asked: Readonly
 export const grantedCount = (rows: readonly PermRow[]): number => rows.filter(r => r.state === "granted").length;
 
 /** Computer control needs both host permissions; the microphone is for dictation only. */
-export const computerReady = (rows: readonly PermRow[]): boolean => rows.filter(r => r.id !== "microphone").every(r => r.state === "granted");
+export const computerReady = (rows: readonly PermRow[]): boolean =>
+  ["screen", "accessibility"].every(id => {
+    const reports = rows.filter(r => r.id === id);
+    return reports.length === 1 && reports[0].state === "granted";
+  });
 
 export const SETTINGS_PANE: Record<PermId, string> = { screen: "screen", accessibility: "accessibility", microphone: "microphone" };
 
@@ -95,17 +100,21 @@ export interface SummaryRow { id: "permissions" | "key"; tone: SummaryTone; text
 
 /** One line of the summary per planned/known step; the words come from the catalogue through `t`. */
 export function summarize(opts: {
-  supported: boolean; rows: readonly PermRow[]; keyProvider: string | null;
+  supported: boolean | null; rows: readonly PermRow[];
+  /** Known provider, null for an empty list, undefined for an unknown result. */
+  keyProvider: string | null | undefined;
 }, t: (key: string, vars?: Record<string, string | number>) => string): SummaryRow[] {
   const out: SummaryRow[] = [];
-  if (!opts.supported) out.push({ id: "permissions", tone: "wait", text: t("setup.sum.macOnly") });
+  if (opts.supported === null || (opts.supported && opts.rows.length === 0)) {
+    out.push({ id: "permissions", tone: "wait", text: t("common.unknown") });
+  } else if (!opts.supported) out.push({ id: "permissions", tone: "wait", text: t("setup.sum.macOnly") });
   else {
     const n = grantedCount(opts.rows);
     const total = opts.rows.length;
-    out.push({ id: "permissions", tone: n === total ? "done" : computerReady(opts.rows) ? "wait" : "err", text: t("setup.sum.perms", { n, total }) });
+    out.push({ id: "permissions", tone: !computerReady(opts.rows) ? "err" : n === total ? "done" : "wait", text: t("setup.sum.perms", { n, total }) });
   }
   out.push(opts.keyProvider
     ? { id: "key", tone: "done", text: t("setup.sum.keyDone", { provider: opts.keyProvider }) }
-    : { id: "key", tone: "wait", text: t("setup.sum.keyLater") });
+    : { id: "key", tone: "wait", text: t(opts.keyProvider === null ? "setup.sum.keyLater" : "common.unknown") });
   return out;
 }
