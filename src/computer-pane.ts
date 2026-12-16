@@ -77,8 +77,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     session.readGranted = false;
     clearPreview();
   };
+  const active = (s: ComputerStatus["session"]) =>
+    !!s && s.remainingSecs > 0 && s.actions < s.maxActions;
   const canRead = (s: ComputerStatus, id: string) =>
-    s.supported && s.accessibility && s.screenRecording && !!s.session && s.session.remainingSecs > 0
+    s.supported && s.accessibility && s.screenRecording && active(s.session)
     && s.allowApps.includes(id) && !s.apps.some(a => a.bundleId === id && a.blocked);
 
   const permCard = (key: "screen" | "accessibility", granted: boolean) => {
@@ -121,12 +123,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const renderSession = (s: ComputerStatus) => {
     sessionBox.replaceChildren();
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
-    if (s.session) {
-      if (s.session.remainingSecs > 0) {
-        session.id = s.session.id;
-        session.readGranted = s.session.readGranted;
-        expiry = setTimeout(resetSession, s.session.remainingSecs * 1000);
-      }
+    if (s.session && active(s.session)) {
+      session.id = s.session.id;
+      session.readGranted = s.session.readGranted;
+      expiry = setTimeout(() => {
+        resetSession();
+        renderSession({ ...s, session: null });
+      }, s.session.remainingSecs * 1000);
       const banner = el("div", "cc-banner", t("computer.active", {
         actions: String(s.session.actions), max: String(s.session.maxActions),
         minutes: String(Math.floor(s.session.remainingSecs / 60)), seconds: String(s.session.remainingSecs % 60).padStart(2, "0"),
@@ -152,7 +155,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (previewApp) pick.value = previewApp;
       const test = el("button", "set-btn", t("computer.testShot"));
       pick.addEventListener("change", clearPreview);
-      test.disabled = !ready || !session.id || s.session.actions >= s.session.maxActions;
+      test.disabled = !ready || !session.id;
       test.addEventListener("click", () => void screenshot({ bundleId: pick.value, name: pick.selectedOptions[0]?.textContent ?? undefined }));
       const row = el("div", "cp-inline"); row.append(pick, test, stop);
       sessionBox.append(banner, row);
@@ -165,27 +168,29 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
-  async function refresh(): Promise<void> {
-    if (disposed || stopping) return;
+  async function refresh(): Promise<boolean> {
+    if (disposed || stopping) return false;
     const request = ++statusRequest;
     try {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
-      if (disposed || request !== statusRequest) return;
+      if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
-      if (!fresh.session || fresh.session.id !== session.id || fresh.session.remainingSecs <= 0 || !fresh.supported) {
+      if (!active(fresh.session) || fresh.session?.id !== session.id || !fresh.supported) {
         resetSession();
       } else if (previewApp && !canRead(fresh, previewApp)) {
         clearPreview();
       }
       state = fresh;
-      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return; }
+      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
+      return true;
     } catch (e) {
-      if (disposed || request !== statusRequest) return;
+      if (disposed || request !== statusRequest) return false;
       resetSession();
       say(message(e), true);
+      return false;
     }
   }
 
@@ -204,8 +209,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       });
       if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
-      await refresh();
+      const applied = await refresh();
       if (!current()) return;
+      if (!applied) { clearPreview(); return; }
       if (!out.result.ok || !out.result.png) { say(out.result.error ?? t("computer.failed"), true); return; }
       shot.src = `data:image/png;base64,${out.result.png}`; shot.hidden = false;
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));

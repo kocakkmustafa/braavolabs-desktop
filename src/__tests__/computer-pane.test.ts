@@ -109,12 +109,37 @@ describe("computer pane preview lifetime", () => {
   });
   it("expires the preview even when there is no subsequent refresh", async () => {
     vi.useFakeTimers();
-    const { pane, shot } = await setup();
+    const { pane, shot, root } = await setup();
     await pane.screenshot(app);
     expect(shot.hidden).toBe(false);
     vi.advanceTimersByTime(30_000);
+    expect(root.all().some(n => n.textContent === "Start session")).toBe(true);
     expect(shot.src).toBeUndefined();
     expect(pane.session.id).toBe("");
+  });
+  it("requires an applied status after dispatch even when a new refresh is pending", async () => {
+    const { pane, shot, state, status } = await setup();
+    const old = deferred<ComputerStatus>();
+    const fresh = deferred<ComputerStatus>();
+    const started = deferred<void>();
+    status.mockImplementationOnce(() => { started.resolve(); return old.promise; }).mockReturnValueOnce(fresh.promise);
+    const result = pane.screenshot(app);
+    await started.promise;
+    const current = pane.refresh();
+    old.resolve({ ...state, session: null });
+    await result;
+    expect(shot.src).toBeUndefined();
+    fresh.resolve(structuredClone(state));
+    await current;
+    expect(shot.src).toBeUndefined();
+  });
+  it("retires a session when the final action is used", async () => {
+    const { pane, shot, state, root } = await setup();
+    state.session!.actions = state.session!.maxActions;
+    await pane.screenshot(app);
+    expect(shot.src).toBeUndefined();
+    expect(pane.session.id).toBe("");
+    expect(root.all().some(n => n.textContent === "Start session")).toBe(true);
   });
   it("ignores an old status response after Stop", async () => {
     const { status, pane, state, clickStop } = await setup();
