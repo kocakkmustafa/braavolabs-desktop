@@ -56,6 +56,7 @@ export function mountUpdate(deps: UpdateUiDeps, flagStorage?: FlagStorage): Upda
 
   const banner = make("div", "update-banner");
   banner.setAttribute("role", "status");
+  banner.tabIndex = -1;
   banner.hidden = true;
   const paintBanner = (s: UpdateState) => {
     const show = bannerVisible(s);
@@ -106,7 +107,11 @@ export function mountUpdate(deps: UpdateUiDeps, flagStorage?: FlagStorage): Upda
     }
     const text = make("span", "update-banner-text");
     text.append(make("b", undefined, title), make("span", undefined, ` · ${hint}`));
+    // Keep the keyboard position when the action disappears. Restart must
+    // still require a deliberate move from the status to the new button.
+    const losingFocus = document.activeElement !== banner && banner.contains(document.activeElement);
     banner.replaceChildren(make("span", "update-glyph", glyph), text, acts);
+    if (losingFocus) banner.focus();
   };
   const unsubBanner = engine ? engine.subscribe(paintEngineBanner) : checker.subscribe(paintBanner);
   if (mode === "auto") void (engine ? engine.check() : checker.auto());
