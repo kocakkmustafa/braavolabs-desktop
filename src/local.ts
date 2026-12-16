@@ -1,4 +1,5 @@
 import { withinRequestBudget, boundedJson } from "./request-budget";
+import { getLocale, makeT } from "./i18n";
 /**
  * Lane-A local — talk directly to a local Ollama server from the webview. No
  * keys, no Braavolabs-server round-trip, works offline after the initial account sign-in and local model installation. A VERBATIM port of the
@@ -96,10 +97,17 @@ export async function ollamaChat(
     const body = await boundedJson(res, signal);
     throw new Error(body?.error ?? `Ollama request failed (${res.status})`);
   }
-  const body = await boundedJson(res, signal);
-  const content = body?.message?.content ?? "";
+  // A 2xx response can still be partial or invalid. Parsing errors may quote
+  // private output, so only send a localized message to the UI and history.
+  const body = await boundedJson(res, signal).catch(() => null);
   signal.throwIfAborted();
-  return { content: String(content), model: String(body?.model ?? model) };
+  const content = body?.message?.content;
+  if (typeof content !== "string" || !content.trim() || body.error != null ||
+      (body.message?.role !== undefined && body.message.role !== "assistant") ||
+      (body.done !== undefined && body.done !== true)) {
+    throw new Error(makeT(getLocale())("chat.empty"));
+  }
+  return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
   }, o);
 }
 
