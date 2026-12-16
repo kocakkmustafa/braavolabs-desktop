@@ -28,6 +28,32 @@ describe("all fourteen desktop catalogues", () => {
     // Selecting this suggestion leaves the composer ready for a task description.
     expect(t("chat.suggest.c.prompt")).toMatch(/ $/);
   });
+  it.each(LOCALES.filter(locale => locale !== "en"))("localizes desktop navigation, panels and feedback in %s", locale => {
+    const t = makeT(locale);
+    const keys = [
+      "sessions.yesterday", "sessions.last7", "sessions.older", "rail.search", "rail.surfaces", "rail.profileName",
+      "chat.retry", "chat.dismiss", "chat.statusDone", "chat.seeDetails", "chat.seeChanges", "changes.tab", "changes.root",
+      "panel.tabs", "panel.tab.agents", "panel.tab.org", "panel.tab.work", "panel.tab.routines", "panel.tab.reports",
+      "panel.dept.management", "panel.dept.research", "panel.dept.growth", "panel.dept.operations", "panel.dept.engineering",
+      "panel.dept.other", "panel.settingsNote", "panel.openSettings", "panel.approvalsPending",
+      "settings.page.appearance", "settings.page.keys", "settings.page.connectors", "settings.page.approvals",
+      "settings.page.companion", "settings.page.privacy", "toast.info", "toast.done", "toast.error", "toast.dismiss",
+      "offline.title", "offline.sub", "offline.back", "palette.title", "palette.placeholder", "palette.empty", "palette.toggleTheme",
+    ];
+    // A shared spelling is legitimate only for that specific value and language.
+    const shared: Record<string, Record<string, string>> = {
+      "panel.tab.agents": { fr: "Agents" },
+      "panel.tab.routines": { fr: "Routines" },
+      "panel.dept.management": { de: "Management" },
+      "toast.info": { de: "Info", fr: "Info", it: "Info", id: "Info" },
+      "toast.error": { "es-419": "Error" },
+    };
+    expect(keys.filter(key => t(key).trim() === MESSAGES.en[key].trim() && t(key) !== shared[key]?.[locale])).toEqual([]);
+    expect(t("offline.sub")).toContain("Braavolabs");
+    for (const count of [1, 2, 1234]) {
+      expect(t("panel.approvalsPending", { count })).toContain(new Intl.NumberFormat(locale).format(count));
+    }
+  });
   // Codex P2 on #58: a value whose UTF-8 bytes were read as Latin-1 ("teléfono" → "telÃ©fono", Japanese → "ã¹ãã…") passes every
   // key/placeholder check above. A string is such mojibake when every character is below U+0100 and its bytes, taken as
   // UTF-8, decode cleanly to something else; honest Latin text ("teléfono") is not valid UTF-8 that way.
