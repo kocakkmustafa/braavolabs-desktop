@@ -5,7 +5,7 @@
  * Status is glyph + word + colour (colour only touches the glyph).
  */
 import {
-  bannerVisible, createUpdateChecker, isReleaseUrl, isUpdateEnabled,
+  bannerVisible, createUpdateChecker, isReleaseUrl, updateMode,
   type FlagStorage, type Storage2, type UpdateChecker, type UpdateState,
 } from "./update";
 import { createUpdateEngine, engineBannerVisible, tauriBackend, type EngineState, type UpdateEngine, type UpdaterBackend } from "./updater";
@@ -43,12 +43,14 @@ export interface UpdateUiDeps {
 export interface UpdateUi { checker: UpdateChecker; engine: UpdateEngine | null; banner: HTMLElement; about(): HTMLElement; dispose(): void }
 type Disposable<T> = T & { dispose(): void };
 
-/** Null when the flag is off: no checker, no banner, no network. */
+/** Manual mode is only for the signed native updater and never checks on mount. */
 export function mountUpdate(deps: UpdateUiDeps, flagStorage?: FlagStorage): UpdateUi | null {
-  if (!isUpdateEnabled(flagStorage)) return null;
+  const mode = updateMode(flagStorage);
+  if (mode === "off") return null;
   const { t } = deps;
   const checker = createUpdateChecker({ current: deps.version, storage: deps.storage, fetchFn: deps.fetchFn, now: deps.now });
   const backend = deps.backend === undefined ? tauriBackend() : deps.backend;
+  if (mode === "manual" && !backend) return null;
   const engine = backend ? createUpdateEngine({ current: deps.version, backend, storage: deps.storage, now: deps.now }) : null;
   const fmt = deps.formatDate ?? ((ms: number) => { try { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(ms); } catch { return new Date(ms).toISOString(); } });
 
@@ -102,7 +104,7 @@ export function mountUpdate(deps: UpdateUiDeps, flagStorage?: FlagStorage): Upda
     banner.replaceChildren(make("span", "update-glyph", glyph), text, acts);
   };
   const unsubBanner = engine ? engine.subscribe(paintEngineBanner) : checker.subscribe(paintBanner);
-  void (engine ? engine.check() : checker.auto());
+  if (mode === "auto") void (engine ? engine.check() : checker.auto());
 
   const abouts: Array<() => void> = [];
   const about = () => { const a = buildAbout(deps, checker, fmt, engine); abouts.push(a.dispose); return a; };

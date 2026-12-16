@@ -1,4 +1,7 @@
 {
+  "build": {
+    "beforeBuildCommand": "pnpm build --mode signed-updater"
+  },
   "bundle": {
     "createUpdaterArtifacts": true
   }

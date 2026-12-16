@@ -222,7 +222,9 @@ describe("flags are default OFF and never set in code", () => {
     expect(ui.match(/mountSetup\(/g)).toHaveLength(1);
     expect(ui).toMatch(/if \(isSetupEnabled\(\) && !isSetupDone\(\)\) \{\s*const setup = setupUi = mountSetup\(/);
     expect(ui).not.toMatch(/createUpdateChecker|checkForUpdate|api\.github\.com/);
-    expect(read("../update-view.ts")).toMatch(/if \(!isUpdateEnabled\(flagStorage\)\) return null;/);
+    const updateView = read("../update-view.ts");
+    expect(updateView).toMatch(/const mode = updateMode\(flagStorage\);\s*if \(mode === "off"\) return null;/);
+    expect(updateView).toContain('if (mode === "auto") void (engine ? engine.check() : checker.auto());');
   });
 });
 
@@ -562,7 +564,11 @@ describe("security scan (sources)", () => {
     expect(conf.plugins.updater.pubkey).toMatch(/^[A-Za-z0-9+/=]{100,}$/);
     expect(JSON.stringify(conf)).not.toMatch(/dangerousInsecureTransportProtocol|dangerousRemoteDomainIpcAccess/);
     expect(conf.bundle.createUpdaterArtifacts).toBeUndefined(); // CI builds NSIS without the signing key
-    expect(JSON.parse(read("../../src-tauri/tauri.updater.conf.json"))).toEqual({ bundle: { createUpdaterArtifacts: true } });
+    expect(conf.build.beforeBuildCommand).toBe("pnpm build");
+    expect(JSON.parse(read("../../src-tauri/tauri.updater.conf.json"))).toEqual({
+      bundle: { createUpdaterArtifacts: true },
+      build: { beforeBuildCommand: "pnpm build --mode signed-updater" },
+    });
     const caps = JSON.parse(read("../../src-tauri/capabilities/default.json")).permissions as string[];
     expect(caps).toEqual(expect.arrayContaining(["updater:allow-check", "updater:allow-download", "updater:allow-install", "process:allow-restart"]));
     expect(caps.filter(c => /^(updater|process):/.test(c))).toHaveLength(4); // no updater:default, no process:default / exit

@@ -1,8 +1,8 @@
 /**
  * Signed in-app update (BRA-UI-11c). Pure state machine over an injected backend; no DOM.
  *
- * Used only while the local flag bv.flags.updateBanner = "1" AND the app runs inside Tauri with the updater plugin.
- * Otherwise update.ts (the manual "download it yourself" notice) stays the whole story. Flag off: nothing here runs.
+ * Signed builds offer a user-initiated check in About. Only bv.flags.updateBanner = "1" enables checks on mount.
+ * Without the Tauri backend only an explicit opt-in can run the manual release notice in update.ts.
  *
  * Flow: check -> available -> (user presses Download) -> downloading -> ready -> (user presses Restart) -> restart.
  * Nothing is downloaded or installed without a press. The signature is checked by the host against the public key in

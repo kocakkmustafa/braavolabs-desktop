@@ -250,6 +250,50 @@ describe("engine banner and About", () => {
   });
 });
 
+describe("signed updater builds", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("waits for Check now in About, then for Download and Restart", async () => {
+    stubDom();
+    vi.stubEnv("MODE", "signed-updater");
+    vi.stubEnv("PROD", true);
+    const download = vi.fn(async () => {});
+    const install = vi.fn(async () => {});
+    const { b, check, restart } = backend(handle({ download, install }));
+    const fetchFn = vi.fn();
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: b, fetchFn }, mem())!;
+    expect(ui).not.toBeNull();
+    const about = ui.about() as unknown as El;
+    await flush();
+    expect(check).not.toHaveBeenCalled();
+    about.button("Check now").click(); await flush();
+    expect(check).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+    about.button("Download").click(); await flush();
+    expect(download).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+    about.button("Restart").click(); await flush();
+    expect(install).toHaveBeenCalledOnce();
+    expect(restart).toHaveBeenCalledOnce();
+    expect(fetchFn).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it("respects explicit opt-out and needs a native backend and a production build", () => {
+    stubDom();
+    vi.stubEnv("MODE", "signed-updater");
+    vi.stubEnv("PROD", true);
+    const { b, check } = backend(handle());
+    const deps = { t, version: "1.1.0", backend: b };
+    for (const getItem of [() => "0", () => "true", () => { throw new Error("unreadable"); }]) {
+      expect(mountUpdate(deps, { getItem })).toBeNull();
+    }
+    expect(mountUpdate({ ...deps, backend: null }, mem())).toBeNull();
+    vi.stubEnv("PROD", false);
+    expect(mountUpdate(deps, mem())).toBeNull();
+    expect(check).not.toHaveBeenCalled();
+  });
+});
+
 describe("flag off and no plugin: zero effect", () => {
   it("flag off: no engine, no check, no network even with a backend", async () => {
     const fetchFn = vi.fn();
