@@ -37,6 +37,35 @@ const flagOn = { getItem: (k: string) => (k === UPDATE_FLAG_KEY ? "1" : null) };
 const t = makeT("en");
 
 describe("update engine state machine", () => {
+  const asset = GOOD_RAW.platforms["darwin-aarch64"];
+  it.each([
+    { ...GOOD_RAW, version: "1.1.1" },
+    { version: "1.2.0", url: asset.url.replace("v1.2.0", "v1.0.0") },
+    { version: "1.2.0", url: asset.url.replace("B.app.tar.gz", "%2e%2e/other") },
+    { version: "1.2.0", url: asset.url.replace("B.app.tar.gz", "") },
+    { ...GOOD_RAW, platforms: { ...GOOD_RAW.platforms, bad: {} } },
+    { ...GOOD_RAW, platforms: [asset] },
+    { ...GOOD_RAW, url: asset.url },
+  ])("refuses inconsistent metadata before download (#%#)", async rawJson => {
+    const download = vi.fn(async () => {});
+    const e = createUpdateEngine({ current: "1.1.0", backend: backend(handle({ rawJson, download })).b, storage: mem() });
+    await e.check();
+    await e.download();
+    expect(download).not.toHaveBeenCalled();
+    expect(e.state()).toMatchObject({ phase: "failed", failure: "check" });
+  });
+  it("keeps a pre-release distinct from the final version when dismissed", async () => {
+    const version = "1.2.0-rc.1";
+    const rawJson = { version, url: asset.url.replace("v1.2.0", "v" + version) };
+    const storage = mem();
+    const e = createUpdateEngine({ current: "1.1.0", backend: backend(handle({ version, rawJson })).b, storage });
+    await e.check();
+    e.dismiss();
+    expect(storage.getItem(UPDATE_DISMISSED_KEY)).toBe(version);
+  });
+  it("accepts a single matching release URL", () => {
+    expect(downloadLinksOk({ version: "1.2.0", url: asset.url })).toBe(true);
+  });
   it("check -> available -> downloading (with percent) -> ready -> restart", async () => {
     const { b, restart } = backend(handle());
     const install = vi.fn(async () => {});

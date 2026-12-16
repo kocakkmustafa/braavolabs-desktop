@@ -10,6 +10,15 @@ export const DOWNLOAD_PREFIX = "https://github.com/kocakkmustafa/braavolabs-desk
 
 const SEMVER = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,30})?$/;
 
+/** The release check and the WebView must agree on the same, single GitHub asset. */
+export function isUpdateAsset(url: unknown, version: unknown): boolean {
+  if (typeof version !== "string" || !SEMVER.test(version) || version.includes("..")) return false;
+  const prefix = `${DOWNLOAD_PREFIX}v${version}/`;
+  if (typeof url !== "string" || url.length > 300 || !url.startsWith(prefix)) return false;
+  const name = url.slice(prefix.length);
+  return /^[a-zA-Z0-9_+-][a-zA-Z0-9._+-]*$/.test(name) && !name.includes("..");
+}
+
 export interface LatestJsonCheck { ok: boolean; errors: string[] }
 
 /** A minisign signature file's content is base64 of text that starts with "untrusted comment:". */
@@ -26,6 +35,7 @@ export function validateLatestJson(input: unknown): LatestJsonCheck {
   if (!SEMVER.test(version)) errors.push("version: missing or not x.y.z");
   if (j.notes !== undefined && typeof j.notes !== "string") errors.push("notes: must be text");
   if (j.pub_date !== undefined && (typeof j.pub_date !== "string" || Number.isNaN(Date.parse(j.pub_date)))) errors.push("pub_date: not an RFC 3339 date");
+  if ("url" in j) errors.push("url: unexpected alongside platforms");
   const platforms = j.platforms;
   if (!platforms || typeof platforms !== "object" || Array.isArray(platforms)) {
     errors.push("platforms: missing");
@@ -36,10 +46,10 @@ export function validateLatestJson(input: unknown): LatestJsonCheck {
     const e = p[key];
     if (!e || typeof e !== "object" || Array.isArray(e)) { errors.push(`${key}: entry missing`); continue; }
     const { url, signature } = e as Record<string, unknown>;
-    if (typeof url !== "string" || !url.startsWith(DOWNLOAD_PREFIX) || !/^[\x21-\x7e]+$/.test(url) || url.includes("..") || url.includes("@") || /["\\<>`^{}|]/.test(url)) {
-      errors.push(`${key}: url missing or outside ${DOWNLOAD_PREFIX}`);
-    } else if (SEMVER.test(version) && !url.startsWith(`${DOWNLOAD_PREFIX}v${version}/`)) {
-      errors.push(`${key}: url is not under v${version}`);
+    if (!isUpdateAsset(url, version)) {
+      if (typeof url !== "string" || !url.startsWith(DOWNLOAD_PREFIX)) errors.push(`${key}: url missing or outside ${DOWNLOAD_PREFIX}`);
+      else if (!url.startsWith(`${DOWNLOAD_PREFIX}v${version}/`)) errors.push(`${key}: url is not under v${version}`);
+      else errors.push(`${key}: invalid release asset`);
     }
     if (typeof signature !== "string" || !signature) errors.push(`${key}: signature missing`);
     else if (!looksLikeSignature(signature)) errors.push(`${key}: signature is not a minisign signature (placeholder or a path?)`);

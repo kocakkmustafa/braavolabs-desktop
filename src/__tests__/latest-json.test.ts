@@ -15,6 +15,14 @@ const good = () => ({
 
 describe("latest.json check", () => {
   it("accepts a complete file", () => expect(validateLatestJson(good())).toEqual({ ok: true, errors: [] }));
+  it.each(["", "%2e%2e/other", "nested/asset", "asset?tag=old", "asset#other", "asset%2Fother"])("requires a single release asset (%s)", name => {
+    const j = good();
+    j.platforms["linux-x86_64"].url = DOWNLOAD_PREFIX + "v1.2.0/" + name;
+    expect(validateLatestJson(j).ok).toBe(false);
+  });
+  it("rejects mixed static and single-URL manifests", () => {
+    expect(validateLatestJson({ ...good(), url: good().platforms["linux-x86_64"].url }).ok).toBe(false);
+  });
   it("rejects a missing platform entry", () => {
     const j = good(); delete (j.platforms as Record<string, unknown>)["windows-x86_64"];
     const r = validateLatestJson(j);
