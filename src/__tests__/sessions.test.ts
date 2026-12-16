@@ -200,6 +200,63 @@ describe("account/API history partition after a failed disk clear", () => {
     expect(a).not.toBe(sessionNamespace("https://other.example.invalid/v1", token("A")));
     expect(a).not.toContain(token("A")); expect(sessionNamespace("https://api.example.invalid", "opaque-token")).toBeNull();
   });
+  it.each(["corrupt", "truncated", "delete failure"])("retires recovery exports on logout even with %s history", scenario => {
+    const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
+    const key = sessionNamespace(cfg.apiUrl, cfg.token)!;
+    const original = scenario === "truncated" ? JSON.stringify([{
+      id: "a", title: "old", createdAt: 1, updatedAt: 1,
+      entries: [entry({ text: "A-only" + "x".repeat(MAX_ENTRY_CHARS) })],
+    }]) : "{A-only";
+    const storage = memStorage();
+    storage.raw.set(key, original);
+    vi.stubGlobal("localStorage", { ...storage, removeItem(k: string) {
+      if (scenario === "delete failure") throw new Error("blocked");
+      storage.raw.delete(k);
+    } });
+    try {
+      rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
+      const store = resolveSessionStore(cfg);
+      expect(JSON.parse(store.export()).recovery).toBe(original);
+      expect(clearAllSessions()).toBe(scenario !== "delete failure");
+      expect(JSON.parse(store.export())).toEqual({ version: 1, sessions: [] });
+      expect(storage.raw.get(key)).toBe(scenario === "delete failure" ? original : undefined);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("retires the previous runtime handle on replacement without losing persisted history", () => {
+    const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
+    const storage = memStorage();
+    vi.stubGlobal("localStorage", { ...storage, removeItem: (k: string) => storage.raw.delete(k) });
+    try {
+      rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
+      const old = resolveSessionStore(cfg);
+      const chat = old.create(1);
+      old.append(chat.id, entry({ text: "A-only" }));
+      const current = resolveSessionStore(cfg);
+      expect(current.export()).toContain("A-only");
+      expect(old.export()).not.toContain("A-only");
+      expect(clearAllSessions()).toBe(true);
+      old.create(2);
+      expect(storage.raw.has(sessionNamespace(cfg.apiUrl, cfg.token)!)).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("does not let late callbacks recreate a signed-out transcript", () => {
+    const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
+    const storage = memStorage();
+    vi.stubGlobal("localStorage", { ...storage, removeItem: (k: string) => storage.raw.delete(k) });
+    try {
+      rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
+      const old = resolveSessionStore(cfg);
+      const chat = old.create(1);
+      expect(clearAllSessions()).toBe(true);
+      old.remove(chat.id);
+      old.append(old.create(2).id, entry({ text: "late" }));
+      expect(storage.raw.has(sessionNamespace(cfg.apiUrl, cfg.token)!)).toBe(false);
+      expect(old.list()).toEqual([]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("does not open A's disk history as B after logout deletion fails", () => {
     const values = new Map<string, string>();
     const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: () => { throw Error("storage unavailable"); } };

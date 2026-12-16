@@ -51,6 +51,7 @@ export interface KVStorage {
 export interface SessionStatus { persistence: "saved" | "failed" | "corrupt" | "volatile"; truncated: boolean; legacy?: boolean; }
 
 export interface SessionStore {
+  /** Retire this handle permanently without changing disk. */
   clearMemory(): void;
   status(): SessionStatus;
   export(): string;
@@ -173,8 +174,10 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
     });
   };
   cache = bound(cache);
-  const load = () => cache;
+  let retired = false;
+  const load = () => retired ? [] : cache;
   const save = (sessions: ChatSession[]) => {
+    if (retired) return;
     cache = bound(sessions);
     // Preserve the original corrupt record for recovery/export. Never silently
     // overwrite it or evict 3/4 of history after a quota failure.
@@ -184,7 +187,14 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
   };
 
   return {
-    clearMemory() { cache = []; },
+    clearMemory() {
+      // Late callbacks can still hold this store after sign-out. Drop recovery
+      // bytes as well as parsed entries and never recreate the old disk key.
+      retired = true;
+      cache = [];
+      original = "";
+      state = { persistence: "volatile", truncated: false };
+    },
     status() { return { ...state }; },
     export() { return JSON.stringify({ version: 1, sessions: cache, ...(state.persistence === "corrupt" || state.truncated ? { recovery: original } : {}) }, null, 2); },
     list() {
@@ -252,6 +262,7 @@ export function clearAllSessions(): boolean {
 /** Unknown token identity/storage failure never falls back to the old shared
  * record. Legacy bytes remain untouched for owner-verified recovery. */
 export function resolveSessionStore(scope: { apiUrl: string; token?: string }): SessionStore {
+  activeRuntimeStore?.clearMemory();
   const key = verifiedNamespace(scope);
   activeRuntimeConfig = scope;
   activeRuntimeKey = key ?? undefined;
