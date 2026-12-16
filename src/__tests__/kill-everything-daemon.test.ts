@@ -243,3 +243,17 @@ it.each(["Stop during lookup", "selection change during approval request"])("ret
   expect(f.modal).not.toHaveBeenCalled();
   expect(mcp.listTools).not.toHaveBeenCalled();
 });
+
+it("rejects a browser approval delivered after workspace disposal without opening a modal", async () => {
+  const f = approvalRace();
+  await f.result;
+  let disposed = false;
+  const reply = deferredReply<typeof f.pending>();
+  f.gov.request.mockReturnValueOnce(reply.promise);
+  const result = f.gate.gateForToken(f.deps, "browser.read", {}, undefined, f.ctx.stopEpoch, () => !disposed);
+  disposed = true;
+  reply.resolve(f.pending);
+  expect(await result).toMatchObject({ ok: false });
+  expect(f.gov.reject).toHaveBeenCalledWith("test-id");
+  expect(f.modal).not.toHaveBeenCalled();
+});

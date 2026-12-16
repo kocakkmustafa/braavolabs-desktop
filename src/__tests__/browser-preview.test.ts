@@ -75,7 +75,8 @@ it("does not mix a pending navigation with another read", async () => {
   await pending;
   await f.pane.read();
   f.add()();
-  expect(f.addToMessage.mock.calls[0][0]).toContain('url="https://first.invalid/"');
+  expect(f.input.value).toBe("https://first.invalid/");
+  expect(f.addToMessage.mock.calls[0][0]).toContain('url=""');
 });
 
 it.each(["reset", "dispose"] as const)("retires pending approval on %s without dispatching", async method => {
@@ -93,4 +94,30 @@ it.each(["reset", "dispose"] as const)("retires pending approval on %s without d
   await f.pane.open();
   await f.pane.read();
   expect(f.dispatch).toHaveBeenCalledTimes(method === "reset" ? 1 : 0);
+});
+
+it("does not attribute a DOM read to the last navigation after external browsing", async () => {
+  const f = await fixture();
+  f.input.value = "https://first.invalid/";
+  await f.pane.go();
+  f.dispatch.mockResolvedValueOnce({ ok: true, value: "<body>another document</body>" });
+  await f.pane.read();
+  f.add()();
+  expect(f.addToMessage.mock.calls[0][0]).toContain('url=""');
+});
+
+it("ignores a late DOM response after Stop and reopen", async () => {
+  const f = await fixture();
+  let finish!: () => void;
+  f.dispatch.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ok: true, value: "old document" });
+  }));
+  const pending = f.pane.read();
+  await vi.waitFor(() => expect(f.dispatch).toHaveBeenCalledOnce());
+  f.pane.reset();
+  await f.pane.open();
+  finish();
+  await pending;
+  expect(f.result.hidden).toBe(true);
+  expect(f.result.children).toHaveLength(0);
 });

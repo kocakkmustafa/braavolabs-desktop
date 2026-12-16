@@ -80,7 +80,6 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
   root.append(row, status, result);
 
   let connected = false;
-  let currentUrl = "";
   let busy = false;
   let disposed = false;
   let revision = 0;
@@ -97,7 +96,6 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
   const reset = () => {
     retire();
     connected = false;
-    currentUrl = "";
     busy = false;
     status.textContent = "";
     syncButtons();
@@ -120,7 +118,6 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
     if (busy || disposed || deps.stopping?.()) return;
     const { current, finish } = begin();
     connected = false;
-    currentUrl = "";
     say(t("browser.opening"));
     try {
       const cdpUrl = (await invoke("browser_launch", { ts: Date.now() })) as string;
@@ -136,14 +133,13 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
     const url = urlInput.value.trim();
     if (!connected || !url || busy || disposed || deps.stopping?.()) return;
     const { current, guarded, finish } = begin();
-    currentUrl = "";
     say(t("browser.working"));
     try {
       const out = await governedBrowser({ op: "navigate", url }, deps.gate, guarded);
       if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
       if (!out.result.ok) { say(t("browser.failed", { detail: out.result.error ?? "" }), true); return; }
-      currentUrl = typeof out.result.value === "string" ? out.result.value : url;
+      const currentUrl = typeof out.result.value === "string" ? out.result.value : url;
       if (urlInput.value.trim() === url) urlInput.value = currentUrl;
       say(t("browser.loaded", { url: currentUrl }));
     } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
@@ -160,15 +156,15 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
       if (!out.ok) { say(out.reason, true); return; }
       if (!out.result.ok || typeof out.result.value !== "string") { say(t("browser.failed", { detail: out.result.error ?? "" }), true); return; }
       const page = pageText(out.result.value, deps.parse);
-      const url = currentUrl;
+      // DOM reads carry no verified URL. Chromium may have navigated independently.
       result.replaceChildren();
       const badge = el("span", "bp-untrusted mono", t("browser.untrusted"));
       const head = el("div", "cp-row-between");
       const add = el("button", "set-btn", t("browser.addToMessage"));
       add.addEventListener("click", () => {
-        if (current()) deps.addToMessage(fenceUntrusted(url, page.title, page.text));
+        if (current()) deps.addToMessage(fenceUntrusted("", page.title, page.text));
       });
-      head.append(el("div", "company-name", page.title || url), add);
+      head.append(el("div", "company-name", page.title), add);
       const body = el("pre", "bp-text");
       body.textContent = page.text.slice(0, 6_000) + (page.text.length > 6_000 ? "\n…" : "");
       result.append(badge, head, body);

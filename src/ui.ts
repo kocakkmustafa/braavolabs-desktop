@@ -925,7 +925,7 @@ export function renderWorkspace(deps: UiDeps): void {
     browserPane = createBrowserPane({
       stopping: () => stopsRunning > 0,
       t, invoke: tauriInvoke,
-      gate: (kind, detail) => gateForToken(deps, kind, detail),
+      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
     });
     activeBrowserReset = browserPane.reset;
