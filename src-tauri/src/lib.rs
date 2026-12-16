@@ -5766,6 +5766,21 @@ mod browser_real_host_tests {
     }
 
     #[test]
+    fn queued_browser_connect_cannot_start_after_stop() {
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| {
+            let host = RealConnectHost { deps };
+            let queued = browser_connect_flow(&host, &rig.url);
+            rig.state.request_disconnect().unwrap();
+            assert!(rig.run(queued).is_err());
+        });
+        assert!(rig.methods().is_empty());
+        assert!(!rig.has_conn());
+        rig.connect().unwrap();
+        assert!(rig.has_conn());
+    }
+
+    #[test]
     fn stop_during_browser_connect_prevents_late_install() {
         use futures_util::FutureExt;
         let rig = Rig::new("https://example.com/");
