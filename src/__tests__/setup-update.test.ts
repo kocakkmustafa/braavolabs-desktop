@@ -367,6 +367,70 @@ describe("setup flow (flag on)", () => {
     el.button("Fix").click();
     expect(el.text()).toContain("Give Valar permissions");
   });
+  it("retries an unreadable first report from Ready and restores the missing permission step", async () => {
+    stubDom();
+    const invoke = vi.fn().mockRejectedValueOnce(new Error("unreadable"))
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(status());
+    const vault = createMemoryKeyVault();
+    await vault.add("openai", "synthetic-value");
+    const ui = mountSetup({ t, invoke, vault, providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.text()).toContain(t("common.unknown"));
+    expect(el.hasButton(t("setup.fix"))).toBe(false);
+    el.button(t("panel.retry")).click(); await flush();
+    expect(el.text()).toContain(t("common.unknown"));
+    el.button(t("panel.retry")).click(); await flush();
+    expect(el.hasButton(t("panel.retry"))).toBe(false);
+    expect(el.text()).toContain(t("setup.ready.title"));
+    expect(el.text()).not.toContain(t("setup.step.key"));
+    el.button(t("setup.fix")).click();
+    expect(el.text()).toContain(t("setup.perm.title"));
+    expect(el.hasButton(t("setup.skipComputer"))).toBe(true);
+    el.button(t("setup.skipComputer")).click();
+    expect(el.text()).toContain(t("setup.ready.title"));
+    expect(invoke.mock.calls).toEqual(Array(3).fill(["computer_status"]));
+    ui.dispose();
+  });
+  it("keeps the current key form on focus recovery and offers the recovered permission step in Ready", async () => {
+    stubDom();
+    let focus!: () => void;
+    vi.stubGlobal("addEventListener", (event: string, fn: () => void) => { if (event === "focus") focus = fn; });
+    const invoke = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(status());
+    const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    const field = el.all().find(e => e.tag === "input")!;
+    field.value = "synthetic-draft";
+    focus(); await flush();
+    expect(el.all().find(e => e.tag === "input")).toBe(field);
+    el.button(t("setup.key.later")).click();
+    focus(); await flush();
+    expect(el.text()).toContain(t("setup.ready.title"));
+    expect(el.all().filter(e => e.tag === "button" && e.textContent === t("setup.fix"))).toHaveLength(2);
+    el.button(t("setup.fix")).click();
+    expect(el.text()).toContain(t("setup.perm.title"));
+    el.button(t("setup.skipComputer")).click();
+    expect(el.text()).toContain(t("setup.key.title"));
+    expect(el.all().find(e => e.tag === "input")?.value).not.toBe("synthetic-draft");
+    ui.dispose();
+  });
+  it("does not offer a permission retry without a host or after explicit unsupported status", async () => {
+    stubDom();
+    for (const invoke of [undefined, vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(status({ supported: false }))]) {
+      const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), providers: ["openai"], storage: mem() });
+      await ui.ready;
+      const el = ui.element as unknown as El;
+      el.button(t("setup.key.later")).click();
+      if (invoke) {
+        el.button(t("panel.retry")).click(); await flush();
+        expect(el.text()).toContain(t("setup.sum.macOnly"));
+      }
+      expect(el.hasButton(t("panel.retry"))).toBe(false);
+      expect(el.all().filter(e => e.tag === "button" && e.textContent === t("setup.fix"))).toHaveLength(1);
+      ui.dispose();
+    }
+  });
   it("loses readiness on an unreadable refresh and recovers only after explicit grants", async () => {
     stubDom();
     let focus!: () => void;
