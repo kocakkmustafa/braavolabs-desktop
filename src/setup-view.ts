@@ -172,8 +172,9 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       if (!value || busy) return;
       busy = true; note = "";
       try {
-        await deps.vault.add(sel.value, value);
-        keyProvider = sel.value;
+        const provider = sel.value;
+        await deps.vault.add(provider, value);
+        keyProvider = provider;
         busy = false; secret.value = ""; next(); return;
       } catch { note = t("setup.key.failed"); }
       finally { secret.value = ""; busy = false; }
@@ -233,14 +234,12 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   const ready = (async () => {
     await refreshStatus();
-    let hasKey = false;
     try {
       const entries = await deps.vault.list();
-      hasKey = entries.length > 0;
-      keyProvider = hasKey ? deps.providers.find(p => entries.some(e => e.provider === p)) : null;
+      keyProvider = entries.length ? deps.providers.find(p => entries.some(e => e?.provider === p)) : null;
     } catch { keyProvider = undefined; }
     if (disposed) return;
-    steps = planSteps({ supported: !!(host as HostStatus | null)?.supported, hasKey });
+    steps = planSteps({ supported: !!(host as HostStatus | null)?.supported, hasKey: !!keyProvider });
     idx = 0;
     draw(true);
     globalThis.addEventListener?.("focus", onBack);

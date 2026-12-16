@@ -416,6 +416,38 @@ describe("setup flow (flag on)", () => {
     expect(vault.get).not.toHaveBeenCalled();
     ui.dispose();
   });
+  it("keeps the key step and Fix available when only an unknown provider exists", async () => {
+    stubDom();
+    const vault = { ...createMemoryKeyVault(), list: async () => [{ provider: "untrusted-label", masked: "hidden" }] };
+    const ui = mountSetup({ t, invoke: async () => status({ supported: false }), vault, providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.hasButton(t("setup.key.save"))).toBe(true);
+    el.button(t("setup.key.later")).click();
+    expect(el.text()).toContain(t("common.unknown"));
+    expect(el.text()).not.toMatch(/untrusted-label|hidden|key saved|No key added yet/);
+    el.button(t("setup.fix")).click();
+    expect(el.hasButton(t("setup.key.save"))).toBe(true);
+    ui.dispose();
+  });
+  it("summarizes the submitted provider even if selection changes during save", async () => {
+    stubDom();
+    let finish!: () => void;
+    const add = vi.fn((_provider: string, _value: string) => new Promise<void>(resolve => { finish = resolve; }));
+    const ui = mountSetup({ t, vault: { ...createMemoryKeyVault(), add }, providers: ["anthropic", "openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    const select = el.all().find(e => e.tag === "select")!;
+    select.value = "openai";
+    el.all().find(e => e.tag === "input")!.value = "synthetic-value";
+    el.button(t("setup.key.save")).click();
+    select.value = "anthropic";
+    finish(); await flush();
+    expect(add).toHaveBeenCalledExactlyOnceWith("openai", "synthetic-value");
+    expect(el.text()).toContain("openai key saved");
+    expect(el.text()).not.toMatch(/anthropic key saved|synthetic-value/);
+    ui.dispose();
+  });
   it("does not turn failed checks into an unsupported host or an empty vault", async () => {
     stubDom();
     const vault = { ...createMemoryKeyVault(), list: async () => { throw Error("synthetic failure"); } };
