@@ -103,6 +103,7 @@ export async function ollamaChat(
   signal.throwIfAborted();
   const content = body?.message?.content;
   if (typeof content !== "string" || !content.trim() || body.error != null ||
+      (body.message?.role !== undefined && body.message.role !== "assistant") ||
       (body.done !== undefined && body.done !== true)) {
     throw new Error(makeT(getLocale())("chat.empty"));
   }

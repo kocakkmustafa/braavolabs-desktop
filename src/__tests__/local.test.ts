@@ -76,6 +76,9 @@ describe("ollamaChat (POST /api/chat, stream:false)", () => {
     ["array content", { message: { content: ["private"] } }],
     ["error with text", { error: "private", message: { content: "partial" } }],
     ["structured error", { error: { detail: "private" }, message: { content: "partial" } }],
+    ["invalid role user", { message: { role: "user", content: "private" } }],
+    ["invalid role system", { message: { role: "system", content: "private" } }],
+    ["invalid role null", { message: { role: null, content: "private" } }],
     ["unfinished reply", { done: false, message: { content: "partial" } }],
     ["invalid completion flag", { done: "true", message: { content: "partial" } }],
   ])("rejects a successful HTTP response with %s without exposing its body", async (_, body) => {
@@ -97,7 +100,7 @@ describe("ollamaChat (POST /api/chat, stream:false)", () => {
 
   it("preserves the exact answer and falls back to the requested model for invalid metadata", async () => {
     const content = "  Örnek\n    日本語\n";
-    const fetchImpl = async () => resp(200, { done: true, error: null, model: {}, message: { content } });
+    const fetchImpl = async () => resp(200, { done: true, error: null, model: {}, message: { role: "assistant", content } });
     await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "test", "hello", { fetchImpl }))
       .resolves.toEqual({ content, model: "test" });
   });
