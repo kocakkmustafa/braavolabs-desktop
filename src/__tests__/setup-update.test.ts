@@ -383,7 +383,9 @@ describe("setup flow (flag on)", () => {
     el.button(t("panel.retry")).click(); await flush();
     expect(el.hasButton(t("panel.retry"))).toBe(false);
     expect(el.text()).toContain(t("setup.ready.title"));
-    expect(el.text()).not.toContain(t("setup.step.key"));
+    const stepList = el.all().find(e => e.tag === "nav")?.text();
+    expect(stepList).toContain(t("setup.step.permissions"));
+    expect(stepList).not.toContain(t("setup.step.key"));
     el.button(t("setup.fix")).click();
     expect(el.text()).toContain(t("setup.perm.title"));
     expect(el.hasButton(t("setup.skipComputer"))).toBe(true);
@@ -400,7 +402,8 @@ describe("setup flow (flag on)", () => {
     const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), providers: ["openai"], storage: mem() });
     await ui.ready;
     const el = ui.element as unknown as El;
-    const field = el.all().find(e => e.tag === "input")!;
+    const field = el.all().find(e => e.tag === "input");
+    if (!field) throw Error("missing provider input");
     field.value = "synthetic-draft";
     focus(); await flush();
     expect(el.all().find(e => e.tag === "input")).toBe(field);
@@ -413,6 +416,26 @@ describe("setup flow (flag on)", () => {
     el.button(t("setup.skipComputer")).click();
     expect(el.text()).toContain(t("setup.key.title"));
     expect(el.all().find(e => e.tag === "input")?.value).not.toBe("synthetic-draft");
+    ui.dispose();
+  });
+  it("updates the summary actions on focus when support becomes known or unavailable", async () => {
+    stubDom();
+    let focus!: () => void;
+    vi.stubGlobal("addEventListener", (event: string, fn: () => void) => { if (event === "focus") focus = fn; });
+    const invoke = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(status())
+      .mockResolvedValueOnce(status({ supported: false }));
+    const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), providers: ["openai"], storage: mem() });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.key.later")).click();
+    focus(); await flush();
+    expect(el.all().filter(e => e.tag === "button" && e.textContent === t("setup.fix"))).toHaveLength(2);
+    focus(); await flush();
+    expect(el.text()).toContain(t("setup.sum.macOnly"));
+    expect(el.all().filter(e => e.tag === "button" && e.textContent === t("setup.fix"))).toHaveLength(1);
+    el.button(t("setup.back")).click();
+    expect(el.text()).toContain(t("setup.key.title"));
+    expect(el.hasButton(t("setup.back"))).toBe(false);
     ui.dispose();
   });
   it("does not offer a permission retry without a host or after explicit unsupported status", async () => {
