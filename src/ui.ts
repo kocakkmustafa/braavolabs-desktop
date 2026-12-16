@@ -197,6 +197,8 @@ let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
 /** How many "Stop everything" runs are in flight (a counter, not a flag: two presses in a row must not lift the refusal when the first one ends). While above 0 the phone's prompts and approvals are refused (the relay is only closed at the end, the daemon step can take seconds). */
 let stopsRunning = 0;
+// Unlike the in-flight count, this also detects a Stop that finished during an IPC call.
+let stopEpoch = 0;
 
 /**
  * Teardown for the CURRENT workspace render. Registered by renderWorkspace and
@@ -241,6 +243,7 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * unknown, and each independent cleanup proceeds even if another fails.
  */
 async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
+  stopEpoch++;
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
     const approvals = settleAllApprovals({ approved: false });
@@ -2924,35 +2927,12 @@ async function gateAction(
   detail: ActionDetail,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const { gov, t } = deps;
-  const res = await gov.request(kind, detail);
-  if (res.decision === "deny") {
-    return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
-  }
-  let token = res.token;
-  if (res.decision === "require-approval") {
-    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason);
-    if (!outcome.approved) {
-      await gov.reject(res.actionId);
-      return { ok: false, reason: declineReason(outcome, t) };
-    }
-    if (outcome.token) {
-      // Approved on the companion: the token was minted THERE. Reusing it is
-      // what makes a phone approval actually run the action (calling approve()
-      // again would throw — the pending record is already spent).
-      token = outcome.token;
-    } else {
-      try {
-        const r = await gov.approve(res.actionId);
-        token = r.token;
-      } catch {
-        // First-resolver-wins: something else settled this actionId — the local
-        // click loses, fail-closed with an honest message, not a throw.
-        return { ok: false, reason: t("gov.resolvedElsewhere") };
-      }
-    }
-  }
-  if (!token) return { ok: false, reason: t("gov.rejectedByUser") };
-  const consumed = await gov.consume(token, kind, detail);
+  const epoch = stopEpoch;
+  const grant = await gateForToken(deps, kind, detail);
+  if (!grant.ok) return grant;
+  if (epoch !== stopEpoch) return { ok: false, reason: t("gov.resolvedElsewhere") };
+  const consumed = await gov.consume(grant.token, kind, detail);
+  if (epoch !== stopEpoch) return { ok: false, reason: t("gov.resolvedElsewhere") };
   // A failed consume (replay/forgery/mismatch) means the effect must NOT run.
   if (!consumed) return { ok: false, reason: t("gov.rejectedByUser") };
   return { ok: true };
@@ -2970,20 +2950,30 @@ async function gateForToken(
   kind: string,
   detail: ActionDetail,
   prepared?: Awaited<ReturnType<Governance["request"]>>,
+  epoch = stopEpoch,
 ): Promise<{ ok: true; token: string } | { ok: false; reason: string }> {
   const { gov, t } = deps;
+  const stopped = () => stopsRunning > 0 || epoch !== stopEpoch;
+  const interrupted = () => ({ ok: false as const, reason: t("gov.resolvedElsewhere") });
+  if (!prepared && stopped()) return interrupted();
   const res = prepared ?? await gov.request(kind, detail);
+  if (stopped()) {
+    // A request can arrive after native invalidation. Retire just this request,
+    // never invalidate unrelated work started since the Stop.
+    if (res.decision === "require-approval") await gov.reject(res.actionId);
+    return interrupted();
+  }
   if (prepared) { try { gov.observePrepared?.(prepared, detail); } catch { /* non-authoritative mirror */ } }
   if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
   let token = res.token;
   if (res.decision === "require-approval") {
     const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason);
-    if (!outcome.approved) {
+    if (stopped() || !outcome.approved) {
       await gov.reject(res.actionId);
-      return { ok: false, reason: declineReason(outcome, t) };
+      return stopped() ? interrupted() : { ok: false, reason: declineReason(outcome, t) };
     }
     if (outcome.token) {
-      token = outcome.token; // companion-minted (see gateAction)
+      token = outcome.token; // The companion already obtained the host grant.
     } else {
       try {
         token = (await gov.approve(res.actionId)).token;
@@ -2992,6 +2982,7 @@ async function gateForToken(
       }
     }
   }
+  if (stopped()) return interrupted();
   if (!token) return { ok: false, reason: t("gov.rejectedByUser") };
   return { ok: true, token };
 }
@@ -3395,7 +3386,8 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
       resultBox.style.display = "none";
 
       const doCall = async () => {
-        if (!await checkCapability()) return;
+        const epoch = stopEpoch;
+        if (stopsRunning || !await checkCapability() || epoch !== stopEpoch) return;
         const parsed = parseToolArgs(argsTa.value);
         resultBox.style.display = "block";
         resultBox.style.borderLeftColor = "var(--error)";
@@ -3413,7 +3405,7 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
         callBtn.disabled = true;
         try {
           const prepared = await mcp.prepareCall(server, tool.name, parsed.value);
-          const gate = await gateForToken(deps, "mcp.tool", detail, prepared);
+          const gate = await gateForToken(deps, "mcp.tool", detail, prepared, epoch);
           if (!gate.ok) {
             resultBox.innerHTML = "";
             resultBox.append(el("div", "msg-label", t("mcp.errorResult")), document.createTextNode(gate.reason));
@@ -3443,7 +3435,8 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
   };
 
   const loadTools = async (server: string) => {
-    if (!await checkCapability()) return;
+    const epoch = stopEpoch;
+    if (stopsRunning || !await checkCapability() || epoch !== stopEpoch) return;
     selected = server;
     toolsPanel.innerHTML = "";
     toolsPanel.style.display = "block";
@@ -3458,7 +3451,7 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
         argv: def ? [def.command, ...def.args] : undefined,
         summary: t("gov.kindMcpDiscover", { server }),
       };
-      const gate = await gateForToken(deps, "mcp.discover", detail);
+      const gate = await gateForToken(deps, "mcp.discover", detail, undefined, epoch);
       if (!gate.ok) {
         toolsPanel.innerHTML = "";
         const err = el("div", "mcp-result");

@@ -11,7 +11,7 @@ it("actual prepared UI gate observes the host action without issuing a second re
   const gov = createMemoryGovernance(); const request = vi.spyOn(gov, "request"), observePrepared = vi.fn();
   const deps = { gov: { ...gov, observePrepared }, t: (key: string) => key };
   const modal = vi.fn(async () => ({ approved: false }));
-  const gate = runInNewContext(`${code};gateForToken`, { showApprovalModal: modal }) as (...args: any[]) => Promise<unknown>;
+  const gate = runInNewContext(`${code};gateForToken`, { stopsRunning: 0, stopEpoch: 0, showApprovalModal: modal }) as (...args: any[]) => Promise<unknown>;
   const prepared = { actionId: "host-owned", kind: "mcp.tool", decision: "require-approval", reason: "native" };
   const detail = { server: "fixture", tool: "read", summary: "Read fixture" };
   expect(await gate(deps, "mcp.tool", detail, prepared)).toEqual({ ok: false, reason: "gov.rejectedByUser" });

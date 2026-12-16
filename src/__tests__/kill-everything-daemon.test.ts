@@ -22,7 +22,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
     settleAllApprovals: () => { order.push("approvals"); return 2; },
     activeDispatchStopper: () => { order.push("fence"); },
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
-    stopsRunning: 0,
+    stopsRunning: 0, stopEpoch: 0,
     activeDaemonStopper: daemon && (async () => { order.push((ctx.stopsRunning as number) > 0 ? "daemon(flag on)" : "daemon(flag OFF)"); return daemon(); }),
     activeAuditSender: opts.phone === false ? null : opts.audit ?? (async (text: string) => { order.push(`phone:${text.split(":")[0]}:${text.includes("WARNING") ? "warn" : "info"}`); }),
     stopDaemonWork, settleWithin, STOP_STEP_TIMEOUT_MS,
@@ -123,4 +123,110 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     expect(elapsed).toBeGreaterThanOrEqual(23_000);
     expect(ctx.stopsRunning).toBe(0);
   });
+});
+
+function deferredReply<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+// Exercise Stop and both real gates in one context. No native calls or real tokens.
+function approvalRace() {
+  const { ctx, result, start } = run(null);
+  const gates = ["gateAction", "gateForToken", "declineReason"].map(name =>
+    source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source)).join("\n");
+  const pending = { decision: "require-approval", actionId: "test-id", reason: "test" };
+  const modal = vi.fn(async () => ({ approved: true }));
+  Object.assign(ctx, { showApprovalModal: modal });
+  const code = ts.transpileModule(gates, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const gate = runInNewContext(code + ";({gateAction,gateForToken})", ctx);
+  const gov = {
+    request: vi.fn(async () => pending), approve: vi.fn(async () => ({ token: "fixture" })),
+    reject: vi.fn(async () => {}), consume: vi.fn(async () => true), observePrepared: vi.fn(),
+  };
+  const deps = { gov, t: (key: string) => key };
+  return { ctx, result, start, gate, modal, pending, gov, deps };
+}
+
+describe("BRA-231 Stop across local approvals", () => {
+  it.each(["gateAction", "gateForToken"])("%s refuses requests during Stop and accepts fresh ones after", async name => {
+    const f = approvalRace();
+    const attempt = () => f.gate[name](f.deps, "test", {});
+    expect(await attempt()).toMatchObject({ ok: false });
+    expect(f.gov.request).not.toHaveBeenCalled();
+    await f.result;
+    expect(await attempt()).toMatchObject({ ok: true });
+  });
+
+  it.each(["gateAction", "gateForToken"])("%s rejects a pending request delivered after Stop finished", async name => {
+    const f = approvalRace();
+    await f.result;
+    const reply = deferredReply<typeof f.pending>();
+    f.gov.request.mockReturnValueOnce(reply.promise);
+    const result = f.gate[name](f.deps, "test", {});
+    await f.start();
+    reply.resolve(f.pending);
+    expect(await result).toMatchObject({ ok: false });
+    expect(f.gov.reject).toHaveBeenCalledWith("test-id");
+    expect(f.modal).not.toHaveBeenCalled();
+  });
+
+  it.each(["gateAction", "gateForToken"])("%s discards a late native grant after Stop", async name => {
+    const f = approvalRace();
+    await f.result;
+    const reply = deferredReply<{ token: string }>();
+    f.gov.approve.mockReturnValueOnce(reply.promise);
+    const result = f.gate[name](f.deps, "test", {});
+    await vi.waitFor(() => expect(f.gov.approve).toHaveBeenCalledOnce());
+    await f.start();
+    reply.resolve({ token: "stale" });
+    expect(await result).toMatchObject({ ok: false });
+    expect(f.gov.consume).not.toHaveBeenCalled();
+  });
+
+  it("does not authorize webview work after a late consume", async () => {
+    const f = approvalRace();
+    await f.result;
+    const reply = deferredReply<boolean>();
+    f.gov.consume.mockReturnValueOnce(reply.promise);
+    const result = f.gate.gateAction(f.deps, "test", {});
+    await vi.waitFor(() => expect(f.gov.consume).toHaveBeenCalledOnce());
+    await f.start();
+    reply.resolve(true);
+    expect(await result).toMatchObject({ ok: false });
+  });
+});
+
+it("does not mirror a host-prepared approval that crossed Stop", async () => {
+  const f = approvalRace();
+  await f.result;
+  const epoch = f.ctx.stopEpoch;
+  await f.start();
+  expect(await f.gate.gateForToken(f.deps, "mcp.tool", {}, f.pending, epoch)).toMatchObject({ ok: false });
+  expect(f.gov.observePrepared).not.toHaveBeenCalled();
+  expect(f.gov.reject).toHaveBeenCalledWith("test-id");
+  expect(f.modal).not.toHaveBeenCalled();
+});
+
+it("does not open discovery approval when server lookup spans Stop", async () => {
+  const f = approvalRace();
+  await f.result;
+  const lookup = deferredReply<Record<string, unknown>>();
+  const mcp = { listServers: vi.fn(() => lookup.promise), listTools: vi.fn() };
+  const node = () => ({ style: {}, append: vi.fn() });
+  const start = source.text.indexOf("const loadTools = async (server: string)");
+  const body = source.text.slice(start, source.text.indexOf("const refresh = async", start));
+  const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  Object.assign(f.ctx, { mcp, deps: f.deps, selected: "", t: f.deps.t, checkCapability: async () => true,
+    toolsPanel: node(), el: node, document: { createTextNode: node }, showTools: vi.fn() });
+  const load = runInNewContext(js + ";loadTools", f.ctx);
+  const result = load("fixture");
+  await vi.waitFor(() => expect(mcp.listServers).toHaveBeenCalledOnce());
+  await f.start();
+  lookup.resolve({});
+  await result;
+  expect(f.gov.request).not.toHaveBeenCalled();
+  expect(f.modal).not.toHaveBeenCalled();
+  expect(mcp.listTools).not.toHaveBeenCalled();
 });
