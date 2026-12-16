@@ -27,7 +27,50 @@ it("cycles Tab at both modal edges, dismisses on Escape and restores prior focus
   document.activeElement = previous; handler(event("Tab", true));
   expect(last.focus).toHaveBeenCalledTimes(2);
   expect(hidden.focus).not.toHaveBeenCalled(); expect(notRendered.focus).not.toHaveBeenCalled(); expect(removedFromTabOrder.focus).not.toHaveBeenCalled();
+  const composing = { ...event("Escape"), isComposing: true };
+  handler(composing);
+  expect(close).not.toHaveBeenCalled();
+  expect(composing.preventDefault).not.toHaveBeenCalled();
   handler(event("Escape")); expect(close).toHaveBeenCalledOnce(); release();
   expect(previous.focus).toHaveBeenCalledOnce(); expect(card.removeEventListener).toHaveBeenCalledOnce();
   expect(card.setAttribute).toHaveBeenCalledWith("aria-modal", "true");
+});
+
+it.each([
+  ["ui", "changesPathInput", "loadChanges"],
+  ["ui", "secretInput", "doAdd"],
+  ["ui", "argsInput", "doAdd"],
+  ["setup-view", "secret", "save"],
+  ["browser-pane", "urlInput", "go"],
+])("leaves IME confirmation to %s.%s until a separate Enter", (file, input, action) => {
+  const text = readFileSync(new URL(`../${file}.ts`, import.meta.url), "utf8");
+  const unit = ts.createSourceFile(file + ".ts", text, ts.ScriptTarget.Latest, true);
+  const submit = vi.fn();
+  let keydown: ((event: { key: string; isComposing: boolean }) => void) | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(unit) === input + ".addEventListener"
+      && node.arguments[0]?.getText(unit) === '"keydown"') {
+      const listener = node.arguments[1]!.getText(unit);
+      const js = ts.transpileModule(`const handler = ${listener};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+      keydown = runInNewContext(js + ";handler", { [action]: submit });
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(unit);
+  keydown!({ key: "Enter", isComposing: true });
+  expect(submit).not.toHaveBeenCalled();
+  keydown!({ key: "Enter", isComposing: false });
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("leaves Escape to the IME before closing settings", () => {
+  const start = source.text.indexOf("const onWorkspaceKey =");
+  const end = source.text.indexOf('window.addEventListener("keydown", onWorkspaceKey)', start);
+  const js = ts.transpileModule(source.text.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const setSettings = vi.fn();
+  const key = runInNewContext(js + ";onWorkspaceKey", { document: {}, settingsOpen: true, voiceChat: null, setSettings });
+  key({ key: "Escape", isComposing: true });
+  expect(setSettings).not.toHaveBeenCalled();
+  key({ key: "Escape", isComposing: false });
+  expect(setSettings).toHaveBeenCalledWith(false);
 });

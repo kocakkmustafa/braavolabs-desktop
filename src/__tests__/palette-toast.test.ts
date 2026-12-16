@@ -10,6 +10,7 @@ it("⌘K ve Ctrl+K paleti açar; Alt/Shift ile ya da başka tuşla açmaz", () =
   const e = (o: object) => ({ key: "k", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...o });
   expect(isPaletteShortcut(e({ metaKey: true }))).toBe(true);
   expect(isPaletteShortcut(e({ ctrlKey: true, key: "K" }))).toBe(true);
+  expect(isPaletteShortcut(e({ ctrlKey: true, isComposing: true }))).toBe(false);
   expect(isPaletteShortcut(e({}))).toBe(false);
   expect(isPaletteShortcut(e({ ctrlKey: true, shiftKey: true }))).toBe(false);
   expect(isPaletteShortcut(e({ ctrlKey: true, key: "j" }))).toBe(false);
