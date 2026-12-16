@@ -57,6 +57,30 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const session = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
+  let disposed = false;
+  let stopping = false;
+  let statusRequest = 0;
+  let preview = 0;
+  let previewApp = "";
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+
+  const clearPreview = () => {
+    preview++;
+    previewApp = "";
+    shot.hidden = true;
+    shot.removeAttribute("src");
+    say("");
+  };
+  const resetSession = () => {
+    clearTimeout(expiry);
+    session.id = "";
+    session.readGranted = false;
+    clearPreview();
+  };
+  const canRead = (s: ComputerStatus, id: string) =>
+    s.supported && s.accessibility && s.screenRecording && !!s.session && s.session.remainingSecs > 0
+    && s.allowApps.includes(id) && !s.apps.some(a => a.bundleId === id && a.blocked);
+
   const permCard = (key: "screen" | "accessibility", granted: boolean) => {
     const card = el("div", "cc-perm");
     const head = el("div", "cp-row-between");
@@ -98,17 +122,37 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     sessionBox.replaceChildren();
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
     if (s.session) {
-      session.id = s.session.id; session.readGranted = s.session.readGranted;
+      if (s.session.remainingSecs > 0) {
+        session.id = s.session.id;
+        session.readGranted = s.session.readGranted;
+        expiry = setTimeout(resetSession, s.session.remainingSecs * 1000);
+      }
       const banner = el("div", "cc-banner", t("computer.active", {
         actions: String(s.session.actions), max: String(s.session.maxActions),
         minutes: String(Math.floor(s.session.remainingSecs / 60)), seconds: String(s.session.remainingSecs % 60).padStart(2, "0"),
       }));
       banner.setAttribute("role", "status");
       const stop = el("button", "set-btn cc-stop", t("computer.stop"));
-      stop.addEventListener("click", () => void invoke("computer_session_stop", { ts: Date.now() }).then(() => { session.id = ""; return refresh(); }, e => say(message(e), true)));
+      stop.addEventListener("click", async () => {
+        if (disposed || stopping || state !== s) return;
+        stopping = true;
+        statusRequest++;
+        resetSession();
+        stop.disabled = true;
+        try { await invoke("computer_session_stop", { ts: Date.now() }); }
+        catch (e) { say(message(e), true); }
+        finally {
+          stopping = false;
+          stop.disabled = false;
+          await refresh();
+        }
+      });
       const pick = el("select", "company-input") as HTMLSelectElement;
       for (const id of s.allowApps) { const o = el("option", "", s.apps.find(a => a.bundleId === id)?.name || id) as HTMLOptionElement; o.value = id; pick.append(o); }
+      if (previewApp) pick.value = previewApp;
       const test = el("button", "set-btn", t("computer.testShot"));
+      pick.addEventListener("change", clearPreview);
+      test.disabled = !ready || !session.id || s.session.actions >= s.session.maxActions;
       test.addEventListener("click", () => void screenshot({ bundleId: pick.value, name: pick.selectedOptions[0]?.textContent ?? undefined }));
       const row = el("div", "cp-inline"); row.append(pick, test, stop);
       sessionBox.append(banner, row);
@@ -122,27 +166,56 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
 
   async function refresh(): Promise<void> {
+    if (disposed || stopping) return;
+    const request = ++statusRequest;
     try {
-      state = (await invoke("computer_status")) as ComputerStatus;
+      const fresh = (await invoke("computer_status")) as ComputerStatus;
+      if (disposed || request !== statusRequest) return;
+      clearTimeout(expiry);
+      if (!fresh.session || fresh.session.id !== session.id || fresh.session.remainingSecs <= 0 || !fresh.supported) {
+        resetSession();
+      } else if (previewApp && !canRead(fresh, previewApp)) {
+        clearPreview();
+      }
+      state = fresh;
       if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return; }
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
-    } catch (e) { say(message(e), true); }
+    } catch (e) {
+      if (disposed || request !== statusRequest) return;
+      resetSession();
+      say(message(e), true);
+    }
   }
 
   async function screenshot(app: TargetApp): Promise<void> {
-    if (!session.id || !app.bundleId) return;
+    if (disposed || !session.id || !state || !canRead(state, app.bundleId)) return;
+    clearPreview();
+    previewApp = app.bundleId;
+    const request = preview;
+    // An approval belongs to the session that requested it, even if the host replaces it while waiting.
+    const snapshot = { ...session };
+    const current = () => request === preview && snapshot.id === session.id;
     say(t("computer.working"));
     try {
-      const out = await governedComputer({ op: "screenshot" }, app, session, deps.gate, driver);
+      const out = await governedComputer({ op: "screenshot" }, app, snapshot, deps.gate, {
+        dispatch: async (...args) => current() ? driver.dispatch(...args) : { ok: false },
+      });
+      if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
+      await refresh();
+      if (!current()) return;
       if (!out.result.ok || !out.result.png) { say(out.result.error ?? t("computer.failed"), true); return; }
       shot.src = `data:image/png;base64,${out.result.png}`; shot.hidden = false;
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
-    } catch (e) { say(message(e), true); }
-    await refresh();
+    } catch (e) { if (current()) say(message(e), true); }
   }
 
-  return { element: root, refresh, screenshot, session };
+  function dispose() {
+    disposed = true;
+    statusRequest++;
+    resetSession();
+  }
+  return { element: root, refresh, screenshot, session, dispose };
 }

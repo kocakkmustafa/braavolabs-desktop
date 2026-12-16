@@ -914,6 +914,7 @@ export function renderWorkspace(deps: UiDeps): void {
   companyPane.append(cloudBox);
   // Plan 5.1: the Braavo browser (own Chromium profile, governed CDP); Tauri only.
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
+  let computerPane: ReturnType<typeof createComputerPane> | undefined;
   if (tauriInvoke) {
     const browserPane = createBrowserPane({
       t, invoke: tauriInvoke,
@@ -922,7 +923,7 @@ export function renderWorkspace(deps: UiDeps): void {
     });
     companyPane.append(browserPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
-    const computerPane = createComputerPane({ t, invoke: tauriInvoke, gate: (kind, detail) => gateForToken(deps, kind, detail) });
+    computerPane = createComputerPane({ t, invoke: tauriInvoke, gate: (kind, detail) => gateForToken(deps, kind, detail) });
     companyPane.append(computerPane.element);
     void computerPane.refresh();
   }
@@ -2749,6 +2750,7 @@ export function renderWorkspace(deps: UiDeps): void {
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
+    computerPane?.dispose();
     update?.dispose();
     setupUi?.dispose();
     voiceChat?.dismiss();

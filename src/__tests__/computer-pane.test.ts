@@ -93,6 +93,29 @@ describe("computer pane preview lifetime", () => {
     expect(shot.hidden).toBe(true);
     expect(shot.src).toBeUndefined();
   });
+  it("drops a dispatched result after disposal without changing the host session", async () => {
+    const { pane, shot, dispatch, stop, state } = await setup();
+    state.session!.readGranted = true;
+    await pane.refresh();
+    const wait = deferred<typeof image>();
+    dispatch.mockReturnValueOnce(wait.promise);
+    const pending = pane.screenshot(app);
+    expect(dispatch).toHaveBeenCalledOnce();
+    pane.dispose();
+    wait.resolve(image);
+    await pending;
+    expect(shot.src).toBeUndefined();
+    expect(stop).not.toHaveBeenCalled();
+  });
+  it("expires the preview even when there is no subsequent refresh", async () => {
+    vi.useFakeTimers();
+    const { pane, shot } = await setup();
+    await pane.screenshot(app);
+    expect(shot.hidden).toBe(false);
+    vi.advanceTimersByTime(30_000);
+    expect(shot.src).toBeUndefined();
+    expect(pane.session.id).toBe("");
+  });
   it("ignores an old status response after Stop", async () => {
     const { status, pane, state, clickStop } = await setup();
     const wait = deferred<ComputerStatus>();
