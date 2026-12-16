@@ -62,10 +62,11 @@ export async function listOllamaModels(host: string, o: { fetchImpl?: FetchLike;
   return withinRequestBudget(async signal => {
   const res = await doFetch(fetchImpl, host, "/api/tags", { signal });
   if (!res.ok) throw new OllamaUnreachableError(host);
-  const body = await boundedJson(res, signal);
-  const models: OllamaModel[] = Array.isArray(body?.models) ? body.models : [];
+  const body = await boundedJson(res, signal).catch(() => null);
   signal.throwIfAborted();
-  return models.map((m) => m.name).filter(Boolean);
+  if (!Array.isArray(body?.models) || body.error != null) throw new OllamaUnreachableError(host);
+  const models: OllamaModel[] = body.models;
+  return models.map((m) => m?.name).filter((name) => typeof name === "string" && name.trim());
   }, o);
 }
 
@@ -94,8 +95,9 @@ export async function ollamaChat(
     }),
   });
   if (!res.ok) {
-    const body = await boundedJson(res, signal);
-    throw new Error(body?.error ?? `Ollama request failed (${res.status})`);
+    const body = await boundedJson(res, signal).catch(() => null);
+    signal.throwIfAborted();
+    throw new Error(typeof body?.error === "string" && body.error.trim() ? body.error : `Ollama request failed (${res.status})`);
   }
   // A 2xx response can still be partial or invalid. Parsing errors may quote
   // private output, so only send a localized message to the UI and history.
