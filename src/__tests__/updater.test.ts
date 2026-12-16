@@ -25,6 +25,8 @@ class El {
   replaceChildren(...c: El[]) { this.children = []; this.append(...c); }
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
   addEventListener(n: string, h: () => unknown) { this.handlers.set(n, h); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
+  focus() { Object.assign(document, { activeElement: this }); }
   all(): El[] { return [this, ...this.children.flatMap(c => c.all())]; }
   text(): string { return [this.textContent, ...this.children.map(c => c.text())].join(" "); }
   button(label: string) { const b = this.all().find(e => e.tag === "button" && e.textContent === label); if (!b) throw new Error(`no button ${label}`); return b; }
@@ -368,6 +370,30 @@ describe("signed update resource lifetime", () => {
 });
 
 describe("engine banner and About", () => {
+  it("does not repaint banner announcements for chunks at the same percentage", async () => {
+    stubDom();
+    let report!: Parameters<UpdaterHandle["download"]>[0];
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const download: UpdaterHandle["download"] = async progress => { report = progress; await gate; };
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: backend(handle({ download })).b }, flagOn);
+    if (!ui) throw new Error("Expected the updater to be enabled");
+    await flush();
+    const banner = ui.banner as unknown as El;
+    const paint = vi.spyOn(banner, "replaceChildren");
+    banner.button("Download").click();
+    report(1, null);
+    expect(paint).toHaveBeenCalledTimes(1);
+    report(300, 1000);
+    report(309, 1000);
+    expect(paint).toHaveBeenCalledTimes(2);
+    expect(banner.text()).toContain("30%");
+    report(310, 1000);
+    expect(banner.text()).toContain("31%");
+    finish(); await flush();
+    expect(banner.hasButton("Restart")).toBe(true);
+    ui.dispose();
+  });
   it("shows the texts of each step; Download and Restart need a press; Later hides", async () => {
     stubDom();
     const install = vi.fn(async () => {});
@@ -416,6 +442,58 @@ describe("engine banner and About", () => {
     expect(about.text()).toContain("checks its signature before installing");
     expect(about.text()).not.toContain("does not install updates for you");
     expect(about.hasButton("Try again")).toBe(true);
+  });
+  it("keeps About focus through download, failure and retry until the user moves away", async () => {
+    stubDom();
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    let attempts = 0;
+    const download: UpdaterHandle["download"] = async progress => {
+      if (++attempts === 1) throw new Error("offline");
+      progress(30, 100);
+      await gate;
+    };
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: backend(handle({ download })).b }, flagOn);
+    if (!ui) throw new Error("Expected the updater to be enabled");
+    await flush();
+    const about = ui.about() as unknown as El;
+    const status = about.all().find(e => e.attrs.role === "status");
+    expect(status?.text()).toContain("1.2.0 is available");
+    expect(status?.attrs["aria-atomic"]).toBe("true");
+    const start = about.button("Download");
+    start.focus(); start.click();
+    expect(document.activeElement).toBe(status);
+    expect(status?.text()).toContain("Downloading 1.2.0…");
+    await flush();
+    expect(status?.text()).toContain("The update could not be completed");
+    const retry = about.button("Try again");
+    expect(document.activeElement).toBe(retry);
+    retry.click();
+    expect(document.activeElement).toBe(status);
+    expect(status?.text()).toContain("Downloading 1.2.0… 30%");
+    const elsewhere = new El("button");
+    elsewhere.focus();
+    finish(); await flush();
+    expect(document.activeElement).toBe(elsewhere);
+    expect(about.all().find(e => e.attrs.role === "status")).toBe(status);
+    expect(status?.text()).toContain("1.2.0 is ready to install");
+    expect(about.hasButton("Restart")).toBe(true);
+    ui.dispose();
+  });
+  it("retains focus on the error when a signature failure has no next action", async () => {
+    stubDom();
+    const download = async () => { throw new Error("bad signature"); };
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: backend(handle({ download })).b }, flagOn);
+    if (!ui) throw new Error("Expected the updater to be enabled");
+    await flush();
+    const about = ui.about() as unknown as El;
+    const start = about.button("Download");
+    start.focus(); start.click(); await flush();
+    const status = about.all().find(e => e.attrs.role === "status");
+    expect(status?.text()).toContain("The update's signature did not match");
+    expect(document.activeElement).toBe(status);
+    expect(about.all().some(e => e.tag === "button")).toBe(false);
+    ui.dispose();
   });
   it("About shows each step with an action", async () => {
     stubDom();
