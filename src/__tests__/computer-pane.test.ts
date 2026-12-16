@@ -24,6 +24,10 @@ function deferred<T>() {
   return { promise, resolve };
 }
 async function setup() {
+  const events = new EventTarget();
+  vi.stubGlobal("addEventListener", events.addEventListener.bind(events));
+  vi.stubGlobal("removeEventListener", events.removeEventListener.bind(events));
+  const focus = () => events.dispatchEvent(new Event("focus"));
   vi.stubGlobal("document", { createElement: (tag: string) => new NodeStub(tag) });
   const state: ComputerStatus = {
     supported: true, accessibility: true, screenRecording: true,
@@ -46,11 +50,61 @@ async function setup() {
   const root = pane.element as unknown as NodeStub;
   const shot = root.all().find(n => n.tag === "img")!;
   const clickStop = () => root.all().find(n => n.className.includes("cc-stop"))!.handlers.get("click")!();
-  return { pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
+  return { focus, pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("computer pane preview lifetime", () => {
+  it.each(["permission", "session"])("retires the image immediately on return after a %s change", async change => {
+    const { pane, state, shot, status, focus, dispatch } = await setup();
+    await pane.screenshot(app);
+    expect(shot.hidden).toBe(false);
+    if (change === "permission") state.accessibility = false;
+    else state.session!.id = "two";
+    const pending = deferred<ComputerStatus>();
+    status.mockReturnValueOnce(pending.promise);
+    focus();
+    expect(shot.src).toBeUndefined();
+    expect(shot.hidden).toBe(true);
+    await pane.screenshot(app);
+    expect(dispatch).toHaveBeenCalledOnce();
+    pending.resolve(state);
+    await vi.waitFor(() => expect(pane.session.id).toBe(state.session!.id));
+    expect(shot.src).toBeUndefined();
+    if (change === "permission") {
+      await pane.screenshot(app);
+      expect(dispatch).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("retries an unavailable host on the next focus without restoring the old image", async () => {
+    const { pane, focus, status, shot, root } = await setup();
+    await pane.screenshot(app);
+    status.mockRejectedValueOnce(new Error("offline"));
+    focus();
+    await vi.waitFor(() => expect(root.all().some(n => n.textContent === "offline")).toBe(true));
+    expect(pane.session.id).toBe("");
+    focus();
+    await vi.waitFor(() => expect(pane.session.id).toBe("one"));
+    expect(shot.src).toBeUndefined();
+  });
+
+  it("does not interrupt native approval on focus and removes the listener on disposal", async () => {
+    const { pane, gate, focus, status, shot } = await setup();
+    const remove = vi.spyOn(globalThis, "removeEventListener");
+    const wait = deferred<typeof approved>();
+    gate.mockReturnValueOnce(wait.promise);
+    const pending = pane.screenshot(app);
+    focus();
+    expect(status).toHaveBeenCalledOnce();
+    wait.resolve(approved);
+    await pending;
+    expect(shot.src).toContain(image.png);
+    pane.dispose();
+    expect(remove).toHaveBeenCalledWith("focus", expect.any(Function));
+    remove.mockRestore();
+  });
+
   it("erases displayed data immediately on Stop even before the host responds", async () => {
     const { pane, shot, clickStop, stop } = await setup();
     const wait = deferred<void>();

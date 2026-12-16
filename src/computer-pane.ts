@@ -60,6 +60,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let disposed = false;
   let stopping = false;
   let statusRequest = 0;
+  let statusFailed = false;
   let preview = 0;
   let previewApp = "";
   let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -201,6 +202,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   async function refresh(): Promise<boolean> {
     if (disposed || stopping) return false;
+    statusFailed = false;
     const request = ++statusRequest;
     try {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
@@ -219,6 +221,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       return true;
     } catch (e) {
       if (disposed || request !== statusRequest) return false;
+      statusFailed = true;
       resetSession();
       say(message(e), true);
       return false;
@@ -249,7 +252,17 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     } catch (e) { if (current()) say(message(e), true); }
   }
 
+  // Permissions or the session may have changed outside the window. Retire
+  // only displayed shots: native approval itself can also return focus.
+  const onFocus = () => {
+    if (disposed || stopping || savingApps || (shot.hidden && !statusFailed)) return;
+    resetSession();
+    void refresh();
+  };
+  globalThis.addEventListener?.("focus", onFocus);
+
   function dispose() {
+    globalThis.removeEventListener?.("focus", onFocus);
     disposed = true;
     statusRequest++;
     resetSession();
