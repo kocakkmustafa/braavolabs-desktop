@@ -71,6 +71,22 @@ describe("computer pane preview lifetime", () => {
     pending.resolve(state);
     await vi.waitFor(() => expect(pane.session.id).toBe(state.session!.id));
     expect(shot.src).toBeUndefined();
+    if (change === "permission") {
+      await pane.screenshot(app);
+      expect(dispatch).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("retries an unavailable host on the next focus without restoring the old image", async () => {
+    const { pane, focus, status, shot, root } = await setup();
+    await pane.screenshot(app);
+    status.mockRejectedValueOnce(new Error("offline"));
+    focus();
+    await vi.waitFor(() => expect(root.all().some(n => n.textContent === "offline")).toBe(true));
+    expect(pane.session.id).toBe("");
+    focus();
+    await vi.waitFor(() => expect(pane.session.id).toBe("one"));
+    expect(shot.src).toBeUndefined();
   });
 
   it("does not interrupt native approval on focus and removes the listener on disposal", async () => {
