@@ -172,6 +172,35 @@ describe("computer pane preview lifetime", () => {
     box.handlers.get("change")!();
     expect(save).toHaveBeenCalledOnce();
   });
+  it("does not dispatch while the saved allow list is being read back", async () => {
+    const { root, status, pane, dispatch, state } = await setup();
+    const started = deferred<void>();
+    const wait = deferred<ComputerStatus>();
+    status.mockImplementationOnce(() => { started.resolve(); return wait.promise; });
+    const box = root.all().find(n => n.tag === "input")!;
+    box.checked = false;
+    box.handlers.get("change")!();
+    await started.promise;
+    const pending = pane.screenshot(app);
+    wait.resolve(structuredClone(state));
+    await pending;
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it("finishes a queued revocation even after the pane closes", async () => {
+    const { state, root, pane, save } = await setup();
+    state.allowApps = [];
+    await pane.refresh();
+    const box = root.all().find(n => n.tag === "input")!;
+    const wait = deferred<string[]>();
+    save.mockReturnValueOnce(wait.promise);
+    box.checked = true;
+    box.handlers.get("change")!();
+    box.checked = false;
+    box.handlers.get("change")!();
+    pane.dispose();
+    wait.resolve([app.bundleId]);
+    await vi.waitFor(() => expect(save.mock.calls).toEqual([[[app.bundleId]], [[]]]));
+  });
   it("ignores an old status response after Stop", async () => {
     const { status, pane, state, clickStop } = await setup();
     const wait = deferred<ComputerStatus>();

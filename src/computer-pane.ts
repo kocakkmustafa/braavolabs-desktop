@@ -109,20 +109,22 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     savingApps = true;
     statusRequest++;
     try {
-      while (desiredApps && !disposed) {
+      // Unmount retires the UI, not an already accepted change (including a revocation).
+      while (desiredApps) {
         const sent: Set<string> = desiredApps;
-        await invoke("computer_set_allow", { apps: [...sent] });
+        try {
+          await invoke("computer_set_allow", { apps: [...sent] });
+        } catch (e) {
+          if (!disposed) say(message(e), true);
+        }
         if (desiredApps === sent) desiredApps = null;
       }
-    } catch (e) {
-      desiredApps = null;
-      if (!disposed) say(message(e), true);
-    } finally {
-      savingApps = false;
       if (!disposed) {
         appsBox.replaceChildren();
         await refresh();
       }
+    } finally {
+      savingApps = false;
     }
   }
 
