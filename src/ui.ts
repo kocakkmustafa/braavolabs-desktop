@@ -2760,6 +2760,7 @@ export function renderWorkspace(deps: UiDeps): void {
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
     computerPane?.dispose();
+    mcpSec.dispose();
     update?.dispose();
     setupUi?.dispose();
     voiceChat?.dismiss();
@@ -2951,9 +2952,10 @@ async function gateForToken(
   detail: ActionDetail,
   prepared?: Awaited<ReturnType<Governance["request"]>>,
   epoch = stopEpoch,
+  stillCurrent: () => boolean = () => true,
 ): Promise<{ ok: true; token: string } | { ok: false; reason: string }> {
   const { gov, t } = deps;
-  const stopped = () => stopsRunning > 0 || epoch !== stopEpoch;
+  const stopped = () => stopsRunning > 0 || epoch !== stopEpoch || !stillCurrent();
   const interrupted = () => ({ ok: false as const, reason: t("gov.resolvedElsewhere") });
   if (!prepared && stopped()) return interrupted();
   const res = prepared ?? await gov.request(kind, detail);
@@ -3337,7 +3339,7 @@ function renderLaneBSection(deps: UiDeps): HTMLElement {
  * without a real host-side consume. Errors are honest, molten-rimmed — never a
  * green success, never a fabricated result.
  */
-function renderMcpSection(deps: UiDeps): HTMLElement {
+function renderMcpSection(deps: UiDeps) {
   const { t, mcp } = deps;
   const sec = el("div", "mcp-sec");
   sec.append(el("div", "rail-section-label", t("mcp.title")));
@@ -3356,10 +3358,15 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
     } catch { capabilityNote.textContent = t("mcp.capabilityUnavailable"); return false; }
   };
   void checkCapability();
-  let selected: string | null = null;
+  let disposed = false;
+  let revision = 0;
+  let discovery = 0;
+  const notice = el("div", "mcp-empty");
+  notice.setAttribute("role", "status");
 
   // --- tool-call form for the currently selected server ---
   const showTools = async (server: string, tools: McpTool[]) => {
+    const form = discovery;
     toolsPanel.innerHTML = "";
     toolsPanel.style.display = "block";
     toolsPanel.append(el("div", "mcp-tools-head mono", `${server} · ${t("mcp.tools")} (${formatNumber(tools.length)})`));
@@ -3387,11 +3394,18 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
 
       const doCall = async () => {
         const epoch = stopEpoch;
-        if (stopsRunning || !await checkCapability() || epoch !== stopEpoch) return;
+        if (stopsRunning || form !== discovery || callBtn.disabled) return;
+        callBtn.disabled = true;
+        const allowed = await checkCapability();
+        if (!allowed || form !== discovery || epoch !== stopEpoch) {
+          callBtn.disabled = false;
+          return;
+        }
         const parsed = parseToolArgs(argsTa.value);
         resultBox.style.display = "block";
         resultBox.style.borderLeftColor = "var(--error)";
         if (!parsed.ok) {
+          callBtn.disabled = false;
           resultBox.innerHTML = "";
           resultBox.append(el("div", "msg-label", t("mcp.errorResult")), document.createTextNode(t("mcp.invalidArgs")));
           return;
@@ -3402,10 +3416,14 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
           tool: tool.name,
           summary: t("gov.kindMcpTool", { tool: tool.name, server }),
         };
-        callBtn.disabled = true;
         try {
           const prepared = await mcp.prepareCall(server, tool.name, parsed.value);
-          const gate = await gateForToken(deps, "mcp.tool", detail, prepared, epoch);
+          if (form !== discovery) {
+            if (prepared.decision === "require-approval") await deps.gov.reject(prepared.actionId);
+            return;
+          }
+          const gate = await gateForToken(deps, "mcp.tool", detail, prepared, epoch, () => form === discovery);
+          if (form !== discovery || epoch !== stopEpoch) return;
           if (!gate.ok) {
             resultBox.innerHTML = "";
             resultBox.append(el("div", "msg-label", t("mcp.errorResult")), document.createTextNode(gate.reason));
@@ -3436,22 +3454,25 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
 
   const loadTools = async (server: string) => {
     const epoch = stopEpoch;
-    if (stopsRunning || !await checkCapability() || epoch !== stopEpoch) return;
-    selected = server;
+    const request = ++discovery;
     toolsPanel.innerHTML = "";
+    toolsPanel.style.display = "none";
+    if (stopsRunning || !await checkCapability() || epoch !== stopEpoch || request !== discovery) return;
     toolsPanel.style.display = "block";
     toolsPanel.append(el("div", "mcp-tools-head mono", `${server} · ${t("mcp.loading")}`));
     try {
       // GATE: discovery spawns the server too — a human approves first, bound
       // to the server's CURRENT resolved command+args.
       const cfg = await mcp.listServers();
+      if (request !== discovery) return;
       const def = cfg[server];
       const detail: ActionDetail = {
         server,
         argv: def ? [def.command, ...def.args] : undefined,
         summary: t("gov.kindMcpDiscover", { server }),
       };
-      const gate = await gateForToken(deps, "mcp.discover", detail, undefined, epoch);
+      const gate = await gateForToken(deps, "mcp.discover", detail, undefined, epoch, () => request === discovery);
+      if (request !== discovery) return;
       if (!gate.ok) {
         toolsPanel.innerHTML = "";
         const err = el("div", "mcp-result");
@@ -3461,8 +3482,9 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
         return;
       }
       const tools = await mcp.listTools(server, gate.token);
-      await showTools(server, tools);
+      if (request === discovery) await showTools(server, tools);
     } catch (e) {
+      if (request !== discovery) return;
       toolsPanel.innerHTML = "";
       const err = el("div", "mcp-result");
       err.style.borderLeftColor = "var(--error)";
@@ -3472,8 +3494,18 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
   };
 
   const refresh = async () => {
+    const request = ++revision;
     listEl.innerHTML = "";
-    const cfg = await mcp.listServers();
+    let cfg;
+    try { cfg = await mcp.listServers(); }
+    catch {
+      if (request !== revision) return;
+      const retry = el("button", "set-btn", t("panel.retry"));
+      retry.addEventListener("click", () => { if (request === revision) void refresh(); });
+      listEl.append(el("div", "mcp-empty", t("mcp.listFailed")), retry);
+      return;
+    }
+    if (request !== revision) return;
     const names = Object.keys(cfg);
     if (!names.length) {
       listEl.append(emptyEl);
@@ -3487,19 +3519,15 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
       info.append(ltr(el("span", "mcp-name mono", name)));
       info.append(ltr(el("span", "mcp-cmd mono", [def.command, ...def.args].join(" "))));
       info.setAttribute("role", "button"); info.tabIndex = 0;
-      info.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void loadTools(name); } });
-      info.addEventListener("click", () => void loadTools(name));
+      const discover = () => {
+        if (request === revision && !addBtn.disabled) void loadTools(name);
+      };
+      info.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); discover(); } });
+      info.addEventListener("click", discover);
       const rm = el("button", "key-remove", "×");
       rm.title = t("mcp.remove"); rm.setAttribute("aria-label", `${t("mcp.remove")} · ${name}`);
       rm.addEventListener("click", () => {
-        void (async () => {
-          await mcp.removeServer(name);
-          if (selected === name) {
-            selected = null;
-            toolsPanel.style.display = "none";
-          }
-          await refresh();
-        })();
+        if (request === revision) void updateRegistry(() => mcp.removeServer(name));
       });
       row.append(info, rm);
       listEl.append(row);
@@ -3519,20 +3547,33 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
   argsInput.placeholder = t("mcp.args");
   argsInput.setAttribute("aria-label", t("mcp.args"));
   const addBtn = el("button", "key-add-btn", t("mcp.add"));
+  const updateRegistry = async (write: () => Promise<void>) => {
+    if (disposed || addBtn.disabled) return;
+    const controls = [nameInput, cmdInput, argsInput, addBtn];
+    for (const control of controls) control.disabled = true;
+    notice.textContent = "";
+    discovery++;
+    toolsPanel.style.display = "none";
+    toolsPanel.innerHTML = "";
+    try {
+      await write();
+      if (!disposed) void refresh();
+    } catch {
+      notice.textContent = t("mcp.writeFailed");
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+  };
   const doAdd = async () => {
     const name = nameInput.value.trim();
     const command = cmdInput.value.trim();
     if (!name || !command) return;
-    addBtn.disabled = true;
-    try {
+    await updateRegistry(async () => {
       await mcp.addServer(name, command, parseArgsInput(argsInput.value));
       nameInput.value = "";
       cmdInput.value = "";
       argsInput.value = "";
-      await refresh();
-    } finally {
-      addBtn.disabled = false;
-    }
+    });
   };
   addBtn.addEventListener("click", () => void doAdd());
   argsInput.addEventListener("keydown", (e) => {
@@ -3542,9 +3583,9 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
   const addRow = el("div", "mcp-add-row");
   addRow.append(nameInput, cmdInput, argsInput, addBtn);
 
-  sec.append(listEl, toolsPanel, addRow);
+  sec.append(listEl, toolsPanel, addRow, notice);
   void refresh();
-  return sec;
+  return Object.assign(sec, { dispose() { disposed = true; revision++; discovery++; } });
 }
 
 // ── inspector renderers (right) ─────────────────────────────────────────────

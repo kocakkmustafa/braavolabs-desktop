@@ -118,6 +118,8 @@
   "laneB.notFound": "لم يُعثر على {bin}",
   "mcp.title": "خوادم MCP",
   "mcp.empty": "لا توجد خوادم MCP. أضف خادمًا لعرض أدواته واستدعائها.",
+  "mcp.listFailed": "تعذّر تحميل قائمة خوادم MCP.",
+  "mcp.writeFailed": "تعذّر تأكيد تغيير خادم MCP.",
   "mcp.name": "الاسم",
   "mcp.command": "الأمر",
   "mcp.args": "المعاملات (مفصولة بمسافات)",

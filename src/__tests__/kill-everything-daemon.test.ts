@@ -209,7 +209,7 @@ it("does not mirror a host-prepared approval that crossed Stop", async () => {
   expect(f.modal).not.toHaveBeenCalled();
 });
 
-it("does not open discovery approval when server lookup spans Stop", async () => {
+it.each(["Stop during lookup", "selection change during approval request"])("retires discovery on %s", async scenario => {
   const f = approvalRace();
   await f.result;
   const lookup = deferredReply<Record<string, unknown>>();
@@ -218,15 +218,26 @@ it("does not open discovery approval when server lookup spans Stop", async () =>
   const start = source.text.indexOf("const loadTools = async (server: string)");
   const body = source.text.slice(start, source.text.indexOf("const refresh = async", start));
   const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  Object.assign(f.ctx, { mcp, deps: f.deps, selected: "", t: f.deps.t, checkCapability: async () => true,
+  Object.assign(f.ctx, { mcp, deps: f.deps, discovery: 0, t: f.deps.t, checkCapability: async () => true,
     toolsPanel: node(), el: node, document: { createTextNode: node }, showTools: vi.fn() });
   const load = runInNewContext(js + ";loadTools", f.ctx);
+  const reply = deferredReply<typeof f.pending>();
+  f.gov.request.mockReturnValueOnce(reply.promise);
   const result = load("fixture");
   await vi.waitFor(() => expect(mcp.listServers).toHaveBeenCalledOnce());
-  await f.start();
-  lookup.resolve({});
-  await result;
-  expect(f.gov.request).not.toHaveBeenCalled();
+  if (scenario === "Stop during lookup") {
+    await f.start();
+    lookup.resolve({});
+    await result;
+    expect(f.gov.request).not.toHaveBeenCalled();
+  } else {
+    lookup.resolve({});
+    await vi.waitFor(() => expect(f.gov.request).toHaveBeenCalledOnce());
+    f.ctx.discovery = 2;
+    reply.resolve(f.pending);
+    await result;
+    expect(f.gov.reject).toHaveBeenCalledWith("test-id");
+  }
   expect(f.modal).not.toHaveBeenCalled();
   expect(mcp.listTools).not.toHaveBeenCalled();
 });

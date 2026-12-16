@@ -118,6 +118,8 @@
   "laneB.notFound": "未找到 {bin}",
   "mcp.title": "MCP 服务器",
   "mcp.empty": "没有 MCP 服务器。请添加服务器以浏览和调用其工具。",
+  "mcp.listFailed": "无法加载 MCP 服务器列表。",
+  "mcp.writeFailed": "无法确认 MCP 服务器的更改。",
   "mcp.name": "名称",
   "mcp.command": "命令",
   "mcp.args": "参数（以空格分隔）",
