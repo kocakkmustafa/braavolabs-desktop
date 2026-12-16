@@ -124,10 +124,41 @@ export function buildAbout(deps: Pick<UpdateUiDeps, "t" | "version" | "invoke">,
     return { r, v };
   };
   const mono = (s: string) => ltr(make("span", "mono", s));
-  const tag = (tone: "done" | "wait" | "err", glyph: string, word: string) => {
-    const s = make("span", `update-tag tone-${tone}`);
-    s.append(make("span", "update-glyph", glyph), make("span", undefined, word));
-    return s;
+  list.append(row(t("about.version"), mono(deps.version)).r);
+
+  // Keep the live region mounted across checks, progress events and retries.
+  const glyph = make("span", "update-glyph");
+  glyph.setAttribute("aria-hidden", "true");
+  const word = make("span");
+  const tag = make("span");
+  tag.append(glyph, word);
+  const update = row(t("about.update"), tag);
+  update.v.setAttribute("role", "status");
+  update.v.setAttribute("aria-atomic", "true");
+  update.v.tabIndex = -1;
+  if (engine || checker) list.append(update.r);
+  const setStatus = (tone: "done" | "wait" | "err", symbol: string, text: string) => {
+    tag.className = `update-tag tone-${tone}`;
+    if (glyph.textContent !== symbol) glyph.textContent = symbol;
+    // The native updater may report many chunks at the same percentage.
+    if (word.textContent !== text) word.textContent = text;
+  };
+  let previousAction: HTMLElement | null = null;
+  let lastValue: HTMLElement | undefined;
+  const setAction = (action: HTMLElement | null, lastCheck: number | undefined, checkFailed: boolean) => {
+    const wasOnAction = previousAction && document.activeElement === previousAction;
+    previousAction?.remove();
+    if (action) update.r.append(action);
+    previousAction = action;
+    // Never pull focus back from another tab or a closed sheet.
+    if (wasOnAction || (action && document.activeElement === update.v)) (action ?? update.v).focus();
+    if (lastCheck) {
+      if (!lastValue) {
+        lastValue = make("span");
+        list.append(row(t("about.lastCheck"), lastValue).r);
+      }
+      lastValue.textContent = checkFailed ? t("update.lastFailed", { when: fmt(lastCheck) }) : fmt(lastCheck);
+    }
   };
   const btn = (label: string, cls: string, on: () => void, disabled = false) => {
     const b = make("button", `set-btn ${cls}`.trim(), label); b.type = "button"; b.disabled = disabled;
@@ -138,60 +169,48 @@ export function buildAbout(deps: Pick<UpdateUiDeps, "t" | "version" | "invoke">,
   root.append(make("p", "about-name", t("app.name")), list, note);
 
   const paintEngine = (s: EngineState) => {
-    const rows: HTMLElement[] = [row(t("about.version"), mono(deps.version)).r];
-    let value: HTMLElement;
     let action: HTMLElement | null = null;
-    if (s.phase === "checking") value = tag("wait", "○", t("update.checking"));
+    if (s.phase === "checking") setStatus("wait", "○", t("update.checking"));
     else if (s.phase === "available") {
-      value = tag("done", "↓", t("update.available", { version: s.version! }));
+      setStatus("done", "↓", t("update.available", { version: s.version! }));
       action = btn(t("update.download"), "primary", () => void engine!.download());
     } else if (s.phase === "downloading") {
-      value = tag("wait", "○", s.percent == null ? t("update.eng.downloadingNoPct", { version: s.version! }) : t("update.eng.downloading", { version: s.version!, percent: s.percent }));
+      setStatus("wait", "○", s.percent == null ? t("update.eng.downloadingNoPct", { version: s.version! }) : t("update.eng.downloading", { version: s.version!, percent: s.percent }));
     } else if (s.phase === "ready") {
-      value = tag("done", "✓", t("update.eng.ready", { version: s.version! }));
+      setStatus("done", "✓", t("update.eng.ready", { version: s.version! }));
       action = btn(t("update.eng.restart"), "primary", () => void engine!.restart());
     } else if (s.phase === "failed") {
-      value = tag("err", "■", s.failure === "signature" ? t("update.eng.sigFailed") : s.failure === "check" ? t("update.failed") : t("update.eng.failed"));
+      setStatus("err", "■", s.failure === "signature" ? t("update.eng.sigFailed") : s.failure === "check" ? t("update.failed") : t("update.eng.failed"));
       if (s.failure !== "signature") action = btn(t("update.retry"), "primary", () => void (s.failure === "check" ? engine!.check() : s.failure === "install" ? engine!.restart() : engine!.download()));
     } else if (s.phase === "current") {
-      value = tag("done", "✓", t("update.current"));
+      setStatus("done", "✓", t("update.current"));
       action = btn(t("update.checkNow"), "", () => void engine!.check());
     } else {
-      value = tag("wait", "○", t("update.notChecked"));
+      setStatus("wait", "○", t("update.notChecked"));
       action = btn(t("update.checkNow"), "", () => void engine!.check());
     }
-    const u = row(t("about.update"), value);
-    if (action) u.r.append(action);
-    rows.push(u.r);
-    if (s.lastCheck) rows.push(row(t("about.lastCheck"), make("span", undefined, s.phase === "failed" && s.failure === "check" ? t("update.lastFailed", { when: fmt(s.lastCheck) }) : fmt(s.lastCheck))).r);
-    list.replaceChildren(...rows);
+    setAction(action, s.lastCheck, s.phase === "failed" && s.failure === "check");
   };
 
   const paint = (s?: UpdateState) => {
-    const rows: HTMLElement[] = [row(t("about.version"), mono(deps.version)).r];
     if (checker && s) {
-      let value: HTMLElement;
       let action: HTMLElement | null = null;
-      if (s.phase === "checking") value = tag("wait", "○", t("update.checking"));
+      if (s.phase === "checking") setStatus("wait", "○", t("update.checking"));
       else if (s.phase === "newer") {
-        value = tag("done", "↓", t("update.available", { version: s.version! }));
+        setStatus("done", "↓", t("update.available", { version: s.version! }));
         action = btn(t("update.download"), "primary", () => void openReleasePage(deps.invoke, s.url));
       } else if (s.phase === "current") {
-        value = tag("done", "✓", t("update.current"));
+        setStatus("done", "✓", t("update.current"));
         action = btn(t("update.checkNow"), "", () => void checker.manual());
       } else if (s.phase === "failed") {
-        value = tag("err", "■", t("update.failed"));
+        setStatus("err", "■", t("update.failed"));
         action = btn(t("update.retry"), "primary", () => void checker.manual());
       } else {
-        value = tag("wait", "○", t("update.notChecked"));
+        setStatus("wait", "○", t("update.notChecked"));
         action = btn(t("update.checkNow"), "", () => void checker.manual());
       }
-      const u = row(t("about.update"), value);
-      if (action) u.r.append(action);
-      rows.push(u.r);
-      if (s.lastCheck) rows.push(row(t("about.lastCheck"), make("span", undefined, s.phase === "failed" ? t("update.lastFailed", { when: fmt(s.lastCheck) }) : fmt(s.lastCheck))).r);
+      setAction(action, s.lastCheck, s.phase === "failed");
     }
-    list.replaceChildren(...rows);
   };
   const unsub = engine ? engine.subscribe(paintEngine) : checker ? checker.subscribe(paint) : () => {};
   if (engine) paintEngine(engine.state()); else paint(checker?.state());

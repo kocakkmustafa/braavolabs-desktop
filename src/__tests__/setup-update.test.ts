@@ -238,7 +238,7 @@ class El {
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
   addEventListener(n: string, h: (e?: unknown) => unknown) { this.handlers.set(n, h); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
-  focus() {}
+  focus() { Object.assign(document, { activeElement: this }); }
   all(): El[] { return [this, ...this.children.flatMap(c => c.all())]; }
   text(): string { return [this.textContent, ...this.children.map(c => c.text())].join(" "); }
   button(label: string) { const b = this.all().find(e => e.tag === "button" && e.textContent === label); if (!b) throw new Error(`no button ${label}`); return b; }
@@ -622,6 +622,25 @@ describe("banner and About", () => {
     expect(about.text()).toContain("You have the latest version");
     expect(about.hasButton("Check now")).toBe(true);
     expect(about.text()).toContain("You download and install a new version yourself.");
+  });
+  it("keeps the manual check in one live region and restores focus to its next action", async () => {
+    stubDom();
+    const fetchFn = vi.fn<FetchFn>().mockRejectedValueOnce(new Error("offline")).mockImplementation(() => ok(release()));
+    const ui = mountUpdate({ t: makeT("en"), version: "1.1.0", storage: mem(), fetchFn, now: () => 9e12 }, flagOn);
+    if (!ui) throw new Error("Expected the updater to be enabled");
+    await flush();
+    const about = ui.about() as unknown as El;
+    const status = about.all().find(e => e.attrs.role === "status");
+    expect(status?.text()).toContain("Could not check");
+    const retry = about.button("Try again");
+    retry.focus(); retry.click();
+    expect(document.activeElement).toBe(status);
+    expect(status?.text()).toContain("Checking…");
+    await flush();
+    expect(about.all().find(e => e.attrs.role === "status")).toBe(status);
+    expect(status?.text()).toContain("1.2.0 is available");
+    expect(document.activeElement).toBe(about.button("Download"));
+    ui.dispose();
   });
   it("About with the flag off shows the version and the manual note only, with no check button", () => {
     stubDom();
