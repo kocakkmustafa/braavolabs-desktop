@@ -5743,6 +5743,54 @@ mod browser_real_host_tests {
     }
 
     #[test]
+    fn stop_during_browser_connect_prevents_late_install() {
+        use futures_util::FutureExt;
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| rig.run(async {
+            let host = RealConnectHost { deps };
+            let mut pending = Box::pin(browser_connect_flow(&host, &rig.url));
+            assert!(pending.as_mut().now_or_never().is_none());
+            rig.state.request_disconnect();
+            assert!(pending.await.is_err(), "Stop must invalidate a pending connect");
+        }));
+        assert!(!rig.has_conn());
+        assert!(!rig.ledger_has("browser.connect:success"));
+    }
+
+    #[test]
+    fn stop_during_browser_handshake_wakes_without_a_server_reply() {
+        use futures_util::FutureExt;
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| rig.run(async {
+            let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/devtools/page/x", silent.local_addr().unwrap());
+            let host = RealConnectHost { deps };
+            let mut pending = Box::pin(browser_connect_flow(&host, &url));
+            assert!(pending.as_mut().now_or_never().is_none());
+            let (_socket, _) = silent.accept().await.unwrap();
+            rig.state.request_disconnect();
+            assert!(matches!(pending.now_or_never(), Some(Err(_))));
+        }));
+        assert!(!rig.has_conn());
+        rig.state.request_disconnect();
+        rig.connect().unwrap();
+        assert!(rig.has_conn());
+        assert_eq!(rig.state.request_disconnect(), DisconnectOutcome::Dropped);
+    }
+
+    #[test]
+    fn stop_during_browser_install_wins_even_after_page_check() {
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| {
+            let host = RealConnectHost { deps };
+            let (checked, _) = rig.run(host.open_checked(&rig.url)).unwrap();
+            rig.state.request_disconnect();
+            assert!(host.store(checked).is_err());
+        });
+        assert!(!rig.has_conn());
+    }
+
+    #[test]
     fn braavo_real_host_precheck_refuses_before_the_token_and_the_socket() {
         let rig = Rig::new("https://example.com/");
         rig.connect().unwrap();
