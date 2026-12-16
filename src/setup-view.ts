@@ -139,7 +139,9 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   const recheck = async () => {
     if (disposed || busy) return;
     await refreshStatus();
-    if (!disposed) draw();
+    // The key form has no permission status. Replacing it on focus would
+    // discard the selection and any in-progress input.
+    if (!disposed && steps[idx] !== "key") draw();
   };
   const onBack = () => { if (!document.hidden) void recheck(); };
 
@@ -204,9 +206,10 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       text.append(make("b", undefined, t(`setup.step.${s.id}`)), make("span", "setup-row-desc", s.text));
       row.append(tag, text);
       const at = steps.indexOf(s.id);
-      if (at >= 0 && s.tone !== "done") {
+      const retry = s.id === "permissions" && !host && !!deps.invoke;
+      if (retry || (at >= 0 && s.tone !== "done")) {
         const acts = make("span", "setup-row-acts");
-        acts.append(btn(t("setup.fix"), "", () => go(at)));
+        acts.append(retry ? btn(t("panel.retry"), "", () => void recheck()) : btn(t("setup.fix"), "", () => go(at)));
         row.append(acts);
       }
       list.append(row);
@@ -220,6 +223,13 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   function draw(focus = false) {
     if (disposed) return;
+    // A first unreadable report omits permissions. Reconcile a later
+    // explicit answer without moving the user or changing the key step.
+    if (host && host.supported !== steps.includes("permissions")) {
+      const current = steps[idx];
+      steps = planSteps({ supported: host.supported, hasKey: !steps.includes("key") });
+      idx = Math.max(0, steps.indexOf(current));
+    }
     const id = steps[idx];
     const body = id === "permissions" ? permissionsStep() : id === "key" ? keyStep() : readyStep();
     const live = make("p", "setup-err", id === "permissions" ? note : "");
