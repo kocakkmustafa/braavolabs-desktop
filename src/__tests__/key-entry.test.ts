@@ -7,7 +7,9 @@ const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", imp
 const section = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderKeysSection")!;
 const start = source.text.indexOf("const setSettings =");
 const settings = source.text.slice(start, source.text.indexOf('settingsBtn.addEventListener("click"', start));
-const code = ts.transpileModule(section.getText(source) + "\n" + settings, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const setupStart = source.text.indexOf("mountSetup({");
+const setup = source.text.slice(setupStart, source.text.indexOf(";", setupStart));
+const code = ts.transpileModule(section.getText(source) + "\n" + settings + "\nconst setupVault = () => " + setup, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 class ElementStub {
   children: ElementStub[] = [];
@@ -28,17 +30,18 @@ function fixture() {
     list: vi.fn(async (): Promise<{ provider: string; masked: string }[]> => []),
     remove: vi.fn(async (_provider: string) => {}),
   };
-  const { keysSec, close } = runInNewContext(code + "\nconst keysSec = renderKeysSection(deps); ({keysSec, close: () => setSettings(false)})", {
+  const { keysSec, close, setupVault, dispose } = runInNewContext(code + "\nconst keysSec = renderKeysSection(deps); ({keysSec: keysSec.element, dispose: keysSec.dispose, setupVault: setupVault(), close: () => setSettings(false)})", {
+    mountSetup: (options: { vault: typeof vault }) => options.vault, t: null, tauriInvoke: null, containDialog: null,
     deps: { vault, t: (key: string) => key }, DIRECT_PROVIDERS: ["openai", "anthropic"],
     el: (tag: string, cls: string, text?: string) => new ElementStub(tag, cls, text),
     backdrop: { style: {} }, syncUpdateAnnouncements() {}, settingsOpen: true, releaseSettingsFocus: undefined,
-  }) as { keysSec: ElementStub; close: () => void };
+  }) as { dispose: () => void; setupVault: Pick<typeof vault, "add" | "list">; keysSec: ElementStub; close: () => void };
   const input = keysSec.all().find(n => n.tag === "input")!;
   const provider = keysSec.all().find(n => n.tag === "select")!;
   provider.value = "openai";
   const submit = keysSec.all().find(n => n.cls === "key-add-btn")!;
   const enter = () => input.handlers.get("keydown")!({ key: "Enter" });
-  return { input, provider, submit, enter, vault, close, keysSec };
+  return { input, provider, submit, enter, vault, close, keysSec, setupVault, dispose };
 }
 
 it("clears the input before the vault responds and rejects duplicate Enter", async () => {
@@ -95,4 +98,40 @@ it("does not let a stale remove button erase a replacement key", async () => {
   expect(vault.remove).not.toHaveBeenCalled();
   keysSec.all().find(n => n.cls === "key-remove")!.handlers.get("click")!();
   expect(vault.remove).toHaveBeenCalledExactlyOnceWith("openai");
+});
+
+it("refreshes the masked settings list after setup and prevents overlapping writes", async () => {
+  const { setupVault, submit, vault, keysSec } = fixture();
+  let finish!: () => void;
+  vault.add.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const pending = setupVault.add("openai", "synthetic");
+  expect(submit.disabled).toBe(true);
+  vault.list.mockResolvedValue([{ provider: "openai", masked: "masked-only" }]);
+  finish();
+  await pending;
+  await vi.waitFor(() => expect(keysSec.all().some(n => n.textContent === "masked-only")).toBe(true));
+  expect(submit.disabled).toBe(false);
+  expect(keysSec.all().map(n => n.textContent)).not.toContain("synthetic");
+});
+
+it("reports setup write failure to the wizard and releases settings", async () => {
+  const { setupVault, submit, vault } = fixture();
+  vault.add.mockRejectedValueOnce(new Error("synthetic"));
+  await expect(setupVault.add("openai", "synthetic")).rejects.toThrow();
+  expect(submit.disabled).toBe(false);
+});
+
+it("ignores delayed write completion after workspace disposal", async () => {
+  const { enter, input, dispose, vault } = fixture();
+  let finish!: () => void;
+  vault.add.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  input.value = "synthetic";
+  enter();
+  dispose();
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  input.value = "late";
+  enter();
+  expect(vault.list).toHaveBeenCalledOnce();
+  expect(vault.add).toHaveBeenCalledOnce();
 });
