@@ -7,7 +7,12 @@ class NodeStub {
   handlers = new Map<string, () => void>();
   checked = false; disabled = false; className = ""; hidden = false; textContent = ""; src?: string;
   constructor(readonly tag: string) {}
-  append(...nodes: NodeStub[]) { this.children.push(...nodes); }
+  value = "";
+  get selectedOptions() { return this.children.filter(n => n.value === this.value); }
+  append(...nodes: NodeStub[]) {
+    if (this.tag === "select" && !this.children.length) this.value = nodes[0]?.value ?? "";
+    this.children.push(...nodes);
+  }
   replaceChildren(...nodes: NodeStub[]) { this.children = nodes; }
   contains(node: NodeStub) { return this.all().includes(node); }
   setAttribute() {}
@@ -266,5 +271,49 @@ describe("computer pane preview lifetime", () => {
     wait.resolve(old);
     await pending;
     expect(pane.session.id).toBe("");
+  });
+});
+
+describe("computer preview target", () => {
+  async function chooseMail() {
+    const f = await setup();
+    const mail = { bundleId: "com.example.mail", name: "Mail" };
+    f.state.apps.push({ ...mail, blocked: null });
+    f.state.allowApps.push(mail.bundleId);
+    await f.pane.refresh();
+    const pick = () => f.root.all().find(n => n.tag === "select")!;
+    const capture = () => f.root.all().find(n => n.textContent === makeT("en")("computer.testShot"))!;
+    pick().value = mail.bundleId;
+    pick().handlers.get("change")!();
+    return { ...f, pick, capture, mail };
+  }
+
+  it("retains the chosen app but not its pixels after focus", async () => {
+    const { pane, pick, mail, shot, focus } = await chooseMail();
+    await pane.screenshot(mail);
+    const before = pick();
+    focus();
+    await vi.waitFor(() => expect(pick()).not.toBe(before));
+    expect(shot.src).toBeUndefined();
+    expect(pick().value).toBe(mail.bundleId);
+  });
+
+  it.each(["revoked", "blocked", "replaced session"])("requires a new choice after %s and ignores stale buttons", async reason => {
+    const { pane, state, pick, capture, gate, dispatch } = await chooseMail();
+    const old = capture();
+    if (reason === "revoked") state.allowApps = [app.bundleId];
+    if (reason === "blocked") state.apps[1]!.blocked = "blocked";
+    if (reason === "replaced session") state.session!.id = "new";
+    await pane.refresh();
+    expect(pick().value).toBe("");
+    expect(capture().disabled).toBe(true);
+    old.handlers.get("click")!();
+    capture().handlers.get("click")!();
+    expect(gate).not.toHaveBeenCalled();
+    pick().value = app.bundleId;
+    pick().handlers.get("change")!();
+    expect(capture().disabled).toBe(false);
+    capture().handlers.get("click")!();
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
   });
 });
