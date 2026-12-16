@@ -118,6 +118,8 @@
   "laneB.notFound": "{bin} non trovato",
   "mcp.title": "Server MCP",
   "mcp.empty": "Nessun server MCP. Aggiungine uno per esplorare e chiamare i suoi strumenti.",
+  "mcp.listFailed": "Impossibile caricare l’elenco dei server MCP.",
+  "mcp.writeFailed": "Impossibile confermare la modifica del server MCP.",
   "mcp.name": "Nome",
   "mcp.command": "Comando",
   "mcp.args": "Argomenti (separati da spazi)",

@@ -118,6 +118,8 @@
   "laneB.notFound": "{bin} tidak ditemukan",
   "mcp.title": "Server MCP",
   "mcp.empty": "Belum ada server MCP. Tambahkan untuk melihat dan memanggil alatnya.",
+  "mcp.listFailed": "Daftar server MCP tidak dapat dimuat.",
+  "mcp.writeFailed": "Perubahan server MCP tidak dapat dikonfirmasi.",
   "mcp.name": "Nama",
   "mcp.command": "Perintah",
   "mcp.args": "Argumen (dipisahkan spasi)",

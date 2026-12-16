@@ -118,6 +118,8 @@
   "laneB.notFound": "{bin} not found",
   "mcp.title": "MCP servers",
   "mcp.empty": "No MCP servers. Add one to browse & call its tools.",
+  "mcp.listFailed": "Could not load the MCP server list.",
+  "mcp.writeFailed": "Could not confirm the MCP server change.",
   "mcp.name": "Name",
   "mcp.command": "Command",
   "mcp.args": "Args (space-separated)",
