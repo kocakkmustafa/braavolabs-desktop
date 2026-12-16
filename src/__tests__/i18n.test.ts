@@ -17,6 +17,11 @@ describe("all fourteen desktop catalogues", () => {
       }
     }
   });
+  it.each(LOCALES)("keeps internal lane names out of visible text in %s", locale => {
+    const t = makeT(locale);
+    const leaked = Object.keys(MESSAGES[locale]).filter(key => /\blane[- ]?[ab]\b/i.test(t(key)));
+    expect(leaked).toEqual([]);
+  });
   it.each(LOCALES.filter(locale => locale !== "en"))("localizes Now and the empty chat in %s", locale => {
     const t = makeT(locale);
     const keys = Object.keys(MESSAGES.en).filter(key =>

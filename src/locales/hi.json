@@ -108,7 +108,7 @@
   "keys.add": "जोड़ें",
   "keys.remove": "हटाएँ",
   "keys.stored": "स्थानीय रूप से सहेजी जाती है, Braavolabs सर्वर को नहीं भेजी जाती। Direct इसे चुने गए प्रदाता को भेजता है।",
-  "laneB.title": "Lane-B · आपके CLI",
+  "laneB.title": "आपके CLI",
   "laneB.subtitle": "साइन इन किए हुए CLI के लिए कमांड कॉपी करता है। आप उसे बाहरी टर्मिनल में चलाते हैं; यह ऐप उसका आउटपुट नहीं लेता।",
   "laneB.installed": "स्थापित",
   "laneB.notInstalled": "स्थापित नहीं",

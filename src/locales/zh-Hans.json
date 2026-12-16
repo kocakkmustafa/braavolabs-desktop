@@ -108,7 +108,7 @@
   "keys.add": "添加",
   "keys.remove": "移除",
   "keys.stored": "保存在本地，不会发送到 Braavolabs 服务器。Direct 会将密钥发送给所选提供商。",
-  "laneB.title": "Lane-B · 您的 CLI",
+  "laneB.title": "您的 CLI",
   "laneB.subtitle": "复制已登录 CLI 的启动命令。请在外部终端中运行；本应用不捕获其输出。",
   "laneB.installed": "已安装",
   "laneB.notInstalled": "未安装",

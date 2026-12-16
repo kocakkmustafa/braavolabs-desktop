@@ -108,7 +108,7 @@
   "keys.add": "Dodaj",
   "keys.remove": "Usuń",
   "keys.stored": "Przechowywany lokalnie, niewysyłany do serwera Braavolabs. Direct wysyła go do wybranego dostawcy.",
-  "laneB.title": "Lane-B · Twoje CLI",
+  "laneB.title": "Twoje CLI",
   "laneB.subtitle": "Kopiuje polecenie dla zalogowanego CLI. Uruchamiasz je w zewnętrznym terminalu; aplikacja nie przechwytuje wyniku.",
   "laneB.installed": "zainstalowano",
   "laneB.notInstalled": "nie zainstalowano",

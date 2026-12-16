@@ -108,7 +108,7 @@
   "keys.add": "Tambah",
   "keys.remove": "Hapus",
   "keys.stored": "Disimpan secara lokal, tidak dikirim ke server Braavolabs. Direct mengirimkannya ke penyedia terpilih.",
-  "laneB.title": "Lane-B · CLI Anda",
+  "laneB.title": "CLI Anda",
   "laneB.subtitle": "Menyalin perintah untuk CLI yang sudah Anda masuki. Anda menjalankannya di terminal eksternal; aplikasi ini tidak merekam keluarannya.",
   "laneB.installed": "terpasang",
   "laneB.notInstalled": "belum terpasang",
