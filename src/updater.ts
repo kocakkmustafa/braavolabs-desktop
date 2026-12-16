@@ -23,8 +23,8 @@ export interface UpdaterHandle {
 }
 export interface UpdaterBackend {
   /** The newer release, or null when there is none. A missing/unreadable latest.json rejects. */
-  check(): Promise<UpdaterHandle | null>;
-  restart(): Promise<void>;
+  check(isActive: () => boolean): Promise<UpdaterHandle | null>;
+  restart(isActive: () => boolean): Promise<void>;
 }
 
 export type EnginePhase = "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "failed";
@@ -91,6 +91,8 @@ export function createUpdateEngine(deps: EngineDeps): UpdateEngine {
   let handle: UpdaterHandle | null = null;
   let busy = false;
   let disposed = false;
+  // A lazy plugin import can outlive the UI. Recheck at the native dispatch boundary.
+  const isActive = () => !disposed;
   let installed = false; // install() succeeded: a retry after a failed restart must not install again
 
   const release = () => {
@@ -132,7 +134,7 @@ export function createUpdateEngine(deps: EngineDeps): UpdateEngine {
       set({ phase: "checking", lastCheck: at });
       try {
         if (disposed) return;
-        handle = await deps.backend.check();
+        handle = await deps.backend.check(isActive);
         if (disposed) return;
         const v = handle && parseSemver(handle.version);
         if (!handle || !v || !cur || compareSemver(v, cur) <= 0) set({ phase: "current", lastCheck: at });
@@ -179,7 +181,7 @@ export function createUpdateEngine(deps: EngineDeps): UpdateEngine {
           // Tauri 2.14.1 consumes the bytes on install, but keeps the update resource.
           release();
         }
-        if (!disposed) await deps.backend.restart();
+        if (!disposed) await deps.backend.restart(isActive);
       } catch (e) {
         set({ phase: "failed", version, failure: isSignatureError(e) ? "signature" : "install", lastCheck });
       } finally {
@@ -204,8 +206,9 @@ export function tauriBackend(): UpdaterBackend | null {
   const inTauri = typeof globalThis === "object" && "__TAURI_INTERNALS__" in globalThis;
   if (!inTauri) return null;
   return {
-    async check() {
+    async check(isActive) {
       const { check } = await import("@tauri-apps/plugin-updater");
+      if (!isActive()) return null;
       const u = await check();
       if (!u) return null;
       return {
@@ -222,9 +225,9 @@ export function tauriBackend(): UpdaterBackend | null {
         close: () => u.close(),
       };
     },
-    async restart() {
+    async restart(isActive) {
       const { relaunch } = await import("@tauri-apps/plugin-process");
-      await relaunch();
+      if (isActive()) await relaunch();
     },
   };
 }
