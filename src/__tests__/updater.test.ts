@@ -27,6 +27,7 @@ class El {
   addEventListener(n: string, h: () => unknown) { this.handlers.set(n, h); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
   focus() { Object.assign(document, { activeElement: this }); }
+  contains(node: El) { return this.all().includes(node); }
   all(): El[] { return [this, ...this.children.flatMap(c => c.all())]; }
   text(): string { return [this.textContent, ...this.children.map(c => c.text())].join(" "); }
   button(label: string) { const b = this.all().find(e => e.tag === "button" && e.textContent === label); if (!b) throw new Error(`no button ${label}`); return b; }
@@ -370,6 +371,28 @@ describe("signed update resource lifetime", () => {
 });
 
 describe("engine banner and About", () => {
+  it("keeps keyboard focus on the banner while downloading without taking it back from settings", async () => {
+    stubDom();
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const download: UpdaterHandle["download"] = async progress => { progress(1, 2); await gate; };
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: backend(handle({ download })).b }, flagOn);
+    if (!ui) throw new Error("Expected the updater to be enabled");
+    await flush();
+    const banner = ui.banner as unknown as El;
+    const start = banner.button("Download");
+    start.focus();
+    start.click();
+    expect(document.activeElement).toBe(banner);
+    expect(ui.banner.tabIndex).toBe(-1);
+    const settings = new El("button");
+    settings.focus();
+    finish(); await flush();
+    expect(banner.hasButton("Restart")).toBe(true);
+    expect(document.activeElement).toBe(settings);
+    ui.dispose();
+  });
+
   it("does not repaint banner announcements for chunks at the same percentage", async () => {
     stubDom();
     let report!: Parameters<UpdaterHandle["download"]>[0];
