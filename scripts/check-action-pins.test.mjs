@@ -361,3 +361,20 @@ test("only a YAML comment outside quoted flow values supplies a version", () => 
   }
   assert.equal(checkPins(raw(`      - uses: "actions/checkout@${SHA} # v4"\n`)).violations.length, 1);
 });
+
+for (const path of [".github", ".github/workflows", ".github/actions", ".github/actions/tool",
+  ".github/workflows/linked.yml", ".github/actions/tool/action.yaml"]) {
+  test(`does not follow a link at ${path} when collecting pin inputs`, () => {
+    const pinned = wf(`actions/checkout@${SHA} # v4`);
+    const root = repo(path.startsWith(".github/actions") ? { ".github/workflows/ci.yml": pinned } : {});
+    const target = repo({ "workflows/ci.yml": pinned, "ci.yml": pinned, "action.yaml": pinned });
+    const link = join(root, path);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(/\.ya?ml$/.test(path) ? join(target, "ci.yml") : target, link);
+    assert.throws(() => checkPins(root), /symbolic link/i);
+    const cli = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+    assert.equal(cli.status, 1);
+    assert.match(cli.stderr, /symbolic link/i);
+    assert.equal(cli.stdout, "");
+  });
+}
