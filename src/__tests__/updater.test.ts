@@ -9,7 +9,7 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 const GOOD_RAW = { version: "1.2.0", platforms: { "darwin-aarch64": { url: "https://github.com/kocakkmustafa/braavolabs-desktop/releases/download/v1.2.0/B.app.tar.gz", signature: "x" } } };
 
 function handle(over: Partial<UpdaterHandle> = {}): UpdaterHandle {
-  return { version: "1.2.0", rawJson: GOOD_RAW, download: async (cb) => { cb(0, 200); cb(50, 200); cb(200, 200); }, install: async () => {}, ...over };
+  return { version: "1.2.0", rawJson: GOOD_RAW, download: async (cb) => { cb(0, 200); cb(50, 200); cb(200, 200); }, install: async () => {}, close: async () => {}, ...over };
 }
 function backend(h: UpdaterHandle | null | Error, restart = vi.fn(async () => {})) {
   const check = vi.fn(async () => { if (h instanceof Error) throw h; return h; });
@@ -179,6 +179,144 @@ describe("update engine state machine", () => {
     e.dismiss();
     expect(s.m.get(UPDATE_DISMISSED_KEY)).toBe("1.2.0");
     expect(engineBannerVisible(e.state())).toBe(false);
+  });
+});
+
+describe("signed update resource lifetime", () => {
+  function pending<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(res => { resolve = res; });
+    return { promise, resolve };
+  }
+  const engine = (b: UpdaterBackend) => createUpdateEngine({ current: "1.1.0", backend: b, storage: mem() });
+
+  it("closes the actual plugin's downloaded bytes and update via mocked IPC on teardown", async () => {
+    const closed: number[] = [];
+    const invoke = async (cmd: string, args: { rid: number }) => {
+      if (cmd === "plugin:updater|check") return { rid: 1, version: "1.2.0", rawJson: GOOD_RAW };
+      if (cmd === "plugin:updater|download") return 2;
+      if (cmd === "plugin:resources|close") closed.push(args.rid);
+    };
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke, transformCallback: () => 42 });
+    vi.stubGlobal("window", globalThis);
+    const e = engine(tauriBackend()!);
+    await e.check(); await e.download();
+    expect(e.state().phase).toBe("ready");
+    e.dispose(); e.dispose();
+    await flush();
+    expect(closed).toEqual([2, 1]);
+  });
+
+  it.each([{ version: "1.0.0" }, { version: "bad" }, { rawJson: {} }])("closes a rejected check result (#%#)", async over => {
+    const close = vi.fn(async () => {});
+    const e = engine(backend(handle({ ...over, close })).b);
+    await e.check();
+    expect(close).toHaveBeenCalledOnce();
+    e.dispose();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("releases the previous update on refresh even if close or the next check fails", async () => {
+    const first = vi.fn(async () => { throw new Error("host detail"); });
+    const second = vi.fn(async () => {});
+    const { b, check } = backend(handle({ close: first }));
+    const e = engine(b);
+    await e.check();
+    check.mockResolvedValueOnce(handle({ close: second }));
+    await e.check();
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).not.toHaveBeenCalled();
+    expect(e.state().phase).toBe("available");
+    check.mockRejectedValueOnce(new Error("offline"));
+    await e.check();
+    expect(second).toHaveBeenCalledOnce();
+    expect(e.state()).toMatchObject({ phase: "failed", failure: "check" });
+  });
+
+  it("closes a late check result and ignores stale actions after UI disposal", async () => {
+    stubDom();
+    const gate = pending<UpdaterHandle>();
+    const close = vi.fn(async () => {});
+    const download = vi.fn(async () => {});
+    const check = vi.fn(() => gate.promise);
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: { check, restart: vi.fn() } }, flagOn)!;
+    const seen = vi.fn();
+    ui.engine!.subscribe(seen);
+    ui.dispose();
+    gate.resolve(handle({ close, download }));
+    await flush();
+    await ui.engine!.download(); await ui.engine!.check();
+    expect(close).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+    expect(seen).not.toHaveBeenCalled();
+    expect(ui.engine!.state().phase).toBe("checking");
+  });
+
+  it.each(["download", "install"] as const)("defers release during %s and never starts another operation after disposal", async stage => {
+    const gate = pending<void>();
+    const close = vi.fn(async () => {});
+    const { b, restart } = backend(handle({ close, [stage]: () => gate.promise }));
+    const e = engine(b);
+    await e.check();
+    if (stage === "install") await e.download();
+    const work = stage === "install" ? e.restart() : e.download();
+    const before = e.state();
+    e.dispose(); e.dispose();
+    expect(close).not.toHaveBeenCalled();
+    gate.resolve();
+    await work;
+    await e.restart();
+    expect(e.state()).toBe(before);
+    expect(close).toHaveBeenCalledOnce();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("ignores late progress after failure, during retry and after success", async () => {
+    const callbacks: Parameters<UpdaterHandle["download"]>[0][] = [];
+    const gate = pending<void>();
+    const close = vi.fn(async () => {});
+    const e = engine(backend(handle({ close, download: async cb => {
+      callbacks.push(cb);
+      if (callbacks.length === 1) throw new Error("offline");
+      await gate.promise;
+    } })).b);
+    await e.check(); await e.download();
+    callbacks[0](1, 2);
+    expect(e.state()).toMatchObject({ phase: "failed", failure: "download" });
+    const retry = e.download();
+    callbacks[1](1, 4);
+    callbacks[0](1, 2);
+    expect(e.state().percent).toBe(25);
+    gate.resolve();
+    await retry;
+    callbacks[1](1, 4);
+    expect(e.state().phase).toBe("ready");
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it.each(["download", "install"] as const)("releases on terminal signature failure during %s", async stage => {
+    const close = vi.fn(async () => {});
+    const e = engine(backend(handle({ close, [stage]: async () => { throw new Error("bad signature"); } })).b);
+    await e.check(); await e.download(); await e.restart();
+    expect(e.state().failure).toBe("signature");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("retains the handle for an install retry, then releases it before retrying just the restart", async () => {
+    const close = vi.fn(async () => {});
+    const install = vi.fn(async () => {}).mockRejectedValueOnce(new Error("disk"));
+    const { b, restart } = backend(handle({ install, close }));
+    restart.mockRejectedValueOnce(new Error("relaunch"));
+    const e = engine(b);
+    await e.check(); await e.download(); await e.restart();
+    expect(close).not.toHaveBeenCalled();
+    await e.restart();
+    expect(close).toHaveBeenCalledOnce();
+    await e.restart(); e.dispose();
+    expect(close).toHaveBeenCalledOnce();
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(restart).toHaveBeenCalledTimes(2);
   });
 });
 
