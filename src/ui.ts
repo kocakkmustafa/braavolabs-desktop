@@ -191,6 +191,7 @@ function settleAllApprovals(outcome: ApprovalOutcome): number {
 
 /** Set while the companion broadcast is live so the kill switch can stop it. */
 let activeDispatchStopper: (() => void) | null = null;
+let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
@@ -247,6 +248,7 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
     const approvals = settleAllApprovals({ approved: false });
+    activeBrowserReset?.();
     // This host fence also cancels a native dialog already awaiting Allow.
     activeDispatchStopper?.();
     // Every call below has a time limit (BRA-260 review): a hung one is reported as failed, the rest of Stop still happens.
@@ -917,13 +919,16 @@ export function renderWorkspace(deps: UiDeps): void {
   companyPane.append(cloudBox);
   // Plan 5.1: the Braavo browser (own Chromium profile, governed CDP); Tauri only.
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
+  let browserPane: ReturnType<typeof createBrowserPane> | undefined;
   let computerPane: ReturnType<typeof createComputerPane> | undefined;
   if (tauriInvoke) {
-    const browserPane = createBrowserPane({
+    browserPane = createBrowserPane({
+      stopping: () => stopsRunning > 0,
       t, invoke: tauriInvoke,
-      gate: (kind, detail) => gateForToken(deps, kind, detail),
+      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
     });
+    activeBrowserReset = browserPane.reset;
     companyPane.append(browserPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({ t, invoke: tauriInvoke, gate: (kind, detail) => gateForToken(deps, kind, detail) });
@@ -2757,6 +2762,8 @@ export function renderWorkspace(deps: UiDeps): void {
   disposeWorkspace = () => {
     stopDispatch();
     if (activeDispatchStopper === stopDispatch) activeDispatchStopper = null;
+    if (activeBrowserReset === browserPane?.reset) activeBrowserReset = null;
+    browserPane?.dispose();
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
