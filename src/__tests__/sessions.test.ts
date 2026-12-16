@@ -223,6 +223,24 @@ describe("account/API history partition after a failed disk clear", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("retires the previous runtime handle on replacement without losing persisted history", () => {
+    const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
+    const storage = memStorage();
+    vi.stubGlobal("localStorage", { ...storage, removeItem: (k: string) => storage.raw.delete(k) });
+    try {
+      rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
+      const old = resolveSessionStore(cfg);
+      const chat = old.create(1);
+      old.append(chat.id, entry({ text: "A-only" }));
+      const current = resolveSessionStore(cfg);
+      expect(current.export()).toContain("A-only");
+      expect(old.export()).not.toContain("A-only");
+      expect(clearAllSessions()).toBe(true);
+      old.create(2);
+      expect(storage.raw.has(sessionNamespace(cfg.apiUrl, cfg.token)!)).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("does not let late callbacks recreate a signed-out transcript", () => {
     const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
     const storage = memStorage();
