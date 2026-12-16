@@ -190,9 +190,12 @@ describe("signed update resource lifetime", () => {
   }
   const engine = (b: UpdaterBackend) => createUpdateEngine({ current: "1.1.0", backend: b, storage: mem() });
 
-  it("closes the actual plugin's downloaded bytes and update via mocked IPC on teardown", async () => {
+  function mockNativeIpc() {
+    const calls: string[] = [];
     const closed: number[] = [];
     const invoke = async (cmd: string, args: { rid: number }) => {
+      calls.push(cmd);
+      if (cmd === "plugin:process|restart") throw new Error("relaunch failed");
       if (cmd === "plugin:updater|check") return { rid: 1, version: "1.2.0", rawJson: GOOD_RAW };
       if (cmd === "plugin:updater|download") return 2;
       if (cmd === "plugin:resources|close") closed.push(args.rid);
@@ -201,7 +204,31 @@ describe("signed update resource lifetime", () => {
     vi.stubGlobal("window", globalThis);
     const native = tauriBackend();
     if (!native) throw new Error("missing backend");
-    const e = engine(native);
+    return { e: engine(native), calls, closed };
+  }
+
+  it("does not dispatch a native check after disposal while loading the plugin", async () => {
+    const { e, calls } = mockNativeIpc();
+    const checking = e.check();
+    e.dispose();
+    await checking;
+    expect(calls).toEqual([]);
+  });
+
+  it("does not dispatch a restart retry after disposal while loading the process plugin", async () => {
+    const { e, calls } = mockNativeIpc();
+    await e.check(); await e.download(); await e.restart();
+    expect(e.state()).toMatchObject({ phase: "failed", failure: "install" });
+    expect(calls).toContain("plugin:process|restart");
+    const retry = e.restart();
+    e.dispose();
+    await retry;
+    expect(calls.filter(cmd => cmd === "plugin:process|restart")).toHaveLength(1);
+    expect(calls.filter(cmd => cmd === "plugin:updater|install")).toHaveLength(1);
+  });
+
+  it("closes the actual plugin's downloaded bytes and update via mocked IPC on teardown", async () => {
+    const { e, closed } = mockNativeIpc();
     await e.check(); await e.download();
     expect(e.state().phase).toBe("ready");
     e.dispose(); e.dispose();
