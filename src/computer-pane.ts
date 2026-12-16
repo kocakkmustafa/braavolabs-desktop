@@ -101,9 +101,34 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     return card;
   };
 
+  // One host write at a time. Keep later checkbox changes relative to the latest selection.
+  let desiredApps: Set<string> | null = null;
+  let savingApps = false;
+  async function saveApps() {
+    if (savingApps) return;
+    savingApps = true;
+    statusRequest++;
+    try {
+      while (desiredApps && !disposed) {
+        const sent: Set<string> = desiredApps;
+        await invoke("computer_set_allow", { apps: [...sent] });
+        if (desiredApps === sent) desiredApps = null;
+      }
+    } catch (e) {
+      desiredApps = null;
+      if (!disposed) say(message(e), true);
+    } finally {
+      savingApps = false;
+      if (!disposed) {
+        appsBox.replaceChildren();
+        await refresh();
+      }
+    }
+  }
+
   const renderApps = (s: ComputerStatus) => {
     appsBox.replaceChildren(el("div", "rail-section-label", t("computer.apps")), el("p", "cp-hint", t("computer.appsNote")));
-    const allowed = new Set(s.allowApps);
+    const allowed = desiredApps ?? new Set(s.allowApps);
     const known = new Set(s.apps.map(a => a.bundleId));
     const rows = [...s.apps, ...s.allowApps.filter(id => !known.has(id)).map(id => ({ bundleId: id, name: id, blocked: null }))];
     for (const a of rows) {
@@ -111,8 +136,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const box = el("input") as HTMLInputElement;
       box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked;
       box.addEventListener("change", () => {
-        const next = rows.filter(r => r.bundleId === a.bundleId ? box.checked : allowed.has(r.bundleId)).map(r => r.bundleId);
-        void invoke("computer_set_allow", { apps: next }).then(refresh, e => say(message(e), true));
+        if (disposed || state !== s || box.disabled || !appsBox.contains(box)) return;
+        clearPreview();
+        const next = new Set(desiredApps ?? allowed);
+        if (box.checked) next.add(a.bundleId); else next.delete(a.bundleId);
+        desiredApps = next;
+        void saveApps();
       });
       label.append(box, el("span", "", a.name || a.bundleId), ltr(el("span", "cp-sub mono", a.bundleId)));
       if (a.blocked) label.append(el("span", "cp-sub", `· ${a.blocked}`));
@@ -195,7 +224,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   }
 
   async function screenshot(app: TargetApp): Promise<void> {
-    if (disposed || !session.id || !state || !canRead(state, app.bundleId)) return;
+    if (disposed || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
     clearPreview();
     previewApp = app.bundleId;
     const request = preview;

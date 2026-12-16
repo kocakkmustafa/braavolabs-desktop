@@ -5,10 +5,11 @@ import { makeT } from "../i18n";
 class NodeStub {
   children: NodeStub[] = [];
   handlers = new Map<string, () => void>();
-  className = ""; hidden = false; textContent = ""; src?: string;
+  checked = false; disabled = false; className = ""; hidden = false; textContent = ""; src?: string;
   constructor(readonly tag: string) {}
   append(...nodes: NodeStub[]) { this.children.push(...nodes); }
   replaceChildren(...nodes: NodeStub[]) { this.children = nodes; }
+  contains(node: NodeStub) { return this.all().includes(node); }
   setAttribute() {}
   removeAttribute(name: string) { if (name === "src") delete this.src; }
   addEventListener(name: string, fn: () => void) { this.handlers.set(name, fn); }
@@ -29,11 +30,13 @@ async function setup() {
     apps: [{ ...app, blocked: null }], allowApps: [app.bundleId],
     session: { id: "one", actions: 0, maxActions: 50, remainingSecs: 30, readGranted: false },
   };
+  const save = vi.fn(async (apps: string[]) => { state.allowApps = apps; return apps; });
   const dispatch = vi.fn(async () => image);
   const status = vi.fn(async () => structuredClone(state));
   const stop = vi.fn(async () => { state.session = null; });
   const gate = vi.fn(async () => approved);
-  const pane = createComputerPane({ t: makeT("en"), gate, invoke: async cmd => {
+  const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
+    if (cmd === "computer_set_allow") return save(args!.apps as string[]);
     if (cmd === "computer_status") return status();
     if (cmd === "computer_session_stop") return stop();
     if (cmd === "computer_dispatch") return dispatch();
@@ -43,7 +46,7 @@ async function setup() {
   const root = pane.element as unknown as NodeStub;
   const shot = root.all().find(n => n.tag === "img")!;
   const clickStop = () => root.all().find(n => n.className.includes("cc-stop"))!.handlers.get("click")!();
-  return { pane, state, shot, clickStop, dispatch, gate, status, stop, root };
+  return { pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -140,6 +143,34 @@ describe("computer pane preview lifetime", () => {
     expect(shot.src).toBeUndefined();
     expect(pane.session.id).toBe("");
     expect(root.all().some(n => n.textContent === "Start session")).toBe(true);
+  });
+  it("queues a second change without restoring the app just unchecked", async () => {
+    const { pane, state, root, save, shot } = await setup();
+    state.apps.push({ bundleId: "com.example.mail", name: "Mail", blocked: null });
+    await pane.screenshot(app);
+    const [notes, mail] = root.all().filter(n => n.tag === "input");
+    const wait = deferred<string[]>();
+    save.mockReturnValueOnce(wait.promise);
+    notes.checked = false;
+    notes.handlers.get("change")!();
+    mail.checked = true;
+    mail.handlers.get("change")!();
+    expect(save.mock.calls).toEqual([[[]]]);
+    expect(shot.src).toBeUndefined();
+    wait.resolve([]);
+    await vi.waitFor(() => expect(save.mock.calls).toEqual([[[]], [["com.example.mail"]]]));
+    expect(state.allowApps).toEqual(["com.example.mail"]);
+  });
+  it("re-reads permissions after a failed write and ignores obsolete controls", async () => {
+    const { root, save, status } = await setup();
+    const box = root.all().find(n => n.tag === "input")!;
+    save.mockRejectedValueOnce(new Error("failed"));
+    box.checked = false;
+    box.handlers.get("change")!();
+    await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    expect(root.all().find(n => n.tag === "input")!.checked).toBe(true);
+    box.handlers.get("change")!();
+    expect(save).toHaveBeenCalledOnce();
   });
   it("ignores an old status response after Stop", async () => {
     const { status, pane, state, clickStop } = await setup();
