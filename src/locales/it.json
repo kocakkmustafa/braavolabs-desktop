@@ -108,7 +108,7 @@
   "keys.add": "Aggiungi",
   "keys.remove": "Rimuovi",
   "keys.stored": "Salvata localmente, mai inviata al server Braavolabs. Direct la invia al fornitore selezionato.",
-  "laneB.title": "Lane-B · le tue CLI",
+  "laneB.title": "Le tue CLI",
   "laneB.subtitle": "Copia un comando per la CLI a cui hai effettuato l'accesso. Lo esegui nel terminale esterno; questa app non ne acquisisce l'output.",
   "laneB.installed": "installata",
   "laneB.notInstalled": "non installata",

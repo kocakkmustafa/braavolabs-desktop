@@ -108,7 +108,7 @@
   "keys.add": "추가",
   "keys.remove": "삭제",
   "keys.stored": "로컬에 저장되며 Braavolabs 서버로 전송되지 않습니다. Direct는 선택한 공급업체에 키를 전송합니다.",
-  "laneB.title": "Lane-B · 내 CLI",
+  "laneB.title": "내 CLI",
   "laneB.subtitle": "로그인한 CLI용 명령을 복사합니다. 외부 터미널에서 직접 실행하며 이 앱은 출력을 수집하지 않습니다.",
   "laneB.installed": "설치됨",
   "laneB.notInstalled": "설치되지 않음",
