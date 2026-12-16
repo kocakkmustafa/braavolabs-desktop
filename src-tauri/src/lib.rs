@@ -4937,13 +4937,18 @@ struct ComputerOut {
 
 #[cfg(any(target_os = "macos", test))]
 impl ComputerState {
+    fn in_session<R>(&self, id: &str, f: impl FnOnce(&mut computer::Session) -> R) -> Result<R, String> {
+        let mut cur = self.0.lock().map_err(|_| "computer state poisoned")?;
+        let session = cur.as_mut().filter(|s| s.id == id && s.exhausted().is_none())
+            .ok_or("computer-control session ended")?;
+        Ok(f(session))
+    }
+
     fn finish_action(&self, id: &str, read: bool, result: Result<ComputerOut, String>) -> Result<ComputerOut, String> {
-        if let Ok(mut cur) = self.0.lock() {
-            if let Some(s) = cur.as_mut().filter(|s| s.id == id) {
-                // A failed screenshot must not leave the click bound to an older image.
-                s.record_action(read, result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
-            }
-        }
+        // A late screenshot must neither leave the host nor grant a replacement session.
+        self.in_session(id, |s| {
+            s.record_action(read, result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
+        })?;
         result
     }
 }
@@ -4958,6 +4963,7 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
     let current = state.0.lock().unwrap().clone().unwrap();
     assert!(!current.read_granted);
     assert_eq!(current.actions, 0);
+    assert!(state.in_session("old", |_| panic!("stale worker")).is_err());
     assert!(state.finish_action("new", true, image()).is_ok());
     assert!(state.0.lock().unwrap().as_ref().unwrap().read_granted);
 }
@@ -5044,13 +5050,20 @@ async fn computer_dispatch(
     #[cfg(target_os = "macos")]
     {
         let target = input.app.clone();
-        let shot_window = state.0.lock().ok().and_then(|c| c.as_ref().filter(|s| s.id == input.session_id).and_then(|s| s.shot_window));
+        let worker_app = app.clone();
+        let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let result = tauri::async_runtime::spawn_blocking(move || -> Result<ComputerOut, String> {
             use computer::host;
+            // Check after queueing and again after bringing the target forward.
+            // Do not hold the session mutex while calling the OS or blocking Stop.
+            let state = worker_app.state::<ComputerState>();
+            let current = || state.in_session(&session_id, |_| ());
+            current()?;
             if !host::bring_forward(&target) {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
+            let shot_window = state.in_session(&session_id, |s| s.shot_window)?;
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
             match op_owned.as_str() {
                 "screenshot" => {
@@ -5063,6 +5076,7 @@ async fn computer_dispatch(
                 "click" | "double_click" | "right_click" => {
                     let (px, py) = point()?;
                     let (px, py) = host::window_point(&target, shot_window, px, py)?;
+                    current()?;
                     host::click(px, py, &op_owned)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5070,11 +5084,13 @@ async fn computer_dispatch(
                     if host::focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
+                    current()?;
                     host::type_text(value.as_deref().unwrap_or(""))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
                     let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
+                    current()?;
                     host::key(flags, code)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5086,6 +5102,7 @@ async fn computer_dispatch(
                         .and_then(|v| v.split_once(','))
                         .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
                         .ok_or("scroll needs dx,dy")?;
+                    current()?;
                     host::scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
