@@ -4935,6 +4935,33 @@ struct ComputerOut {
     window_id: Option<u32>,
 }
 
+#[cfg(any(target_os = "macos", test))]
+impl ComputerState {
+    fn finish_action(&self, id: &str, read: bool, result: Result<ComputerOut, String>) -> Result<ComputerOut, String> {
+        if let Ok(mut cur) = self.0.lock() {
+            if let Some(s) = cur.as_mut().filter(|s| s.id == id) {
+                // A failed screenshot must not leave the click bound to an older image.
+                s.record_action(read, result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
+            }
+        }
+        result
+    }
+}
+
+#[test]
+fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
+    let state = ComputerState::default();
+    let image = || Ok(ComputerOut { ok: true, png: Some("fixture".into()), ..Default::default() });
+    assert!(state.finish_action("old", true, image()).is_err());
+    *state.0.lock().unwrap() = Some(computer::Session::new("new".into()));
+    assert!(state.finish_action("old", true, image()).is_err());
+    let current = state.0.lock().unwrap().clone().unwrap();
+    assert!(!current.read_granted);
+    assert_eq!(current.actions, 0);
+    assert!(state.finish_action("new", true, image()).is_ok());
+    assert!(state.0.lock().unwrap().as_ref().unwrap().read_granted);
+}
+
 #[tauri::command]
 async fn computer_dispatch(
     app: AppHandle,
@@ -5066,12 +5093,7 @@ async fn computer_dispatch(
         })
         .await
         .map_err(|e| e.to_string())?;
-        if let Ok(mut cur) = state.0.lock() {
-            if let Some(s) = cur.as_mut().filter(|s| s.id == input.session_id) {
-                // A failed screenshot must not leave the click bound to an older image.
-                s.record_action(kind == "computer.read", result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
-            }
-        }
+        let result = state.finish_action(&input.session_id, kind == "computer.read", result);
         match &result {
             Ok(_) => audit("success", ""),
             Err(e) => audit("error", e),
