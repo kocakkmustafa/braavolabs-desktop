@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { applyLocale, getLocale, makeT } from "../i18n";
 import {
   DEFAULT_OLLAMA_HOST,
   resolveOllamaHost,
@@ -62,6 +63,53 @@ describe("ollamaChat (POST /api/chat, stream:false)", () => {
     expect(body.stream).toBe(false);
     expect(body.model).toBe("llama3.1:8b");
     expect(body.messages).toEqual([{ role: "user", content: "hello" }]);
+  });
+
+  it.each([
+    ["null body", null],
+    ["missing message", {}],
+    ["missing content", { message: {} }],
+    ["empty text", { message: { content: "" } }],
+    ["blank text", { message: { content: " \r\n\t " } }],
+    ["numeric content", { message: { content: 42 } }],
+    ["structured content", { message: { content: { text: "private" } } }],
+    ["array content", { message: { content: ["private"] } }],
+    ["error with text", { error: "private", message: { content: "partial" } }],
+    ["structured error", { error: { detail: "private" }, message: { content: "partial" } }],
+    ["unfinished reply", { done: false, message: { content: "partial" } }],
+    ["invalid completion flag", { done: "true", message: { content: "partial" } }],
+  ])("rejects a successful HTTP response with %s without exposing its body", async (_, body) => {
+    const fetchImpl = vi.fn(async () => resp(200, body));
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "test", "hello", { fetchImpl }))
+      .rejects.toMatchObject({ message: makeT(getLocale())("chat.empty") });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("keeps malformed JSON out of the localized error", async () => {
+    const previous = getLocale();
+    try {
+      applyLocale("tr");
+      const fetchImpl = async () => new Response("private malformed body");
+      await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "test", "hello", { fetchImpl }))
+        .rejects.toMatchObject({ message: makeT("tr")("chat.empty") });
+    } finally { applyLocale(previous); }
+  });
+
+  it("preserves the exact answer and falls back to the requested model for invalid metadata", async () => {
+    const content = "  Örnek\n    日本語\n";
+    const fetchImpl = async () => resp(200, { done: true, error: null, model: {}, message: { content } });
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "test", "hello", { fetchImpl }))
+      .resolves.toEqual({ content, model: "test" });
+  });
+
+  it("preserves cancellation during body decoding", async () => {
+    const controller = new AbortController();
+    const fetchImpl = async () => ({
+      ok: true,
+      json: async () => { controller.abort(); throw new SyntaxError("private"); },
+    });
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "test", "hello", { fetchImpl, signal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("surfaces the server error string on a non-ok response", async () => {
