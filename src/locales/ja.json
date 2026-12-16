@@ -118,6 +118,8 @@
   "laneB.notFound": "{bin}が見つかりません",
   "mcp.title": "MCPサーバー",
   "mcp.empty": "MCPサーバーはありません。追加するとツールを確認・呼び出しできます。",
+  "mcp.listFailed": "MCP サーバー一覧を読み込めませんでした。",
+  "mcp.writeFailed": "MCP サーバーの変更を確認できませんでした。",
   "mcp.name": "名前",
   "mcp.command": "コマンド",
   "mcp.args": "引数（スペース区切り）",

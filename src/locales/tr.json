@@ -118,6 +118,8 @@
   "laneB.notFound": "{bin} bulunamadı",
   "mcp.title": "MCP sunucuları",
   "mcp.empty": "MCP sunucusu yok. Araçlarını görmek ve çağırmak için bir tane ekle.",
+  "mcp.listFailed": "MCP sunucu listesi yüklenemedi.",
+  "mcp.writeFailed": "MCP sunucusu değişikliği doğrulanamadı.",
   "mcp.name": "Ad",
   "mcp.command": "Komut",
   "mcp.args": "Argümanlar (boşlukla ayrılmış)",

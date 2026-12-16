@@ -118,6 +118,8 @@
   "laneB.notFound": "Nie znaleziono {bin}",
   "mcp.title": "Serwery MCP",
   "mcp.empty": "Brak serwerów MCP. Dodaj serwer, aby przeglądać i wywoływać jego narzędzia.",
+  "mcp.listFailed": "Nie udało się wczytać listy serwerów MCP.",
+  "mcp.writeFailed": "Nie udało się potwierdzić zmiany serwera MCP.",
   "mcp.name": "Nazwa",
   "mcp.command": "Polecenie",
   "mcp.args": "Argumenty (oddzielone spacjami)",
