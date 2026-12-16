@@ -74,8 +74,8 @@ describe("computer pane preview lifetime", () => {
   });
 
   it("does not interrupt native approval on focus and removes the listener on disposal", async () => {
-    const remove = vi.spyOn(globalThis, "removeEventListener");
     const { pane, gate, focus, status, shot } = await setup();
+    const remove = vi.spyOn(globalThis, "removeEventListener");
     const wait = deferred<typeof approved>();
     gate.mockReturnValueOnce(wait.promise);
     const pending = pane.screenshot(app);

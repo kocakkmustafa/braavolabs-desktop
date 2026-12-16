@@ -249,7 +249,17 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     } catch (e) { if (current()) say(message(e), true); }
   }
 
+  // Permissions or the session may have changed outside the window. Retire
+  // only displayed shots: native approval itself can also return focus.
+  const onFocus = () => {
+    if (disposed || shot.hidden) return;
+    resetSession();
+    void refresh();
+  };
+  globalThis.addEventListener?.("focus", onFocus);
+
   function dispose() {
+    globalThis.removeEventListener?.("focus", onFocus);
     disposed = true;
     statusRequest++;
     resetSession();
