@@ -455,9 +455,9 @@ fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(any(target_os = "macos", test))]
 fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
-    current()?;
     let chars: Vec<char> = text.chars().collect();
     for chunk in chars.chunks(16) {
+        current()?; // Keep each key-down/up pair together.
         send(&chunk.iter().collect::<String>())?;
     }
     Ok(())
@@ -711,7 +711,7 @@ pub mod host {
         CGEventSource::new(CGEventSourceStateID::HIDSystemState).map_err(|_| "no event source".to_string())
     }
 
-    pub fn click(x: f64, y: f64, kind: &str) -> Result<(), String> {
+    pub fn click(x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
         let p = CGPoint::new(x, y);
         let (down, up, button) = if kind == "right_click" {
             (CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right)
@@ -722,6 +722,7 @@ pub mod host {
         mv.post(CGEventTapLocation::HID);
         let clicks = if kind == "double_click" { 2 } else { 1 };
         for n in 1..=clicks {
+            current()?;
             for t in [down, up] {
                 let e = CGEvent::new_mouse_event(source()?, t, p, button).map_err(|_| "mouse event")?;
                 e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n);

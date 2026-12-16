@@ -5077,7 +5077,7 @@ async fn computer_dispatch(
                     let (px, py) = point()?;
                     let (px, py) = host::window_point(&target, shot_window, px, py)?;
                     current()?;
-                    host::click(px, py, &op_owned)?;
+                    host::click(px, py, &op_owned, current)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "type" => {

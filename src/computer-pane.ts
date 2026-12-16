@@ -251,7 +251,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const start = el("button", "set-btn", t("computer.start"));
       start.disabled = !ready;
       start.addEventListener("click", async () => {
-        if (disposed || stopping || stopFailed || deps.stopping?.() || state !== s || start.disabled || !sessionBox.contains(start)) return;
+        if (disposed || stopping || stopFailed || deps.stopping?.() || start.disabled || !sessionBox.contains(start)) return;
         start.disabled = true;
         try {
           await invoke("computer_session_start", { ts: Date.now() });
