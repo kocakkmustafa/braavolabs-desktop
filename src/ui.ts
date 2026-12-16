@@ -1603,6 +1603,7 @@ export function renderWorkspace(deps: UiDeps): void {
   let releaseSettingsFocus: (() => void) | undefined;
   sheet.setAttribute("aria-label", t("settings.title"));
   const setSettings = (open: boolean) => {
+    if (!open) keysSec.clearSecret();
     settingsOpen = open;
     syncUpdateAnnouncements();
     backdrop.style.display = open ? "flex" : "none";
@@ -2759,6 +2760,7 @@ export function renderWorkspace(deps: UiDeps): void {
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
+    keysSec.dispose();
     computerPane?.dispose();
     update?.dispose();
     setupUi?.dispose();
@@ -3150,7 +3152,7 @@ function renderAuditRow(e: AuditEntry, t: (key: string) => string): HTMLElement 
  * masked fingerprint the vault returns). The secret input is cleared the instant
  * a key is added so it never lingers in the DOM.
  */
-function renderKeysSection(deps: UiDeps): HTMLElement {
+function renderKeysSection(deps: UiDeps) {
   const { t, vault } = deps;
   const sec = el("div", "keys-sec");
   sec.append(el("div", "rail-section-label", t("keys.title")));
@@ -3158,10 +3160,17 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
   const listEl = el("div", "keys-list");
   const emptyEl = el("div", "keys-empty", t("keys.empty"));
 
+  let disposed = false;
+  let revision = 0;
   const refresh = async () => {
+    const request = ++revision;
     listEl.innerHTML = "";
     let entries;
-    try { entries = await vault.list(); } catch { listEl.append(el("div", "keys-empty", t("keys.failed"))); return; }
+    try { entries = await vault.list(); } catch {
+      if (!disposed && request === revision) listEl.append(el("div", "keys-empty", t("keys.failed")));
+      return;
+    }
+    if (disposed || request !== revision) return;
     if (!entries.length) {
       listEl.append(emptyEl);
       return;
@@ -3175,10 +3184,8 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
       const rm = el("button", "key-remove", "×");
       rm.title = t("keys.remove"); rm.setAttribute("aria-label", `${t("keys.remove")} · ${e.provider}`);
       rm.addEventListener("click", () => {
-        void (async () => {
-          try { await vault.remove(e.provider); await refresh(); }
-          catch { listEl.append(el("div", "keys-empty", t("keys.failed"))); }
-        })();
+        if (request !== revision) return;
+        void mutate(() => vault.remove(e.provider));
       });
       row.append(rm);
       listEl.append(row);
@@ -3199,18 +3206,25 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
   secretInput.autocomplete = "off";
 
   const addBtn = el("button", "key-add-btn", t("keys.add"));
-  const doAdd = async () => {
-    const secret = secretInput.value.trim();
-    if (!secret) return;
-    addBtn.disabled = true;
+  const clearSecret = () => { secretInput.value = ""; };
+  const mutate = async (write: () => Promise<void>) => {
+    if (disposed || addBtn.disabled) return;
+    addBtn.disabled = providerSel.disabled = secretInput.disabled = true;
     try {
-      await vault.add(providerSel.value, secret);
-      secretInput.value = ""; // never linger a raw secret in the DOM
-      await refresh();
-    } catch { listEl.append(el("div", "keys-empty", t("keys.failed"))); } finally {
-      secretInput.value = "";
-      addBtn.disabled = false;
+      await write();
+      if (!disposed) void refresh();
+    } catch {
+      if (!disposed) listEl.append(el("div", "keys-empty", t("keys.failed")));
+    } finally {
+      addBtn.disabled = providerSel.disabled = secretInput.disabled = false;
     }
+  };
+  const doAdd = async () => {
+    if (disposed || addBtn.disabled) return;
+    const provider = providerSel.value;
+    const secret = secretInput.value.trim();
+    clearSecret();
+    if (secret) await mutate(() => vault.add(provider, secret));
   };
   addBtn.addEventListener("click", () => void doAdd());
   secretInput.addEventListener("keydown", (e) => {
@@ -3224,7 +3238,7 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
 
   sec.append(listEl, addRow, note);
   void refresh();
-  return sec;
+  return Object.assign(sec, { clearSecret, dispose() { disposed = true; clearSecret(); } });
 }
 
 /**
