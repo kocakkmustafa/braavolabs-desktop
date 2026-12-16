@@ -8,7 +8,7 @@
 // BRA-551 follow-up: every `uses` key on a line is evaluated (quoted text is skipped), YAML escapes in
 // quoted keys and explicit `? uses` keys are resolved, CR / CRLF / LF line endings, and block scalar
 // bodies (`run: |`, `>-`, ...) are not scanned (scanning resumes once the block ends).
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, lstatSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,25 +36,32 @@ const ESCAPES = {
   P: "\u2029",
 };
 
+// The checkout root may itself be reached through a link. Inside it, inspect
+// each component before descending so the scan stays in the checked-out tree.
+function inspect(path, optional = false) {
+  const info = lstatSync(path, { throwIfNoEntry: !optional });
+  if (info?.isSymbolicLink()) throw new Error(`check-action-pins: symbolic link in scan inputs: ${path}`);
+  return info;
+}
+
 function walk(dir, out) {
-  let names;
-  try {
-    names = readdirSync(dir).sort();
-  } catch (err) {
-    if (err && err.code === "ENOENT") return;
-    throw err;
-  }
-  for (const name of names) {
+  for (const name of readdirSync(dir).sort()) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else out.push(p);
+    const info = inspect(p);
+    if (info.isDirectory()) walk(p, out);
+    else if (info.isFile()) out.push(p);
+    else throw new Error(`check-action-pins: unexpected file type: ${p}`);
   }
 }
 
 export function listWorkflowFiles(root) {
   const all = [];
-  walk(join(root, ".github", "workflows"), all);
-  walk(join(root, ".github", "actions"), all);
+  const github = join(root, ".github");
+  if (!inspect(github, true)) return all;
+  for (const name of ["workflows", "actions"]) {
+    const dir = join(github, name);
+    if (inspect(dir, true)) walk(dir, all);
+  }
   return all.filter((p) => {
     const rel = relative(join(root, ".github"), p).split(/[\\/]/);
     if (rel[0] === "workflows") return rel.length === 2 && /\.ya?ml$/.test(rel[1]);
