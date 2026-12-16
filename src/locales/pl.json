@@ -256,6 +256,7 @@
   "sessions.corrupt": "Zapisana historia jest uszkodzona lub nieczytelna. Oryginał zachowano; wyeksportuj go do odzyskania. Nowe zmiany są tylko w pamięci.",
   "chat.stopped": "Lokalne żądania zatrzymano. Praca zdalna może się zakończyć i spowodować naliczenie kosztów.",
   "kill.doneNative": "Zgody hosta cofnięto; zażądano zatrzymania zarządzanych procesów.",
+  "kill.failedBrowser": "Połączenie z przeglądarką może być nadal aktywne. Spróbuj zatrzymać je ponownie.",
   "kill.failedNative": "Nie potwierdzono zatrzymania na hoście. Działania natywne mogą nadal trwać.",
   "native.syncFailed": "Nie udało się ustawić języka okien systemowych. Potwierdzenia mogą być po angielsku.",
   "common.retryClear": "Ponów usuwanie zapisanych danych logowania",

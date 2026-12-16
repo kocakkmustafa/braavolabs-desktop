@@ -243,7 +243,7 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * and governed browser connection. Remote completion and descendants remain
  * unknown, and each independent cleanup proceeds even if another fails.
  */
-async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
+async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
   stopEpoch++;
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
@@ -251,6 +251,18 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
     activeBrowserReset?.();
     // This host fence also cancels a native dialog already awaiting Allow.
     activeDispatchStopper?.();
+    // Begin disconnect immediately, even if another Stop step never answers.
+    // Host acknowledgement can mean no session or a deferred drop, not a closed socket.
+    const browser = (async () => {
+      try {
+        const invoke = (globalThis as Record<string, any>).__TAURI__?.core?.invoke;
+        if (!invoke) return activeBrowserReset ? "failed" : "inactive";
+        const reply = await settleWithin(invoke("browser_disconnect", { ts: Date.now() }), STOP_STEP_TIMEOUT_MS);
+        return reply.ok ? "requested" : "failed";
+      } catch {
+        return "failed";
+      }
+    })();
     // Every call below has a time limit (BRA-260 review): a hung one is reported as failed, the rest of Stop still happens.
     const native = (await settleWithin(gov.invalidate(), STOP_STEP_TIMEOUT_MS)).ok;
 
@@ -267,21 +279,7 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
       relay = (await settleWithin(stop(), STOP_STEP_TIMEOUT_MS)).ok ? "stopped" : "failed";
     }
 
-    // Belt-and-braces: ask the host to drop any governed browser connection.
-    // NOT reported to the user — the host returns Ok() whether or not anything
-    // was connected, and no surface in this UI opens one, so a "✓ disconnected"
-    // line would be a guaranteed false positive.
-    try {
-      const g = globalThis as Record<string, any>;
-      const inv = g?.__TAURI__?.core?.invoke as
-        | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
-        | undefined;
-      if (inv) await settleWithin(inv("browser_disconnect", { ts: Date.now() }), STOP_STEP_TIMEOUT_MS);
-    } catch {
-      /* no host / nothing connected */
-    }
-
-    return { approvals, native, relay, daemon };
+    return { approvals, native, browser: await browser, relay, daemon };
   } finally {
     stopsRunning -= 1;
   }
@@ -1447,7 +1445,8 @@ export function renderWorkspace(deps: UiDeps): void {
         },
         onKill: async () => {
           if (!ownsBridge()) return;
-          await killEverything(deps.gov);
+          const result = await killEverything(deps.gov);
+          if (result.browser === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedBrowser"));
         },
       });
       const ownsBridge = () => current() && (compBridge === b || startingCompanion === b);
@@ -3128,6 +3127,10 @@ function showKillDialog(deps: UiDeps): Promise<void> {
           // The daemon's own work: said plainly, including "not supported" and "new work is NOT blocked" (BRA-231 PR-3).
           (() => { const d = daemonStopLine(r.daemon); return el("div", d.mark === "!" ? "kill-warn" : undefined, `${d.mark} ${t(d.key, d.params)}`); })(),
         );
+        if (r.browser === "failed") {
+          if (overlay.isConnected) scope.append(el("div", "kill-warn", `! ${t("kill.failedBrowser")}`));
+          else notify(t, "error", t("kill.failedBrowser"));
+        }
         const hint = daemonStopLine(r.daemon).hintKey;
         if (hint) scope.append(el("div", "kill-scope-note", t(hint)));
         btns.replaceChildren(cancelBtn);
