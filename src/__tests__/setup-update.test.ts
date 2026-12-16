@@ -606,6 +606,32 @@ describe("setup flow (flag on)", () => {
     ui.dispose();
   });
 
+  it("allows completion during a stalled save without sending twice or repainting after close", async () => {
+    stubDom();
+    let finish!: () => void;
+    const add = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const onClose = vi.fn();
+    const ui = mountSetup({ t, vault: { ...createMemoryKeyVault(), add }, providers: ["openai"], storage: mem(), onClose });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    const input = el.all().find(e => e.tag === "input")!;
+    input.value = "synthetic";
+    el.button(t("setup.key.save")).click();
+    expect(input.value).toBe("");
+    expect(el.button(t("setup.next")).disabled).toBe(false);
+    el.button(t("setup.next")).click();
+    expect(el.text()).toContain(t("panel.saving"));
+    el.button(t("setup.back")).click();
+    expect(el.button(t("setup.key.save")).disabled).toBe(true);
+    el.button(t("setup.next")).click();
+    el.button(t("setup.finish")).click();
+    const before = el.text();
+    finish(); await flush();
+    expect(add).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(el.text()).toBe(before);
+  });
+
   it("a failed key save shows a plain message and never the key", async () => {
     stubDom();
     const vault = { ...createMemoryKeyVault(), add: async () => { throw new Error("boom sk-secret-xyz"); } };
