@@ -17,6 +17,17 @@ describe("all fourteen desktop catalogues", () => {
       }
     }
   });
+  it.each(LOCALES.filter(locale => locale !== "en"))("localizes Now and the empty chat in %s", locale => {
+    const t = makeT(locale);
+    const keys = Object.keys(MESSAGES.en).filter(key =>
+      key.startsWith("now.") || key === "chat.emptyTitle" || key === "chat.emptyBody" || key.startsWith("chat.suggest.")
+    );
+    expect(keys.filter(key => t(key).trim() === MESSAGES.en[key].trim())).toEqual([]);
+    expect(t("now.companyHint")).toContain(t("surface.company"));
+    expect(t("chat.emptyBody")).toContain("Valar");
+    // Selecting this suggestion leaves the composer ready for a task description.
+    expect(t("chat.suggest.c.prompt")).toMatch(/ $/);
+  });
   // Codex P2 on #58: a value whose UTF-8 bytes were read as Latin-1 ("teléfono" → "telÃ©fono", Japanese → "ã¹ãã…") passes every
   // key/placeholder check above. A string is such mojibake when every character is below U+0100 and its bytes, taken as
   // UTF-8, decode cleanly to something else; honest Latin text ("teléfono") is not valid UTF-8 that way.
