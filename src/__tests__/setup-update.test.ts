@@ -437,6 +437,8 @@ describe("setup flow (flag on)", () => {
     expect(el.text()).toContain("Model provider key");
     el.button("Add later").click();
     expect(el.text()).toContain("Computer control is available on macOS only.");
+    expect(el.text()).not.toContain(t("setup.perm.footWait"));
+    expect(el.text()).toContain(t("setup.sum.keyLater"));
   });
   it("a failed key save shows a plain message and never the key", async () => {
     stubDom();

@@ -49,7 +49,8 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   let idx = 0;
   let host: HostStatus | null = null;
   let mic: MicReport = "unknown";
-  let keyProvider: string | null = null;
+  let keyProvider: string | null | undefined;
+  let refreshRevision = 0;
   let disposed = false;
   let busy = false;
   let note = "";
@@ -68,10 +69,14 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   };
 
   const refreshStatus = async () => {
-    if (deps.invoke) {
-      try { host = readHostStatus(await deps.invoke("computer_status")); } catch { host = null; }
-    }
-    mic = await readMic(deps.nav);
+    // Focus and visibility changes can trigger overlapping checks.
+    const revision = ++refreshRevision;
+    let report: HostStatus | null;
+    try { report = readHostStatus(await deps.invoke?.("computer_status")); } catch { report = null; }
+    if (disposed || revision !== refreshRevision) return;
+    host = report;
+    const nextMic = report?.supported ? await readMic(deps.nav) : "unknown";
+    if (!disposed && revision === refreshRevision) mic = nextMic;
   };
 
   const stepper = () => {
@@ -143,6 +148,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const granted = r.filter(x => x.state === "granted").length;
     const sub = granted > 0 && granted < r.length ? t("setup.perm.subSome", { n: granted }) : t("setup.perm.sub");
     const list = make("div", "setup-list");
+    if (!host) list.append(make("p", "setup-row-desc", t("common.unknown")), btn(t("panel.retry"), "", () => void recheck()));
     for (const x of r) list.append(permRow(x));
     const foot = make("div", "setup-foot");
     foot.append(make("span", "setup-foot-note", computerReady(r) ? t("setup.perm.footReady") : t("setup.perm.footWait")));
@@ -188,7 +194,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   // ── ready ──
   const readyStep = () => {
     const list = make("div", "setup-list");
-    const sum = summarize({ supported: !!(host as HostStatus | null)?.supported, rows: rows(), keyProvider }, t);
+    const sum = summarize({ supported: host?.supported ?? null, rows: rows(), keyProvider }, t);
     for (const s of sum) {
       const row = make("div", "setup-row");
       const text = make("div", "setup-row-text");
@@ -205,7 +211,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       list.append(row);
     }
     const foot = make("div", "setup-foot");
-    foot.append(make("span", "setup-foot-note", computerReady(rows()) ? "" : t("setup.perm.footWait")));
+    if (host?.supported && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
     foot.append(btn(t("setup.finish"), "primary", () => { markSetupDone(deps.storage); close(); }));
     return [make("h1", "setup-title", t("setup.ready.title")), make("p", "setup-sub", t("setup.ready.sub")), list, foot];
@@ -228,7 +234,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   const ready = (async () => {
     await refreshStatus();
     let hasKey = false;
-    try { hasKey = (await deps.vault.list()).length > 0; } catch { hasKey = false; }
+    try {
+      const entries = await deps.vault.list();
+      hasKey = entries.length > 0;
+      keyProvider = hasKey ? deps.providers.find(p => entries.some(e => e.provider === p)) : null;
+    } catch { keyProvider = undefined; }
     if (disposed) return;
     steps = planSteps({ supported: !!(host as HostStatus | null)?.supported, hasKey });
     idx = 0;
