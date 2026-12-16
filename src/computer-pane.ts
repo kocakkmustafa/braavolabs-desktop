@@ -4,6 +4,7 @@
  * pick the apps an agent may use, and shows the running session (actions left, time left,
  * Stop). The test button takes one governed screenshot of an allowed app.
  */
+import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
@@ -32,7 +33,7 @@ export function tauriComputerDriver(invoke: Invoke): ComputerDriver {
   };
 }
 
-export interface ComputerPaneDeps { t: Translator; invoke: Invoke; gate: GateFn; now?: () => number }
+export interface ComputerPaneDeps { t: Translator; invoke: Invoke; gate: GateFn; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -59,6 +60,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   let disposed = false;
   let stopping = false;
+  let stopPending: Promise<boolean> | undefined;
+  let stopFailed = false;
   let statusRequest = 0;
   let statusFailed = false;
   let preview = 0;
@@ -153,6 +156,41 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
+  // Local and emergency Stop share one bounded request. Never let a late status
+  // or a failed teardown restore the old session's cached screen permission.
+  function stop(): Promise<boolean> {
+    if (stopPending) return stopPending;
+    if (disposed) return Promise.resolve(false);
+    stopping = true;
+    statusRequest++;
+    resetSession();
+    sessionBox.replaceChildren();
+    stopPending = (async () => {
+      try {
+        const reply = await settleWithin(invoke("computer_session_stop", { ts: Date.now() }), STOP_STEP_TIMEOUT_MS);
+        return reply.ok;
+      } catch {
+        return false;
+      }
+    })().then(ok => {
+      stopping = false;
+      stopPending = undefined;
+      stopFailed = !ok;
+      if (!disposed) {
+        if (ok) {
+          void refresh();
+        } else {
+          say(t("kill.failedComputer"), true);
+          const retry = el("button", "set-btn cc-stop", t("computer.stop"));
+          retry.addEventListener("click", () => { if (stopFailed && sessionBox.contains(retry)) void stop(); });
+          sessionBox.replaceChildren(retry);
+        }
+      }
+      return ok;
+    });
+    return stopPending;
+  }
+
   const renderSession = (s: ComputerStatus) => {
     sessionBox.replaceChildren();
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
@@ -168,20 +206,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         minutes: String(Math.floor(s.session.remainingSecs / 60)), seconds: String(s.session.remainingSecs % 60).padStart(2, "0"),
       }));
       banner.setAttribute("role", "status");
-      const stop = el("button", "set-btn cc-stop", t("computer.stop"));
-      stop.addEventListener("click", async () => {
-        if (disposed || stopping || state !== s) return;
-        stopping = true;
-        statusRequest++;
-        resetSession();
-        stop.disabled = true;
-        try { await invoke("computer_session_stop", { ts: Date.now() }); }
-        catch (e) { say(message(e), true); }
-        finally {
-          stopping = false;
-          stop.disabled = false;
-          await refresh();
-        }
+      const stopButton = el("button", "set-btn cc-stop", t("computer.stop"));
+      stopButton.addEventListener("click", () => {
+        if (!disposed && state === s && sessionBox.contains(stopButton)) void stop();
       });
       const pick = el("select", "company-input") as HTMLSelectElement;
       pick.setAttribute("aria-label", t("computer.apps"));
@@ -217,19 +244,30 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         if (!current() || test.disabled || !pick.value || target?.id !== pick.value) return;
         void screenshot({ bundleId: pick.value, name: pick.selectedOptions[0]?.textContent ?? undefined });
       });
-      const row = el("div", "cp-inline"); row.append(pick, test, stop);
+      const row = el("div", "cp-inline"); row.append(pick, test, stopButton);
       sessionBox.append(banner, row);
     } else {
       session.id = ""; session.readGranted = false;
       const start = el("button", "set-btn", t("computer.start"));
       start.disabled = !ready;
-      start.addEventListener("click", () => void invoke("computer_session_start", { ts: Date.now() }).then(refresh, e => say(message(e), true)));
+      start.addEventListener("click", async () => {
+        if (disposed || stopping || stopFailed || deps.stopping?.() || start.disabled || !sessionBox.contains(start)) return;
+        start.disabled = true;
+        try {
+          await invoke("computer_session_start", { ts: Date.now() });
+          if (sessionBox.contains(start)) await refresh();
+        } catch (e) {
+          if (!disposed && sessionBox.contains(start)) say(message(e), true);
+        } finally {
+          if (!disposed && sessionBox.contains(start)) start.disabled = !ready;
+        }
+      });
       sessionBox.append(el("p", "cp-hint", t(ready ? "computer.startNote" : "computer.notReady")), start);
     }
   };
 
   async function refresh(): Promise<boolean> {
-    if (disposed || stopping) return false;
+    if (disposed || stopping || stopFailed) return false;
     statusFailed = false;
     const request = ++statusRequest;
     try {
@@ -257,7 +295,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   }
 
   async function screenshot(app: TargetApp): Promise<void> {
-    if (disposed || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
+    if (disposed || stopping || stopFailed || deps.stopping?.() || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
     clearPreview();
     previewApp = app.bundleId;
     const request = preview;
@@ -295,5 +333,5 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     statusRequest++;
     resetSession();
   }
-  return { element: root, refresh, screenshot, session, dispose };
+  return { element: root, refresh, screenshot, session, stop, dispose };
 }

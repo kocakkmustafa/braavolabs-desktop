@@ -191,6 +191,7 @@ function settleAllApprovals(outcome: ApprovalOutcome): number {
 
 /** Set while the companion broadcast is live so the kill switch can stop it. */
 let activeDispatchStopper: (() => void) | null = null;
+let activeComputerStop: (() => Promise<boolean>) | null = null;
 let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
@@ -243,7 +244,7 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * and governed browser connection. Remote completion and descendants remain
  * unknown, and each independent cleanup proceeds even if another fails.
  */
-async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
+async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; computer: "inactive" | "stopped" | "failed"; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
   stopEpoch++;
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
@@ -251,6 +252,14 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
     activeBrowserReset?.();
     // This host fence also cancels a native dialog already awaiting Allow.
     activeDispatchStopper?.();
+    const computer = (async () => {
+      if (!activeComputerStop) return "inactive";
+      try {
+        return await activeComputerStop() ? "stopped" : "failed";
+      } catch {
+        return "failed";
+      }
+    })();
     // Begin disconnect immediately, even if another Stop step never answers.
     // Host acknowledgement can mean no session or a deferred drop, not a closed socket.
     const browser = (async () => {
@@ -279,7 +288,7 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
       relay = (await settleWithin(stop(), STOP_STEP_TIMEOUT_MS)).ok ? "stopped" : "failed";
     }
 
-    return { approvals, native, browser: await browser, relay, daemon };
+    return { approvals, native, computer: await computer, browser: await browser, relay, daemon };
   } finally {
     stopsRunning -= 1;
   }
@@ -929,7 +938,11 @@ export function renderWorkspace(deps: UiDeps): void {
     activeBrowserReset = browserPane.reset;
     companyPane.append(browserPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
-    computerPane = createComputerPane({ t, invoke: tauriInvoke, gate: (kind, detail) => gateForToken(deps, kind, detail) });
+    computerPane = createComputerPane({
+      t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
+    });
+    activeComputerStop = computerPane.stop;
     companyPane.append(computerPane.element);
     void computerPane.refresh();
   }
@@ -1446,6 +1459,7 @@ export function renderWorkspace(deps: UiDeps): void {
         onKill: async () => {
           if (!ownsBridge()) return;
           const result = await killEverything(deps.gov);
+          if (result.computer === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedComputer"));
           if (result.browser === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedBrowser"));
         },
       });
@@ -2767,6 +2781,7 @@ export function renderWorkspace(deps: UiDeps): void {
     void deps.gov.invalidate().catch(() => {});
     workspaceDisposed = true;
     keysSec.dispose();
+    if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();
     update?.dispose();
@@ -3127,6 +3142,10 @@ function showKillDialog(deps: UiDeps): Promise<void> {
           // The daemon's own work: said plainly, including "not supported" and "new work is NOT blocked" (BRA-231 PR-3).
           (() => { const d = daemonStopLine(r.daemon); return el("div", d.mark === "!" ? "kill-warn" : undefined, `${d.mark} ${t(d.key, d.params)}`); })(),
         );
+        if (r.computer === "failed") {
+          if (overlay.isConnected) scope.append(el("div", "kill-warn", `! ${t("kill.failedComputer")}`));
+          else notify(t, "error", t("kill.failedComputer"));
+        }
         if (r.browser === "failed") {
           if (overlay.isConnected) scope.append(el("div", "kill-warn", `! ${t("kill.failedBrowser")}`));
           else notify(t, "error", t("kill.failedBrowser"));

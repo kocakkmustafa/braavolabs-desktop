@@ -256,6 +256,7 @@
   "sessions.corrupt": "Riwayat tersimpan rusak atau tidak terbaca. Aslinya dipertahankan; ekspor untuk pemulihan. Perubahan baru hanya ada di memori.",
   "chat.stopped": "Permintaan lokal dihentikan. Pekerjaan jarak jauh masih dapat selesai dan menimbulkan biaya.",
   "kill.doneNative": "Persetujuan host dicabut; pembatalan diminta untuk proses terkelola.",
+  "kill.failedComputer": "Kontrol komputer mungkin masih aktif. Coba hentikan lagi.",
   "kill.failedBrowser": "Koneksi browser mungkin masih aktif. Coba hentikan lagi.",
   "kill.failedNative": "Pembatalan host belum dapat dikonfirmasi. Tindakan native mungkin masih aktif.",
   "native.syncFailed": "Bahasa dialog native tidak dapat diatur. Konfirmasi native mungkin memakai bahasa Inggris.",
