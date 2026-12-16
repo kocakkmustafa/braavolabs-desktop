@@ -52,7 +52,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   let keyProvider: string | null | undefined;
   let refreshRevision = 0;
   let disposed = false;
-  let busy = false;
+  let requestingPermission = false;
+  let savingKey = false;
+  let submittedProvider: string | undefined;
+  let saveFailed = false;
+  let keyFormRevision = 0;
   let note = "";
   const asked = new Set<PermId>();
   const later = new Set<PermId>();
@@ -122,14 +126,17 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   };
 
   const allow = async (id: PermId) => {
-    if (busy) return;
-    busy = true; note = "";
+    if (requestingPermission) return;
+    requestingPermission = true; note = "";
     try {
       asked.add(id); later.delete(id);
       if (id === "microphone") { if (await requestMic(deps.nav)) mic = "granted"; }
       else { try { await deps.invoke?.("computer_request_access", { kind: id }); } catch { note = t("setup.err.request"); } }
       await refreshStatus();
-    } finally { busy = false; if (!disposed) draw(); }
+    } finally {
+      requestingPermission = false;
+      if (!disposed && steps[idx] !== "key") draw();
+    }
   };
   const openSettings = async (id: PermId) => {
     try { await deps.invoke?.("computer_open_settings", { pane: SETTINGS_PANE[id] }); } catch { note = t("setup.err.settings"); }
@@ -137,7 +144,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   };
   /** Re-read the real state (after System Settings, or when the user comes back to this window). */
   const recheck = async () => {
-    if (disposed || busy) return;
+    if (disposed || requestingPermission) return;
     await refreshStatus();
     // The key form has no permission status. Replacing it on focus would
     // discard the selection and any in-progress input.
@@ -161,26 +168,45 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   // ── provider key ──
   const keyStep = () => {
+    const revision = ++keyFormRevision;
     const sel = make("select", "setup-input");
     sel.setAttribute("aria-label", t("setup.key.provider"));
     for (const p of deps.providers) { const o = make("option", undefined, p); o.value = p; sel.append(o); }
     const secret = make("input", "setup-input mono");
     secret.type = "password"; secret.autocomplete = "off"; secret.placeholder = t("setup.key.placeholder");
     secret.setAttribute("aria-label", t("setup.key.secret"));
-    const err = make("p", "setup-err", note);
+    if (submittedProvider) sel.value = submittedProvider;
+    const err = make("p", "setup-err", savingKey ? t("panel.saving") : saveFailed ? t("setup.key.failed") : "");
     err.setAttribute("role", "status");
     const save = async () => {
       const value = secret.value.trim();
-      if (!value || busy) return;
-      busy = true; note = "";
+      if (!value || disposed || savingKey || revision !== keyFormRevision || steps[idx] !== "key") return;
+      const provider = sel.value;
+      submittedProvider = provider;
+      secret.value = "";
+      savingKey = true;
+      saveFailed = false;
+      err.textContent = t("panel.saving");
+      proceed.textContent = t("setup.next");
+      for (const control of controls) control.disabled = true;
       try {
-        const provider = sel.value;
         await deps.vault.add(provider, value);
         keyProvider = provider;
-        busy = false; secret.value = ""; next(); return;
-      } catch { note = t("setup.key.failed"); }
-      finally { secret.value = ""; busy = false; }
-      if (!disposed) draw();
+      } catch { saveFailed = true; }
+      finally { savingKey = false; }
+      if (disposed) return;
+      // Leaving setup is always possible. A late write may update the summary
+      // but must not advance a different step or a newly opened form.
+      if (steps[idx] !== "key" || revision !== keyFormRevision) {
+        if (steps[idx] !== "permissions") draw();
+        return;
+      }
+      if (!saveFailed) { next(); return; }
+      for (const control of controls) control.disabled = false;
+      sel.value = provider;
+      err.textContent = t("setup.key.failed");
+      proceed.textContent = t("setup.key.later");
+      secret.focus();
     };
     secret.addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter" && !e.isComposing) void save(); });
     const fields = make("div", "setup-fields");
@@ -188,9 +214,14 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const f2 = make("label", "setup-field"); f2.append(make("span", "setup-label", t("setup.key.secret")), secret);
     fields.append(f1, f2, make("p", "setup-privacy", t("setup.key.privacy")), err);
     const foot = make("div", "setup-foot");
-    foot.append(btn(t("setup.key.later"), "ghost setup-foot-start", next));
-    if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
-    foot.append(btn(t("setup.key.save"), "primary", () => void save()));
+    const proceed = btn(t(savingKey ? "setup.next" : "setup.key.later"), "ghost setup-foot-start", next);
+    const actions = [proceed];
+    if (idx > 0) actions.push(btn(t("setup.back"), "ghost", () => go(idx - 1)));
+    const submit = btn(t("setup.key.save"), "primary", () => void save());
+    actions.push(submit);
+    const controls = [sel, secret, submit];
+    for (const control of controls) control.disabled = savingKey;
+    foot.append(...actions);
     return [make("h1", "setup-title", t("setup.key.title")), make("p", "setup-sub", t("setup.key.sub")), fields, foot];
   };
 
@@ -199,6 +230,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const list = make("div", "setup-list");
     const sum = summarize({ supported: host?.supported ?? null, rows: rows(), keyProvider }, t);
     for (const s of sum) {
+      if (s.id === "key" && (savingKey || saveFailed)) {
+        list.append(make("p", "setup-row-desc", t(savingKey ? "panel.saving" : "setup.key.failed")));
+        if (saveFailed) list.append(btn(t("setup.fix"), "", () => go(steps.indexOf("key"))));
+        continue;
+      }
       const row = make("div", "setup-row");
       const text = make("div", "setup-row-text");
       const tag = make("span", `setup-tag tone-${s.tone}`);
