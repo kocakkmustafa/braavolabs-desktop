@@ -1295,7 +1295,7 @@ export function renderWorkspace(deps: UiDeps): void {
   chat.append(companyPane);
 
   shell.append(rail, chat, inspector);
-  // BRA-UI-11: new-version banner, behind a default-OFF flag (bv.flags.updateBanner = "1"). Flag off: no banner, no request.
+  // BRA-015: signed builds offer Check now. Automatic checks still require bv.flags.updateBanner = "1".
   const update = mountUpdate({ t, version: APP_VERSION, invoke: tauriInvoke });
   const win = el("div", "win");
   win.append(titlebar, ...(update ? [update.banner] : []), shell);
@@ -1539,7 +1539,7 @@ export function renderWorkspace(deps: UiDeps): void {
 
   // Sol sayfa listesi + sağ sayfa paneli (Ilık Grafit D13–D24). Yalnız koda karşılığı
   // olan sayfalar var; her mevcut ayar tam olarak bir sayfada durur.
-  // BRA-UI-11: About (version). The update check inside it exists only while bv.flags.updateBanner = "1".
+  // About offers a native update check in the signed build and honors explicit opt-out.
   const secAbout = update ? update.about() : buildAbout({ t, version: APP_VERSION, invoke: tauriInvoke }, null, () => "");
   const pageContent: Record<SettingsPageId, { icon: keyof typeof ICONS; sections: HTMLElement[] }> = {
     appearance: { icon: "sun", sections: [secAppearance] },

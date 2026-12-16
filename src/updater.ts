@@ -1,20 +1,20 @@
 /**
  * Signed in-app update (BRA-UI-11c). Pure state machine over an injected backend; no DOM.
  *
- * Used only while the local flag bv.flags.updateBanner = "1" AND the app runs inside Tauri with the updater plugin.
- * Otherwise update.ts (the manual "download it yourself" notice) stays the whole story. Flag off: nothing here runs.
+ * Signed builds offer a user-initiated check in About. Only bv.flags.updateBanner = "1" enables checks on mount.
+ * Without the Tauri backend only an explicit opt-in can run the manual release notice in update.ts.
  *
  * Flow: check -> available -> (user presses Download) -> downloading -> ready -> (user presses Restart) -> restart.
  * Nothing is downloaded or installed without a press. The signature is checked by the host against the public key in
  * tauri.conf.json and cannot be switched off from here; a signature failure has no "install anyway" path.
  * Error texts never carry the host's raw message (it can hold a URL); only a fixed failure kind is kept.
  */
-import { DOWNLOAD_PREFIX } from "./latest-json";
-import { compareSemver, parseSemver, formatVersion, isReleaseUrl, UPDATE_DISMISSED_KEY, UPDATE_LAST_KEY, type Storage2 } from "./update";
+import { isUpdateAsset } from "./latest-json";
+import { compareSemver, parseSemver, UPDATE_DISMISSED_KEY, UPDATE_LAST_KEY, type Storage2 } from "./update";
 
 export interface UpdaterHandle {
   version: string;
-  /** Latest.json as the host read it; only its download links are inspected. */
+  /** Latest.json as the host read it; its version and download links are inspected. */
   rawJson?: Record<string, unknown>;
   download(onProgress: (downloaded: number, total: number | null) => void): Promise<void>;
   install(): Promise<void>;
@@ -38,15 +38,17 @@ export interface EngineState {
   dismissed: boolean;
 }
 
-/** Every download link inside latest.json must be a release download of this project (same rule as latest-json.ts). Fails closed: no data or no link is a refusal. */
-export function downloadLinksOk(raw: unknown): boolean {
+/** Validate the advertised version and every URL, including entries for other platforms. */
+export function downloadLinksOk(raw: unknown, expectedVersion?: string): boolean {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const r = raw as Record<string, unknown>;
-  const urls: unknown[] = [];
-  if ("url" in r) urls.push(r.url);
+  if (expectedVersion !== undefined && r.version !== expectedVersion) return false;
+  if ("url" in r) return !("platforms" in r) && isUpdateAsset(r.url, r.version);
   const p = r.platforms;
-  if (p && typeof p === "object") for (const e of Object.values(p as Record<string, unknown>)) if (e && typeof e === "object" && "url" in e) urls.push((e as { url: unknown }).url);
-  return urls.length > 0 && urls.every(u => isReleaseUrl(u) && (u as string).startsWith(DOWNLOAD_PREFIX));
+  if (!p || typeof p !== "object" || Array.isArray(p)) return false;
+  const entries = Object.values(p);
+  return entries.length > 0 && entries.every(e =>
+    e !== null && typeof e === "object" && !Array.isArray(e) && "url" in e && isUpdateAsset(e.url, r.version));
 }
 
 /** Only a signature/minisign message counts. A TLS "certificate verify failed" or similar network error is an ordinary failure. */
@@ -106,8 +108,8 @@ export function createUpdateEngine(deps: EngineDeps): UpdateEngine {
         const v = h ? parseSemver(h.version) : null;
         if (!h) { handle = null; set({ phase: "current", lastCheck: at }); }
         else if (!v || !cur || compareSemver(v, cur) <= 0) { handle = null; set({ phase: "current", lastCheck: at }); }
-        else if (!downloadLinksOk(h.rawJson)) { handle = null; set({ phase: "failed", failure: "check", lastCheck: at }); }
-        else { handle = h; installed = false; set({ phase: "available", version: formatVersion(v), lastCheck: at }); }
+        else if (!downloadLinksOk(h.rawJson, h.version)) { handle = null; set({ phase: "failed", failure: "check", lastCheck: at }); }
+        else { handle = h; installed = false; set({ phase: "available", version: h.version, lastCheck: at }); }
       } catch {
         handle = null;
         set({ phase: "failed", failure: "check", lastCheck: at });

@@ -37,6 +37,35 @@ const flagOn = { getItem: (k: string) => (k === UPDATE_FLAG_KEY ? "1" : null) };
 const t = makeT("en");
 
 describe("update engine state machine", () => {
+  const asset = GOOD_RAW.platforms["darwin-aarch64"];
+  it.each([
+    { ...GOOD_RAW, version: "1.1.1" },
+    { version: "1.2.0", url: asset.url.replace("v1.2.0", "v1.0.0") },
+    { version: "1.2.0", url: asset.url.replace("B.app.tar.gz", "%2e%2e/other") },
+    { version: "1.2.0", url: asset.url.replace("B.app.tar.gz", "") },
+    { ...GOOD_RAW, platforms: { ...GOOD_RAW.platforms, bad: {} } },
+    { ...GOOD_RAW, platforms: [asset] },
+    { ...GOOD_RAW, url: asset.url },
+  ])("refuses inconsistent metadata before download (#%#)", async rawJson => {
+    const download = vi.fn(async () => {});
+    const e = createUpdateEngine({ current: "1.1.0", backend: backend(handle({ rawJson, download })).b, storage: mem() });
+    await e.check();
+    await e.download();
+    expect(download).not.toHaveBeenCalled();
+    expect(e.state()).toMatchObject({ phase: "failed", failure: "check" });
+  });
+  it("keeps a pre-release distinct from the final version when dismissed", async () => {
+    const version = "1.2.0-rc.1";
+    const rawJson = { version, url: asset.url.replace("v1.2.0", "v" + version) };
+    const storage = mem();
+    const e = createUpdateEngine({ current: "1.1.0", backend: backend(handle({ version, rawJson })).b, storage });
+    await e.check();
+    e.dismiss();
+    expect(storage.getItem(UPDATE_DISMISSED_KEY)).toBe(version);
+  });
+  it("accepts a single matching release URL", () => {
+    expect(downloadLinksOk({ version: "1.2.0", url: asset.url })).toBe(true);
+  });
   it("check -> available -> downloading (with percent) -> ready -> restart", async () => {
     const { b, restart } = backend(handle());
     const install = vi.fn(async () => {});
@@ -218,6 +247,50 @@ describe("engine banner and About", () => {
     const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: backend(handle({ version: "1.2.0<img onerror=1>" })).b }, flagOn)!;
     await flush();
     expect((ui.banner as unknown as El).hidden).toBe(true); // not a valid version: treated as current
+  });
+});
+
+describe("signed updater builds", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("waits for Check now in About, then for Download and Restart", async () => {
+    stubDom();
+    vi.stubEnv("MODE", "signed-updater");
+    vi.stubEnv("PROD", true);
+    const download = vi.fn(async () => {});
+    const install = vi.fn(async () => {});
+    const { b, check, restart } = backend(handle({ download, install }));
+    const fetchFn = vi.fn();
+    const ui = mountUpdate({ t, version: "1.1.0", storage: mem(), backend: b, fetchFn }, mem())!;
+    expect(ui).not.toBeNull();
+    const about = ui.about() as unknown as El;
+    await flush();
+    expect(check).not.toHaveBeenCalled();
+    about.button("Check now").click(); await flush();
+    expect(check).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+    about.button("Download").click(); await flush();
+    expect(download).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+    about.button("Restart").click(); await flush();
+    expect(install).toHaveBeenCalledOnce();
+    expect(restart).toHaveBeenCalledOnce();
+    expect(fetchFn).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it("respects explicit opt-out and needs a native backend and a production build", () => {
+    stubDom();
+    vi.stubEnv("MODE", "signed-updater");
+    vi.stubEnv("PROD", true);
+    const { b, check } = backend(handle());
+    const deps = { t, version: "1.1.0", backend: b };
+    for (const getItem of [() => "0", () => "true", () => { throw new Error("unreadable"); }]) {
+      expect(mountUpdate(deps, { getItem })).toBeNull();
+    }
+    expect(mountUpdate({ ...deps, backend: null }, mem())).toBeNull();
+    vi.stubEnv("PROD", false);
+    expect(mountUpdate(deps, mem())).toBeNull();
+    expect(check).not.toHaveBeenCalled();
   });
 });
 

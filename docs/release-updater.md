@@ -7,6 +7,8 @@ Yol A: macOS Developer ID imzalı + notarize, Windows kod imzasız, Linux AppIma
 - `src-tauri/tauri.conf.json` içinde `createUpdaterArtifacts` KAPALIDIR (CI Windows NSIS'i anahtarsız derler). Yayın derlemesi `src-tauri/tauri.updater.conf.json` ile açar.
 - Açık anahtar `plugins.updater.pubkey` içindedir; gizli anahtar değişirse yeni sürümü kullanıcılara elle kurdurmak gerekir.
 
+İmzalı paket yapılandırması web arayüzünü `signed-updater` modunda derler. Yerel tercih yoksa Hakkında ekranındaki kontrol düğmesiyle başlanır. İndirme ve yeniden başlatma ayrı kullanıcı eylemleri gerektirir. `bv.flags.updateBanner` değeri `1` ise açılışta da kontrol yapılır. `0` değeri güncelleme denetimini kapatır. Normal derlemelerde varsayılan kapalı kalır.
+
 ## Adımlar
 1. Sürümü `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` içinde yükselt; PR ile main'e al.
 2. Kendi makinende anahtarı ortama ver (kabuk geçmişine yazılmayacak biçimde, ör. parola yöneticisinden okuyarak) ve derle:

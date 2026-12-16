@@ -25,14 +25,19 @@ const TIMEOUT_MS = 8000;
 export interface FlagStorage { getItem(key: string): string | null }
 export interface Storage2 extends FlagStorage { setItem(key: string, value: string): void }
 
-/** Only the literal "1" enables the notice. Missing/unreadable storage = off. */
-export function isUpdateEnabled(storage?: FlagStorage): boolean {
+/** Only an explicit opt-in permits an automatic check. Signed builds can also offer a manual check. */
+export function updateMode(storage?: FlagStorage): "auto" | "manual" | "off" {
   try {
     const s = storage ?? (globalThis as { localStorage?: FlagStorage }).localStorage;
-    return s?.getItem(UPDATE_FLAG_KEY) === "1";
-  } catch {
-    return false;
-  }
+    const value = s?.getItem(UPDATE_FLAG_KEY);
+    if (value === "1") return "auto";
+    if (value === null && import.meta.env.PROD && import.meta.env.MODE === "signed-updater") return "manual";
+  } catch { /* unavailable storage stays off */ }
+  return "off";
+}
+
+export function isUpdateEnabled(storage?: FlagStorage): boolean {
+  return updateMode(storage) === "auto";
 }
 
 // ── versions ────────────────────────────────────────────────────────────────
