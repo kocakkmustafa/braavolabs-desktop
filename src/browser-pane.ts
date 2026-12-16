@@ -135,6 +135,6 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
   openBtn.addEventListener("click", () => void open());
   goBtn.addEventListener("click", () => void go());
   readBtn.addEventListener("click", () => void read());
-  urlInput.addEventListener("keydown", e => { if (e.key === "Enter") void go(); });
+  urlInput.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) void go(); });
   return { element: root, open, go, read };
 }

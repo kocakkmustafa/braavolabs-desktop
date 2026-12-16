@@ -1,8 +1,8 @@
 /** Komut paleti (⌘K / Ctrl+K) saf mantığı: kısayol tanıma, süzme, klavye gezintisi. */
 export interface PaletteCommand { id: string; label: string; hint?: string; run: () => void }
 
-export function isPaletteShortcut(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
-  return e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+export function isPaletteShortcut(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean }): boolean {
+  return !e.isComposing && e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
 }
 
 /** Büyük/küçük harf duyarsız; başta eşleşen önce, sonra içinde geçen. Boş sorgu hepsini verir. */

@@ -182,7 +182,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       finally { secret.value = ""; busy = false; }
       if (!disposed) draw();
     };
-    secret.addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") void save(); });
+    secret.addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter" && !e.isComposing) void save(); });
     const fields = make("div", "setup-fields");
     const f1 = make("label", "setup-field"); f1.append(make("span", "setup-label", t("setup.key.provider")), sel);
     const f2 = make("label", "setup-field"); f2.append(make("span", "setup-label", t("setup.key.secret")), secret);

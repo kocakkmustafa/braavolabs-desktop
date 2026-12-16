@@ -422,7 +422,7 @@ function containDialog(card: HTMLElement, dismiss: () => void): () => void {
   const previous = document.activeElement as HTMLElement | null;
   card.setAttribute("role", "dialog"); card.setAttribute("aria-modal", "true"); card.tabIndex = -1;
   const onKey = (event: KeyboardEvent) => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(); return; }
+    if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); dismiss(); return; }
     if (event.key !== "Tab") return;
     const focusable = [...card.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]')].filter(node => !node.hidden && node.tabIndex >= 0 && !node.closest('[hidden],[inert],[aria-hidden="true"]') && node.getClientRects().length > 0);
     if (!focusable.length) { event.preventDefault(); card.focus(); return; }
@@ -896,7 +896,7 @@ export function renderWorkspace(deps: UiDeps): void {
   };
   changesBtn.addEventListener("click", () => void loadChanges());
   changesPathInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void loadChanges();
+    if (e.key === "Enter" && !e.isComposing) void loadChanges();
   });
 
   // Company surface (design v3 "Company"): read-only cloud state + the two
@@ -1623,6 +1623,7 @@ export function renderWorkspace(deps: UiDeps): void {
   });
   // Sheet-local Esc handler; registered once per workspace render.
   const onWorkspaceKey = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
     // Esc ends voice chat only when nothing else claims it: no open sheet/panel, not already handled,
     // and focus is in the chat (or nowhere in particular), never inside another dialog.
     const focus = document.activeElement;
@@ -3222,7 +3223,7 @@ function renderKeysSection(deps: UiDeps): HTMLElement {
   };
   addBtn.addEventListener("click", () => void doAdd());
   secretInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void doAdd();
+    if (e.key === "Enter" && !e.isComposing) void doAdd();
   });
 
   const addRow = el("div", "key-add-row");
@@ -3542,7 +3543,7 @@ function renderMcpSection(deps: UiDeps): HTMLElement {
   };
   addBtn.addEventListener("click", () => void doAdd());
   argsInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void doAdd();
+    if (e.key === "Enter" && !e.isComposing) void doAdd();
   });
 
   const addRow = el("div", "mcp-add-row");
