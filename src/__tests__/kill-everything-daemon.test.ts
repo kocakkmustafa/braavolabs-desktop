@@ -15,12 +15,12 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { phone?: boolean; audit?: () => Promise<never>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
+interface Opts { computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<never>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
-    activeBrowserReset: vi.fn(),
+    activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
     activeDispatchStopper: () => { order.push("fence"); },
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0, stopEpoch: 0,
@@ -274,4 +274,18 @@ it("rejects a browser approval delivered after workspace disposal without openin
   expect(await result).toMatchObject({ ok: false });
   expect(f.gov.reject).toHaveBeenCalledWith("test-id");
   expect(f.modal).not.toHaveBeenCalled();
+});
+
+it("requests computer session termination before waiting for other Stop steps", async () => {
+  const pending = deferredReply<void>();
+  const computer = vi.fn(async () => false);
+  const f = run(null, { computer, invalidate: () => pending.promise });
+  expect(computer).toHaveBeenCalledOnce();
+  pending.resolve();
+  expect(await f.result).toMatchObject({ computer: "failed", relay: "stopped", native: true });
+});
+
+it("isolates a computer stop error from authority and relay teardown", async () => {
+  const f = run(null, { computer: async () => { throw new Error("offline"); } });
+  expect(await f.result).toMatchObject({ computer: "failed", relay: "stopped", native: true });
 });

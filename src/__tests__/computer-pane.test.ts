@@ -42,11 +42,13 @@ async function setup() {
   const save = vi.fn(async (apps: string[]) => { state.allowApps = apps; return apps; });
   const dispatch = vi.fn(async () => image);
   const status = vi.fn(async () => structuredClone(state));
+  const startSession = vi.fn();
   const stop = vi.fn(async () => { state.session = null; });
   const gate = vi.fn(async () => approved);
   const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
     if (cmd === "computer_set_allow") return save(args!.apps as string[]);
     if (cmd === "computer_status") return status();
+    if (cmd === "computer_session_start") return startSession();
     if (cmd === "computer_session_stop") return stop();
     if (cmd === "computer_dispatch") return dispatch();
     throw new Error(cmd);
@@ -55,7 +57,7 @@ async function setup() {
   const root = pane.element as unknown as NodeStub;
   const shot = root.all().find(n => n.tag === "img")!;
   const clickStop = () => root.all().find(n => n.className.includes("cc-stop"))!.handlers.get("click")!();
-  return { focus, pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
+  return { focus, startSession, pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -316,4 +318,50 @@ describe("computer preview target", () => {
     capture().handlers.get("click")!();
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
   });
+});
+
+it("retires a granted read and drops late pixels on global Stop", async () => {
+  const { state, pane, stop, dispatch, shot } = await setup();
+  state.session!.readGranted = true;
+  await pane.refresh();
+  const late = deferred<typeof image>();
+  dispatch.mockReturnValueOnce(late.promise);
+  const pending = pane.screenshot(app);
+  const stopping = pane.stop();
+  expect(pane.session).toEqual({ id: "", readGranted: false });
+  expect(stop).toHaveBeenCalledOnce();
+  late.resolve(image);
+  expect(await stopping).toBe(true);
+  await pending;
+  expect(shot.src).toBeUndefined();
+});
+
+it("times out a stuck session stop without restoring the grant and accepts a retry", async () => {
+  vi.useFakeTimers();
+  const { pane, state, stop, dispatch } = await setup();
+  state.session!.readGranted = true;
+  await pane.refresh();
+  stop.mockReturnValueOnce(new Promise(() => {}));
+  const first = pane.stop();
+  const second = pane.stop();
+  await vi.advanceTimersByTimeAsync(4100);
+  expect(await first).toBe(false);
+  expect(await second).toBe(false);
+  expect(stop).toHaveBeenCalledOnce();
+  await pane.refresh();
+  await pane.screenshot(app);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(pane.session.id).toBe("");
+  expect(await pane.stop()).toBe(true);
+  expect(state.session).toBeNull();
+});
+
+it("ignores a retained Start button after disposal", async () => {
+  const { pane, root, state, startSession } = await setup();
+  state.session = null;
+  await pane.refresh();
+  const start = root.all().find(n => n.textContent === "Start session")!;
+  pane.dispose();
+  start.handlers.get("click")!();
+  expect(startSession).not.toHaveBeenCalled();
 });
