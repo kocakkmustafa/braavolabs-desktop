@@ -2412,16 +2412,18 @@ struct BrowserResult {
     error: Option<String>,
 }
 
-/// The host-owned CDP session (at most one active connection). ALL of {connection,
+/// The host-owned CDP session (at most one active connection). ALL of {connection, pending open,
 /// in-flight marker, pending-disconnect request} live behind ONE Mutex, and that
 /// Mutex is NEVER held across an await: `browser_dispatch` takes the connection OUT
 /// (marking in-flight), drives it async, then re-locks to put it back. Keeping the
-/// three fields under one lock makes the emergency-disconnect race-free — whichever
+/// fields under one lock makes the emergency-disconnect race-free — whichever
 /// of {disconnect, dispatch-finish} locks second sees the other's committed state
 /// (an atomics-only design would race: disconnect could flag a session that a just-
 /// completed dispatch had already put back, wrongly dropping the NEXT one).
 #[derive(Default)]
 struct BrowserSession {
+    // Dropping this sender wakes the opening socket and invalidates its install ticket.
+    opening: Option<tokio::sync::oneshot::Sender<()>>,
     conn: Option<browser::CdpConnection>,
     /// A dispatch currently holds `conn` OUT (so `conn` is None but a session lives).
     in_flight: bool,
@@ -2441,6 +2443,7 @@ enum DisconnectOutcome {
     /// A dispatch is in-flight; the drop is deferred to its completion (emergency
     /// stop is HONOURED, not silently no-op'd).
     DeferredInFlight,
+    CancelledOpen,
     /// Nothing was connected — a genuine no-op.
     Nothing,
 }
@@ -2511,29 +2514,40 @@ impl BrowserHostState {
     /// completion (the closed session must NOT revive). Never sets the flag when
     /// nothing is connected — otherwise it would wrongly drop the NEXT dispatch's
     /// fresh connection.
-    fn request_disconnect(&self) -> DisconnectOutcome {
-        match self.0.lock() {
-            Ok(mut s) => {
-                let outcome = disconnect_decision(s.conn.is_some(), s.in_flight);
-                match outcome {
-                    DisconnectOutcome::Dropped => {
-                        s.conn = None;
-                    }
-                    DisconnectOutcome::DeferredInFlight => {
-                        s.disconnect_requested = true;
-                    }
-                    DisconnectOutcome::Nothing => {}
-                }
-                outcome
-            }
-            Err(_) => DisconnectOutcome::Nothing,
+    fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
+        let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        let opening = s.opening.take().is_some_and(|tx| !tx.is_closed());
+        let outcome = disconnect_decision(s.conn.is_some(), s.in_flight);
+        match outcome {
+            DisconnectOutcome::Dropped => s.conn = None,
+            DisconnectOutcome::DeferredInFlight => s.disconnect_requested = true,
+            DisconnectOutcome::Nothing if opening => return Ok(DisconnectOutcome::CancelledOpen),
+            _ => {}
         }
+        Ok(outcome)
     }
 
-    /// Store a freshly-opened connection (browser_connect). Clears any stale
-    /// disconnect request so a new session isn't torn down by an old emergency stop.
-    fn set_connection(&self, conn: browser::CdpConnection) -> Result<(), String> {
+    fn begin_connect(&self) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        if s.in_flight || s.opening.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return Err("browser busy".into());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        s.opening = Some(tx);
+        Ok(rx)
+    }
+
+    // Check the same ticket under the lock that commits the session. Stop can
+    // arrive after the last socket poll, even after the page has been checked.
+    fn set_connection(&self, conn: browser::CdpConnection, mut ticket: tokio::sync::oneshot::Receiver<()>) -> Result<(), String> {
+        let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        if !matches!(ticket.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)) {
+            return Err("browser connection cancelled".into());
+        }
+        if s.in_flight {
+            return Err("browser busy".into());
+        }
+        s.opening = None;
         s.conn = Some(conn);
         s.disconnect_requested = false;
         Ok(())
@@ -2721,7 +2735,7 @@ async fn browser_connect_flow<H: ConnectHost>(host: &H, cdp_url: &str) -> Result
         host.audit("denied", "non-loopback CDP host blocked");
         return Err("CDP endpoint host must be loopback (127.0.0.1 / ::1 / localhost)".into());
     }
-    // Connect BEFORE taking the state lock (never hold a lock across an await).
+    // Register the open before awaiting the socket. Never hold a lock across an await.
     // The page may already sit on a blocked address (e.g. a reconnect): it is parked on
     // about:blank now; the audit line keeps the trail. A failed check fails the connect.
     let (conn, parked) = host.open_checked(url).await?;
@@ -2776,14 +2790,22 @@ struct RealConnectHost<'a> {
 }
 
 impl ConnectHost for RealConnectHost<'_> {
-    type Conn = browser::CdpConnection;
+    type Conn = (browser::CdpConnection, tokio::sync::oneshot::Receiver<()>);
 
     async fn open_checked(&self, url: &str) -> Result<(Self::Conn, Option<String>), String> {
-        GuardedOpener { policy: (self.deps.policy)(), resolver: self.deps.resolver.clone() }.open(url).await
+        use futures_util::future::{select, Either};
+        let mut ticket = self.deps.state.begin_connect()?;
+        let opener = GuardedOpener { policy: (self.deps.policy)(), resolver: self.deps.resolver.clone() };
+        let open = Box::pin(opener.open(url));
+        let (conn, parked) = match select(&mut ticket, open).await {
+            Either::Left(_) => return Err("browser connection cancelled".into()),
+            Either::Right((result, _)) => result?,
+        };
+        Ok(((conn, ticket), parked))
     }
 
     fn store(&self, conn: Self::Conn) -> Result<(), String> {
-        self.deps.state.set_connection(conn)
+        self.deps.state.set_connection(conn.0, conn.1)
     }
 
     fn audit(&self, outcome: &str, summary: &str) {
@@ -2799,7 +2821,8 @@ impl ConnectHost for RealConnectHost<'_> {
 #[tauri::command]
 fn browser_disconnect(app: AppHandle, gov: State<'_, Governance>, state: State<'_, BrowserHostState>, ts: Option<u64>) -> Result<(), String> {
     let ts = ts.unwrap_or(0);
-    let summary = match state.request_disconnect() {
+    let summary = match state.request_disconnect()? {
+        DisconnectOutcome::CancelledOpen => Some("pending browser connection cancelled"),
         DisconnectOutcome::Dropped => Some("browser disconnected"),
         DisconnectOutcome::DeferredInFlight => Some("disconnect requested during in-flight action"),
         DisconnectOutcome::Nothing => None, // nothing connected — no-op, nothing to audit
@@ -5740,6 +5763,54 @@ mod browser_real_host_tests {
     }
     fn read() -> Value {
         json!({ "op": "read", "what": "dom" })
+    }
+
+    #[test]
+    fn stop_during_browser_connect_prevents_late_install() {
+        use futures_util::FutureExt;
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| rig.run(async {
+            let host = RealConnectHost { deps };
+            let mut pending = Box::pin(browser_connect_flow(&host, &rig.url));
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert_eq!(rig.state.request_disconnect().unwrap(), DisconnectOutcome::CancelledOpen);
+            assert!(pending.await.is_err(), "Stop must invalidate a pending connect");
+        }));
+        assert!(!rig.has_conn());
+        assert!(!rig.ledger_has("browser.connect:success"));
+    }
+
+    #[test]
+    fn stop_during_browser_handshake_wakes_without_a_server_reply() {
+        use futures_util::FutureExt;
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| rig.run(async {
+            let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/devtools/page/x", silent.local_addr().unwrap());
+            let host = RealConnectHost { deps };
+            let mut pending = Box::pin(browser_connect_flow(&host, &url));
+            assert!(pending.as_mut().now_or_never().is_none());
+            let (_socket, _) = silent.accept().await.unwrap();
+            assert_eq!(rig.state.request_disconnect().unwrap(), DisconnectOutcome::CancelledOpen);
+            assert!(matches!(pending.now_or_never(), Some(Err(_))));
+        }));
+        assert!(!rig.has_conn());
+        rig.state.request_disconnect().unwrap();
+        rig.connect().unwrap();
+        assert!(rig.has_conn());
+        assert_eq!(rig.state.request_disconnect().unwrap(), DisconnectOutcome::Dropped);
+    }
+
+    #[test]
+    fn stop_during_browser_install_wins_even_after_page_check() {
+        let rig = Rig::new("https://example.com/");
+        rig.with_deps(|deps| {
+            let host = RealConnectHost { deps };
+            let (checked, _) = rig.run(host.open_checked(&rig.url)).unwrap();
+            assert_eq!(rig.state.request_disconnect().unwrap(), DisconnectOutcome::CancelledOpen);
+            assert!(host.store(checked).is_err());
+        });
+        assert!(!rig.has_conn());
     }
 
     #[test]
