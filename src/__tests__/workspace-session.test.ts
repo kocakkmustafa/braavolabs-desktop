@@ -85,6 +85,7 @@ function fixture(mode = "cascade") {
   // BRA-UI-09: the real tray and composeWire; the sent-chip row is a spy (DOM only).
   const attachTray = createTray(), renderSentChips = vi.fn(() => element());
   const ui = runInNewContext(compiled, {
+    stopsRunning: 0, stopEpoch: 0,
     ...client, deps, cfg, sessionStore, t: deps.t,
     ta, companyInput, compareControls,
     localModelInput: { value: "synthetic-model" }, directProviderSel: { value: "synthetic-provider" }, directModelInput: { value: "synthetic-model" },

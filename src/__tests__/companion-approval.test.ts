@@ -308,7 +308,7 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
     [{ approved: false }, "gov.rejectedByUser"],
   ])("a declined approval says why (%j → %s) and never runs the action", async (outcome, reason) => {
     const gov = { ...createMemoryGovernance(), request: vi.fn(async () => ({ actionId: "a1", kind: "command.run", decision: "require-approval", reason: "r" })), reject: vi.fn(async () => {}), approve: vi.fn(), consume: vi.fn() };
-    const gate = runInNewContext(`${code("declineReason", "gateAction", "gateForToken")};[gateAction, gateForToken]`, { showApprovalModal: vi.fn(async () => outcome) }) as Array<(...a: any[]) => Promise<any>>;
+    const gate = runInNewContext(`${code("declineReason", "gateAction", "gateForToken")};[gateAction, gateForToken]`, { stopsRunning: 0, stopEpoch: 0, showApprovalModal: vi.fn(async () => outcome) }) as Array<(...a: any[]) => Promise<any>>;
     for (const fn of gate) {
       expect(await fn({ gov, t: (k: string) => k }, "command.run", { summary: "x" })).toEqual({ ok: false, reason });
     }

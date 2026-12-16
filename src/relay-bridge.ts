@@ -432,6 +432,7 @@ function toBase64(s: string): string {
 export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () => number = Date.now): MirroringGovernance {
   // actionId → when it was mirrored (BRA-228: a companion decision may only touch a request THIS bridge showed, and only while it can still be approved).
   const mirrored = new Map<string, number>();
+  let generation = 0;
   const inFlight = new Set<string>(); // companion approves whose native confirm is open
   // approves (any caller: the desk's own click goes through deps.gov = this decorator) still awaiting governance. The
   // Rust host drops the pending record BEFORE it awaits the native confirm, so while a locally started confirm is
@@ -476,9 +477,15 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
       try { gov.observePrepared?.(result, detail); } catch { /* observation cannot block local authority */ }
       observePrepared(result, detail);
     },
+    async invalidate() {
+      generation++;
+      mirrored.clear();
+      await gov.invalidate();
+    },
     async request(kind, detail) {
+      const started = generation;
       const result = await gov.request(kind, detail);
-      observePrepared(result, detail);
+      if (started === generation) observePrepared(result, detail);
       return result;
     },
     async settle(kind, outcome, detail) {

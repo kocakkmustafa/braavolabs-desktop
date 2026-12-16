@@ -378,3 +378,20 @@ describe("resolveApproval / resolveRejection — native-dialog vs companion race
     await expect(resolveRejection(gov, "act_never_existed")).resolves.toBeUndefined();
   });
 });
+
+it("retires mirrored approvals and ignores late request replies on invalidation", async () => {
+  const { transport, postCalls } = fakeTransport();
+  const bridge = new RelayBridge(transport, fakeHandlers());
+  await bridge.start({ surface: "desktop" });
+  const wrapped = bridgeGovernance(createMemoryGovernance(), bridge);
+  const first = await wrapped.request("command.run", {});
+  const pending = wrapped.request("command.run", {});
+  await wrapped.invalidate();
+  const late = await pending;
+  expect(wrapped.mirroredAgeMs(first.actionId)).toBeNull();
+  expect(wrapped.mirroredAgeMs(late.actionId)).toBeNull();
+  const fresh = await wrapped.request("command.run", {});
+  expect(wrapped.mirroredAgeMs(fresh.actionId)).not.toBeNull();
+  expect(postCalls.filter(e => e.type === "approval-request")).toHaveLength(2);
+  await bridge.stop();
+});
