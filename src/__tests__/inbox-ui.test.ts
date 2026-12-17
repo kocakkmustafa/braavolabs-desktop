@@ -109,3 +109,37 @@ describe("decider POST-stage fail-closed", () => {
     expect(d.isSettled("a1")).toBe(false);
   });
 });
+
+describe("optional run cost observations", () => {
+  const source = { model: "deepseek-chat", keySource: "byok-default", payer: "tenant" };
+  const info = { version: "run-cost-source.v1", status: "observed", sources: [source] };
+
+  async function rows(value: unknown, flag: string | null = "1") {
+    const host = stubDom();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "bv.flags.runCostSource" ? flag : null });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => res(200, url.includes("/runs")
+      ? { runs: url.includes("bucket=done") ? [{ id: "job", costAttribution: value }, { id: "other" }] : [] }
+      : [])));
+    mountInbox(host as any, cfg(), t).open();
+    await flush();
+    return host.all().filter(el => el.tag === "small").map(el => [el.parent?.textContent, el.textContent]);
+  }
+
+  it("renders each recent observation on its own job without inferring missing facts", async () => {
+    expect(await rows({ ...info, sources: [source,
+      { model: "unknown", keySource: "byok-fallback", payer: "unknown" },
+      { model: "gpt-4o", keySource: "unknown", payer: "unknown" },
+    ] })).toEqual([
+      ["job", "Recently observed · Model deepseek-chat · Key source Default BYOK · Payer responsibility Tenant"],
+      ["job", "Recently observed · Model Unknown · Key source Fallback BYOK · Payer responsibility Unknown"],
+      ["job", "Recently observed · Model gpt-4o · Key source Unknown · Payer responsibility Unknown"],
+    ]);
+  });
+
+  it("defaults off", async () => expect(await rows(info, null)).toEqual([]));
+  it.each([undefined, { ...info, version: "v2" }, { ...info, status: "unknown" },
+    { ...info, sources: Array(17).fill(source) },
+    ...[{ model: "sk-test-secret" }, { keySource: "unknown" }, { payer: "paid" },
+      { token: "private" }, { keySource: "private" }].map(fields => ({ ...info, sources: [{ ...source, ...fields }] })),
+  ])("hides absent or unsafe attribution %#", async value => expect(await rows(value)).toEqual([]));
+});

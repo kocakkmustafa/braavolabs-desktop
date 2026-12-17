@@ -57,6 +57,7 @@ export interface JobReceipt {
 
 /** Row of GET /runs `runs[]` (narrow select + computed bucket). */
 export interface JobRunRow {
+  costAttribution?: unknown;
   id: string;
   pipelineId: string;
   status: string;
