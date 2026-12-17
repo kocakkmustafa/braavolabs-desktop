@@ -3,6 +3,7 @@ import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
 import { createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
+import { observedSources } from "./run-attribution";
 import { listApprovals } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
@@ -63,6 +64,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (disposed) return;
     notifier.feed(pending);
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
+    let showSources = false;
+    try { showSources = globalThis.localStorage?.getItem("bv.flags.runCostSource") === "1"; }
+    catch { /* opt-in only */ }
     for (const b of INBOX_BUCKETS) {
       const sec = document.createElement("section");
       const h = document.createElement("h3");
@@ -71,6 +75,14 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       for (const r of buckets[b]) {
         const row = document.createElement("div");
         row.textContent = r.pipeline?.name ?? r.id;
+        if (showSources) {
+          for (const label of observedSources(r.costAttribution, t)) {
+            const detail = document.createElement("small");
+            detail.style.display = "block";
+            detail.textContent = label;
+            row.append(detail);
+          }
+        }
         sec.append(row);
       }
       if (b === "needs_approval") {
