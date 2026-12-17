@@ -73,6 +73,7 @@ export type SessionGone = "404" | "done" | "auth" | "transient";
 export interface SubscribeOptions {
   /** The stream is over for good (see SessionGone). */
   onGone?: (why: SessionGone) => void;
+  onInterrupted?: () => void;
   /**
    * Resume cursor: only commands with a higher `seq` are delivered. Without it the relay replays its
    * whole buffer (≤ 250 commands, 1 h) — a resumed session must not re-run commands it already handled.
@@ -84,6 +85,8 @@ export interface SubscribeOptions {
 
 export interface RelayBridgeOptions {
   onOutputDropped?: () => void;
+  /** A mirror event was not confirmed or the command stream ended. No payload. */
+  onContinuityGap?: () => void;
   /**
    * Long-running daemon mode (BRA-095): keep one relay session alive. When the server forgets or ends
    * the session the bridge registers a new one (at most one registration per 30 s; failed attempts back
@@ -222,9 +225,17 @@ export class RelayBridge {
           this.authDelayS = 0; // the stream works again
           try { this.options.onCommandSeq?.(sessionId, seq); } catch { /* persistence must never break delivery */ }
         },
-        onGone: (why) => this.handleGone(sessionId, generation, why),
+        onInterrupted: () => { if (current()) this.notifyGap(); },
+        onGone: (why) => {
+          if (current()) this.notifyGap();
+          this.handleGone(sessionId, generation, why);
+        },
       },
     );
+  }
+
+  private notifyGap(): void {
+    try { this.options.onContinuityGap?.(); } catch { /* feedback must never interrupt the local session */ }
   }
 
   private notifyRegistered(): void {
@@ -359,6 +370,7 @@ export class RelayBridge {
     try {
       await this.transport.postEvent(sessionId, redacted);
     } catch (error) {
+      if (generation === this.generation && sessionId === this.sessionId) this.notifyGap();
       // best-effort mirror — see doc comment above. A 404 means the relay forgot the session.
       if (classifyRelayError(error) === "404") this.handleGone(sessionId, generation, "404");
     }

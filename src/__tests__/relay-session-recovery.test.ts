@@ -333,3 +333,23 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     expect(r.registers).toHaveLength(before);
   });
 });
+
+it("reports desktop gaps without payloads, replay, or extra registration", async () => {
+  const r = fakeRelay();
+  const gap = vi.fn();
+  const bridge = new RelayBridge(r.transport, noopHandlers, { onContinuityGap: gap });
+  await bridge.start({ surface: "desktop", label: "test" });
+  await bridge.emitAudit("ok");
+  expect(gap).not.toHaveBeenCalled();
+  r.failPostsWith(new ApiError(404, "private"));
+  await bridge.emitAudit("private");
+  expect(gap.mock.calls).toEqual([[]]);
+  r.gone("auth");
+  expect(gap.mock.calls).toEqual([[], []]);
+  await tick(60000);
+  expect(r.posts).toHaveLength(1);
+  expect(r.registers).toHaveLength(1);
+  await bridge.stop();
+  r.gone("404");
+  expect(gap).toHaveBeenCalledTimes(2);
+});

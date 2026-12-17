@@ -23,13 +23,13 @@ function fixture() {
   const baseGov = { synthetic: "base" }, decorated = { synthetic: "decorated", mirroredAgeMs: vi.fn((_id: string) => 5 as number | null), forgetMirrored: vi.fn(), claimApproval: vi.fn((_id: string) => true), releaseApproval: vi.fn() };
   const deps = { gov: baseGov };
   const toggle = { disabled: false, classList: { toggle: vi.fn() } }, status = { textContent: "off" };
-  const bridges: { handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
+  const bridges: { options: { onContinuityGap(): void }; handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
   const register = vi.fn(async () => ({ sessionId: "synthetic-session" }));
   const companionApprove = vi.fn(async (_env: any, _id: string) => "approved"), companionReject = vi.fn(async (_env: any, _id: string) => "rejected");
   const openApprovals = new Map(), killEverything = vi.fn(async () => ({ computer: "inactive", browser: "inactive" })), run = vi.fn(), record = vi.fn();
   class Bridge {
     handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {});
-    constructor(_transport: unknown, handlers: any) { this.handlers = handlers; bridges.push(this); }
+    constructor(_transport: unknown, handlers: any, readonly options: { onContinuityGap(): void }) { this.handlers = handlers; bridges.push(this); }
   }
   // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
   const sandbox: Record<string, unknown> = { cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
@@ -141,4 +141,18 @@ it("routes a current phone Stop once to workspace governance and ignores it afte
   invalidateSession(f.cfg);
   await onKill();
   expect(f.killEverything).toHaveBeenCalledOnce();
+});
+
+it("keeps a continuity warning during registration but ignores retired bridges", async () => {
+  const f = fixture();
+  const pending = f.start();
+  f.bridges[0].options.onContinuityGap();
+  await pending;
+  expect(f.status.textContent).toBe("settings.companionGap");
+  await f.stop();
+  await f.start();
+  f.bridges[0].options.onContinuityGap();
+  expect(f.status.textContent).toBe("settings.companionOn");
+  f.bridges[1].options.onContinuityGap();
+  expect(f.status.textContent).toBe("settings.companionGap");
 });

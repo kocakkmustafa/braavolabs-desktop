@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "O arquivo pode conter mensagens privadas e segredos colados.",
+  "sessions.recoveryTitle": "O que posso recuperar?",
+  "sessions.recoveryLimits": "Antes de sair, exporte conversas locais importantes e proteja o JSON legível. Ele exclui histórico do serviço local e ajustes do app. O app não restaura nem sincroniza o arquivo com outro dispositivo.",
+  "settings.companionGap": "Podem faltar atualizações no celular. Confira a tarefa aqui. Desative e reative o Companion. Eventos perdidos não são reenviados.",
   "computer.retention": "A captura usa uma pasta temporária privada neste Mac. O app tenta excluir o arquivo de imediato. A prévia fica na memória até ser excluída, substituída ou até a troca ou o fim da conversa ou da sessão de controle.",
   "computer.deletePreview": "Excluir prévia",
   "titlebar.settings": "Configurações",

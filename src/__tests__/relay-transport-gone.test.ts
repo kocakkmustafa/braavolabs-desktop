@@ -116,3 +116,18 @@ describe("subscribeCommands resume cursor (a resumed session must not replay han
     stop();
   });
 });
+
+it.each(["network", "eof"])("reports an interrupted %s before retry with no raw detail", async why => {
+  const onInterrupted = vi.fn();
+  const onGone = vi.fn();
+  const fetchImpl = vi.fn(async () => {
+    if (why === "network") throw new TypeError("private");
+    return { ...resp(200, {}), body: bodyOf([]) };
+  });
+  const stop = createRelayTransport({ cfg: baseCfg(), fetchImpl })
+    .subscribeCommands("sess_1", () => {}, { onInterrupted, onGone });
+  try {
+    await vi.waitFor(() => expect(onInterrupted.mock.calls).toEqual([[]]));
+    expect(onGone).not.toHaveBeenCalled();
+  } finally { stop(); }
+});

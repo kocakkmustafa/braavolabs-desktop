@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "Ekspor dapat berisi pesan pribadi dan rahasia yang ditempel.",
+  "sessions.recoveryTitle": "Apa yang dapat dipulihkan?",
+  "sessions.recoveryLimits": "Sebelum keluar, ekspor obrolan lokal penting dan lindungi JSON yang dapat dibaca. Riwayat layanan lokal dan pengaturan aplikasi tidak disertakan. Aplikasi tidak dapat memulihkan atau menyinkronkan berkas ini ke perangkat lain.",
+  "settings.companionGap": "Pembaruan di ponsel mungkin terlewat. Periksa tugas di sini. Matikan lalu nyalakan Companion. Peristiwa yang terlewat tidak dikirim ulang.",
   "computer.retention": "Tangkapan memakai folder sementara privat di Mac ini. Aplikasi segera mencoba menghapus berkas. Pratinjau tetap di memori hingga dihapus, diganti, atau obrolan maupun sesi kontrol berubah atau berakhir.",
   "computer.deletePreview": "Hapus pratinjau",
   "titlebar.settings": "Pengaturan",
