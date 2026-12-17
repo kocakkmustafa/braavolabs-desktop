@@ -1,4 +1,6 @@
 {
+  "computer.retention": "La captura usa una carpeta temporal privada en esta Mac. Se intenta borrar el archivo de inmediato. La vista previa queda en memoria hasta borrarla, reemplazarla o cambiar o finalizar el chat o la sesión de control.",
+  "computer.deletePreview": "Eliminar vista previa",
   "titlebar.settings": "Configuración",
   "sessions.today": "Hoy",
   "sessions.untitled": "Nueva conversación",

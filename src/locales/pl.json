@@ -1,4 +1,6 @@
 {
+  "computer.retention": "Zrzut trafia do prywatnego folderu tymczasowego na tym Macu. Aplikacja próbuje od razu usunąć plik. Podgląd pozostaje w pamięci do usunięcia, zastąpienia, zmiany lub końca czatu albo sesji sterowania.",
+  "computer.deletePreview": "Usuń podgląd",
   "titlebar.settings": "Ustawienia",
   "sessions.today": "Dzisiaj",
   "sessions.untitled": "Nowy czat",

@@ -1,4 +1,6 @@
 {
+  "computer.retention": "Die Aufnahme nutzt einen privaten temporären Ordner auf diesem Mac. Die App versucht, die Datei sofort zu löschen. Die Vorschau bleibt bis zum Löschen, Ersetzen, Wechsel oder Ende des Chats oder der Steuerung im Speicher.",
+  "computer.deletePreview": "Vorschau löschen",
   "titlebar.settings": "Einstellungen",
   "sessions.today": "Heute",
   "sessions.untitled": "Neuer Chat",

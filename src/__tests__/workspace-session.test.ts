@@ -32,7 +32,7 @@ function local(name: string) {
 const gates = ["gateAction", "gateForToken"].map(name => source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source)).join("\n");
 const compiled = ts.transpileModule(`${gates}\nlet mode='cascade', dispatching=false, chatMotionVersion=0, workspaceDisposed=false, activeSession=null, nextDispatchRemote=false, daemonTurn=null, activeDaemonConv=null, daemonOnline=true, voiceCurrent=0, voiceChat=null;\n${local("dispatchController")}
 ${local("compareOperation")}\n${local("clearCompareOperation")}\n${local("stopDaemonTurn")}\n${local("stopDispatch")}
-${local("cancelCurrentCompare")}\n${local("record")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+${local("cancelCurrentCompare")}\n${local("record")}\n${local("daemonLoadVersion")}\n${local("loadDaemonConversation")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, loadDaemon:loadDaemonConversation, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -70,6 +70,7 @@ function fixture(mode = "cascade") {
   // Local braavo daemon (plan 1.3) — the client is the tested daemon-client
   // surface; here only its transport outcome is synthetic.
   const daemon = {
+    getConversation: vi.fn(),
     createConversation: vi.fn(async (input: { title?: string; provider: string; model: string }) => ({ id: "cv_A", title: input.title ?? "", provider: input.provider, model: input.model })),
     updateConversation: vi.fn(async (id: string, patch: { provider: string; model: string }) => ({ id, title: "", ...patch })),
     sendMessage: vi.fn(async (_id: string, _text: string, handlers: { onDelta?: (chunk: string, full: string) => void }): Promise<any> => {
@@ -86,7 +87,9 @@ function fixture(mode = "cascade") {
   // BRA-UI-09: the real tray and composeWire; the sent-chip row is a spy (DOM only).
   const attachTray = createTray(), renderSentChips = vi.fn(() => element());
   const voice = { abortDictation: vi.fn(), stopSpeaking: vi.fn() };
+  const computerPane = { discardPreview: vi.fn() };
   const ui = runInNewContext(compiled, {
+    computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
     stopsRunning: 0, stopEpoch: 0, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() },
     ...client, deps, cfg, sessionStore, t: deps.t,
@@ -107,7 +110,7 @@ function fixture(mode = "cascade") {
     daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
-  }) as { run(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
+  }) as { run(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
   ui.setMode(mode);
   const switchOwner = (boundary: "logout" | "B" | "base" | "dispose" | "same-pair") => {
     if (boundary === "dispose") { ui.dispose(); return; }
@@ -118,7 +121,7 @@ function fixture(mode = "cascade") {
       void persist(cfg);
     }
   };
-  return { ...ui, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
+  return { ...ui, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
 }
 
 describe("actual workspace operation ownership", () => {
@@ -783,4 +786,26 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
   expect(ctx.fillDaemonModels).toHaveBeenCalledTimes(Number(success));
   expect(ctx.applyMode).toHaveBeenCalledTimes(Number(success));
   expect(ctx.migrateLocalSessions).toHaveBeenCalledTimes(Number(phase !== "status"));
+});
+
+it("retires computer previews on local chat changes", () => {
+  const f = fixture();
+  f.load("missing");
+  expect(f.computerPane.discardPreview).not.toHaveBeenCalled();
+  f.load(f.sessionStore.create().id);
+  f.newChat();
+  expect(f.computerPane.discardPreview).toHaveBeenCalledTimes(2);
+});
+
+it.each(["new", "local", "daemon"])("only the current %s chat can retire the preview", async choice => {
+  const f = fixture();
+  const reply = delayed<unknown>();
+  f.daemon.getConversation.mockReturnValueOnce(reply.promise);
+  const pending = f.loadDaemon("old");
+  if (choice === "new") f.newChat();
+  if (choice === "local") f.load(f.sessionStore.create().id);
+  expect(f.computerPane.discardPreview).toHaveBeenCalledTimes(choice === "daemon" ? 0 : 1);
+  reply.resolve({ conversation: { id: "old" }, messages: [] });
+  await pending;
+  expect(f.computerPane.discardPreview).toHaveBeenCalledOnce();
 });

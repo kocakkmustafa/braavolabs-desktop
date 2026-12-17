@@ -1,4 +1,6 @@
 {
+  "computer.retention": "このMacの非公開の一時フォルダで撮影し、すぐにファイルの削除を試みます。プレビューは削除、置換、チャットまたは操作セッションの変更・終了までメモリに残ります。",
+  "computer.deletePreview": "プレビューを削除",
   "titlebar.settings": "設定",
   "sessions.today": "今日",
   "sessions.untitled": "新しいチャット",
