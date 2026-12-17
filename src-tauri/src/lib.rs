@@ -4764,8 +4764,8 @@ mod governance_tests {
 // brought forward and must be frontmost, then the event. Typing into a password field is
 // refused. Everything lands in the audit ledger; typed text never does (length only).
 
-#[derive(Default)]
-struct ComputerState(Mutex<Option<computer::Session>>);
+#[derive(Clone, Default)]
+struct ComputerState(std::sync::Arc<Mutex<Option<computer::Session>>>);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5122,6 +5122,7 @@ async fn computer_dispatch(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let api = api_proxy::ApiState::default();
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
@@ -5132,13 +5133,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build()) // BRA-UI-11c: signed updates (pubkey in tauri.conf.json; verification cannot be turned off)
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         .manage(Governance(Mutex::new(GateState::default())))
-        .manage(api_proxy::ApiState::default()) // YENI-17: host-side API client; tokens never reach the webview
+        .manage(api.computer.clone())
+        .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
         .manage(BrowserHostState::default()) // R6 Lane-C governed CDP browser connection
         .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
-        .manage(ComputerState::default()) // plan 5.8: the computer-control session
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
             api_proxy::auth_session,

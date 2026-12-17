@@ -407,6 +407,7 @@ fn exposable(name: &str) -> bool {
 // ── State ────────────────────────────────────────────────────────────────────
 
 pub struct ApiState {
+    pub(super) computer: crate::ComputerState,
     /// The only handle to the network; its inner client is private to `gate`.
     client: gate::Sender,
     refresh_gate: tokio::sync::Mutex<()>,
@@ -427,6 +428,7 @@ type TestPause = (&'static str, usize, std::sync::mpsc::Sender<()>, std::sync::m
 impl Default for ApiState {
     fn default() -> Self {
         Self {
+            computer: Default::default(),
             client: gate::Sender::new(),
             refresh_gate: tokio::sync::Mutex::new(()),
             epoch: Mutex::new(0),
@@ -2560,6 +2562,47 @@ mod tests {
         p.epoch = state.current_epoch();
         let mut body = serde_json::json!({"token": format!("access-{tag}-0001"), "refreshToken": format!("refresh-{tag}-0001")});
         gate::absorb_login_for_tests(state, &p, be, g, &mut body, &Masker::none()).unwrap();
+    }
+
+    fn grant_screen(state: &ApiState) {
+        let mut session = crate::computer::Session::new("fixture".into());
+        session.record_action(true, true, Some(17));
+        *state.computer.0.lock().unwrap() = Some(session);
+    }
+
+    #[test]
+    fn account_control_login_retires_screen_grant() {
+        let dir = tmpdir();
+        let be = MemBackend::new(&[]);
+        let (state, g) = (ApiState::default(), gov());
+        login_pair(&state, &dir, &be, &g, "https://a.example/api", "A");
+        grant_screen(&state);
+        login_pair(&state, &dir, &be, &g, "https://a.example/api", "B");
+        assert!(state.computer.0.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn account_control_local_clear_retires_screen_grant() {
+        let state = ApiState::default();
+        grant_screen(&state);
+        clear_local(&state, &tmpdir(), &MemBackend::new(&[]), &gov()).unwrap();
+        assert!(state.computer.0.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn account_control_logout_and_rejected_refresh_retire_screen_grant() {
+        for path in ["/auth/logout", "/runs"] {
+            let dir = tmpdir();
+            let be = signed_in_backend("access-A-0001", "refresh-A-0001");
+            let a = Fake::start(|_| (401, String::new(), "{}".into()));
+            lock(&dir, &a.api());
+            let state = ApiState::default();
+            grant_screen(&state);
+            let method = if path == "/runs" { "GET" } else { "POST" };
+            let _ = run(perform_request(&state, &dir, &be, &gov(), &request("1", &a.api(), method, path)));
+            assert!(be.val(ACCT_TOKEN).is_none());
+            assert!(state.computer.0.lock().unwrap().is_none(), "{path}");
+        }
     }
 
     #[test]
