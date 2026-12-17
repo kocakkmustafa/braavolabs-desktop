@@ -2677,6 +2677,13 @@ impl Drop for BrowserProcess {
 }
 
 impl BrowserHostState {
+    fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
+        if epoch != self.stop_epoch()? || !browser::is_loopback_ws_host(url) {
+            return Err("invalid browser launch".into());
+        }
+        Ok(())
+    }
+
     fn launch_profile(
         &self,
         root: &std::path::Path,
@@ -2798,6 +2805,7 @@ async fn browser_connect(
     };
     let deps = BrowserHostDeps { gov: gov.inner(), state: state.inner(), policy: &policy, resolver: browser::system_shared_resolver(), audit: &audit, ts: ts.unwrap_or(0) };
     let stop_epoch = stop_epoch.parse::<u64>().map_err(|_| "invalid browser launch")?;
+    state.check_target(stop_epoch, &cdp_url)?;
     let host = RealConnectHost { deps, stop_epoch };
     browser_connect_flow(&host, &cdp_url).await
 }

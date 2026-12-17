@@ -1800,6 +1800,14 @@ mod profile_tests {
     use super::*;
 
     #[test]
+    fn chromium_old_endpoint_is_not_valid_with_a_fresh_epoch() {
+        let api = crate::api_proxy::ApiState::default();
+        api.retire_controls();
+        let fresh = api.browser.stop_epoch().unwrap();
+        assert!(api.browser.check_target(fresh, "ws://127.0.0.1:1234/devtools/page/OLD").is_err());
+    }
+
+    #[test]
     fn chromium_profile_is_private_and_never_adopts_a_previous_directory() {
         let root = tempfile::tempdir().unwrap();
         let legacy = root.path().join("browser-profile");
