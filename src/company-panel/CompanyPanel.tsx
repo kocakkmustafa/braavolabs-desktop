@@ -14,7 +14,7 @@ import {
 } from "./map";
 import { groupByDepartment } from "./departments";
 import { parseMarkdown, type Inline } from "./markdown";
-import type { PanelError, PanelState, PanelStore } from "./store";
+import { managedWorker, type PanelError, type PanelState, type PanelStore } from "./store";
 
 interface Env { t: Translator; locale: string; store: PanelStore }
 /** Stable fallbacks: a selector must not return a fresh array per call (zustand v5). */
@@ -503,7 +503,11 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
   const error = usePanel(s => s.taskError[task.id]);
   const assignee = usePanel(s => s.panel?.agents.find(a => a.id === task.assigneeAgentId) ?? null);
   const [open, setOpen] = useState(false);
-  const guide = usePanel(s => s.guideTasks);
+  const worker = usePanel(s => managedWorker(s, task));
+  const controls = usePanel(s => s.workerControls);
+  const pending = usePanel(s => s.workerRuns[task.id]);
+  const stopping = usePanel(s => Boolean(s.workerStops[task.id]));
+  const guide = usePanel(s => s.guideTasks) || Boolean(worker);
   const review = usePanel(s => s.review?.id === task.id ? s.review : null);
   const mission = usePanel(s => s.panel?.company.mission);
   const unavailable = usePanel(s => Boolean(s.tasksError) || s.panel?.company.id !== s.companyId);
@@ -518,6 +522,7 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
           <span className={`cp-badge cp-task-${task.status.toLowerCase()} mono`}>{t(`panel.taskStatus.${task.status}`)}</span> {task.title}
         </div>
         <div className="company-sub mono">
+          {worker && <>{worker.engine} · </>}
           {!compact && <>{assignee?.name ?? t("panel.anyAgent")} · </>}
           {formatWhen(locale, task.updatedAt, "")}
           {task.note ? ` · ${task.note}` : ""}
@@ -544,15 +549,17 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
         <ErrorLine error={error} />
       </div>
       <div className="cp-inline">
-        {task.status === "OPEN" && (
+        {worker && (task.status === "RUNNING" || (task.status === "OPEN" && pending === worker.id)) ? (
+          <button className="set-btn" disabled={stopping || unavailable} onClick={() => void store.getState().stopWorker(task)}>{t("chat.stop")}</button>
+        ) : task.status === "OPEN" && (
           <>
-            {!review && <button className="set-btn" disabled={busy || !task.assigneeAgentId || (guide && (!assignee || unavailable))} title={task.assigneeAgentId ? undefined : t("panel.taskNeedsAssignee")}
+            {!review && <button className="set-btn" disabled={busy || stopping || (controls && (unavailable || !assignee?.engineDeclared || (!worker && assignee.engine !== "native"))) || !task.assigneeAgentId || (guide && (!assignee || unavailable))} title={task.assigneeAgentId ? undefined : t("panel.taskNeedsAssignee")}
               onClick={() => guide ? store.getState().reviewTask(task.id) : void store.getState().runTask(task.id)}>{busy ? t("panel.running") : t(guide ? "first.review" : "panel.taskRun")}</button>}
-            <button className="set-btn" disabled={busy} onClick={() => void store.getState().setTaskStatus(task.id, "CANCELLED")}>{t("panel.taskCancel")}</button>
+            <button className="set-btn" disabled={busy || stopping || (controls && unavailable)} onClick={() => void store.getState().setTaskStatus(task.id, "CANCELLED")}>{t("panel.taskCancel")}</button>
           </>
         )}
         {(task.status === "DONE" || task.status === "FAILED" || task.status === "CANCELLED") && (
-          <button className="set-btn" disabled={busy} onClick={() => void store.getState().setTaskStatus(task.id, "OPEN")}>{t("panel.taskReopen")}</button>
+          <button className="set-btn" disabled={busy || stopping || (controls && unavailable)} onClick={() => void store.getState().setTaskStatus(task.id, "OPEN")}>{t("panel.taskReopen")}</button>
         )}
         {task.conversationId && task.assigneeAgentId && (
           <button className="set-btn" onClick={() => void store.getState().chatWithAgent(task.assigneeAgentId!, task.conversationId!)}>{t("panel.taskOpenChat")}</button>
@@ -700,6 +707,10 @@ function Tasks() {
   const tasks = usePanel(s => s.tasks);
   const companyId = usePanel(s => s.companyId);
   const recap = usePanel(s => s.guideTasks && s.tasks.find(task => task.id === s.guidedTask));
+  const controls = usePanel(s => s.workerControls);
+  const data = usePanel(s => controls ? s : null);
+  const [workersOnly, setWorkersOnly] = useState(false);
+  const visible = data && workersOnly ? tasks.filter(task => managedWorker(data, task)) : tasks.slice(0, 30);
   const counts = usePanel(s => s.panel?.tasks ?? null);
   const error = usePanel(s => s.tasksError);
   return (
@@ -711,6 +722,9 @@ function Tasks() {
         })}</span>}
       </div>
       <NewTaskForm key={companyId} />
+      {controls && <button className="cp-link" aria-pressed={workersOnly} onClick={() => setWorkersOnly(!workersOnly)}>
+        {t("panel.workerLabel")} · Claude Code / Codex / Gemini
+      </button>}
       {recap && !error && (
         <div className="cp-field" role="status">
           <strong>{t("first.summary")} · {t(`panel.taskStatus.${recap.status}`)}</strong>
@@ -719,7 +733,7 @@ function Tasks() {
         </div>
       )}
       <ErrorLine error={error} />
-      {tasks.length ? <ul className="cp-plain">{tasks.slice(0, 30).map(task => <TaskRow key={task.id} task={task} />)}</ul>
+      {visible.length ? <ul className="cp-plain">{visible.map(task => <TaskRow key={task.id} task={task} />)}</ul>
         : <div className="company-empty">{t("panel.noTasks")}</div>}
     </section>
   );

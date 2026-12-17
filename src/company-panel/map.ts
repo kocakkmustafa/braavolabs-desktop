@@ -45,6 +45,7 @@ export interface AgentView {
   skills: string[];
   /** "native" (a model through the daemon) or a CLI employee engine (plan 3.1). */
   engine: string;
+  engineDeclared: boolean;
   workdir: string | null;
   approvalPolicy: "ask" | "edits" | "readonly";
   month: MonthUsage;
@@ -206,6 +207,7 @@ export function toAgent(raw: unknown): AgentView | null {
     budgetRatio: numOrNull(a.budgetRatio),
     skills: list(a.skills).map(str).filter(Boolean),
     engine: str(a.engine) || "native",
+    engineDeclared: typeof a.engine === "string" && a.engine.length > 0,
     workdir: strOrNull(a.workdir),
     approvalPolicy: a.approvalPolicy === "edits" || a.approvalPolicy === "readonly" ? a.approvalPolicy : "ask",
     month: { inputTokens: num(m.inputTokens), outputTokens: num(m.outputTokens), usd: num(m.usd), runs: num(m.runs) },
