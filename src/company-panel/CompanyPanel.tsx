@@ -503,6 +503,10 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
   const error = usePanel(s => s.taskError[task.id]);
   const assignee = usePanel(s => s.panel?.agents.find(a => a.id === task.assigneeAgentId) ?? null);
   const [open, setOpen] = useState(false);
+  const guide = usePanel(s => s.guideTasks);
+  const review = usePanel(s => s.review?.id === task.id ? s.review : null);
+  const mission = usePanel(s => s.panel?.company.mission);
+  const unavailable = usePanel(s => Boolean(s.tasksError) || s.panel?.company.id !== s.companyId);
   const detail = task.result ?? task.body;
   const isWorker = assignee !== null && assignee.engine !== "native";
   const events = usePanel(s => s.taskEvents[task.id]);
@@ -518,6 +522,20 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
           {formatWhen(locale, task.updatedAt, "")}
           {task.note ? ` · ${task.note}` : ""}
         </div>
+        {guide && review && assignee && (
+          <div className="cp-field">
+            {mission && <div>{mission}</div>}
+            <div>{t("panel.assignee")} · {assignee.name} · {assignee.role} · {assignee.engine} · {assignee.model}</div>
+            <div>{t("panel.workerPolicy")} · {assignee.approvalPolicy} {assignee.workdir}</div>
+            <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              {task.body?.trim() ? task.body : t("first.missing")}
+            </div>
+            <div className="cp-inline">
+              <button className="set-btn" disabled={busy || unavailable} onClick={() => void store.getState().runTask(task.id, review)}>{t("first.confirm")}</button>
+              <button className="cp-link" onClick={() => store.getState().reviewTask(null)}>{t("panel.cancel")}</button>
+            </div>
+          </div>
+        )}
         {(detail || isWorker) && (
           <button className="cp-link" aria-expanded={open} onClick={toggle}>{open ? t("panel.taskHide") : t("panel.taskShow")}</button>
         )}
@@ -528,8 +546,8 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
       <div className="cp-inline">
         {task.status === "OPEN" && (
           <>
-            <button className="set-btn" disabled={busy || !task.assigneeAgentId} title={task.assigneeAgentId ? undefined : t("panel.taskNeedsAssignee")}
-              onClick={() => void store.getState().runTask(task.id)}>{busy ? t("panel.running") : t("panel.taskRun")}</button>
+            {!review && <button className="set-btn" disabled={busy || !task.assigneeAgentId || (guide && (!assignee || unavailable))} title={task.assigneeAgentId ? undefined : t("panel.taskNeedsAssignee")}
+              onClick={() => guide ? store.getState().reviewTask(task.id) : void store.getState().runTask(task.id)}>{busy ? t("panel.running") : t(guide ? "first.review" : "panel.taskRun")}</button>}
             <button className="set-btn" disabled={busy} onClick={() => void store.getState().setTaskStatus(task.id, "CANCELLED")}>{t("panel.taskCancel")}</button>
           </>
         )}
@@ -647,6 +665,7 @@ function HireWorker() {
 function NewTaskForm() {
   const { t, store } = useEnv();
   const agents = usePanel(s => s.panel?.agents ?? NONE);
+  const guide = usePanel(s => s.guideTasks);
   const busy = usePanel(s => s.createTaskBusy);
   const error = usePanel(s => s.createTaskError);
   const selected = usePanel(s => s.selectedAgentId);
@@ -670,6 +689,7 @@ function NewTaskForm() {
       </div>
       <textarea className="company-input cp-input" rows={2} aria-label={t("panel.taskBody")} placeholder={t("panel.taskBody")} maxLength={20000}
         value={body} disabled={busy} onChange={e => setBody(e.target.value)} />
+      {guide && title.trim() && !body.trim() && <div role="status">{t("first.missing")}</div>}
       <ErrorLine error={error} />
     </div>
   );
@@ -678,6 +698,8 @@ function NewTaskForm() {
 function Tasks() {
   const { t, locale } = useEnv();
   const tasks = usePanel(s => s.tasks);
+  const companyId = usePanel(s => s.companyId);
+  const recap = usePanel(s => s.guideTasks && s.tasks.find(task => task.id === s.guidedTask));
   const counts = usePanel(s => s.panel?.tasks ?? null);
   const error = usePanel(s => s.tasksError);
   return (
@@ -688,7 +710,14 @@ function Tasks() {
           open: formatInt(locale, counts.open), running: formatInt(locale, counts.running), done: formatInt(locale, counts.done), failed: formatInt(locale, counts.failed),
         })}</span>}
       </div>
-      <NewTaskForm />
+      <NewTaskForm key={companyId} />
+      {recap && !error && (
+        <div className="cp-field" role="status">
+          <strong>{t("first.summary")} · {t(`panel.taskStatus.${recap.status}`)}</strong>
+          <div>{recap.title}</div>
+          {["DONE", "FAILED", "CANCELLED"].includes(recap.status) && <div>{recap.result || recap.note}</div>}
+        </div>
+      )}
       <ErrorLine error={error} />
       {tasks.length ? <ul className="cp-plain">{tasks.slice(0, 30).map(task => <TaskRow key={task.id} task={task} />)}</ul>
         : <div className="company-empty">{t("panel.noTasks")}</div>}

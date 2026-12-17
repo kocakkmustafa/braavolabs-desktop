@@ -15,17 +15,21 @@ export interface CompanyPanelHandle {
   state(): PanelData;
   /** Store changes (for the open "Now" panel); returns an unsubscribe. */
   subscribe(listener: () => void): () => void;
+  discardReview(): void;
   unmount(): void;
 }
 
 export function mountCompanyPanel(
   container: HTMLElement,
-  deps: { t: Translator; locale: string; transport: PanelTransport; openConversation?: (conversationId: string) => void },
+  deps: { t: Translator; locale: string; transport: PanelTransport; canReview: () => boolean; openConversation?: (conversationId: string) => void },
 ): CompanyPanelHandle {
-  const store = createPanelStore(createPanelApi(deps.transport), { openConversation: deps.openConversation });
+  let guideTasks = false;
+  try { guideTasks = localStorage.getItem("bv.flags.firstTask") === "1"; } catch { /* default off */ }
+  const store = createPanelStore(createPanelApi(deps.transport), { initial: { guideTasks }, canReview: deps.canReview, openConversation: deps.openConversation });
   const root = createRoot(container);
   root.render(<CompanyPanel t={deps.t} locale={deps.locale} store={store} />);
   return {
+    discardReview: () => store.getState().reviewTask(null),
     state: () => store.getState(),
     subscribe: (listener) => store.subscribe(() => listener()),
     setActive(active) { if (active) store.getState().start(); else store.getState().stop(); },
