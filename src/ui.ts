@@ -250,6 +250,11 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
   stopEpoch++;
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
+    // Each callback belongs to one workspace or companion registration.
+    // Never borrow its replacement while waiting for native or phone replies.
+    const stopRelay = activeRelayStopper;
+    const stopDaemon = activeDaemonStopper;
+    const audit = activeAuditSender;
     const approvals = settleAllApprovals({ approved: false });
     activeBrowserReset?.();
     // This host fence also cancels a native dialog already awaiting Allow.
@@ -279,15 +284,23 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
 
     // BRA-231 PR-3: the daemon's own work (goals, routines, tasks). The phone hears first, then the result, both
     // before the relay below is torn down. A host without the stop route (no Rust step yet) is reported, not hidden.
-    const daemon = await stopDaemonWork({ approvals, stop: activeDaemonStopper, audit: activeAuditSender });
+    const daemon = await stopDaemonWork({
+      approvals,
+      stop: stopDaemon && (async () => {
+        if (activeDaemonStopper !== stopDaemon) throw new Error("Workspace changed during Stop");
+        return stopDaemon();
+      }),
+      audit: audit && (async text => {
+        if (activeAuditSender === audit) await audit(text);
+      }),
+    });
 
     let relay: "stopped" | "failed" | "inactive" = "inactive";
-    if (activeRelayStopper) {
-      const stop = activeRelayStopper;
+    if (stopRelay && activeRelayStopper === stopRelay) {
       activeRelayStopper = null;
       // A failed or timed-out stop: local teardown still happened inside the stopper; the relay may not
       // have received the `ended` event — report that difference honestly.
-      relay = (await settleWithin(stop(), STOP_STEP_TIMEOUT_MS)).ok ? "stopped" : "failed";
+      relay = (await settleWithin(stopRelay(), STOP_STEP_TIMEOUT_MS)).ok ? "stopped" : "failed";
     }
 
     return { approvals, native, computer: await computer, browser: await browser, relay, daemon };
@@ -1443,6 +1456,9 @@ export function renderWorkspace(deps: UiDeps): void {
     const owner = captureSession(cfg);
     const current = () => !workspaceDisposed && isCurrentSession(cfg, owner);
     let pending: RelayBridge | null = null;
+    const stopRegistration = async () => {
+      if (pending && (startingCompanion === pending || compBridge === pending)) await stopCompanion();
+    };
     compToggle.disabled = true;
     try {
       const transport = createRelayTransport({ cfg });
@@ -1493,7 +1509,7 @@ export function renderWorkspace(deps: UiDeps): void {
       const ownsBridge = () => current() && (compBridge === b || startingCompanion === b);
       pending = b;
       startingCompanion = b;
-      activeRelayStopper = stopCompanion;
+      activeRelayStopper = stopRegistration;
       const { sessionId } = await b.start({
         surface: "desktop",
         label: (activeSession?.title || t("app.name")).slice(0, 200),
@@ -1501,7 +1517,7 @@ export function renderWorkspace(deps: UiDeps): void {
       if (!current() || startingCompanion !== b) {
         if (startingCompanion === b) {
           startingCompanion = null;
-          if (!compBridge && activeRelayStopper === stopCompanion) activeRelayStopper = null;
+          if (!compBridge && activeRelayStopper === stopRegistration) activeRelayStopper = null;
         }
         await b.stop().catch(() => {});
         return;
@@ -1510,14 +1526,14 @@ export function renderWorkspace(deps: UiDeps): void {
       compBridge = b;
       compMirror = bridgeGovernance(baseGov, b);
       deps.gov = compMirror;
-      activeRelayStopper = stopCompanion;
+      activeRelayStopper = stopRegistration;
       activeAuditSender = text => b.emitAudit(text);
       compStatus.textContent = t("settings.companionOn", { id: sessionId.slice(0, 12) });
     } catch {
       if (pending && startingCompanion !== pending) return;
       if (!current()) {
         startingCompanion = null;
-        if (!compBridge && activeRelayStopper === stopCompanion) activeRelayStopper = null;
+        if (!compBridge && activeRelayStopper === stopRegistration) activeRelayStopper = null;
         await pending?.stop().catch(() => {});
         return;
       }

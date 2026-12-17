@@ -120,3 +120,14 @@ describe("actual companion startup, stop and error feedback", () => {
     expect(f.companionApprove).not.toHaveBeenCalled(); // the stale bridge no longer owns anything
   });
 });
+
+it("a retired Stop callback cannot disconnect a new companion in the same workspace", async () => {
+  const f = fixture();
+  await f.start();
+  const old = f.stopper() as () => Promise<void>;
+  await f.stop();
+  await f.start();
+  await old();
+  expect(f.bridge()).toBe(f.bridges[1]);
+  expect(f.bridges[1].stop).not.toHaveBeenCalled();
+});
