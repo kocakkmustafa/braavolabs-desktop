@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — ご自身のサブスクリプションを利用し、ベンダーが請求します",
   "settings.openCode": "コードを開く",
   "settings.hosts": "ホスト",
-  "settings.hostsSub": "サンドボックス · PTY · ブラウザー — 権限範囲は別々で、各セッションは承認ゲートを通ります",
+  "settings.hostsSub": "macOS と Linux では、隔離された単発コマンドは作業フォルダにのみ書き込み可能で、ネットワークには接続できません。管理対象の PTY はネットワークに接続でき、プロバイダーのデータフォルダの一部にも書き込める場合があります。MCP サーバーと外部端末はこの隔離の対象外で、ファイルやネットワークにアクセスできます。",
   "settings.policyTitle": "承認ポリシー",
   "settings.policySub": "アクション別の既定値 — エラー時は拒否し、不明な種類も拒否します",
   "settings.policyAuto": "自動",

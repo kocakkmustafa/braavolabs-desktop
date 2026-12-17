@@ -1406,8 +1406,8 @@ export function renderWorkspace(deps: UiDeps): void {
   // CONNECTORS & HOSTS — MCP registry + the host-runtime disclosure line.
   const secConn = el("div", "sheet-sec");
   secConn.append(
-    mcpSec,
     setRow(t("settings.hosts"), t("settings.hostsSub")),
+    mcpSec,
   );
 
   // COMPANION — broadcast THIS workspace session to the relay so the phone

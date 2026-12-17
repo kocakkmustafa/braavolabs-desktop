@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — sua própria assinatura, cobrada pelo provedor",
   "settings.openCode": "Abrir Código",
   "settings.hosts": "Hosts",
-  "settings.hostsSub": "sandbox · PTY · navegador — escopos de permissão separados; toda sessão passa pelo controle",
+  "settings.hostsSub": "No macOS e no Linux, comandos isolados de execução única só podem gravar na pasta de trabalho e não têm acesso à rede. Os PTYs gerenciados podem usar a rede e gravar também nas áreas permitidas da pasta de dados do fornecedor. Servidores MCP e terminais externos operam fora desse isolamento e podem acessar arquivos e a rede.",
   "settings.policyTitle": "Política de aprovação",
   "settings.policySub": "Padrões por ação — bloqueia em caso de falha e nega tipos desconhecidos",
   "settings.policyAuto": "automático",

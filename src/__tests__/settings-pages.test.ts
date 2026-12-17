@@ -47,3 +47,16 @@ it("hands banner announcements to About only while that settings page is visible
   expect(src).toMatch(/currentPage = id;\s*syncUpdateAnnouncements\(\);/);
   expect(src).toMatch(/settingsOpen = open;\s*syncUpdateAnnouncements\(\);/);
 });
+
+it("shows command, managed PTY and MCP scope before MCP controls in every locale", () => {
+  const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+  expect(ui).toMatch(/secConn\.append\(\s*setRow\(t\("settings.hosts"\), t\("settings.hostsSub"\)\),\s*mcpSec,/);
+  for (const file of readdirSync(new URL("../locales/", import.meta.url)).filter(f => f.endsWith(".json"))) {
+    const copy = JSON.parse(readFileSync(new URL("../locales/" + file, import.meta.url), "utf8"))["settings.hostsSub"];
+    for (const term of ["macOS", "Linux", "PTY", "MCP"]) expect(copy, file).toContain(term);
+    if (file === "en.json") {
+      expect(copy).toContain("no network access");
+      expect(copy).toContain("MCP servers and external terminals run outside this sandbox");
+    }
+  }
+});
