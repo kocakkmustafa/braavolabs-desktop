@@ -2774,8 +2774,19 @@ struct BrowserTarget {
 }
 
 async fn discover_launch_target(state: &BrowserHostState, epoch: u64, profile: &std::path::Path) -> Result<String, String> {
-    let port = browser::wait_devtools_port(profile, std::time::Duration::from_secs(15)).await?;
-    let ws = browser::discover_ws_endpoint(port).await?;
+    use futures_util::future::{select, Either};
+    // Hold the same cancellable opening slot as CDP connect across both
+    // startup waits. Dropping discovery also closes a pending HTTP stream.
+    let mut ticket = state.begin_connect(epoch)?;
+    let discovery = Box::pin(async {
+        let port = browser::wait_devtools_port(profile, std::time::Duration::from_secs(15)).await?;
+        let ws = browser::discover_ws_endpoint(port).await?;
+        Ok::<_, String>((port, ws))
+    });
+    let (port, ws) = match select(&mut ticket, discovery).await {
+        Either::Left(_) => return Err("browser launch cancelled".into()),
+        Either::Right((result, _)) => result?,
+    };
     state.issue_target(epoch, port, &ws)?;
     Ok(ws)
 }
