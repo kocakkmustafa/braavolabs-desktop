@@ -232,7 +232,7 @@ describe("actual desktop login UI source functions", () => {
     await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
     expect(f.cfg).toMatchObject({ token: "test-token", refreshToken: "test-refresh" });
     expect(f.persist).toHaveBeenCalledExactlyOnceWith(f.cfg);
-    expect(f.accountStore).toHaveBeenCalledExactlyOnceWith("bv.account.email", "review@example.invalid");
+    expect(f.accountStore).not.toHaveBeenCalled();
     expect(f.button.disabled).toBe(false);
   });
 
@@ -292,7 +292,7 @@ it("keeps a new host login behind revoke and local clear, including a changed AP
   await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
   expect(f.login.mock.calls[0][1].email).toBe("new@example.invalid");
   expect(f.cfg.apiUrl).toBe("https://new.invalid/api");
-  expect(f.accountStore).toHaveBeenCalledWith("bv.account.email", "new@example.invalid");
+  expect(f.accountStore).not.toHaveBeenCalled();
 });
 
 it("does not send a retained sign-in form after another login view replaces it", () => {
@@ -333,7 +333,7 @@ it("returns control without sending credentials when storage cleanup hangs", asy
 });
 
 it("ignores the sign-out button retained by a disposed workspace", () => {
-  const workspace = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "renderWorkspace") as ts.FunctionDeclaration;
+  const workspace = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "mountWorkspace") as ts.FunctionDeclaration;
   const listener = workspace.body!.statements.find(node => node.getText(source).startsWith("signOutBtn.addEventListener"))!;
   const signOutBtn = new Element("BUTTON");
   const performSignOut = vi.fn();

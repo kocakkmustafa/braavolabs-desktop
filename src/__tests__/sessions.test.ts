@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   createSessionStore,
+  acquireHistoryWriter,
+  retireHistoryWriter,
+  historyEmail,
   sessionNamespace,
   resolveSessionStore,
   clearAllSessions,
@@ -215,7 +218,7 @@ describe("account/API history partition after a failed disk clear", () => {
     } });
     try {
       rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
-      const store = resolveSessionStore(cfg);
+      const store = resolveSessionStore(cfg, true);
       expect(JSON.parse(store.export()).recovery).toBe(original);
       expect(clearAllSessions()).toBe(scenario !== "delete failure");
       expect(JSON.parse(store.export())).toEqual({ version: 1, sessions: [] });
@@ -229,10 +232,10 @@ describe("account/API history partition after a failed disk clear", () => {
     vi.stubGlobal("localStorage", { ...storage, removeItem: (k: string) => storage.raw.delete(k) });
     try {
       rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
-      const old = resolveSessionStore(cfg);
+      const old = resolveSessionStore(cfg, true);
       const chat = old.create(1);
       old.append(chat.id, entry({ text: "A-only" }));
-      const current = resolveSessionStore(cfg);
+      const current = resolveSessionStore(cfg, true);
       expect(current.export()).toContain("A-only");
       expect(old.export()).not.toContain("A-only");
       expect(clearAllSessions()).toBe(true);
@@ -247,7 +250,7 @@ describe("account/API history partition after a failed disk clear", () => {
     vi.stubGlobal("localStorage", { ...storage, removeItem: (k: string) => storage.raw.delete(k) });
     try {
       rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
-      const old = resolveSessionStore(cfg);
+      const old = resolveSessionStore(cfg, true);
       const chat = old.create(1);
       expect(clearAllSessions()).toBe(true);
       old.remove(chat.id);
@@ -264,14 +267,14 @@ describe("account/API history partition after a failed disk clear", () => {
     try {
       const cfgA = { apiUrl: "https://api.example.invalid", token: token("A") };
       rememberHistoryIdentity(cfgA, { user: { id: "A" }, tenant: { id: "tenant" } });
-      const a = resolveSessionStore(cfgA);
+      const a = resolveSessionStore(cfgA, true);
       const chat = a.create(1); a.append(chat.id, entry({ text: "A-only" }));
       expect(clearAllSessions()).toBe(false); expect(a.list()).toEqual([]);
       const cfgB = { apiUrl: "https://api.example.invalid", token: token("B") };
       rememberHistoryIdentity(cfgB, { user: { id: "B" }, tenant: { id: "tenant" } });
-      const b = resolveSessionStore(cfgB);
+      const b = resolveSessionStore(cfgB, true);
       expect(b.list()).toEqual([]); expect(b.export()).not.toContain("A-only");
-      const unknown = resolveSessionStore({ apiUrl: "https://api.example.invalid", token: "unrecognized" });
+      const unknown = resolveSessionStore({ apiUrl: "https://api.example.invalid", token: "unrecognized" }, true);
       expect(unknown.status().persistence).toBe("volatile"); expect(unknown.export()).not.toContain("A-only");
     } finally { vi.unstubAllGlobals(); }
   });
@@ -296,16 +299,18 @@ describe("verified snapshot is required before loading a history namespace", () 
     try {
       const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
       const key = sessionNamespace(cfg.apiUrl, cfg.token)!; values.set(key, JSON.stringify([{ id: "A-chat", title: "A", createdAt: 1, updatedAt: 1, entries: [entry({ text: "A-only" })] }]));
-      expect(resolveSessionStore(cfg).status().persistence).toBe("volatile");
+      expect(resolveSessionStore(cfg, true).status().persistence).toBe("volatile");
       expect(rememberHistoryIdentity(cfg, { user: { id: "B" }, tenant: { id: "tenant" } })).toBe(false);
-      expect(resolveSessionStore(cfg).export()).not.toContain("A-only");
-      expect(rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } })).toBe(true);
-      expect(resolveSessionStore(cfg).export()).toContain("A-only");
-      cfg.token = token("A", 2); // same labels, changed token has not been authenticated in this snapshot
-      expect(resolveSessionStore(cfg).status().persistence).toBe("volatile");
+      expect(resolveSessionStore(cfg, true).export()).not.toContain("A-only");
+      expect(rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } }, "a@example.invalid")).toBe(true);
+      expect(historyEmail(cfg)).toBe("a@example.invalid");
+      expect(resolveSessionStore(cfg, true).export()).toContain("A-only");
+      cfg.token = token("A", 2);
+      expect(historyEmail(cfg)).toBe(""); // same labels, changed token has not been authenticated in this snapshot
+      expect(resolveSessionStore(cfg, true).status().persistence).toBe("volatile");
       rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
       cfg.apiUrl = "https://other.example.invalid";
-      expect(resolveSessionStore(cfg).status().persistence).toBe("volatile");
+      expect(resolveSessionStore(cfg, true).status().persistence).toBe("volatile");
     } finally { vi.unstubAllGlobals(); }
   });
   it("preserves the ownerless legacy record during an ordinary scoped logout", () => {
@@ -314,9 +319,84 @@ describe("verified snapshot is required before loading a history namespace", () 
     try {
       const cfg = { apiUrl: "https://api.example.invalid", token: token("A") };
       rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
-      const store = resolveSessionStore(cfg); expect(store.status().legacy).toBe(true); store.create(1);
+      const store = resolveSessionStore(cfg, true); expect(store.status().legacy).toBe(true); store.create(1);
       expect(clearAllSessions()).toBe(true); expect(values.get("bv.sessions.v1")).toBe("LEGACY_RECOVERY_BYTES");
       expect(values.has(sessionNamespace(cfg.apiUrl, cfg.token)!)).toBe(false);
     } finally { vi.unstubAllGlobals(); }
   });
+});
+
+describe("concurrent transcript windows", () => {
+  it.each(["append", "remove", "create", "logout"])("preserves other writer on stale %s", action => {
+    const storage = memStorage();
+    const key = "bv.sessions.v2:test";
+    const first = createSessionStore(storage, () => "one", { key });
+    first.create(1);
+    const stale = createSessionStore(storage, () => "two", { key });
+    first.append("one", entry({ text: "newer" }));
+    if (action === "logout") storage.raw.delete(key);
+    const before = storage.getItem(key);
+    if (action === "remove") stale.remove("one");
+    else if (action === "create") stale.create();
+    else stale.append("one", entry({ text: "other" }));
+    expect(storage.getItem(key)).toBe(before);
+    expect(stale.status().persistence).toBe("failed");
+    expect(stale.canMigrate()).toBe(false);
+    if (action === "append") expect(stale.export()).toContain("other");
+  });
+});
+
+it("serializes window lifetimes and leaves contended drafts exportable", async () => {
+  let held = false;
+  const locks = { request: vi.fn(async (name, options, callback) => {
+    expect(name).toBe("bv.sessions.writer.v2");
+    expect(options).toEqual({ mode: "exclusive", ifAvailable: true });
+    if (held) return callback(null);
+    held = true;
+    try { await callback({}); } finally { held = false; }
+  }) };
+  vi.stubGlobal("navigator", { locks });
+  const storage = { ...memStorage(), removeItem: vi.fn() };
+  vi.stubGlobal("localStorage", storage);
+  try {
+    const release = await acquireHistoryWriter();
+    expect(release).toBeTypeOf("function");
+    const contender = await acquireHistoryWriter();
+    expect(contender).toBeNull();
+    const cfg = { apiUrl: "https://api.example.invalid", token: "header." +
+      Buffer.from(JSON.stringify({ userId: "A", tenantId: "tenant" })).toString("base64url") + ".sig" };
+    rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
+    const key = sessionNamespace(cfg.apiUrl, cfg.token)!;
+    storage.raw.set(key, "private");
+    const draft = resolveSessionStore(cfg, !!contender);
+    draft.append(draft.create().id, entry({ text: "export me" }));
+    expect(draft.status().persistence).toBe("failed");
+    expect(draft.export()).toContain("export me");
+    expect(draft.export()).not.toContain("private");
+    expect(draft.canMigrate()).toBe(false);
+    expect(clearAllSessions()).toBe(false);
+    expect(storage.removeItem).not.toHaveBeenCalledWith(key);
+    expect(storage.getItem(key)).toBe("private");
+    release!();
+    await Promise.resolve();
+    const next = await acquireHistoryWriter();
+    expect(next).toBeTypeOf("function");
+    rememberHistoryIdentity(cfg, { user: { id: "A" }, tenant: { id: "tenant" } });
+    const mounted = resolveSessionStore(cfg, !!next);
+    retireHistoryWriter(mounted);
+    next!();
+    storage.raw.set(key, "replacement");
+    expect(clearAllSessions()).toBe(false);
+    expect(storage.removeItem).not.toHaveBeenCalledWith(key);
+    expect(storage.getItem(key)).toBe("replacement");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("fails closed when Web Locks are missing or denied", async () => {
+  try {
+    vi.stubGlobal("navigator", {});
+    expect(await acquireHistoryWriter()).toBeNull();
+    vi.stubGlobal("navigator", { locks: { request: async () => { throw Error("denied"); } } });
+    expect(await acquireHistoryWriter()).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
 });

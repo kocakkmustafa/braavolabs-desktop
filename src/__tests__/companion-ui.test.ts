@@ -7,7 +7,7 @@ import type { Config } from "../config";
 
 // Execute the actual settings handlers; transport/native effects are synthetic.
 const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const workspace = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderWorkspace")!;
+const workspace = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "mountWorkspace")!;
 function local(name: string) {
   let found: string | undefined;
   const visit = (node: ts.Node) => {

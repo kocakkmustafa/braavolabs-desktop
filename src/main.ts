@@ -88,7 +88,7 @@ async function boot(): Promise<void> {
   if (cfg.token) {
     root.textContent = t("sessions.verifying");
     await verifyHistoryIdentity(cfg, { save: persist });
-    if (cfg.token) renderWorkspace(deps); else renderLogin(deps);
+    if (cfg.token) await renderWorkspace(deps); else renderLogin(deps);
   } else renderLogin(deps);
   if (nativeLocaleFailed) {
     const warning = document.createElement("p"); warning.setAttribute("role", "status");

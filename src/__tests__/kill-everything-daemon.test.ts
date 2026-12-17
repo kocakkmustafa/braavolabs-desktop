@@ -304,8 +304,9 @@ describe("workspace approval lifetime", () => {
     const reply = deferredReply<typeof f.pending>();
     f.gov.request.mockReturnValueOnce(reply.promise);
     const result = f.gate[name](f.deps, "test", {});
-    Object.assign(f.ctx, { disposeWorkspace: vi.fn(), disposeMotionPreference: null, disposeActiveInbox: vi.fn() });
+    Object.assign(f.ctx, { renderGeneration: 0, disposeWorkspace: vi.fn(), disposeMotionPreference: null, disposeActiveInbox: vi.fn() });
     uiFunction("runWorkspaceTeardown", f.ctx)();
+    expect(Reflect.get(f.ctx, "renderGeneration")).toBe(1);
     reply.resolve(f.pending);
     expect(await result).toMatchObject({ ok: false });
     expect(f.gov.reject).toHaveBeenCalledWith("test-id");

@@ -435,7 +435,7 @@ export async function verifyHistoryIdentity(cfg: Config, o: { fetchImpl?: FetchL
   try {
     const profile = await withinRequestBudget(signal => apiFetch("/users/me", { cfg, signal, save: o.save, fetchImpl: o.fetchImpl }), { timeoutMs: o.timeoutMs ?? 5000 });
     if (!isCurrentSession(cfg, owner)) return false;
-    return rememberHistoryIdentity(cfg, { user: { id: profile?.id }, tenant: { id: profile?.tenant?.id } });
+    return rememberHistoryIdentity(cfg, { user: { id: profile?.id }, tenant: { id: profile?.tenant?.id } }, profile?.email);
   } catch { return false; }
 }
 
