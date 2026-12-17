@@ -333,6 +333,8 @@ export function batchImports(conversations: ImportConversation[], budget = IMPOR
 }
 
 export interface MigrationReport {
+  version: 1;
+  blocked: boolean;
   attempted: number;
   imported: number;
   skipped: number;
@@ -344,39 +346,64 @@ export interface MigrationReport {
   empty: number;
 }
 
-/**
- * Import the local transcript into the daemon, then clear each session ONLY
- * after the daemon confirmed its batch. Idempotent on (source, externalId), so
- * a crash between import and clear is repaired by simply running again.
- *
- * Only a normally persisted store is migrated: a corrupt record is preserved
- * for recovery and a volatile (unverified account) store has no owner.
- */
+type HistoryImporter = Pick<DaemonClient, "importConversations"> & {
+  getConversation?: (id: string) => Promise<{
+    conversation: Pick<Conversation, "id" | "source">;
+    messages: ImportConversation["messages"];
+  }>;
+};
+
+// A skip proves identity only. Counts do not identify which rows were
+// skipped, so verify the entire mixed batch against the ordered daemon IDs.
+async function confirmedBatch(client: HistoryImporter, batch: ImportConversation[], result: ImportResult, current: () => boolean) {
+  const { imported, skipped, ids } = result;
+  if (![imported, skipped].every(n => Number.isSafeInteger(n) && n >= 0) || imported + skipped !== batch.length ||
+      !Array.isArray(ids) || ids.length !== batch.length || new Set(ids).size !== batch.length ||
+      !ids.every(id => typeof id === "string" && id.trim())) return false;
+  if (!skipped) return true;
+  for (const [index, id] of ids.entries()) {
+    if (!current() || !client.getConversation) return false;
+    const { conversation, messages } = await client.getConversation(id);
+    const expected = batch[index].messages;
+    if (conversation.id !== id || conversation.source !== IMPORT_SOURCE || messages.length !== expected.length ||
+        !expected.every((m, i) => m.role === messages[i].role && m.content === messages[i].content && m.at === messages[i].at)) return false;
+  }
+  return true;
+}
+
 export async function migrateLocalSessions(
-  client: Pick<DaemonClient, "importConversations">,
+  client: HistoryImporter,
   store: SessionStore,
-  options: { exclude?: readonly string[] } = {},
+  options: { exclude?: readonly string[]; eligible?: (id: string) => boolean } = {},
 ): Promise<MigrationReport> {
-  const report: MigrationReport = { attempted: 0, imported: 0, skipped: 0, cleared: 0, failed: 0, empty: 0 };
-  if (store.status().persistence !== "saved") return report;
-  // The session open in the chat pane keeps receiving entries; it moves on a later launch.
+  const report: MigrationReport = { version: 1, blocked: !store.canMigrate(), attempted: 0, imported: 0, skipped: 0, cleared: 0, failed: 0, empty: 0 };
+  if (report.blocked) return report;
   const exclude = new Set(options.exclude ?? []);
-  const sessions = store.list().filter(s => !exclude.has(s.id));
+  const snapshots = new Map<string, string>();
   const payload: ImportConversation[] = [];
-  for (const s of sessions) {
+  for (const s of store.list()) {
+    if (exclude.has(s.id)) continue;
     const c = toImportConversation(s);
-    if (c) payload.push(c); else report.empty += 1;
+    if (!c) { report.empty++; continue; }
+    snapshots.set(s.id, JSON.stringify(s));
+    payload.push(c);
   }
   report.attempted = payload.length;
   for (const batch of batchImports(payload)) {
-    let result: ImportResult;
-    try { result = await client.importConversations(IMPORT_SOURCE, batch); }
-    catch { report.failed += batch.length; continue; }
-    const confirmed = (result?.imported ?? 0) + (result?.skipped ?? 0);
-    if (!Number.isFinite(confirmed) || confirmed < batch.length) { report.failed += batch.length; continue; }
-    report.imported += result.imported;
-    report.skipped += result.skipped;
-    for (const c of batch) { store.remove(c.externalId); report.cleared += 1; }
+    const sent = new Map(batch.map(({ externalId: id }) => [id, snapshots.get(id)!]));
+    const current = () => store.canMigrate() && batch.every(({ externalId: id }) =>
+      (options.eligible?.(id) ?? true) && JSON.stringify(store.get(id)) === sent.get(id));
+    try {
+      if (current()) {
+        const result = await client.importConversations(IMPORT_SOURCE, batch);
+        if (current() && await confirmedBatch(client, batch, result, current) && current()) {
+          report.imported += result.imported;
+          report.skipped += result.skipped;
+          if (store.clearImported(sent)) { report.cleared += batch.length; continue; }
+        }
+      }
+    } catch { /* Retain this batch locally for recovery. */ }
+    report.failed += batch.length;
   }
   return report;
 }

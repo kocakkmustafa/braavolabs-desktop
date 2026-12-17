@@ -746,3 +746,41 @@ it("drops delayed composer dictation after a global Stop", () => {
   expect(ctx.ta.value).toBe("new");
   expect(ctx.idle).not.toHaveBeenCalled();
 });
+
+it.each(["status", "import", "lists", "success"])("guards the daemon probe across %s", async phase => {
+  const wait = delayed<void>();
+  const entered = delayed<void>();
+  const hold = async (step: string) => {
+    if (phase === step) { entered.resolve(); await wait.promise; }
+  };
+  const ctx = {
+    cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0,
+    isCurrentSession: vi.fn(() => true), activeSession: null, sessionStore: {},
+    daemonOnline: false, daemonConversations: [], modeChosenByUser: false, dispatching: false, mode: "cascade",
+    daemon: {
+      status: async () => { await hold("status"); return { running: true }; },
+      listConversations: async () => { await hold("lists"); return [1]; },
+      models: async () => { await hold("lists"); return []; },
+    },
+    migrateLocalSessions: vi.fn(async () => { await hold("import"); return {}; }),
+    historySearch: element(), searchBtn: element(), applyMode: vi.fn(), fillDaemonModels: vi.fn(),
+    modelOptions: () => [], updateStorageNotice: vi.fn(), refreshSessionList: vi.fn(),
+  };
+  const code = ["refreshDaemonConversations", "refreshDaemonModels", "daemonProbe", "connectDaemon"].map(local).join("\n");
+  const probe = runInNewContext(ts.transpileModule(code + "\nconnectDaemon();", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText, ctx);
+  if (phase !== "success") {
+    await entered.promise;
+    if (phase === "import") ctx.isCurrentSession.mockReturnValue(false);
+    else ctx.stopEpoch++;
+    wait.resolve();
+  }
+  await probe;
+  const success = phase === "success";
+  expect(ctx.daemonOnline).toBe(success);
+  expect(ctx.daemonConversations).toEqual(success ? [1] : []);
+  expect(ctx.fillDaemonModels).toHaveBeenCalledTimes(Number(success));
+  expect(ctx.applyMode).toHaveBeenCalledTimes(Number(success));
+  expect(ctx.migrateLocalSessions).toHaveBeenCalledTimes(Number(phase !== "status"));
+});
