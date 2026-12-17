@@ -52,7 +52,7 @@
   "inventory.agents": "Agenci lokalni według nazw plików",
   "inventory.partial": "Brak części definicji.",
   "settings.hosts": "Hosty",
-  "settings.hostsSub": "W systemach macOS i Linux izolowane polecenia jednorazowe mogą zapisywać dane tylko w folderze roboczym i nie mają dostępu do sieci. Zarządzane sesje PTY mogą korzystać z sieci i zapisywać dane również w dozwolonych częściach folderu danych dostawcy. Serwery MCP i zewnętrzne terminale działają poza tą izolacją i mogą korzystać z plików i sieci.",
+  "settings.hostsSub": "W macOS chronione są też ustawienia zagnieżdżonych projektów. W Linux projekt jest tylko do odczytu. Pojedyncze polecenia nie mają sieci. Zarządzane PTY mogą korzystać z sieci i zapisywać część danych dostawcy. Serwery MCP i zewnętrzne terminale mają dostęp do plików i sieci poza izolacją.",
   "settings.policyTitle": "Zasady zatwierdzania",
   "settings.policySub": "Ustawienia dla działań; nieznane działania wymagają zgody",
   "settings.policyAuto": "automatycznie",

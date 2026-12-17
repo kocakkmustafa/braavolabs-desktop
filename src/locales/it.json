@@ -52,7 +52,7 @@
   "inventory.agents": "Agenti locali per nome file",
   "inventory.partial": "Alcune definizioni non sono disponibili.",
   "settings.hosts": "Host",
-  "settings.hostsSub": "Su macOS e Linux i singoli comandi isolati possono scrivere solo nella cartella di lavoro e non hanno accesso alla rete. Le sessioni PTY gestite possono usare la rete e scrivere anche in alcune parti della cartella dati del fornitore, se consentito. I server MCP e i terminali esterni operano fuori da questa sandbox e possono accedere ai file e alla rete.",
+  "settings.hostsSub": "macOS protegge le configurazioni dei progetti annidati. Su Linux il progetto è in sola lettura. I comandi singoli non hanno accesso alla rete. Le PTY gestite possono usare la rete e scrivere alcuni dati del fornitore. I server MCP e i terminali esterni possono accedere a file e rete fuori dalla sandbox.",
   "settings.policyTitle": "Criteri di approvazione",
   "settings.policySub": "Predefiniti per azione; le azioni sconosciute richiedono approvazione",
   "settings.policyAuto": "automatica",

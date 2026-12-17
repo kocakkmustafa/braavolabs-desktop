@@ -56,6 +56,7 @@ it("shows command, managed PTY and MCP scope before MCP controls in every locale
     for (const term of ["macOS", "Linux", "PTY", "MCP"]) expect(copy, file).toContain(term);
     if (file === "en.json") {
       expect(copy).toContain("no network access");
+      expect(copy).toContain("On Linux the project is read-only");
       expect(copy).toContain("MCP servers and external terminals run outside this sandbox");
     }
   }

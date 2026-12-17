@@ -25,9 +25,7 @@
 //!     FAILS CLOSED when the sandbox binary is missing or the platform is
 //!     unsupported (never spawns unsandboxed).
 //!
-//! The pure pieces (`validate`, `to_seatbelt_profile`, `to_bubblewrap_args`,
-//! `describe_sandbox`) are byte-for-byte faithful to the TS so the two ends can't
-//! silently diverge; the Rust unit tests below mirror `src/__tests__/sandbox.test.ts`.
+//! The host additionally narrows grants for project controls and missing exclusions.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,7 +43,7 @@ pub struct SandboxPolicy {
     /// sandboxed session cannot plant `core.fsmonitor`/hooks that the host's own git
     /// later runs outside the sandbox. Carve-outs only ever REMOVE write authority.
     /// A path that does not exist yet is still denied on macOS (path-based profile);
-    /// bubblewrap can only bind what exists, so there it applies to existing paths.
+    /// bubblewrap must narrow the parent grant when a control cannot be bound.
     pub read_only_subpaths: Vec<PathBuf>,
 }
 
@@ -60,7 +58,7 @@ pub const SYSTEM_READ_ROOTS: &[&str] = &[
     "/usr", "/bin", "/sbin", "/lib", "/opt", "/etc", "/dev", "/System", "/Library",
 ];
 
-// Root-level project controls shared by one-shot commands and managed PTYs.
+// Project controls shared by one-shot commands and managed PTYs.
 // Preserve Git index, object and ref writes. Bubblewrap can only bind existing paths.
 const PROJECT_CONTROLS: &[&str] = &[
     ".github", ".gitlab-ci.yml", ".gitlab", ".circleci", ".buildkite",
@@ -72,6 +70,36 @@ pub(crate) fn project_read_only_paths(cwd: &Path) -> Vec<PathBuf> {
     ["config", "config.worktree", "hooks", "info"].iter().map(|n| git.join(n))
         .chain(PROJECT_CONTROLS.iter().map(|n| cwd.join(n)))
         .collect()
+}
+
+#[cfg(any(unix, test))]
+fn project_root(p: &SandboxPolicy, root: &Path) -> bool {
+    p.read_only_subpaths.contains(&root.join("package.json"))
+}
+
+// Match whole components at any depth, including directories created after
+// launch. Only static policy names enter the regex. User paths stay SBPL strings.
+#[cfg(any(target_os = "macos", test))]
+fn nested_control_pattern() -> String {
+    fn component(name: &str) -> String {
+        let mut pattern = String::new();
+        for c in name.chars() {
+            match c {
+                '.' => pattern.push_str("[.]"),
+                '-' | '/' => pattern.push(c),
+                _ if c.is_ascii_alphabetic() => {
+                    pattern.push_str(&format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()));
+                }
+                _ => unreachable!("unexpected static policy component"),
+            }
+        }
+        pattern
+    }
+    let mut names: Vec<_> = PROJECT_CONTROLS.iter().map(|name| component(name)).collect();
+    for control in ["config", "config.worktree", "hooks", "info"] {
+        names.push(component(&format!(".git/{control}")));
+    }
+    format!("/({})(/|$)|/[.][gG][iI][tT]$", names.join("|"))
 }
 
 /// The governed least-privilege default for a process spawned in `cwd`: a trimmed
@@ -397,6 +425,14 @@ pub fn to_seatbelt_profile(p: &SandboxPolicy) -> Result<String, String> {
         let subs: Vec<String> = p.read_only_subpaths.iter().map(|r| format!("(subpath {})", sbpl_quote(&path_str(r)))).collect();
         lines.push(format!("(deny file-write* {})", subs.join(" ")));
     }
+    for root in &p.write_roots {
+        if project_root(p, root) {
+            lines.push(format!(
+                r##"(deny file-write* (require-all (subpath {}) (regex #"{}")))"##,
+                sbpl_quote(&path_str(root)), nested_control_pattern()
+            ));
+        }
+    }
     // Network + socket creation are covered by (deny default); only opened on grant.
     if p.allow_network {
         lines.push("(allow network*)".to_string());
@@ -424,6 +460,19 @@ fn sandbox_env_args(p: &SandboxPolicy) -> Vec<String> {
         "TERM".to_string(),
         "xterm-256color".to_string(),
     ]
+}
+
+// A bind to an absent file cannot protect its future name. A project
+// can always acquire new subprojects, so never mount it writable on Linux.
+// For non-project roots retain writable state only when every exclusion
+// exists. Mandatory binds below fail closed if a target then disappears.
+#[cfg(any(target_os = "linux", test))]
+fn linux_read_only(p: &SandboxPolicy, root: &Path) -> bool {
+    p.write_roots.iter().any(|parent| {
+        (root.starts_with(parent) || parent.starts_with(root))
+            && (project_root(p, parent)
+                || p.read_only_subpaths.iter().any(|ro| ro.starts_with(parent) && !ro.exists()))
+    })
 }
 
 /// bwrap argv (array form → no shell, no injection). --unshare-pid (no sibling
@@ -467,20 +516,20 @@ pub fn to_bubblewrap_args(p: &SandboxPolicy) -> Result<Vec<String>, String> {
         args.push(c.clone());
         args.push(c);
     }
+    // Decide once per root. Rechecking after the writable bind could skip
+    // a mandatory exclusion if its target disappeared in between.
+    let protected: Vec<_> = p.write_roots.iter().filter(|w| linux_read_only(p, w)).collect();
     for w in &p.write_roots {
         let c = path_str(w);
-        args.push("--bind-try".to_string());
-        args.push(c.clone());
-        args.push(c);
+        let flag = if protected.contains(&w) { "--ro-bind" } else { "--bind-try" };
+        args.extend([flag.to_string(), c.clone(), c]);
     }
-    // Read-only carve-outs: a later ro-bind of the same path over the rw bind of its
-    // parent makes it read-only inside the sandbox (bwrap applies binds in order).
-    // `-try`: bubblewrap can only bind what exists.
     for ro in &p.read_only_subpaths {
+        if protected.iter().any(|w| ro.starts_with(w)) {
+            continue;
+        }
         let c = path_str(ro);
-        args.push("--ro-bind-try".to_string());
-        args.push(c.clone());
-        args.push(c);
+        args.extend(["--ro-bind".to_string(), c.clone(), c]);
     }
     if !p.allow_network {
         args.push("--unshare-net".to_string());
@@ -495,11 +544,11 @@ pub fn to_bubblewrap_args(p: &SandboxPolicy) -> Result<Vec<String>, String> {
 /// reviewer needs to see) + network state. No secrets. Mirror of TS
 /// `describeSandbox`.
 pub fn describe_sandbox(p: &SandboxPolicy) -> String {
-    let write = if p.write_roots.is_empty() {
-        "(nothing)".to_string()
-    } else {
-        p.write_roots.iter().map(|w| path_str(w)).collect::<Vec<_>>().join(", ")
-    };
+    let roots = p.write_roots.iter();
+    #[cfg(target_os = "linux")]
+    let roots = roots.filter(|w| !linux_read_only(p, w));
+    let write = roots.map(|w| path_str(w)).collect::<Vec<_>>();
+    let write = if write.is_empty() { "(nothing)".to_string() } else { write.join(", ") };
     let sys: Vec<String> = SYSTEM_READ_ROOTS.iter().map(|r| canonicalize_path(r).to_lowercase()).collect();
     let extra: Vec<String> = p
         .read_roots
@@ -1222,14 +1271,68 @@ mod tests {
     }
 
     #[test]
-    fn bubblewrap_ro_binds_carve_outs_after_the_rw_binds() {
-        let args = to_bubblewrap_args(&policy_with_ro()).unwrap();
-        let rw = args.iter().position(|a| a == "--bind-try").expect("rw bind");
-        let ro = args.iter().rposition(|a| a == "--ro-bind-try").expect("ro bind");
-        assert!(ro > rw, "carve-out binds come after the rw bind they sit under");
-        assert_eq!(args[ro + 1], "/Users/me/project/.git/config");
-        assert_eq!(args[ro + 2], "/Users/me/project/.git/config");
-        assert!(args.contains(&"/Users/me/project/.git/hooks".to_string()));
+    fn bubblewrap_never_grants_an_unprotected_parent_or_nested_override() {
+        for mut p in [default_policy(Path::new(CWD)), policy_with_ro()] {
+            p.write_roots.push(Path::new(CWD).join("packages/new"));
+            let args = to_bubblewrap_args(&p).unwrap();
+            assert!(!args.iter().any(|a| a == "--bind-try" || a == "--bind"));
+            assert!(args.windows(3).any(|w| w == ["--ro-bind", CWD, CWD]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bubblewrap_keeps_separate_state_writable_only_with_mandatory_binds() {
+        #[cfg(target_os = "macos")]
+        let root = home_test_dir();
+        #[cfg(not(target_os = "macos"))]
+        let root = unique_tmpdir();
+        let project = root.join("project");
+        let state = root.join("state");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let control = state.join("settings.json");
+        let mut p = default_policy(&project);
+        p.write_roots.push(state.clone());
+        p.read_only_subpaths.push(control.clone());
+        let args = to_bubblewrap_args(&p).unwrap();
+        assert!(!args.iter().any(|a| a == "--bind-try"));
+        assert!(!control.exists());
+        fs::write(&control, "test").unwrap();
+        let args = to_bubblewrap_args(&p).unwrap();
+        let rw = args.windows(3).position(|w| w == ["--bind-try", &path_str(&state), &path_str(&state)]).unwrap();
+        let ro = args.windows(3).position(|w| w == ["--ro-bind", &path_str(&control), &path_str(&control)]).unwrap();
+        assert!(ro > rw);
+        assert!(args.windows(3).any(|w| w == ["--ro-bind", &path_str(&project), &path_str(&project)]));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nested_controls_cover_future_projects_without_blocking_source() {
+        use std::process::Command;
+        if !Path::new("/usr/bin/sandbox-exec").is_file() { return; }
+        let cwd = home_test_dir();
+        let policy = resolve_policy(&default_policy(&cwd)).unwrap();
+        let nested = cwd.join("packages/a.b (test)/src");
+        fs::create_dir_all(nested.join(".git/hooks")).unwrap();
+        fs::write(nested.join("package.json"), "original").unwrap();
+        let touch = |name: &str| {
+            let args = wrap_command(&["/usr/bin/touch".into(), name.into()], &policy).unwrap();
+            Command::new(&args[0]).args(&args[1..]).current_dir(&nested).status().unwrap().success()
+        };
+        for name in ["file.rs", "package.json.example", ".git/index", ".github-backup"] {
+            assert!(touch(name), "{name}");
+        }
+        for name in PROJECT_CONTROLS.iter().copied().chain([".GiTHub", ".git/config", ".git/hooks/new"]) {
+            assert!(!touch(name), "{name}");
+        }
+        let script = "mkdir future && touch future/normal && ! touch future/package.json";
+        let args = wrap_command(&["/bin/sh".into(), "-c".into(), script.into()], &policy).unwrap();
+        assert!(Command::new(&args[0]).args(&args[1..]).current_dir(&nested).status().unwrap().success());
+        assert!(nested.join("future/normal").is_file());
+        assert!(!nested.join("future/package.json").exists());
+        fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]
