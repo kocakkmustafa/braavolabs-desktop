@@ -289,3 +289,75 @@ it("isolates a computer stop error from authority and relay teardown", async () 
   const f = run(null, { computer: async () => { throw new Error("offline"); } });
   expect(await f.result).toMatchObject({ computer: "failed", relay: "stopped", native: true });
 });
+
+function uiFunction(name: string, ctx: Record<string, unknown>) {
+  const fn = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!;
+  const js = ts.transpileModule(fn.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return runInNewContext(js + ";" + name, ctx);
+}
+
+describe("workspace approval lifetime", () => {
+  it.each(["gateAction", "gateForToken"])("%s rejects a prompt delivered after teardown", async name => {
+    const f = approvalRace();
+    await f.result;
+    const reply = deferredReply<typeof f.pending>();
+    f.gov.request.mockReturnValueOnce(reply.promise);
+    const result = f.gate[name](f.deps, "test", {});
+    Object.assign(f.ctx, { disposeWorkspace: vi.fn(), disposeMotionPreference: null, disposeActiveInbox: vi.fn() });
+    uiFunction("runWorkspaceTeardown", f.ctx)();
+    reply.resolve(f.pending);
+    expect(await result).toMatchObject({ ok: false });
+    expect(f.gov.reject).toHaveBeenCalledWith("test-id");
+    expect(f.modal).not.toHaveBeenCalled();
+    expect(await f.gate[name](f.deps, "test", {})).toMatchObject({ ok: true });
+  });
+
+  async function launch() {
+    const f = approvalRace();
+    await f.result;
+    let current = true;
+    let click!: () => void;
+    const writeText = vi.fn(async () => {});
+    const settle = vi.fn(async () => {});
+    Object.assign(f.gov, { settle });
+    Object.assign(f.ctx, {
+      navigator: { clipboard: { writeText } }, ltr: (x: unknown) => x,
+      buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
+      el: () => ({ style: {}, append() {}, addEventListener(_: string, handler: () => void) { click = handler; } }),
+    });
+    const spawn = { probeAll: async () => [{ vendor: "fixture", installed: true }] };
+    uiFunction("renderLaneBSection", f.ctx)({ ...f.deps, spawn }, () => current);
+    await vi.waitFor(() => expect(click).toBeTypeOf("function"));
+    return { ...f, click, writeText, settle, dispose: () => { current = false; } };
+  }
+
+  it("ignores detached launch controls", async () => {
+    const f = await launch();
+    f.dispose();
+    f.click();
+    expect(f.gov.request).not.toHaveBeenCalled();
+  });
+
+  it("never reveals a command for a departed owner after consume", async () => {
+    const f = await launch();
+    const reply = deferredReply<boolean>();
+    f.gov.consume.mockReturnValueOnce(reply.promise);
+    f.click();
+    await vi.waitFor(() => expect(f.gov.consume).toHaveBeenCalledOnce());
+    f.dispose();
+    reply.resolve(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.writeText).not.toHaveBeenCalled();
+    expect(f.settle).not.toHaveBeenCalled();
+  });
+
+  it("serializes launch approvals and allows another copy afterwards", async () => {
+    const f = await launch();
+    f.click();
+    f.click();
+    await vi.waitFor(() => expect(f.writeText).toHaveBeenCalledWith("fixture"));
+    expect(f.gov.request).toHaveBeenCalledOnce();
+    f.click();
+    await vi.waitFor(() => expect(f.writeText).toHaveBeenCalledTimes(2));
+  });
+});
