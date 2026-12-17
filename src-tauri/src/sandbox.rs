@@ -613,6 +613,49 @@ pub fn resolve_policy(p: &SandboxPolicy) -> Result<SandboxPolicy, String> {
     })
 }
 
+// The read-only settings probe must use the very same fixed candidates as
+// launch. A regular file is not proof of execute permission or kernel support.
+#[cfg(target_os = "macos")]
+const LAUNCHERS: &[&str] = &["/usr/bin/sandbox-exec"];
+#[cfg(target_os = "linux")]
+const LAUNCHERS: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+const LAUNCHERS: &[&str] = &[];
+
+fn launcher() -> Option<&'static str> {
+    LAUNCHERS.iter().copied().find(|p| Path::new(p).is_file())
+}
+
+fn launcher_status(os: &str, found: bool) -> &'static str {
+    match (os, found) {
+        ("macos", true) => "seatbelt",
+        ("linux", true) => "bubblewrap",
+        ("linux" | "macos", false) => "missing",
+        _ => "unsupported",
+    }
+}
+
+#[tauri::command]
+pub fn sandbox_status(window: tauri::WebviewWindow) -> &'static str {
+    if window.label() != super::MAIN_WINDOW_LABEL {
+        return "unknown";
+    }
+    launcher_status(std::env::consts::OS, launcher().is_some())
+}
+
+#[test]
+fn sandbox_status_never_claims_an_unsupported_launcher() {
+    assert_eq!(launcher_status("macos", true), "seatbelt");
+    assert_eq!(launcher_status("linux", true), "bubblewrap");
+    for os in ["macos", "linux"] {
+        assert_eq!(launcher_status(os, false), "missing");
+    }
+    for os in ["windows", "other"] {
+        assert_eq!(launcher_status(os, true), "unsupported");
+        assert_eq!(launcher_status(os, false), "unsupported");
+    }
+}
+
 /// Wrap `argv` in the OS sandbox launcher for this platform: macOS
 /// `[sandbox-exec, -p, <profile>, --, ...argv]`. Validates + builds the profile,
 /// then requires the launcher to exist — FAIL CLOSED otherwise. The launcher
@@ -621,13 +664,10 @@ pub fn resolve_policy(p: &SandboxPolicy) -> Result<SandboxPolicy, String> {
 /// launcher with an attacker binary that "runs" the command with no sandbox.
 #[cfg(target_os = "macos")]
 pub fn wrap_command(argv: &[String], policy: &SandboxPolicy) -> Result<Vec<String>, String> {
-    const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
     let profile = to_seatbelt_profile(policy)?;
-    if !Path::new(SANDBOX_EXEC).is_file() {
-        return Err(format!("{SANDBOX_EXEC} not found — refusing to run unsandboxed"));
-    }
+    let exe = launcher().ok_or_else(|| "/usr/bin/sandbox-exec not found — refusing to run unsandboxed".to_string())?;
     let mut out = Vec::with_capacity(argv.len() + 4);
-    out.push(SANDBOX_EXEC.to_string());
+    out.push(exe.to_string());
     out.push("-p".to_string());
     out.push(profile);
     out.push("--".to_string());
@@ -640,9 +680,7 @@ pub fn wrap_command(argv: &[String], policy: &SandboxPolicy) -> Result<Vec<Strin
 /// never via PATH, so a hijacked PATH can't substitute the sandbox launcher.
 #[cfg(target_os = "linux")]
 pub fn wrap_command(argv: &[String], policy: &SandboxPolicy) -> Result<Vec<String>, String> {
-    let exe = ["/usr/bin/bwrap", "/usr/local/bin/bwrap"]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
+    let exe = launcher()
         .ok_or_else(|| "bwrap not found in /usr/bin or /usr/local/bin — refusing to run unsandboxed".to_string())?;
     let bwrap_args = to_bubblewrap_args(policy)?;
     let mut out = Vec::with_capacity(bwrap_args.len() + argv.len() + 2);

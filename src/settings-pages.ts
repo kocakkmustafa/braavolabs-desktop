@@ -23,3 +23,20 @@ export function nextSettingsPage(ids: readonly string[], current: string, key: s
   if (key === "End") return ids[ids.length - 1];
   return null;
 }
+
+/** Advisory only. Never display a host error or a host-provided path. */
+export async function sandboxStatus(
+  invoke: (cmd: string) => Promise<unknown>,
+  t: (key: string, params?: Record<string, string>) => string,
+): Promise<string> {
+  try {
+    const status = await invoke("sandbox_status");
+    switch (status) {
+      case "seatbelt": return t("sandbox.found", { tool: "sandbox-exec" });
+      case "bubblewrap": return t("sandbox.found", { tool: "bwrap" });
+      case "missing": return t("sandbox.missing");
+      case "unsupported": return t("sandbox.unsupported");
+    }
+  } catch { /* Older host or IPC unavailable. */ }
+  return t("sandbox.unknown");
+}

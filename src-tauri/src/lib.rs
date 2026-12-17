@@ -1386,16 +1386,42 @@ fn build_dialog_text(detail: &ActionDetail, kind: &str) -> Result<String, String
     Ok(dialog_text)
 }
 
-/// One extra dialog line stating the sandbox scope a `command.run` will run under,
-/// so the human approves the ISOLATION, not just the command. Only command.run is
-/// spawned inside the OS sandbox (`default_policy(cwd)` — write→cwd, network OFF),
-/// so the note is emitted solely for that kind with a cwd; other kinds return None
-/// (adding a sandbox claim there would be dishonest). Kept a single line per the
-/// "don't over-engineer" review note.
+/// Explain intended policy at approval time. The launch path still resolves,
+/// validates and wraps independently. Never describe MCP as sandboxed.
 fn sandbox_dialog_line(kind: &str, cwd: Option<&str>) -> Option<String> {
-    match (kind, cwd) {
-        ("command.run", Some(c)) => Some(format!("Sandbox: write→{}, network OFF", sanitize_field(c))),
-        _ => None,
+    if matches!(kind, "mcp.tool" | "mcp.discover") {
+        return Some("MCP runs outside the command sandbox. File and network access possible.".into());
+    }
+    if !matches!(kind, "command.run" | "pty.spawn") {
+        return None;
+    }
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return Some("OS sandbox unavailable. This launch will be refused.".into());
+    }
+    let cwd = cwd?;
+    let dir = Path::new(cwd);
+    let (policy, extra) = if kind == "pty.spawn" {
+        (pty::pty_policy(dir, None), " + permitted vendor state if present")
+    } else {
+        (sandbox::default_policy(dir), "")
+    };
+    let network = if policy.allow_network { "ON" } else { "OFF" };
+    Some(format!("Sandbox policy: write→{}{extra}, network {network}", sanitize_field(cwd)))
+}
+
+#[test]
+fn sandbox_status_approval_distinguishes_tools_and_unsupported_platforms() {
+    for kind in ["mcp.tool", "mcp.discover"] {
+        assert!(sandbox_dialog_line(kind, None).unwrap().contains("outside"));
+    }
+    assert!(sandbox_dialog_line("browser.navigate", Some("/example")).is_none());
+    let command = sandbox_dialog_line("command.run", Some("/example")).unwrap();
+    let terminal = sandbox_dialog_line("pty.spawn", Some("/example")).unwrap();
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        assert!(command.contains("network OFF"));
+        assert!(terminal.contains("network ON") && terminal.contains("vendor state"));
+    } else {
+        assert!(command.contains("refused") && terminal.contains("refused"));
     }
 }
 
@@ -5418,6 +5444,7 @@ pub fn run() {
             github_pat_status,
             mcp_capabilities,
             model_memory::model_free_bytes,
+            sandbox::sandbox_status,
             mcp_list_servers,
             mcp_add_server,
             mcp_remove_server,

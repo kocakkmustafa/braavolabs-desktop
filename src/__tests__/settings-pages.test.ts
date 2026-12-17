@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { SETTINGS_PAGE_IDS, nextSettingsPage } from "../settings-pages";
+import { SETTINGS_PAGE_IDS, nextSettingsPage, sandboxStatus } from "../settings-pages";
 
 // Repoda DOM kütüphanesi yok: klavye mantığı gerçek saf fonksiyondur; ui.ts bağlantısı kaynak denetimiyle ek olarak doğrulanır.
 it("dikey listede yukarı/aşağı döner, Home/End uçlara gider, yatay oklar yok sayılır", () => {
@@ -58,5 +58,31 @@ it("shows command, managed PTY and MCP scope before MCP controls in every locale
       expect(copy).toContain("no network access");
       expect(copy).toContain("MCP servers and external terminals run outside this sandbox");
     }
+  }
+});
+
+it("reports only known launcher states, never IPC errors or untrusted paths", async () => {
+  const t = (key: string, values?: Record<string, string>) => key + (values?.tool ?? "");
+  for (const [status, expected] of [
+    ["seatbelt", "sandbox.foundsandbox-exec"], ["bubblewrap", "sandbox.foundbwrap"],
+    ["missing", "sandbox.missing"], ["unsupported", "sandbox.unsupported"],
+    ["/private/secret", "sandbox.unknown"], [true, "sandbox.unknown"], [null, "sandbox.unknown"],
+  ]) {
+    const commands: string[] = [];
+    expect(await sandboxStatus(async cmd => { commands.push(cmd); return status; }, t)).toBe(expected);
+    expect(commands).toEqual(["sandbox_status"]);
+  }
+  expect(await sandboxStatus(async () => { throw new Error("private"); }, t)).toBe("sandbox.unknown");
+});
+
+it("keeps launcher detection opt-in and separate from MCP permissions", () => {
+  const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+  expect(ui).toContain('localStorage.getItem("bv.flags.sandboxStatus") === "1"');
+  expect(ui).toContain("if (scopeEnabled && tauriInvoke)");
+  expect(ui).toContain("secConn.insertBefore(row, mcpSec)");
+  for (const file of readdirSync(new URL("../locales/", import.meta.url)).filter(f => f.endsWith(".json"))) {
+    const copy = JSON.parse(readFileSync(new URL("../locales/" + file, import.meta.url), "utf8"));
+    expect(copy["sandbox.found"], file).toContain("MCP");
+    expect(copy["sandbox.found"], file).toContain("{tool}");
   }
 });
