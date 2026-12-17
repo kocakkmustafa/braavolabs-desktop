@@ -1,3 +1,4 @@
+import { checkModels } from "./model-fit";
 import type { Translator } from "./i18n";
 import { DEFAULT_OLLAMA_HOST, resolveOllamaHost } from "./local";
 import { boundedJson, withinRequestBudget } from "./request-budget";
@@ -12,7 +13,7 @@ export function validLocalTag(name: string): boolean {
 
 // Only the local Ollama library. Do not accept registry URLs, credentials,
 // redirects, or a remote build override for a disk-changing operation.
-export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string> }> {
+export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string>; sizes: Map<string, unknown> }> {
   if (o.host !== DEFAULT_OLLAMA_HOST && o.host !== "http://127.0.0.1:11434") throw Error("Unsupported host");
   if (pull !== undefined && !validLocalTag(pull)) throw Error("Invalid model tag");
   return withinRequestBudget(async signal => {
@@ -43,11 +44,16 @@ export async function localModels(o: Options, pull?: string): Promise<{ names: s
     for (const row of tags.models) {
       if (typeof row?.name === "string") installed.add(row.name.toLowerCase());
     }
-    return { names: [...new Set(names)], installed };
+    const local = new Set(names);
+    const sizes = new Map<string, unknown>();
+    for (const row of tags.models) {
+      if (local.has(row?.name)) sizes.set(row.name, sizes.has(row.name) ? undefined : row.size);
+    }
+    return { names: [...local], installed, sizes };
   }, { signal: o.signal, timeoutMs: pull ? 1_800_000 : 10_000 });
 }
 
-export function mountLocalModels(t: Translator, input: HTMLInputElement, current: () => boolean, fetchImpl?: Transport) {
+export function mountLocalModels(t: Translator, input: HTMLInputElement, current: () => boolean, fetchImpl?: Transport, memory?: () => Promise<unknown>) {
   const host = resolveOllamaHost();
   try { if (localStorage.getItem("bv.flags.localModels") !== "1") return null; }
   catch { return null; }
@@ -66,7 +72,9 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
   };
   let active: AbortController | undefined;
   let revision = 0;
+  let assessment: AbortController | undefined;
   const reset = () => {
+    assessment?.abort(); assessment = undefined;
     revision++;
     active?.abort(); active = undefined;
     root.replaceChildren(open);
@@ -74,6 +82,7 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
   const open = button(t("models.manage"), () => void load());
   const load = async (pull?: string) => {
     if (active || !current()) return;
+    assessment?.abort(); assessment = undefined;
     const operation = active = new AbortController();
     const id = ++revision;
     const owned = () => revision === id && current() && !operation.signal.aborted;
@@ -84,7 +93,7 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
       if (pull) { status.textContent = t("models.unknown"); root.append(status); }
     }));
     try {
-      const { names, installed } = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
+      const { names, installed, sizes } = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
       if (!owned()) return;
       const select = document.createElement("select");
       select.className = "company-input";
@@ -105,7 +114,30 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
       download.disabled = true;
       tag.addEventListener("input", () => { download.disabled = !validLocalTag(tag.value) || installed.has(tag.value); });
       status.textContent = (pull ? t("models.installed", { model: pull }) + " " : names.length ? "" : t("models.empty") + " ") + t("models.notice");
-      root.replaceChildren(status, ...(names.length ? [select] : []), tag, download,
+      const check = button(t("models.check"), async () => {
+        if (!owned() || assessment || !memory) return;
+        const task = assessment = new AbortController();
+        check.disabled = true;
+        check.textContent = t("company.loading");
+        try {
+          const result = await checkModels(host, sizes, memory, task.signal, owned, fetchImpl);
+          if (!owned() || task.signal.aborted) return;
+          result.rows.forEach((row, i) => {
+            const option = select.children[i + 1];
+            const mib = (bytes?: number) => bytes === undefined ? "?" : Math.ceil(bytes / 2 ** 20);
+            const amount = " · " + t("models.ram", { need: mib(row.requiredBytes), free: mib(result.freeBytes) });
+            option.textContent = [row.model, t("models.fit." + row.fit) + amount, t("models.tools." + row.tools)].join(" · ");
+          });
+          status.textContent = (result.recommended ? t("models.best", { model: result.recommended }) + " " : "") +
+            t("models.advisory") + " " + t("models.notice");
+        } catch { /* cancelled by Stop, navigation, selection or a new download */ }
+        finally {
+          if (assessment === task) assessment = undefined;
+          check.disabled = false;
+          check.textContent = t("models.check");
+        }
+      });
+      root.replaceChildren(status, ...(names.length ? [select, ...(memory ? [check] : [])] : []), tag, download,
         button(t("kill.closeBtn"), () => { if (owned()) reset(); }));
     } catch {
       if (!owned()) return;

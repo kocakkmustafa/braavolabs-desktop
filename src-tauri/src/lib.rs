@@ -56,6 +56,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 // spawned child in a least-privilege sandbox built here (mirror of src/sandbox.ts
 // + the host-only realpath resolution the TS delegates). See sandbox.rs.
 mod sandbox;
+mod model_memory;
 
 // R6 Lane-B real-PTY host: the reusable session registry / sandbox policy /
 // low-level PTY open for governed interactive vendor-CLI sessions. The
@@ -5416,6 +5417,7 @@ pub fn run() {
             github_pat_clear,
             github_pat_status,
             mcp_capabilities,
+            model_memory::model_free_bytes,
             mcp_list_servers,
             mcp_add_server,
             mcp_remove_server,
