@@ -26,6 +26,7 @@ export interface SetupDeps {
   /** Focus containment for the modal (ui.ts `containDialog`). */
   contain?: (card: HTMLElement, dismiss: () => void) => () => void;
   onClose?: () => void;
+  onLocalChat?: () => void;
 }
 export interface SetupUi { element: HTMLElement; ready: Promise<void>; dispose(): void }
 
@@ -253,6 +254,12 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const foot = make("div", "setup-foot");
     if (host?.supported && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
+    if (deps.onLocalChat) foot.append(btn(t("setup.localChat"), "ghost", () => {
+      if (disposed || steps[idx] !== "ready") return;
+      markSetupDone(deps.storage);
+      close();
+      deps.onLocalChat?.();
+    }));
     foot.append(btn(t("setup.finish"), "primary", () => { markSetupDone(deps.storage); close(); }));
     return [make("h1", "setup-title", t("setup.ready.title")), make("p", "setup-sub", t("setup.ready.sub")), list, foot];
   };
