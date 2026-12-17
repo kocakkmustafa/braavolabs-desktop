@@ -612,10 +612,20 @@ pub fn classify_push_failure(stderr: &str) -> PubErr {
 
 /// The commit half, after approval: `git switch -c`, `git add -- <files>`, `git commit`. Returns the short SHA.
 /// On a failure after the switch it goes back to the previous branch and removes the new one with the safe `-d`.
+fn partially_staged(cwd: &str) -> Result<bool, PubErr> {
+    let staged = run_git(cwd, &["diff", "--cached", "--name-only", "--no-renames", "-z"])?;
+    let pending = run_git(cwd, &["diff", "--name-only", "--no-renames", "-z"])?;
+    if !staged.ok || !pending.ok { return Err(PubErr::ChangesChanged); }
+    let files: std::collections::HashSet<_> = staged.stdout.split_terminator('\0').collect();
+    Ok(pending.stdout.split_terminator('\0').any(|f| files.contains(f)))
+}
+
 pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String]) -> Result<String, PubErr> {
     if !exec_config_clean(cwd) {
         return Err(PubErr::UnsafeConfig);
     }
+    // Whole-file publication must never silently widen a partial stage.
+    if partially_staged(cwd)? { return Err(PubErr::ChangesChanged); }
     let prev = current_branch(cwd);
     // Detached HEAD has no branch to go back to: remember the commit instead.
     let prev_sha = run_git(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string());

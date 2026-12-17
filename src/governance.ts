@@ -96,6 +96,7 @@ export const ACTION_KINDS = [
   // git.commit = new local branch + commit of the changed files; git.push = `push -u origin <branch>` (never
   // force/delete/refspec); github.pr = one POST to api.github.com with the user's own token. All require approval;
   // an invalid branch name is denied. No merge action exists.
+  "git.stage",
   "git.commit",
   "git.push",
   "github.pr",
