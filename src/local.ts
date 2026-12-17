@@ -54,19 +54,22 @@ async function doFetch(fetchImpl: FetchLike, host: string, path: string, init?: 
 
 export interface OllamaModel {
   name: string;
+  remote_host?: unknown;
+  remote_model?: unknown;
 }
 
 /** GET /api/tags — installed local models. */
 export async function listOllamaModels(host: string, o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string[]> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   return withinRequestBudget(async signal => {
-  const res = await doFetch(fetchImpl, host, "/api/tags", { signal });
+  const res = await doFetch(fetchImpl, host, "/api/tags", { signal, redirect: "error", credentials: "omit" });
   if (!res.ok) throw new OllamaUnreachableError(host);
   const body = await boundedJson(res, signal).catch(() => null);
   signal.throwIfAborted();
   if (!Array.isArray(body?.models) || body.error != null) throw new OllamaUnreachableError(host);
   const models: OllamaModel[] = body.models;
-  return models.map((m) => m?.name).filter((name) => typeof name === "string" && name.trim());
+  return models.filter(m => !m?.remote_host && !m?.remote_model)
+    .map(m => m?.name).filter(name => typeof name === "string" && name.trim() && !/(^|[-:_.])cloud($|[-:_.])/i.test(name.trim()));
   }, o);
 }
 
@@ -86,6 +89,7 @@ export async function ollamaChat(
   return withinRequestBudget(async signal => {
   const res = await doFetch(fetchImpl, host, "/api/chat", {
     signal,
+    redirect: "error", credentials: "omit",
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -121,10 +125,15 @@ export async function ollamaChat(
 export async function resolveOllamaModel(
   host: string,
   explicit: string | undefined,
-  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
+  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number; verifyInstalled?: boolean } = {},
 ): Promise<string> {
-  if (explicit) return explicit;
+  if (explicit && !o.verifyInstalled) return explicit;
   const models = await listOllamaModels(host, o);
+  if (explicit) {
+    const match = models.find(name => name === explicit || (!explicit.includes(":") && name === explicit + ":latest"));
+    if (!match) throw new Error(makeT(getLocale())("models.empty"));
+    return match;
+  }
   if (!models.length) {
     throw new Error(makeT(getLocale())("chat.localNoModels", { command: "ollama pull <model>" }));
   }

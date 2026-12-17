@@ -1,0 +1,121 @@
+import type { Translator } from "./i18n";
+import { DEFAULT_OLLAMA_HOST, resolveOllamaHost } from "./local";
+import { boundedJson, withinRequestBudget } from "./request-budget";
+
+type Transport = (url: string, init: RequestInit) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
+type Options = { signal: AbortSignal; host: string; current?: () => boolean; fetchImpl?: Transport };
+
+export function validLocalTag(name: string): boolean {
+  return name.length <= 128 && /^[a-z0-9][a-z0-9_-]*([.][a-z0-9_-]+)*:[a-z0-9][a-z0-9_-]*([.][a-z0-9_-]+)*$/.test(name)
+    && !/(^|[-:_.])cloud($|[-:_.])/.test(name);
+}
+
+// Only the local Ollama library. Do not accept registry URLs, credentials,
+// redirects, or a remote build override for a disk-changing operation.
+export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string> }> {
+  if (o.host !== DEFAULT_OLLAMA_HOST && o.host !== "http://127.0.0.1:11434") throw Error("Unsupported host");
+  if (pull !== undefined && !validLocalTag(pull)) throw Error("Invalid model tag");
+  return withinRequestBudget(async signal => {
+    const request = async (path: string, init: RequestInit = {}) => {
+      signal.throwIfAborted();
+      if (o.current && !o.current()) throw Error("Session changed");
+      const res = await (o.fetchImpl ?? fetch)(o.host + path, {
+        ...init, signal, redirect: "error", credentials: "omit", cache: "no-store",
+      });
+      if (!res.ok) throw Error("Model request failed");
+      const data = await boundedJson(res, signal);
+      if (!data || data.error != null) throw Error("Invalid model response");
+      return data;
+    };
+    if (pull !== undefined) {
+      const result = await request("/api/pull", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: pull, stream: false }),
+      });
+      if (result.status !== "success") throw Error("Incomplete download");
+    }
+    const tags = await request("/api/tags");
+    if (!Array.isArray(tags.models)) throw Error("Missing model list");
+    const names: string[] = tags.models.flatMap((row: { name?: unknown; remote_host?: unknown; remote_model?: unknown } | null) =>
+      typeof row?.name === "string" && !row.remote_host && !row.remote_model && validLocalTag(row.name) ? [row.name] : []);
+    if (pull && !names.includes(pull)) throw Error("Model not installed");
+    const installed = new Set<string>();
+    for (const row of tags.models) {
+      if (typeof row?.name === "string") installed.add(row.name.toLowerCase());
+    }
+    return { names: [...new Set(names)], installed };
+  }, { signal: o.signal, timeoutMs: pull ? 1_800_000 : 10_000 });
+}
+
+export function mountLocalModels(t: Translator, input: HTMLInputElement, current: () => boolean, fetchImpl?: Transport) {
+  const host = resolveOllamaHost();
+  try { if (localStorage.getItem("bv.flags.localModels") !== "1") return null; }
+  catch { return null; }
+  if (host !== DEFAULT_OLLAMA_HOST && host !== "http://127.0.0.1:11434") return null;
+
+  const root = document.createElement("div");
+  root.className = "compare-controls";
+  root.style.display = "none";
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  const button = (label: string, click: () => void) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "set-btn"; b.textContent = label;
+    b.addEventListener("click", click);
+    return b;
+  };
+  let active: AbortController | undefined;
+  let revision = 0;
+  const reset = () => {
+    revision++;
+    active?.abort(); active = undefined;
+    root.replaceChildren(open);
+  };
+  const open = button(t("models.manage"), () => void load());
+  const load = async (pull?: string) => {
+    if (active || !current()) return;
+    const operation = active = new AbortController();
+    const id = ++revision;
+    const owned = () => revision === id && current() && !operation.signal.aborted;
+    status.textContent = t("company.loading");
+    root.replaceChildren(status, button(t("panel.cancel"), () => {
+      if (!owned()) return;
+      reset();
+      if (pull) { status.textContent = t("models.unknown"); root.append(status); }
+    }));
+    try {
+      const { names, installed } = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
+      if (!owned()) return;
+      const select = document.createElement("select");
+      select.className = "company-input";
+      select.setAttribute("aria-label", t("models.manage"));
+      for (const name of ["", ...names]) {
+        const opt = document.createElement("option");
+        opt.value = name; opt.textContent = name || t("models.choose"); select.append(opt);
+      }
+      select.addEventListener("change", () => {
+        if (owned() && names.includes(select.value)) { input.value = select.value; reset(); input.focus(); }
+      });
+      const tag = document.createElement("input");
+      tag.className = "company-input"; tag.dir = "ltr"; tag.placeholder = "name:tag";
+      tag.setAttribute("aria-label", t("models.tag"));
+      const download = button(t("update.download"), () => {
+        if (owned() && validLocalTag(tag.value) && !installed.has(tag.value)) void load(tag.value);
+      });
+      download.disabled = true;
+      tag.addEventListener("input", () => { download.disabled = !validLocalTag(tag.value) || installed.has(tag.value); });
+      status.textContent = (pull ? t("models.installed", { model: pull }) + " " : names.length ? "" : t("models.empty") + " ") + t("models.notice");
+      root.replaceChildren(status, ...(names.length ? [select] : []), tag, download,
+        button(t("kill.closeBtn"), () => { if (owned()) reset(); }));
+    } catch {
+      if (!owned()) return;
+      status.textContent = pull ? t("models.unknown") : t("chat.localUnreachable", { host });
+      root.replaceChildren(status, open);
+    } finally { if (active === operation) active = undefined; }
+  };
+  reset();
+  return { element: root, reset, show(visible: boolean) {
+    if (!visible) reset();
+    root.style.display = visible ? "flex" : "none";
+  } };
+}
