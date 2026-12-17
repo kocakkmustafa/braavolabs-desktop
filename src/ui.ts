@@ -1083,7 +1083,8 @@ export function renderWorkspace(deps: UiDeps): void {
   localModelInput.setAttribute("aria-label", t("chat.localModel"));
   localModelInput.style.display = "none";
   const localModels = mountLocalModels(t, localModelInput, () =>
-    !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) && mode === "local" && !stopsRunning);
+    !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) && mode === "local" && !stopsRunning,
+    undefined, tauriInvoke ? () => tauriInvoke("model_free_bytes") : undefined);
 
   // Direct (BYOK): provider select + optional model override.
   const directProviderSel = el("select", "company-input") as HTMLSelectElement;

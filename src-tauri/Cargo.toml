@@ -82,3 +82,6 @@ strip = true
 # BRA-130: paused-clock tests for the resolution bound (feature of the tokio already used; no new crate).
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }

@@ -48,11 +48,11 @@ class Node {
   child(tag: string) { return this.children.find(n => n.tag === tag)!; }
 }
 const t = makeT("en");
-function panel(fetchImpl = vi.fn(), current = () => true) {
+function panel(fetchImpl = vi.fn(), current = () => true, memory?: () => Promise<unknown>) {
   vi.stubGlobal("localStorage", { getItem: (key: string) => key === "bv.flags.localModels" ? "1" : null });
   vi.stubGlobal("document", { createElement: (tag: string) => new Node(tag) });
   const input = new Node("input");
-  const view = mountLocalModels(t, input as unknown as HTMLInputElement, current, fetchImpl)!;
+  const view = mountLocalModels(t, input as unknown as HTMLInputElement, current, fetchImpl, memory)!;
   view.show(true);
   return { view, root: view.element as unknown as Node, input };
 }
@@ -118,4 +118,19 @@ it("hides remote aliases without offering to overwrite them, even on an empty lo
   expect(root.child("button").disabled).toBe(true);
   root.child("button").handlers.click();
   expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
+it("checks fit on explicit request only, without selecting a model", async () => {
+  const fetchImpl = vi.fn().mockResolvedValueOnce(ok({ models: [{ name: model, size: 2 ** 30 }] }))
+    .mockResolvedValueOnce(ok({ capabilities: ["completion", "tools"] }));
+  const memory = vi.fn(async () => 2 ** 31);
+  const { root, input } = panel(fetchImpl, () => true, memory);
+  root.child("button").handlers.click();
+  await vi.waitFor(() => expect(root.child("select")).toBeDefined());
+  expect(memory).not.toHaveBeenCalled();
+  await root.child("button").handlers.click();
+  expect(root.child("span").textContent).toContain(model);
+  expect(root.child("select").children[1].textContent).toContain("Tools declared");
+  expect(input.value).toBe("");
+  expect(fetchImpl.mock.calls[1][0]).toBe(host + "/api/show");
 });
