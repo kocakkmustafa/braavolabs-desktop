@@ -25,7 +25,9 @@ export function mountCompanyPanel(
 ): CompanyPanelHandle {
   let guideTasks = false;
   try { guideTasks = localStorage.getItem("bv.flags.firstTask") === "1"; } catch { /* default off */ }
-  const store = createPanelStore(createPanelApi(deps.transport), { initial: { guideTasks }, canReview: deps.canReview, openConversation: deps.openConversation });
+  let workerControls = false;
+  try { workerControls = localStorage.getItem("bv.flags.workerControls") === "1"; } catch { /* default off */ }
+  const store = createPanelStore(createPanelApi(deps.transport), { initial: { guideTasks, workerControls }, canReview: deps.canReview, openConversation: deps.openConversation });
   const root = createRoot(container);
   root.render(<CompanyPanel t={deps.t} locale={deps.locale} store={store} />);
   return {

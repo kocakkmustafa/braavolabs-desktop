@@ -12,7 +12,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { DaemonError, type DaemonErrorCode, type DaemonModels, type StreamEvent } from "../daemon-client";
 import type { AgentPatch, EventSubscription, Findings, PanelApi } from "./api";
 import {
-  buildHireRequest, displayNote, FINDINGS_ROLES, toCompanies, toConversationRefs, toHireResult, toPanel, toPanelEvent, toSkills, toTasks, toApprovals, toTaskEvents,
+  WORKER_ENGINES, buildHireRequest, displayNote, FINDINGS_ROLES, toCompanies, toConversationRefs, toHireResult, toPanel, toPanelEvent, toSkills, toTasks, toApprovals, toTaskEvents,
   type ApprovalView, type TaskEventView, type CompanyRef, type ConversationRef, type HireForm, type HireResultView, type PanelView, type SkillView, type TaskView,
 } from "./map";
 
@@ -44,6 +44,9 @@ export interface PanelData {
   findingsError: PanelError | null;
   /** All of the company's tasks, newest first. */
   tasks: TaskView[];
+  workerControls: boolean;
+  workerRuns: Record<string, string>;
+  workerStops: Record<string, boolean>;
   guideTasks: boolean;
   review: TaskReview | null;
   guidedTask: string | null;
@@ -96,6 +99,7 @@ export interface PanelActions {
   setAgentSkills(agentId: string, skills: string[]): Promise<boolean>;
   setCompanyBudget(usd: number | null): Promise<boolean>;
   createTask(task: NewTask): Promise<boolean>;
+  stopWorker(task: TaskView): Promise<void>;
   reviewTask(id: string | null): void;
   runTask(id: string, reviewed?: TaskReview): Promise<void>;
   setTaskStatus(id: string, status: "OPEN" | "CANCELLED"): Promise<void>;
@@ -130,13 +134,22 @@ export function toPanelError(error: unknown): PanelError {
   return { code: "unknown", message: String(error instanceof Error ? error.message : error).slice(0, 300) };
 }
 
+export function managedWorker(s: PanelData, task: TaskView | undefined) {
+  if (!s.workerControls || !task || s.companyId !== s.panel?.company.id) return undefined;
+  return s.panel.agents.find(a => a.id === task.assigneeAgentId && WORKER_ENGINES.some(engine => engine === a.engine));
+}
+
+function needsReview(s: PanelData, id: string) {
+  return s.guideTasks || Boolean(managedWorker(s, s.tasks.find(t => t.id === id)));
+}
+
 // A local review of the visible strategy, never an execution grant.
 export interface TaskReview { id: string; snapshot: string }
 export function taskSnapshot(s: PanelData, id: string): string | null {
   const task = s.tasks.find(t => t.id === id);
   const agent = s.panel?.agents.find(a => a.id === task?.assigneeAgentId);
   if (s.phase !== "ready" || !s.companyId || s.companyId !== s.panel?.company.id ||
-      s.tasksError || !task || task.status !== "OPEN" || !agent || s.taskBusy[id]) return null;
+      s.tasksError || !task || task.status !== "OPEN" || !agent || s.taskBusy[id] || s.workerStops[id]) return null;
   return JSON.stringify([s.companyId, s.panel.company.mission, task.id, task.title, task.body, task.updatedAt,
     agent.id, agent.name, agent.role, agent.provider, agent.model, agent.engine, agent.effort, agent.workdir,
     agent.skills, agent.approvalPolicy]);
@@ -147,6 +160,7 @@ const initial = (): PanelData => ({
   selectedAgentId: null, agentBusy: {}, agentError: {}, routineBusy: {}, routineResult: {},
   createBusy: false, createError: null, hireBusy: false, hireError: null, hireResult: null, wizardOpen: false,
   findingsRole: FINDINGS_ROLES[0], findings: null, findingsError: null,
+  workerControls: false, workerRuns: {}, workerStops: {},
   guideTasks: false, review: null, guidedTask: null,
   tasks: [], tasksError: null, taskBusy: {}, taskError: {}, createTaskBusy: false, createTaskError: null,
   budgetBusy: false, budgetError: null, agentChats: [], chatBusy: false, chatError: null, skills: null, skillsError: null,
@@ -285,7 +299,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       stop() {
         active = false;
         generation++;
-        if (get().guideTasks) loadSeq++;
+        if (get().guideTasks || get().workerControls) loadSeq++;
         set({ review: null });
         if (refreshTimer !== null) { timers.clearTimeout(refreshTimer); refreshTimer = null; }
         if (reconnectTimer !== null) { timers.clearTimeout(reconnectTimer); reconnectTimer = null; }
@@ -440,38 +454,72 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       },
 
       reviewTask(id) {
-        const snapshot = active && options.canReview?.() !== false && get().guideTasks && id ? taskSnapshot(get(), id) : null;
+        const snapshot = active && options.canReview?.() !== false && id && needsReview(get(), id) ? taskSnapshot(get(), id) : null;
         set({ review: id && snapshot ? { id, snapshot } : null });
       },
 
       async runTask(id, reviewed) {
         const epoch = generation;
-        const { guideTasks, review, companyId } = get();
+        const { review, companyId } = get();
+        const worker = managedWorker(get(), get().tasks.find(t => t.id === id));
+        const guideTasks = needsReview(get(), id);
+        if (get().workerControls) {
+          const s = get();
+          const task = s.tasks.find(t => t.id === id);
+          const agent = s.panel?.agents.find(a => a.id === task?.assigneeAgentId);
+          if (!active || options.canReview?.() === false || s.companyId !== s.panel?.company.id ||
+              s.phase !== "ready" || s.tasksError || s.workerStops[id] || !agent?.engineDeclared || (!worker && agent.engine !== "native") ||
+              task?.status !== "OPEN" || (reviewed && !guideTasks)) return;
+        }
         if (get().taskBusy[id]) return;
         if (guideTasks && (!active || options.canReview?.() === false || !reviewed || reviewed !== review || reviewed.id !== id ||
             reviewed.snapshot !== taskSnapshot(get(), id))) return;
-        set(s => ({ review: null, taskBusy: { ...s.taskBusy, [id]: true }, taskError: without(s.taskError, id) }));
+        set(s => ({ review: null,
+          ...(worker ? { workerRuns: { ...s.workerRuns, [id]: worker.id } } : {}),
+          taskBusy: { ...s.taskBusy, [id]: true }, taskError: without(s.taskError, id) }));
         try {
           await api.runTask(id);
           // An acknowledged mutation makes the old row unsafe until the next readback.
-          set(s => ({ taskBusy: without(s.taskBusy, id),
+          set(s => ({ taskBusy: without(s.taskBusy, id), workerRuns: without(s.workerRuns, id),
             ...(guideTasks && companyId === s.companyId ? { tasks: s.tasks.filter(t => t.id !== id) } : {}),
             ...(guideTasks && epoch === generation && active && companyId === s.companyId ? { guidedTask: id } : {}) }));
         } catch (error) {
-          set(s => ({ taskBusy: without(s.taskBusy, id),
+          set(s => ({ taskBusy: without(s.taskBusy, id), workerRuns: without(s.workerRuns, id),
             ...(epoch === generation && companyId === s.companyId ? { taskError: { ...s.taskError, [id]: toPanelError(error) } } : {}) }));
         }
         if (!guideTasks || (active && get().companyId === companyId)) await get().refresh();
       },
 
+      // The daemon holds POST /run until exit. Its task-scoped cancellation must
+      // remain available during that request, even before a RUNNING event.
+      async stopWorker(task) {
+        const s = get();
+        const worker = managedWorker(s, task);
+        const { id } = task;
+        if (!active || options.canReview?.() === false || s.phase !== "ready" || !worker ||
+            s.tasksError || !s.tasks.includes(task) || s.workerStops[id] ||
+            !(task.status === "RUNNING" || (task.status === "OPEN" && s.workerRuns[id] === worker.id))) return;
+        set({ workerStops: { ...s.workerStops, [id]: true }, taskError: without(s.taskError, id) });
+        try {
+          await api.updateTask(id, { status: "CANCELLED" });
+        } catch (error) {
+          if (get().companyId === s.companyId) set(now => ({ taskError: { ...now.taskError, [id]: toPanelError(error) } }));
+        } finally {
+          if (active && get().companyId === s.companyId) await get().refresh();
+          set(now => ({ workerStops: without(now.workerStops, id) }));
+        }
+      },
+
       async setTaskStatus(id, status) {
+        if (get().workerControls && (!active || get().tasksError || get().phase !== "ready" ||
+            get().companyId !== get().panel?.company.id || get().workerStops[id] || get().workerRuns[id])) return;
         if (get().guideTasks && get().taskBusy[id]) return;
         if (get().review?.id === id) set({ review: null });
         if (status === "OPEN" && get().guidedTask === id) set({ guidedTask: null });
         set(s => ({ taskBusy: { ...s.taskBusy, [id]: true }, taskError: without(s.taskError, id) }));
         try {
           await api.updateTask(id, { status });
-          set(s => ({ taskBusy: without(s.taskBusy, id), ...(s.guideTasks ? { tasks: s.tasks.filter(t => t.id !== id) } : {}) }));
+          set(s => ({ taskBusy: without(s.taskBusy, id), ...(needsReview(s, id) ? { tasks: s.tasks.filter(t => t.id !== id) } : {}) }));
         }
         catch (error) { set(s => ({ taskBusy: without(s.taskBusy, id), taskError: { ...s.taskError, [id]: toPanelError(error) } })); }
         await get().refresh();

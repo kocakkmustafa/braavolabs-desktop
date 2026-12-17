@@ -275,6 +275,72 @@ describe("tasks, budgets and agent chats", () => {
     { id: "tk_2", title: "Old", status: "DONE", assignee_agent_id: "ag_3", result: "ok", conversation_id: "cv_9", updated_at: "2026-11-01T01:00:00Z" },
   ] };
 
+  it("does not treat a missing engine as authority to run directly", async () => {
+    const fake = fakeTransport({ ...baseRoutes(), "GET /v1/companies/co_1/tasks": ok(TASKS) });
+    const store = createPanelStore(createPanelApi(fake.transport), { initial: { workerControls: true } });
+    store.getState().start();
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(2));
+    await store.getState().runTask("tk_1");
+    expect(fake.calls.some(c => c.method === "POST")).toBe(false);
+    store.getState().stop();
+  });
+
+  it.each(["claude-code", "codex", "gemini"])("starts a reviewed %s worker and stops just its pending task", async engine => {
+    let finish!: (reply: DaemonReply) => void;
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/companies/co_1/panel": ok({ ...RAW_PANEL, agents: [agent({ engine })] }),
+      "GET /v1/companies/co_1/tasks": ok(TASKS),
+      "POST /v1/tasks/tk_1/run": () => new Promise(resolve => { finish = resolve; }),
+      "PATCH /v1/tasks/tk_1": ok({}),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport), { initial: { workerControls: true } });
+    const { start, stop, runTask, reviewTask, stopWorker } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(2));
+    const task = store.getState().tasks[0];
+    await stopWorker(task);
+    await runTask(task.id);
+    expect(fake.calls.filter(c => c.method !== "GET")).toHaveLength(0);
+    reviewTask(task.id);
+    const pending = runTask(task.id, store.getState().review!);
+    expect(store.getState().workerRuns[task.id]).toBe("ag_1");
+    await stopWorker({ ...task, status: "RUNNING" });
+    expect(fake.calls.filter(c => c.method === "PATCH")).toHaveLength(0);
+    await Promise.all([stopWorker(task), stopWorker(task)]);
+    expect(fake.calls.filter(c => c.method === "PATCH")).toEqual([
+      expect.objectContaining({ path: "/v1/tasks/tk_1", body: { status: "CANCELLED" } }),
+    ]);
+    finish({ status: 200, body: {} });
+    await pending;
+    expect(store.getState().workerRuns).toEqual({});
+    expect(store.getState().tasks[0].status).toBe("OPEN");
+    stop();
+  });
+
+  it.each(["native", "unexpected", "gemini"])("rejects inactive or unsupported stops for %s and surfaces daemon refusal", async engine => {
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/companies/co_1/panel": ok({ ...RAW_PANEL, agents: [agent({ engine })] }),
+      "GET /v1/companies/co_1/tasks": ok({ tasks: [{ ...TASKS.tasks[0], status: "RUNNING" }] }),
+      "PATCH /v1/tasks/tk_1": () => ({ status: 409, body: { error: "cannot stop" } }),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport), { initial: { workerControls: true } });
+    const { start, stop, stopWorker } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(1));
+    store.setState({ tasksError: { code: "unknown", message: "stale" } });
+    await stopWorker(store.getState().tasks[0]);
+    expect(fake.calls.filter(c => c.method === "PATCH")).toHaveLength(0);
+    store.setState({ tasksError: null });
+    await stopWorker(store.getState().tasks[0]);
+    if (engine === "gemini") expect(store.getState().taskError.tk_1).toBeDefined();
+    expect(store.getState().tasks[0].status).toBe("RUNNING");
+    stop();
+    await stopWorker(store.getState().tasks[0]);
+    expect(fake.calls.filter(c => c.method === "PATCH")).toHaveLength(engine === "gemini" ? 1 : 0);
+  });
+
   it("reads back a late run after returning without restoring the previous recap", async () => {
     let release!: (reply: DaemonReply) => void;
     let done = false;

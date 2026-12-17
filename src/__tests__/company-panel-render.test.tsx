@@ -164,3 +164,14 @@ it("gates plan review and reports only the saved task status", () => {
   const done = render("en", { ...guided, tasks: [{ ...tasks[0], status: "DONE", result: "<script>done</script>" }] });
   expect(done).toContain("&lt;script&gt;done");
 });
+
+it.each(["claude-code", "codex", "gemini"])("exposes %s controls only when opted in", engine => {
+  const panel = toPanel({ ...RAW_PANEL, agents: [{ ...RAW_PANEL.agents[0], engine }] })!;
+  const tasks = toTasks({ tasks: [{ id: "tk_1", title: "Draft", status: "OPEN", assignee_agent_id: "ag_1" }] });
+  const state = { phase: "ready" as const, panel, companyId: "co_1", tasks };
+  expect(render("en", state)).not.toContain("Claude Code / Codex / Gemini");
+  const enabled = { ...state, workerControls: true };
+  expect(render("en", enabled)).toContain("Review plan");
+  expect(render("en", { ...enabled, workerRuns: { tk_1: "ag_1" }, taskBusy: { tk_1: true } })).toContain(">Stop</button>");
+  expect(render("en", { ...enabled, tasks: [{ ...tasks[0], status: "RUNNING" }] })).toContain(">Stop</button>");
+});
