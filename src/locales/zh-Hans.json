@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "导出的文件可能包含私人消息和粘贴的敏感信息。",
+  "sessions.recoveryTitle": "可以恢复什么？",
+  "sessions.recoveryLimits": "退出前请导出重要的本地聊天并保护明文 JSON 文件。文件不含本地服务历史记录和应用设置。应用无法从此文件恢复或同步到其他设备。",
+  "settings.companionGap": "手机可能缺少更新。请在此电脑上检查任务，关闭再开启 Companion。遗漏的事件不会重发。",
   "titlebar.settings": "设置",
   "sessions.today": "今天",
   "sessions.untitled": "新对话",

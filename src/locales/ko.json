@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "내보낸 파일에 개인 메시지 및 붙여넣은 기밀 정보가 포함될 수 있습니다.",
+  "sessions.recoveryTitle": "무엇을 복구할 수 있나요?",
+  "sessions.recoveryLimits": "로그아웃 전에 중요한 로컬 채팅을 내보내고 평문 JSON 파일을 보호하세요. 로컬 서비스 기록 및 앱 설정은 제외됩니다. 앱에서 이 파일을 복원하거나 다른 기기에 동기화할 수 없습니다.",
+  "settings.companionGap": "휴대폰에 일부 업데이트가 누락될 수 있습니다. 여기에서 작업을 확인하고 Companion을 껐다 켜세요. 누락된 이벤트는 재전송되지 않습니다.",
   "titlebar.settings": "설정",
   "sessions.today": "오늘",
   "sessions.untitled": "새 채팅",

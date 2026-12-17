@@ -808,23 +808,23 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let daemonTurn: { conversationId: string } | null = null;
   let daemonModelOptions: ModelOption[] = [];
   let migrationNote = "";
+  const recovery = el("details", "storage-notice");
+  recovery.append(el("summary", undefined, t("sessions.recoveryTitle")),
+    el("p", undefined, t("sessions.recoveryLimits")));
   const updateStorageNotice = () => {
     const status = sessionStore.status();
     const localText = t(status.persistence === "corrupt" ? "sessions.corrupt"
       : status.persistence === "failed" ? "sessions.unsaved" : status.persistence === "volatile" ? "sessions.volatile" : status.truncated ? "sessions.truncated" : "sessions.limits");
-    if (daemonOnline) {
-      storageNotice.textContent = t("sessions.daemonStore");
-      if (migrationNote) storageNotice.append(el("span", undefined, ` ${migrationNote}`));
-      if (sessionStore.list().length) {
-        storageNotice.append(el("span", undefined, ` ${localText}`));
-        if (status.legacy) storageNotice.append(el("span", undefined, t("sessions.legacy")));
-        storageNotice.append(exportHistory);
-      }
-      return;
+    const hasLocal = sessionStore.list().length > 0;
+    const showLocal = !daemonOnline || hasLocal || status.persistence !== "saved" || status.truncated;
+    storageNotice.textContent = daemonOnline ? t("sessions.daemonStore") : localText;
+    if (daemonOnline && migrationNote) storageNotice.append(el("span", undefined, " " + migrationNote));
+    if (daemonOnline && showLocal) storageNotice.append(el("span", undefined, " " + localText));
+    if (status.legacy) storageNotice.append(el("span", undefined, " " + t("sessions.legacy")));
+    // Damaged records can have recovery bytes but no parseable chats.
+    if (hasLocal || status.persistence === "corrupt" || status.truncated) {
+      storageNotice.append(el("span", undefined, " " + t("sessions.exportPrivacy")), exportHistory);
     }
-    storageNotice.textContent = localText;
-    if (status.legacy) storageNotice.append(el("span", undefined, t("sessions.legacy")));
-    storageNotice.append(exportHistory);
   };
   let activeSession: ChatSession | null = null;
   const sessionsSec = el("div", "sessions-sec");
@@ -1394,7 +1394,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   }
   bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
 
-  composer.append(storageNotice, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
+  composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
   chat.append(chatPresence, scroll, composer);
 
   // Boş sohbet (D5): karşılama + 3 sade öneri. Mesaj gelince kendiliğinden kaybolur.
@@ -1548,6 +1548,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const baseGov = deps.gov;
   const compToggle = el("button", "toggle");
   const compStatus = el("div", "set-sub mono", t("settings.companionOff"));
+  compStatus.setAttribute("role", "status");
   compToggle.setAttribute("aria-label", t("settings.companionTitle"));
   const syncComp = () => { compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
@@ -1577,6 +1578,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     compToggle.disabled = true;
     try {
       const transport = createRelayTransport({ cfg });
+      let gap = false;
       const b = new RelayBridge(transport, {
         /**
          * Owner-bound remote steer behaves like a typed prompt: fill + run.
@@ -1620,6 +1622,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           if (result.computer === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedComputer"));
           if (result.browser === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedBrowser"));
         },
+      }, {
+        onContinuityGap: () => {
+          if (!ownsBridge()) return;
+          gap = true;
+          compStatus.textContent = t("settings.companionGap");
+        },
       });
       const ownsBridge = () => current() && (compBridge === b || startingCompanion === b);
       pending = b;
@@ -1643,7 +1651,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       deps.gov = compMirror;
       activeRelayStopper = stopRegistration;
       activeAuditSender = text => b.emitAudit(text);
-      compStatus.textContent = t("settings.companionOn", { id: sessionId.slice(0, 12) });
+      if (!gap) compStatus.textContent = t("settings.companionOn", { id: sessionId.slice(0, 12) });
     } catch {
       if (pending && startingCompanion !== pending) return;
       if (!current()) {

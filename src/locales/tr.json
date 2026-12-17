@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "Dışa aktarılan dosyada özel mesajlar ve yapıştırılmış gizli bilgiler bulunabilir.",
+  "sessions.recoveryTitle": "Neleri kurtarabilirim?",
+  "sessions.recoveryLimits": "Çıkıştan önce önemli yerel sohbetleri dışa aktarın. Okunabilir JSON dosyasını koruyun. Yerel hizmetin geçmişi ve uygulama ayarları dosyaya dahil değildir. Uygulama dosyadan geri yükleme veya başka cihaza eşitleme yapamaz.",
+  "settings.companionGap": "Telefondaki bilgiler eksik olabilir. Görevi bu bilgisayarda kontrol edin. Yeniden bağlanmak için Companion’ı kapatıp açın. Kaçırılan olaylar tekrar gönderilmez.",
   "titlebar.settings": "Ayarlar",
   "sessions.today": "Bugün",
   "sessions.untitled": "Yeni sohbet",

@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "出力に個人的なメッセージや貼り付けた機密情報が含まれる場合があります。",
+  "sessions.recoveryTitle": "復元できるものは？",
+  "sessions.recoveryLimits": "ログアウト前に重要なローカルチャットをエクスポートし、平文のJSONを保護してください。ローカルサービスの履歴やアプリ設定は含まれません。アプリでの復元や端末間同期はできません。",
+  "settings.companionGap": "スマホに更新が届いていない可能性があります。このパソコンでタスクを確認し、Companionをオフにしてからオンにしてください。未着のイベントは再送されません。",
   "titlebar.settings": "設定",
   "sessions.today": "今日",
   "sessions.untitled": "新しいチャット",

@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "Le fichier peut contenir des messages privés et des secrets collés.",
+  "sessions.recoveryTitle": "Que peut-on récupérer ?",
+  "sessions.recoveryLimits": "Avant la déconnexion, exportez les chats locaux importants et protégez le JSON lisible. Il exclut l’historique du service local et les réglages de l’application. Pas de restauration ni de synchronisation entre appareils depuis ce fichier.",
+  "settings.companionGap": "Des mises à jour peuvent manquer sur le téléphone. Vérifiez la tâche ici. Désactivez puis réactivez Companion. Les événements manqués ne sont pas renvoyés.",
   "titlebar.settings": "Paramètres",
   "sessions.today": "Aujourd’hui",
   "sessions.untitled": "Nouvelle conversation",

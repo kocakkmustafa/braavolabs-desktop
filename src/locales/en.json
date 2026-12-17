@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "Export may contain private messages and pasted secrets.",
+  "sessions.recoveryTitle": "What can I recover?",
+  "sessions.recoveryLimits": "Before signing out, export important local chats and protect the readable JSON file. It excludes daemon history and app settings. The app cannot restore from it or sync it to another device.",
+  "settings.companionGap": "Phone updates may be missing. Check the task on this computer. Turn Companion off and on to reconnect. Missed events are not replayed.",
   "titlebar.settings": "Settings",
   "sessions.today": "Today",
   "sessions.untitled": "New chat",

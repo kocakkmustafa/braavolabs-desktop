@@ -1,4 +1,8 @@
 {
+  "sessions.exportPrivacy": "El archivo puede contener mensajes privados y secretos pegados.",
+  "sessions.recoveryTitle": "¿Qué puedo recuperar?",
+  "sessions.recoveryLimits": "Antes de salir, exporta los chats locales importantes y protege el JSON legible. No incluye historial del servicio local ni ajustes de la app. La app no puede restaurarlo ni sincronizarlo con otro dispositivo.",
+  "settings.companionGap": "Pueden faltar avisos en el teléfono. Revisa la tarea aquí. Desactiva y activa Companion para reconectar. Los eventos perdidos no se reenvían.",
   "titlebar.settings": "Configuración",
   "sessions.today": "Hoy",
   "sessions.untitled": "Nueva conversación",

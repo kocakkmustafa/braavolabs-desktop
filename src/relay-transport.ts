@@ -245,6 +245,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
             try { reader?.releaseLock?.(); } catch { /* already released */ }
           }
           if (!active()) break;
+          try { subscribeOptions.onInterrupted?.(); } catch { /* feedback cannot prevent reconnection */ }
           await waitForReconnect(retryDelay, controller.signal);
           retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
         }
