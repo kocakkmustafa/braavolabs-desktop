@@ -1794,3 +1794,52 @@ mod tests {
         assert!(dom.contains("hi"), "dom read sees the page body: {dom}");
     }
 }
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn chromium_account_change_separates_profile_tab_and_cookies() {
+        let exe = std::path::Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        if !exe.is_file() { return; }
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::api_proxy::ApiState::default();
+        let state = &api.browser;
+        let open = || state.launch_profile(root.path(), state.stop_epoch().unwrap(), |profile| {
+            std::process::Command::new(exe)
+                .args(["--headless=new", "--disable-background-networking", "--disable-sync", "--disable-gpu",
+                    "--use-mock-keychain", "--password-store=basic", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"])
+                .args(launch_args(profile))
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .spawn().map_err(|e| e.to_string())
+        }).unwrap();
+        async fn connect(profile: &std::path::Path) -> CdpConnection {
+            let port = wait_devtools_port(profile, std::time::Duration::from_secs(15)).await.unwrap();
+            let ws = discover_ws_endpoint(port).await.unwrap();
+            CdpConnection::connect(&ws).await.unwrap()
+        }
+        async fn cookies(c: &mut CdpConnection) -> Vec<Value> {
+            let result = c.send("Network.getCookies", json!({"urls":["https://fixture.invalid/"]})).await.unwrap();
+            result["cookies"].as_array().unwrap().clone()
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (first, reused) = open();
+            assert!(!reused);
+            let mut a = connect(&first).await;
+            a.send("Network.setCookie", json!({"url":"https://fixture.invalid/", "name":"fixture", "value":"owner-a"})).await.unwrap();
+            a.eval("window.name = 'owner-a'").await.unwrap();
+            assert_eq!(cookies(&mut a).await[0]["value"], "owner-a");
+            drop(a);
+            assert_eq!(open(), (first.clone(), true));
+            api.retire_controls();
+            let (second, reused) = open();
+            let mut b = connect(&second).await;
+            assert!(cookies(&mut b).await.is_empty(), "new owner inherited a cookie");
+            assert_ne!(b.eval("window.name").await.unwrap(), "owner-a");
+            assert!(!reused);
+            assert_ne!(first, second);
+        });
+    }
+}

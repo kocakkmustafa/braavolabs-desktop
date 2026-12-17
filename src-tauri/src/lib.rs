@@ -2422,6 +2422,7 @@ struct BrowserResult {
 /// completed dispatch had already put back, wrongly dropping the NEXT one).
 #[derive(Default)]
 struct BrowserSession {
+    process: Option<BrowserProcess>,
     // Returned with the launch endpoint, before the webview queues browser_connect.
     stop_epoch: u64,
     // Dropping this sender wakes the opening socket and invalidates its install ticket.
@@ -2645,9 +2646,34 @@ async fn browser_drive(
     }
 }
 
-/// The Braavo browser process (plan 5.1): one Chromium with its own profile.
-#[derive(Default)]
-pub struct BrowserLaunchState(Mutex<Option<std::process::Child>>);
+struct BrowserProcess(std::process::Child);
+
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl BrowserHostState {
+    fn launch_profile(
+        &self,
+        root: &std::path::Path,
+        epoch: u64,
+        spawn: impl FnOnce(&std::path::Path) -> Result<std::process::Child, String>,
+    ) -> Result<(std::path::PathBuf, bool), String> {
+        let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        let _ = epoch;
+        let profile = root.join("browser-profile");
+        std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+        let running = s.process.as_mut().is_some_and(|child| matches!(child.0.try_wait(), Ok(None)));
+        if !running {
+            let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+            s.process = Some(BrowserProcess(spawn(&profile)?));
+        }
+        Ok((profile, running))
+    }
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2664,31 +2690,20 @@ struct BrowserTarget {
 async fn browser_launch(
     app: AppHandle,
     gov: State<'_, Governance>,
-    launch: State<'_, BrowserLaunchState>,
     state: State<'_, BrowserHostState>,
     ts: Option<u64>,
 ) -> Result<BrowserTarget, String> {
-    let stop_epoch = state.stop_epoch()?.to_string();
+    let epoch = state.stop_epoch()?;
+    let stop_epoch = epoch.to_string();
     let ts = ts.unwrap_or(0);
-    let profile = app.path().app_config_dir().map_err(|e| e.to_string())?.join("browser-profile");
-    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    let running = {
-        let mut guard = launch.0.lock().map_err(|_| "browser state poisoned".to_string())?;
-        let alive = guard.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        match alive {
-            true => true,
-            false => {
-                let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-                let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
-                    .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
-                let child = std::process::Command::new(exe).args(browser::launch_args(&profile))
-                    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                    .spawn().map_err(|e| format!("could not start the browser: {e}"))?;
-                *guard = Some(child);
-                false
-            }
-        }
-    };
+    let root = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let (profile, running) = state.launch_profile(&root, epoch, |profile| {
+        let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
+            .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
+        std::process::Command::new(exe).args(browser::launch_args(profile))
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map_err(|e| format!("could not start the browser: {e}"))
+    })?;
     let port = browser::wait_devtools_port(&profile, std::time::Duration::from_secs(15)).await?;
     let ws = browser::discover_ws_endpoint(port).await?;
     if let Ok(mut gate) = gov.0.lock() {
@@ -5188,7 +5203,6 @@ pub fn run() {
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
-        .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
             api_proxy::auth_session,

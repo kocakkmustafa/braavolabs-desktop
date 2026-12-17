@@ -22,6 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3.27"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2" # S-012: native OS approval dialog (webview-unforgeable)
 serde = { version = "1", features = ["derive"] }
