@@ -159,6 +159,17 @@ describe("actual workspace operation ownership", () => {
     f.switchOwner(boundary); gate.resolve(f.grant); await pending;
     expect(f.fetchImpl).not.toHaveBeenCalled(); expect(f.refreshSavings).not.toHaveBeenCalled();
   });
+  it.each(["cascade", "compare", "local", "direct", "daemon"])("retires late %s approval requests after an API owner change", async mode => {
+    const f = fixture(mode), gate = delayed<{ decision: string; actionId: string }>();
+    f.native.mockImplementation(async command => command === "request_action" ? gate.promise : true);
+    const pending = f.run();
+    await vi.waitFor(() => expect(f.native).toHaveBeenCalledWith("request_action", expect.anything()));
+    f.switchOwner("base");
+    gate.resolve({ decision: "require-approval", actionId: "old-owner" });
+    await pending;
+    expect(f.native).toHaveBeenCalledWith("reject_action", expect.objectContaining({ actionId: "old-owner" }));
+    expect(f.native).not.toHaveBeenCalledWith("consume_action", expect.anything());
+  });
   it("keeps the submitted lane fixed while confirmation waits", async () => {
     const f = fixture(), gate = delayed<any>();
     f.native.mockImplementation(async command => command === "request_action" ? gate.promise : true);
