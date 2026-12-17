@@ -44,6 +44,9 @@ export interface PanelData {
   findingsError: PanelError | null;
   /** All of the company's tasks, newest first. */
   tasks: TaskView[];
+  guideTasks: boolean;
+  review: TaskReview | null;
+  guidedTask: string | null;
   tasksError: PanelError | null;
   taskBusy: Record<string, boolean>;
   taskError: Record<string, PanelError>;
@@ -93,7 +96,8 @@ export interface PanelActions {
   setAgentSkills(agentId: string, skills: string[]): Promise<boolean>;
   setCompanyBudget(usd: number | null): Promise<boolean>;
   createTask(task: NewTask): Promise<boolean>;
-  runTask(id: string): Promise<void>;
+  reviewTask(id: string | null): void;
+  runTask(id: string, reviewed?: TaskReview): Promise<void>;
   setTaskStatus(id: string, status: "OPEN" | "CANCELLED"): Promise<void>;
   /** Open the agent's conversation in the chat surface: the given one, or a new one. */
   chatWithAgent(agentId: string, conversationId?: string): Promise<boolean>;
@@ -108,6 +112,7 @@ export interface PanelTimers {
 }
 
 export interface PanelStoreOptions {
+  canReview?: () => boolean;
   timers?: PanelTimers;
   /** Debounce for event-driven refreshes. */
   refreshDelayMs?: number;
@@ -125,11 +130,24 @@ export function toPanelError(error: unknown): PanelError {
   return { code: "unknown", message: String(error instanceof Error ? error.message : error).slice(0, 300) };
 }
 
+// A local review of the visible strategy, never an execution grant.
+export interface TaskReview { id: string; snapshot: string }
+export function taskSnapshot(s: PanelData, id: string): string | null {
+  const task = s.tasks.find(t => t.id === id);
+  const agent = s.panel?.agents.find(a => a.id === task?.assigneeAgentId);
+  if (s.phase !== "ready" || !s.companyId || s.companyId !== s.panel?.company.id ||
+      s.tasksError || !task || task.status !== "OPEN" || !agent || s.taskBusy[id]) return null;
+  return JSON.stringify([s.companyId, s.panel.company.mission, task.id, task.title, task.body, task.updatedAt,
+    agent.id, agent.name, agent.role, agent.provider, agent.model, agent.engine, agent.effort, agent.workdir,
+    agent.skills, agent.approvalPolicy]);
+}
+
 const initial = (): PanelData => ({
   phase: "idle", error: null, companies: [], companyId: null, panel: null, models: null, modelsError: null,
   selectedAgentId: null, agentBusy: {}, agentError: {}, routineBusy: {}, routineResult: {},
   createBusy: false, createError: null, hireBusy: false, hireError: null, hireResult: null, wizardOpen: false,
   findingsRole: FINDINGS_ROLES[0], findings: null, findingsError: null,
+  guideTasks: false, review: null, guidedTask: null,
   tasks: [], tasksError: null, taskBusy: {}, taskError: {}, createTaskBusy: false, createTaskError: null,
   budgetBusy: false, budgetError: null, agentChats: [], chatBusy: false, chatError: null, skills: null, skillsError: null,
   approvals: [], approvalBusy: {}, approvalError: null, taskEvents: {}, workerBusy: false, workerError: null, live: false,
@@ -157,7 +175,8 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
   let reconnectTimer: unknown = null;
   let reconnectDelay = reconnectBase;
 
-  return createStore<PanelState>()((set, get) => {
+  let generation = 0;
+  const store = createStore<PanelState>()((set, get) => {
     const scheduleRefresh = () => {
       if (!active) return;
       if (refreshTimer !== null) timers.clearTimeout(refreshTimer);
@@ -265,6 +284,9 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
 
       stop() {
         active = false;
+        generation++;
+        if (get().guideTasks) loadSeq++;
+        set({ review: null });
         if (refreshTimer !== null) { timers.clearTimeout(refreshTimer); refreshTimer = null; }
         if (reconnectTimer !== null) { timers.clearTimeout(reconnectTimer); reconnectTimer = null; }
         const sub = subscription;
@@ -279,7 +301,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           const companies = toCompanies(await api.companies());
           if (seq !== loadSeq) return;
           if (!companies.length) {
-            set({ phase: "no-company", error: null, companies, companyId: null, panel: null, selectedAgentId: null });
+            set({ review: null, guidedTask: null, tasks: [], phase: "no-company", error: null, companies, companyId: null, panel: null, selectedAgentId: null });
             return;
           }
           const current = get().companyId;
@@ -289,6 +311,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           if (!panel) throw new DaemonError(0, "unknown", "the daemon sent an unreadable panel");
           const selected = get().selectedAgentId;
           set({
+            ...(companyId !== current ? { review: null, guidedTask: null, tasks: [] } : {}),
             phase: "ready", error: null, companies, companyId, panel,
             selectedAgentId: selected && panel.agents.some(a => a.id === selected) ? selected : null,
             // A company with nobody hired yet opens on the wizard.
@@ -306,7 +329,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
 
       async selectCompany(id) {
         if (id === get().companyId) return;
-        set({ companyId: id, selectedAgentId: null, findings: null, hireResult: null, wizardOpen: false, tasks: [], agentChats: [] });
+        set({ review: null, guidedTask: null, companyId: id, selectedAgentId: null, findings: null, hireResult: null, wizardOpen: false, tasks: [], agentChats: [] });
         await get().refresh();
       },
 
@@ -323,7 +346,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           set({ createBusy: false, createError: toPanelError(error) });
           return false;
         }
-        set({ createBusy: false, companyId, wizardOpen: true });
+        set({ review: null, guidedTask: null, tasks: [], createBusy: false, companyId, wizardOpen: true });
         const ok = await get().hire(form);
         if (!ok) await get().refresh();
         return ok;
@@ -416,17 +439,40 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
         }
       },
 
-      async runTask(id) {
+      reviewTask(id) {
+        const snapshot = active && options.canReview?.() !== false && get().guideTasks && id ? taskSnapshot(get(), id) : null;
+        set({ review: id && snapshot ? { id, snapshot } : null });
+      },
+
+      async runTask(id, reviewed) {
+        const epoch = generation;
+        const { guideTasks, review, companyId } = get();
         if (get().taskBusy[id]) return;
-        set(s => ({ taskBusy: { ...s.taskBusy, [id]: true }, taskError: without(s.taskError, id) }));
-        try { await api.runTask(id); set(s => ({ taskBusy: without(s.taskBusy, id) })); }
-        catch (error) { set(s => ({ taskBusy: without(s.taskBusy, id), taskError: { ...s.taskError, [id]: toPanelError(error) } })); }
-        await get().refresh();
+        if (guideTasks && (!active || options.canReview?.() === false || !reviewed || reviewed !== review || reviewed.id !== id ||
+            reviewed.snapshot !== taskSnapshot(get(), id))) return;
+        set(s => ({ review: null, taskBusy: { ...s.taskBusy, [id]: true }, taskError: without(s.taskError, id) }));
+        try {
+          await api.runTask(id);
+          // An acknowledged mutation makes the old row unsafe until the next readback.
+          set(s => ({ taskBusy: without(s.taskBusy, id),
+            ...(guideTasks && companyId === s.companyId ? { tasks: s.tasks.filter(t => t.id !== id) } : {}),
+            ...(guideTasks && epoch === generation && active && companyId === s.companyId ? { guidedTask: id } : {}) }));
+        } catch (error) {
+          set(s => ({ taskBusy: without(s.taskBusy, id),
+            ...(epoch === generation && companyId === s.companyId ? { taskError: { ...s.taskError, [id]: toPanelError(error) } } : {}) }));
+        }
+        if (!guideTasks || (active && get().companyId === companyId)) await get().refresh();
       },
 
       async setTaskStatus(id, status) {
+        if (get().guideTasks && get().taskBusy[id]) return;
+        if (get().review?.id === id) set({ review: null });
+        if (status === "OPEN" && get().guidedTask === id) set({ guidedTask: null });
         set(s => ({ taskBusy: { ...s.taskBusy, [id]: true }, taskError: without(s.taskError, id) }));
-        try { await api.updateTask(id, { status }); set(s => ({ taskBusy: without(s.taskBusy, id) })); }
+        try {
+          await api.updateTask(id, { status });
+          set(s => ({ taskBusy: without(s.taskBusy, id), ...(s.guideTasks ? { tasks: s.tasks.filter(t => t.id !== id) } : {}) }));
+        }
         catch (error) { set(s => ({ taskBusy: without(s.taskBusy, id), taskError: { ...s.taskError, [id]: toPanelError(error) } })); }
         await get().refresh();
       },
@@ -504,4 +550,11 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       },
     };
   });
+  store.subscribe((state, previous) => {
+    if (state.companyId !== previous.companyId) generation++;
+    if (state.review && state.review.snapshot !== taskSnapshot(state, state.review.id)) {
+      store.setState({ review: null });
+    }
+  });
+  return store;
 }

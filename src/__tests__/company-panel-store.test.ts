@@ -275,6 +275,95 @@ describe("tasks, budgets and agent chats", () => {
     { id: "tk_2", title: "Old", status: "DONE", assignee_agent_id: "ag_3", result: "ok", conversation_id: "cv_9", updated_at: "2026-11-01T01:00:00Z" },
   ] };
 
+  it("reads back a late run after returning without restoring the previous recap", async () => {
+    let release!: (reply: DaemonReply) => void;
+    let done = false;
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/companies/co_1/tasks": () => ({ status: 200, body: done ? { tasks: [] } : TASKS }),
+      "POST /v1/tasks/tk_1/run": () => new Promise(resolve => { release = resolve; }),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport), { initial: { guideTasks: true } });
+    const { start, stop, runTask, reviewTask } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(2));
+    reviewTask("tk_1");
+    const pending = runTask("tk_1", store.getState().review!);
+    stop();
+    start();
+    await vi.waitFor(() => expect(fake.calls.filter(c => c.path.endsWith("/tasks"))).toHaveLength(2));
+    done = true;
+    release({ status: 200, body: {} });
+    await pending;
+    expect(store.getState().guidedTask).toBeNull();
+    expect(store.getState().tasks).toHaveLength(0);
+    expect(fake.calls.filter(c => c.path.endsWith("/tasks"))).toHaveLength(3);
+    stop();
+  });
+
+  it("blocks review during Stop and between cancellation and readback", async () => {
+    let allowed = true;
+    let delayed = false;
+    let release!: (reply: DaemonReply) => void;
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/companies/co_1/tasks": () => delayed ? new Promise(resolve => { release = resolve; }) : { status: 200, body: TASKS },
+      "PATCH /v1/tasks/tk_1": ok({}),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport), { initial: { guideTasks: true }, canReview: () => allowed });
+    const { start, stop, runTask, reviewTask, setTaskStatus } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(2));
+    reviewTask("tk_1");
+    allowed = false;
+    await runTask("tk_1", store.getState().review!);
+    reviewTask("tk_1");
+    expect(store.getState().review).toBeNull();
+    expect(fake.calls.some(c => c.path.endsWith("/run"))).toBe(false);
+    allowed = true;
+    delayed = true;
+    const pending = setTaskStatus("tk_1", "CANCELLED");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    reviewTask("tk_1");
+    expect(store.getState().review).toBeNull();
+    release({ status: 200, body: { tasks: [] } });
+    await pending;
+    stop();
+  });
+
+  it("requires a current single-use plan review and discards changed or stopped reviews", async () => {
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/companies/co_1/tasks": ok(TASKS),
+      "POST /v1/tasks/tk_1/run": ok({ outcome: "done" }),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport), { initial: { guideTasks: true } });
+    const { start, stop, runTask, reviewTask } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(2));
+    const calls = () => fake.calls.filter(c => c.path.endsWith("/run"));
+    await runTask("tk_1");
+    reviewTask("tk_2");
+    expect(store.getState().review).toBeNull();
+    reviewTask("tk_1");
+    const stale = store.getState().review!;
+    const tasks = store.getState().tasks;
+    store.setState({ tasks: [{ ...tasks[0], body: "new" }] });
+    store.setState({ tasks });
+    await runTask("tk_1", stale);
+    expect(calls()).toHaveLength(0);
+    reviewTask("tk_1");
+    const review = store.getState().review!;
+    await Promise.all([runTask("tk_1", review), runTask("tk_1", review)]);
+    await runTask("tk_1", review);
+    expect(store.getState().guidedTask).toBe("tk_1");
+    reviewTask("tk_1");
+    const stopped = store.getState().review!;
+    stop();
+    await runTask("tk_1", stopped);
+    expect(calls()).toHaveLength(1);
+  });
+
   it("loads tasks with the panel and refreshes after create, run, cancel and budget changes", async () => {
     const fake = fakeTransport({
       ...baseRoutes(),

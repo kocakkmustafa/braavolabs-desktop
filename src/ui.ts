@@ -1001,6 +1001,7 @@ export function renderWorkspace(deps: UiDeps): void {
       if (workspaceDisposed) return;
       companyPanel = mountCompanyPanel(companyPanelHost, {
         t, locale: getLocale(), transport: panelTransport,
+        canReview: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
         // "Chat with this agent" / a task's conversation: the daemon chat surface shows it.
         openConversation: (id) => { applySurface("chat"); void loadDaemonConversation(id); },
       });
@@ -1188,6 +1189,7 @@ export function renderWorkspace(deps: UiDeps): void {
     if (disconnect) { daemonTurn = null; void daemon.cancelStream(turn.conversationId); }
   };
   const stopDispatch = () => {
+    companyPanel?.discardReview();
     localModels?.reset();
     chatMotionVersion += 1;
     stopDaemonTurn(true);

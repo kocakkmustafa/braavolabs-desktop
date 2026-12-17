@@ -149,3 +149,18 @@ describe("company panel screen (server-rendered smoke)", () => {
     expect(html).toContain("Hire a CLI employee");
   });
 });
+
+it("gates plan review and reports only the saved task status", () => {
+  const tasks = toTasks({ tasks: [{ id: "tk_1", title: "Draft", status: "OPEN", assignee_agent_id: "ag_1", result: "old result" }] });
+  const state = { phase: "ready" as const, panel: toPanel(RAW_PANEL)!, companyId: "co_1", tasks };
+  expect(render("en", state)).not.toContain("Review plan");
+  const guided = { ...state, guideTasks: true, guidedTask: "tk_1" };
+  expect(render("en", guided)).toContain("Review plan");
+  const html = render("en", { ...guided, review: { id: "tk_1", snapshot: "" } });
+  expect(html).toContain("No instructions");
+  expect(html).toContain("Confirm and run");
+  expect(html).toContain("Latest task status · open");
+  expect(html).not.toContain("old result");
+  const done = render("en", { ...guided, tasks: [{ ...tasks[0], status: "DONE", result: "<script>done</script>" }] });
+  expect(done).toContain("&lt;script&gt;done");
+});
