@@ -40,6 +40,8 @@
   "sandbox.missing": "Starter fehlt. Sandbox-Starts sind gesperrt.",
   "sandbox.unsupported": "System nicht unterstützt. Sandbox-Starts sind gesperrt.",
   "sandbox.unknown": "Status des Starters unbekannt.",
+  "inventory.agents": "Lokale Agentendefinitionen nach Dateiname",
+  "inventory.partial": "Einige Definitionen fehlen.",
   "settings.hosts": "Hosts",
   "settings.hostsSub": "Unter macOS und Linux können isolierte Einzelbefehle nur ins Arbeitsverzeichnis schreiben und haben keinen Netzwerkzugriff. Verwaltete PTYs können das Netzwerk nutzen und ggf. auch in Teile des Anbieterdatenordners schreiben. MCP-Server und externe Terminals laufen außerhalb dieser Sandbox und können auf Dateien und das Netzwerk zugreifen.",
   "settings.policyTitle": "Freigaberichtlinie",

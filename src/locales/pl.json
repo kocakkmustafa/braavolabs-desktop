@@ -40,6 +40,8 @@
   "sandbox.missing": "Brak programu uruchamiającego. Uruchomienia w izolacji zablokowane.",
   "sandbox.unsupported": "Nieobsługiwany system. Uruchomienia w izolacji zablokowane.",
   "sandbox.unknown": "Stan programu uruchamiającego nieznany.",
+  "inventory.agents": "Agenci lokalni według nazw plików",
+  "inventory.partial": "Brak części definicji.",
   "settings.hosts": "Hosty",
   "settings.hostsSub": "W systemach macOS i Linux izolowane polecenia jednorazowe mogą zapisywać dane tylko w folderze roboczym i nie mają dostępu do sieci. Zarządzane sesje PTY mogą korzystać z sieci i zapisywać dane również w dozwolonych częściach folderu danych dostawcy. Serwery MCP i zewnętrzne terminale działają poza tą izolacją i mogą korzystać z plików i sieci.",
   "settings.policyTitle": "Zasady zatwierdzania",

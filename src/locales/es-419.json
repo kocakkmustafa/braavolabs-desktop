@@ -40,6 +40,8 @@
   "sandbox.missing": "Falta el iniciador. Se bloquean los inicios aislados.",
   "sandbox.unsupported": "Sistema no compatible. Se bloquean los inicios aislados.",
   "sandbox.unknown": "Estado del iniciador desconocido.",
+  "inventory.agents": "Agentes locales por nombre de archivo",
+  "inventory.partial": "No se pudieron listar algunas definiciones.",
   "settings.hosts": "Hosts",
   "settings.hostsSub": "En macOS y Linux, los comandos aislados de una sola ejecución solo pueden escribir en la carpeta de trabajo y no tienen acceso a la red. Los PTY administrados pueden usar la red y también escribir en áreas permitidas de la carpeta de datos del proveedor. Los servidores MCP y las terminales externas funcionan fuera de este aislamiento y pueden acceder a los archivos y a la red.",
   "settings.policyTitle": "Política de aprobación",
