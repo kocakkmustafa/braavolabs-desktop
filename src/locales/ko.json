@@ -1,4 +1,6 @@
 {
+  "computer.retention": "이 Mac의 비공개 임시 폴더에 캡처하고 즉시 파일 삭제를 시도합니다. 미리보기는 삭제, 교체 또는 채팅이나 제어 세션 변경 및 종료 시까지 메모리에 남습니다.",
+  "computer.deletePreview": "미리보기 삭제",
   "titlebar.settings": "설정",
   "sessions.today": "오늘",
   "sessions.untitled": "새 채팅",

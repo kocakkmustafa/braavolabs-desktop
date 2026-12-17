@@ -1,4 +1,6 @@
 {
+  "computer.retention": "Capture uses a private temporary folder on this Mac and attempts to remove the file immediately. The preview stays in memory until deleted, replaced, or the chat or control session changes or ends.",
+  "computer.deletePreview": "Delete preview",
   "titlebar.settings": "Settings",
   "sessions.today": "Today",
   "sessions.untitled": "New chat",

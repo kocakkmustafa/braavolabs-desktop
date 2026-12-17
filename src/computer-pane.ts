@@ -53,7 +53,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const appsBox = el("div", "cc-apps");
   const sessionBox = el("div", "cc-session");
   const shot = el("img", "cc-shot") as HTMLImageElement; shot.hidden = true; shot.alt = t("computer.shotAlt");
-  root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, sessionBox, status, shot);
+  const forget = el("button", "set-btn cc-delete", t("computer.deletePreview"));
+  forget.type = "button";
+  forget.hidden = true;
+  root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, el("p", "cp-hint", t("computer.retention")), sessionBox, status, forget, shot);
 
   let state: ComputerStatus | null = null;
   const session = { id: "", readGranted: false };
@@ -72,11 +75,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const clearPreview = () => {
     preview++;
+    forget.hidden = true;
     previewApp = "";
     shot.hidden = true;
     shot.removeAttribute("src");
     say("");
   };
+  const discardPreview = () => {
+    if (!disposed && previewApp) clearPreview();
+  };
+  forget.addEventListener("click", discardPreview);
   const resetSession = () => {
     clearTimeout(expiry);
     session.id = "";
@@ -299,6 +307,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (disposed || stopping || stopFailed || deps.stopping?.() || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
     clearPreview();
     previewApp = app.bundleId;
+    forget.hidden = false;
     const request = preview;
     // An approval belongs to the session that requested it, even if the host replaces it while waiting.
     const snapshot = { ...session };
@@ -317,6 +326,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       shot.src = `data:image/png;base64,${out.result.png}`; shot.hidden = false;
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
     } catch (e) { if (current()) say(message(e), true); }
+    finally {
+      if (current() && shot.hidden) { previewApp = ""; forget.hidden = true; }
+    }
   }
 
   // Permissions or the session may have changed outside the window. Retire
@@ -334,5 +346,5 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     statusRequest++;
     resetSession();
   }
-  return { element: root, refresh, screenshot, session, stop, dispose };
+  return { element: root, refresh, screenshot, discardPreview, session, stop, dispose };
 }

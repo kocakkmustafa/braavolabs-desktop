@@ -1,4 +1,6 @@
 {
+  "computer.retention": "Tangkapan memakai folder sementara privat di Mac ini. Aplikasi segera mencoba menghapus berkas. Pratinjau tetap di memori hingga dihapus, diganti, atau obrolan maupun sesi kontrol berubah atau berakhir.",
+  "computer.deletePreview": "Hapus pratinjau",
   "titlebar.settings": "Pengaturan",
   "sessions.today": "Hari ini",
   "sessions.untitled": "Chat baru",

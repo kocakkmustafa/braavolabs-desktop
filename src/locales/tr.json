@@ -1,4 +1,6 @@
 {
+  "computer.retention": "Bu Mac’te çekim için özel bir geçici klasör kullanılır. Dosya hemen silinmeye çalışılır. Önizleme silinene, yenilenene ya da sohbet veya denetim oturumu değişene veya bitene kadar bellekte kalır.",
+  "computer.deletePreview": "Önizlemeyi sil",
   "titlebar.settings": "Ayarlar",
   "sessions.today": "Bugün",
   "sessions.untitled": "Yeni sohbet",

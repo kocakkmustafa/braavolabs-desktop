@@ -1,4 +1,6 @@
 {
+  "computer.retention": "A captura usa uma pasta temporária privada neste Mac. O app tenta excluir o arquivo de imediato. A prévia fica na memória até ser excluída, substituída ou até a troca ou o fim da conversa ou da sessão de controle.",
+  "computer.deletePreview": "Excluir prévia",
   "titlebar.settings": "Configurações",
   "sessions.today": "Hoje",
   "sessions.untitled": "Nova conversa",

@@ -1,4 +1,6 @@
 {
+  "computer.retention": "La capture utilise un dossier temporaire privé sur ce Mac. L’application tente de supprimer le fichier aussitôt. L’aperçu reste en mémoire jusqu’à sa suppression, son remplacement, un changement ou la fin du chat ou de la session de contrôle.",
+  "computer.deletePreview": "Supprimer l’aperçu",
   "titlebar.settings": "Paramètres",
   "sessions.today": "Aujourd’hui",
   "sessions.untitled": "Nouvelle conversation",

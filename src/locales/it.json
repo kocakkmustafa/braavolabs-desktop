@@ -1,4 +1,6 @@
 {
+  "computer.retention": "La cattura usa una cartella temporanea privata sul Mac. Si tenta subito di eliminare il file. L’anteprima resta in memoria fino alla rimozione, sostituzione o al cambio o termine della chat o della sessione di controllo.",
+  "computer.deletePreview": "Elimina anteprima",
   "titlebar.settings": "Impostazioni",
   "sessions.today": "Oggi",
   "sessions.untitled": "Nuova chat",

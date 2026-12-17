@@ -368,3 +368,36 @@ it("ignores a retained Start button after disposal", async () => {
   start.handlers.get("click")!();
   expect(startSession).not.toHaveBeenCalled();
 });
+
+it("explains retention before capture and lets the user delete without stopping", async () => {
+  const { pane, root, shot, stop } = await setup();
+  expect(root.all().some(n => n.textContent.includes("private temporary folder"))).toBe(true);
+  const button = root.all().find(n => n.textContent === "Delete preview")!;
+  expect(button.hidden).toBe(true);
+  await pane.screenshot(app);
+  expect(button.hidden).toBe(false);
+  button.handlers.get("click")!();
+  expect(shot.src).toBeUndefined();
+  expect(button.hidden).toBe(true);
+  expect(stop).not.toHaveBeenCalled();
+  await pane.screenshot(app);
+  expect(shot.hidden).toBe(false);
+  pane.dispose();
+  expect(button.hidden).toBe(true);
+  expect(shot.src).toBeUndefined();
+});
+
+it.each(["delete", "switch"])("prevents late PNG after %s", async reason => {
+  const { pane, root, shot, dispatch } = await setup();
+  const pending = deferred<typeof image>();
+  dispatch.mockReturnValueOnce(pending.promise);
+  const capture = pane.screenshot(app);
+  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+  if (reason === "delete") root.all().find(n => n.textContent === "Delete preview")!.handlers.get("click")!();
+  else pane.discardPreview();
+  pending.resolve(image);
+  await capture;
+  expect(shot.src).toBeUndefined();
+  expect(shot.hidden).toBe(true);
+  pane.dispose();
+});
