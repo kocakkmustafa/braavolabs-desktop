@@ -2773,6 +2773,73 @@ struct BrowserTarget {
     stop_epoch: String,
 }
 
+async fn discover_launch_target(state: &BrowserHostState, epoch: u64, profile: &std::path::Path) -> Result<String, String> {
+    use futures_util::future::{select, Either};
+    // Hold the same cancellable opening slot as CDP connect across both
+    // startup waits. Dropping discovery also closes a pending HTTP stream.
+    let mut ticket = state.begin_connect(epoch)?;
+    let discovery = Box::pin(async {
+        let port = browser::wait_devtools_port(profile, std::time::Duration::from_secs(15)).await?;
+        let ws = browser::discover_ws_endpoint(port).await?;
+        Ok::<_, String>((port, ws))
+    });
+    let (port, ws) = match select(&mut ticket, discovery).await {
+        Either::Left(_) => return Err("browser launch cancelled".into()),
+        Either::Right((result, _)) => result?,
+    };
+    state.issue_target(epoch, port, &ws)?;
+    Ok(ws)
+}
+
+#[test]
+fn startup_discovery_stops_before_the_port_file_arrives() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let api = api_proxy::ApiState::default();
+        let state = &api.browser;
+        for logout in [false, true] {
+            let epoch = state.stop_epoch().unwrap();
+            let mut pending = Box::pin(discover_launch_target(state, epoch, root.path()));
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            if logout { api.retire_controls(); } else { state.request_disconnect().unwrap(); }
+            let result = tokio::time::timeout(std::time::Duration::from_secs(1), pending).await;
+            assert_eq!(result.unwrap().unwrap_err(), "browser launch cancelled");
+            assert!(state.begin_connect(state.stop_epoch().unwrap()).is_ok());
+        }
+    });
+}
+
+#[test]
+fn startup_discovery_closes_unresponsive_loopback_on_logout() {
+    use tokio::io::{AsyncReadExt, AsyncBufReadExt, BufReader};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let api = api_proxy::ApiState::default();
+        let state = &api.browser;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(root.path().join("DevToolsActivePort"), format!("{port}\n")).unwrap();
+        let discovery = discover_launch_target(state, state.stop_epoch().unwrap(), root.path());
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" { break; }
+            }
+            api.retire_controls();
+            assert_eq!(reader.read(&mut [0]).await.unwrap(), 0);
+        };
+        let both = futures_util::future::join(discovery, server);
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), both).await.unwrap();
+        assert_eq!(result.unwrap_err(), "browser launch cancelled");
+    });
+}
+
 /// Start or reuse a Chromium-family browser for the current login only.
 /// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
@@ -2793,9 +2860,7 @@ async fn browser_launch(
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .spawn().map_err(|e| format!("could not start the browser: {e}"))
     })?;
-    let port = browser::wait_devtools_port(&profile, std::time::Duration::from_secs(15)).await?;
-    let ws = browser::discover_ws_endpoint(port).await?;
-    state.issue_target(epoch, port, &ws)?;
+    let ws = discover_launch_target(&state, epoch, &profile).await?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
     }
