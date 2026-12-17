@@ -18,7 +18,7 @@ import { DaemonError } from "../daemon-client";
 // Execute the actual UI closures. Only paint, native confirmation and provider
 // transport are synthetic; owner checks and transcript persistence are real.
 const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const workspace = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderWorkspace")!;
+const workspace = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "mountWorkspace")!;
 function local(name: string) {
   let found: string | undefined;
   const visit = (n: ts.Node) => {

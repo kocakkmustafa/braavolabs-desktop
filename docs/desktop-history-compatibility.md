@@ -20,6 +20,12 @@ copies in place. Divergent copies require manual reconciliation. There is no
 reverse migration from the daemon on downgrade.
 
 Recheck workspace, Stop generation, active chat, cached snapshots and stored
-bytes before cleanup. Storage comparison detects prior writes but localStorage
-has no cross-window compare-and-swap. This does not version the CLI database
-or prove compatibility with a deployed service.
+bytes before cleanup. The active desktop workspace requests an exclusive
+origin-wide Web Lock before opening persisted history and releases it on
+teardown. When unavailable or occupied, new local drafts stay in memory
+for explicit export. That window cannot migrate or clear shared history and
+reports incomplete cleanup on logout. Reopen after the writer closes to retry.
+
+Compare stored bytes again before each write to detect stale clients. Legacy
+windows ignoring Web Locks can still race between comparison and write.
+This does not version the CLI database or prove deployed compatibility.

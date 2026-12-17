@@ -134,13 +134,16 @@ export function sessionNamespace(apiUrl: string, accessToken?: string): string |
   } catch { return null; }
 }
 type HistoryConfig = { apiUrl: string; token?: string };
-const verifiedOwners = new WeakMap<HistoryConfig, { apiUrl: string; token: string; key: string }>();
-export function rememberHistoryIdentity(cfg: HistoryConfig, authenticatedReply: { user?: { id?: string }; tenant?: { id?: string } }): boolean {
+const verifiedOwners = new WeakMap<HistoryConfig, { apiUrl: string; token: string; key: string; email?: string }>();
+export function rememberHistoryIdentity(cfg: HistoryConfig, authenticatedReply: { user?: { id?: string }; tenant?: { id?: string } }, email?: unknown): boolean {
   verifiedOwners.delete(cfg);
   const key = namespaceFromIdentity(cfg.apiUrl, authenticatedReply.user?.id, authenticatedReply.tenant?.id);
   if (!cfg.token || !key || sessionNamespace(cfg.apiUrl, cfg.token) !== key) return false;
-  verifiedOwners.set(cfg, { apiUrl: cfg.apiUrl, token: cfg.token, key });
+  verifiedOwners.set(cfg, { apiUrl: cfg.apiUrl, token: cfg.token, key, email: typeof email === "string" ? email : undefined });
   return true;
+}
+export function historyEmail(cfg: HistoryConfig): string {
+  return verifiedNamespace(cfg) ? verifiedOwners.get(cfg)?.email ?? "" : "";
 }
 export function forgetHistoryIdentity(cfg: HistoryConfig): void { verifiedOwners.delete(cfg); }
 function verifiedNamespace(cfg: HistoryConfig): string | null {
@@ -182,6 +185,8 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
   const load = () => retired ? [] : cache;
   const write = (sessions: ChatSession[]) => {
     const raw = JSON.stringify(sessions);
+    // Also reject changes from older clients which do not take our lock.
+    if (storage.getItem(storeKey) !== persisted) throw new Error("History changed");
     storage.setItem(storeKey, raw);
     persisted = raw;
     state.persistence = "saved";
@@ -270,18 +275,47 @@ let activeRuntimeStore: SessionStore | undefined;
 let activeRuntimeKey: string | undefined;
 let activeRuntimeConfig: HistoryConfig | undefined;
 
+// A window holds this origin-wide lock through synchronous saves, migration
+// cleanup and sign-out. Never expose account identifiers in Web Lock names.
+export function acquireHistoryWriter(): Promise<(() => void) | null> {
+  return new Promise(resolve => {
+    try {
+      const locks = globalThis.navigator?.locks;
+      if (!locks) { resolve(null); return; }
+      void locks.request("bv.sessions.writer.v2", { mode: "exclusive", ifAvailable: true }, lock => {
+        if (!lock) { resolve(null); return; }
+        return new Promise<void>(release => resolve(release));
+      }).catch(() => resolve(null));
+    } catch { resolve(null); }
+  });
+}
+
+let blockedWriter = false;
+
+/** Relinquish deletion authority before releasing the window lock. */
+export function retireHistoryWriter(store: SessionStore): void {
+  store.clearMemory();
+  if (activeRuntimeStore !== store) return;
+  activeRuntimeStore = undefined;
+  blockedWriter ||= !!activeRuntimeKey;
+  activeRuntimeKey = undefined;
+}
+
 /** Forget only the current runtime's scoped transcript and the old shared key.
  * A failed delete is visible; another account still opens a distinct namespace. */
 export function clearAllSessions(): boolean {
   activeRuntimeStore?.clearMemory(); activeRuntimeStore = undefined;
   if (activeRuntimeConfig) forgetHistoryIdentity(activeRuntimeConfig); activeRuntimeConfig = undefined;
   const key = activeRuntimeKey; activeRuntimeKey = undefined;
+  const blocked = blockedWriter;
+  blockedWriter = false;
   try {
     const storage = globalThis.localStorage;
-    if (!storage) return true;
+    if (!storage) return !blocked;
     if (key) storage.removeItem(key);
     // The unscoped v1 record has no verified owner. Ordinary logout must not
     // erase it; it is reserved for explicit owner-verified recovery/erasure.
+    if (blocked) return false;
     storage.removeItem("bv.account.email");
     return (!key || storage.getItem(key) === null) && storage.getItem("bv.account.email") === null;
   } catch { return false; }
@@ -289,11 +323,17 @@ export function clearAllSessions(): boolean {
 
 /** Unknown token identity/storage failure never falls back to the old shared
  * record. Legacy bytes remain untouched for owner-verified recovery. */
-export function resolveSessionStore(scope: { apiUrl: string; token?: string }): SessionStore {
+export function resolveSessionStore(scope: HistoryConfig, writer: boolean): SessionStore {
   activeRuntimeStore?.clearMemory();
   const key = verifiedNamespace(scope);
   activeRuntimeConfig = scope;
-  activeRuntimeKey = key ?? undefined;
+  blockedWriter = !!key && !writer;
+  activeRuntimeKey = writer ? key ?? undefined : undefined;
+  if (blockedWriter) {
+    const draft = createSessionStore({ getItem: () => null, setItem: () => {} }, undefined, { volatile: true });
+    activeRuntimeStore = { ...draft, status: () => ({ ...draft.status(), persistence: "failed" }) };
+    return activeRuntimeStore;
+  }
   try {
     const storage = globalThis.localStorage;
     if (!key) throw new Error("history identity unavailable");

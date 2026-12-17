@@ -99,6 +99,9 @@ import {
   type JobView,
 } from "./company";
 import {
+  acquireHistoryWriter,
+  retireHistoryWriter,
+  historyEmail,
   resolveSessionStore,
   rememberHistoryIdentity,
   groupSessions,
@@ -212,10 +215,12 @@ let stopEpoch = 0;
  * sign-out — so the NEXT account's approvals would mirror to the previous
  * account's phone, which could still steer and kill.
  */
+let renderGeneration = 0;
 let disposeWorkspace: (() => void) | null = null;
 let disposeMotionPreference: (() => void) | null = null;
 
 function runWorkspaceTeardown(): void {
+  renderGeneration++;
   // Fence IPC replies that have not yet opened an approval modal.
   stopEpoch++;
   const dispose = disposeWorkspace;
@@ -631,15 +636,8 @@ export function renderLogin(deps: UiDeps): void {
         return;
       }
       if (!isCurrentSession(cfg, signedIn)) return;
-      rememberHistoryIdentity(cfg, res.data);
-      // Email is identity, not a secret — localStorage (not the secure store)
-      // so the account row can show who is signed in.
-      try {
-        globalThis.localStorage?.setItem("bv.account.email", credentials.email);
-      } catch {
-        /* webview without storage — the account row just stays generic */
-      }
-      renderWorkspace(deps);
+      rememberHistoryIdentity(cfg, res.data, credentials.email);
+      await renderWorkspace(deps);
     } finally {
       attempt.release();
       btn.disabled = false;
@@ -685,11 +683,29 @@ function mapLoginErrorText(t: Translator, view: ReturnType<typeof toLoginError>)
 }
 
 // ── workspace (3-pane) ──────────────────────────────────────────────────────
-export function renderWorkspace(deps: UiDeps): void {
-  const { root, cfg, t } = deps;
+export async function renderWorkspace(deps: UiDeps): Promise<void> {
+  const { cfg } = deps;
   // A second render must not leave the previous one's bridge, governance
   // decorator or key listener alive (see runWorkspaceTeardown).
   runWorkspaceTeardown();
+  const workspaceOwner = captureSession(cfg);
+  const generation = renderGeneration;
+  const releaseWriter = await acquireHistoryWriter();
+  if (generation !== renderGeneration || !isCurrentSession(cfg, workspaceOwner)) { releaseWriter?.(); return; }
+  let store: ReturnType<typeof resolveSessionStore> | undefined;
+  try {
+    store = resolveSessionStore(cfg, !!releaseWriter);
+    mountWorkspace(deps, store, releaseWriter);
+  } catch (error) {
+    if (store) retireHistoryWriter(store);
+    releaseWriter?.();
+    throw error;
+  }
+}
+
+function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSessionStore>, releaseWriter: (() => void) | null): void {
+  const { root, cfg, t } = deps;
+  const workspaceOwner = captureSession(cfg);
   const prefs = initReducedMotion();
   root.innerHTML = "";
   let mode: Mode = "cascade";
@@ -772,7 +788,6 @@ export function renderWorkspace(deps: UiDeps): void {
 
   // Chat sessions (design v3 TODAY / EARLIER). List + switching live here;
   // the store itself is the pure, tested module in sessions.ts.
-  const sessionStore = resolveSessionStore(cfg);
   const storageNotice = el("div", "storage-notice");
   storageNotice.setAttribute("role", "status");
   const exportHistory = el("button", "set-btn", t("sessions.export"));
@@ -823,7 +838,6 @@ export function renderWorkspace(deps: UiDeps): void {
   // Configuration moved out of the rail and into Settings (design v3): the
   // rail is for what you're working on, Settings for how the app is wired.
   const keysSec = renderKeysSection(deps);
-  const workspaceOwner = captureSession(cfg);
   const laneBSec = renderLaneBSection(deps, () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner));
   const mcpSec = renderMcpSection(deps);
 
@@ -1083,12 +1097,7 @@ export function renderWorkspace(deps: UiDeps): void {
   settingsBtn.append(icon("settings", 16));
 
   // Account row (design v3 footer): who is signed in + the BYOK badge.
-  let accountEmail = "";
-  try {
-    accountEmail = globalThis.localStorage?.getItem("bv.account.email") ?? "";
-  } catch {
-    /* no storage — generic row */
-  }
+  const accountEmail = historyEmail(cfg);
   const account = el("div", "account-row");
   const avatar = el("div", "account-avatar mono", (t("rail.profileName")[0] ?? "•").toUpperCase());
   const accountMeta = el("div", "account-meta");
@@ -2961,13 +2970,15 @@ export function renderWorkspace(deps: UiDeps): void {
   // Everything this render owns beyond the DOM: the companion bridge + the
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
+    workspaceDisposed = true;
+    retireHistoryWriter(sessionStore);
+    releaseWriter?.();
     stopDispatch();
     if (activeDispatchStopper === stopDispatch) activeDispatchStopper = null;
     if (activeBrowserReset === browserPane?.reset) activeBrowserReset = null;
     browserPane?.dispose();
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
-    workspaceDisposed = true;
     keysSec.dispose();
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
