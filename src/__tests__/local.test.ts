@@ -180,3 +180,12 @@ describe("local chat recovery messages", () => {
     } finally { applyLocale(previous); }
   });
 });
+
+it("never auto-selects a remote alias or cloud tag for first local chat", async () => {
+  const remote = [{ name: "alias", remote_host: "elsewhere" }, { name: "alias2", remote_model: "external" },
+    { name: "vendor:cloud" }, { name: "vendor:7b-cloud" }];
+  const fetchImpl = vi.fn().mockResolvedValueOnce(resp(200, { models: [...remote, { name: "local:1" }] }))
+    .mockResolvedValueOnce(resp(200, { models: remote }));
+  await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).resolves.toBe("local:1");
+  await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow();
+});

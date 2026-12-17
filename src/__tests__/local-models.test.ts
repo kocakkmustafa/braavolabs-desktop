@@ -107,3 +107,15 @@ it.each(["cancel", "switch", "stop", "owner"])("ignores a late download after %s
   expect(root.child("select")).toBeUndefined();
   expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
+
+it("hides remote aliases without offering to overwrite them, even on an empty local list", async () => {
+  const fetchImpl = vi.fn().mockResolvedValue(ok({ models: [{ name: model, remote_host: "remote.invalid" }] }));
+  const { root } = panel(fetchImpl);
+  root.child("button").handlers.click();
+  await vi.waitFor(() => expect(root.child("input")).toBeDefined());
+  expect(root.child("select")).toBeUndefined();
+  const tag = root.child("input"); tag.value = model; tag.handlers.input();
+  expect(root.child("button").disabled).toBe(true);
+  root.child("button").handlers.click();
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});

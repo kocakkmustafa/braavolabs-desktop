@@ -12,7 +12,7 @@ export function validLocalTag(name: string): boolean {
 
 // Only the local Ollama library. Do not accept registry URLs, credentials,
 // redirects, or a remote build override for a disk-changing operation.
-export async function localModels(o: Options, pull?: string): Promise<string[]> {
+export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string> }> {
   if (o.host !== DEFAULT_OLLAMA_HOST && o.host !== "http://127.0.0.1:11434") throw Error("Unsupported host");
   if (pull !== undefined && !validLocalTag(pull)) throw Error("Invalid model tag");
   return withinRequestBudget(async signal => {
@@ -36,10 +36,14 @@ export async function localModels(o: Options, pull?: string): Promise<string[]> 
     }
     const tags = await request("/api/tags");
     if (!Array.isArray(tags.models)) throw Error("Missing model list");
-    const names: string[] = tags.models.flatMap((row: { name?: unknown; remote_host?: unknown } | null) =>
-      typeof row?.name === "string" && !row.remote_host && validLocalTag(row.name) ? [row.name] : []);
+    const names: string[] = tags.models.flatMap((row: { name?: unknown; remote_host?: unknown; remote_model?: unknown } | null) =>
+      typeof row?.name === "string" && !row.remote_host && !row.remote_model && validLocalTag(row.name) ? [row.name] : []);
     if (pull && !names.includes(pull)) throw Error("Model not installed");
-    return [...new Set(names)];
+    const installed = new Set<string>();
+    for (const row of tags.models) {
+      if (typeof row?.name === "string") installed.add(row.name.toLowerCase());
+    }
+    return { names: [...new Set(names)], installed };
   }, { signal: o.signal, timeoutMs: pull ? 1_800_000 : 10_000 });
 }
 
@@ -80,7 +84,7 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
       if (pull) { status.textContent = t("models.unknown"); root.append(status); }
     }));
     try {
-      const names = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
+      const { names, installed } = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
       if (!owned()) return;
       const select = document.createElement("select");
       select.className = "company-input";
@@ -96,10 +100,10 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
       tag.className = "company-input"; tag.dir = "ltr"; tag.placeholder = "name:tag";
       tag.setAttribute("aria-label", t("models.tag"));
       const download = button(t("update.download"), () => {
-        if (owned() && validLocalTag(tag.value) && !names.includes(tag.value)) void load(tag.value);
+        if (owned() && validLocalTag(tag.value) && !installed.has(tag.value)) void load(tag.value);
       });
       download.disabled = true;
-      tag.addEventListener("input", () => { download.disabled = !validLocalTag(tag.value) || names.includes(tag.value); });
+      tag.addEventListener("input", () => { download.disabled = !validLocalTag(tag.value) || installed.has(tag.value); });
       status.textContent = (pull ? t("models.installed", { model: pull }) + " " : names.length ? "" : t("models.empty") + " ") + t("models.notice");
       root.replaceChildren(status, ...(names.length ? [select] : []), tag, download,
         button(t("kill.closeBtn"), () => { if (owned()) reset(); }));
