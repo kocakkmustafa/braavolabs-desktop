@@ -1363,7 +1363,14 @@ export function renderWorkspace(deps: UiDeps): void {
   // BRA-UI-11: first-run setup, behind a default-OFF flag (bv.flags.setup = "1"). Flag off: nothing below is created.
   let setupUi: ReturnType<typeof mountSetup> | null = null;
   if (isSetupEnabled() && !isSetupDone()) {
-    const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog });
+    const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog,
+      onLocalChat: () => {
+        if (workspaceDisposed || !isCurrentSession(cfg, workspaceOwner)) return;
+        applySurface("chat");
+        pickMode("local");
+        ta.focus();
+      },
+    });
     root.append(setup.element);
   }
 

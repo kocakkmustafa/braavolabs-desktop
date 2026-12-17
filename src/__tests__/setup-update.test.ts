@@ -305,6 +305,24 @@ describe("permission rows come from real reports", () => {
 describe("setup flow (flag on)", () => {
   const t = makeT("en");
   const status = (over: Record<string, unknown> = {}) => ({ supported: true, accessibility: false, screenRecording: false, apps: [], allowApps: [], session: null, ...over });
+  it("opens local chat once after skipping a provider key, without vault writes", async () => {
+    stubDom();
+    const vault = createMemoryKeyVault(), storage = mem();
+    const add = vi.spyOn(vault, "add"), onLocalChat = vi.fn(), onClose = vi.fn();
+    const ui = mountSetup({ t, vault, storage, providers: ["openai"], onLocalChat, onClose });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.text()).toContain("Ollama");
+    el.button(t("setup.key.later")).click();
+    const open = el.button(t("setup.localChat"));
+    expect(onLocalChat).not.toHaveBeenCalled();
+    open.click(); open.click();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onLocalChat).toHaveBeenCalledOnce();
+    expect(add).not.toHaveBeenCalled();
+    expect(isSetupDone(storage)).toBe(true);
+  });
+
   it("walks permissions, key and ready; the key goes to the vault and the field is cleared; Finish remembers it", async () => {
     stubDom();
     const vault = createMemoryKeyVault();
@@ -802,4 +820,22 @@ describe("i18n (14 languages)", () => {
     for (const f of ["../update-view.ts", "../updater.ts"]) expect(read(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""), f).not.toMatch(/autoUpdate|installAnyway|ignoreSignature/i);
     expect(MESSAGES.en["about.manual"]).toMatch(/download and install/);
   });
+});
+
+it("hands setup to the current local composer without dispatching or touching a replacement workspace", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const source = read("../ui.ts");
+  const start = source.indexOf("onLocalChat: () => {");
+  const handler = source.slice(start, source.indexOf("\n      },", start) + 8);
+  const ctx = { applySurface: vi.fn(), pickMode: vi.fn(), ta: { focus: vi.fn() },
+    workspaceDisposed: false, cfg: {}, workspaceOwner: {}, isCurrentSession: vi.fn(() => true) };
+  const open = runInNewContext("({" + handler + "}).onLocalChat", ctx);
+  ctx.workspaceDisposed = true; open();
+  ctx.workspaceDisposed = false; ctx.isCurrentSession.mockReturnValueOnce(false); open();
+  expect(ctx.pickMode).not.toHaveBeenCalled();
+  expect(ctx.ta.focus).not.toHaveBeenCalled();
+  open();
+  expect(ctx.applySurface).toHaveBeenCalledExactlyOnceWith("chat");
+  expect(ctx.pickMode).toHaveBeenCalledExactlyOnceWith("local");
+  expect(ctx.ta.focus).toHaveBeenCalledOnce();
 });
