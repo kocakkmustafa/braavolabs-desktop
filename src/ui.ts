@@ -9,7 +9,7 @@ import { mountLocalModels } from "./local-models";
  */
 import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
-import { SETTINGS_PAGE_IDS, nextSettingsPage, type SettingsPageId } from "./settings-pages";
+import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { resolveTheme, THEMES } from "./theme";
 import type { Config } from "./config";
 import type { ModelSelection } from "./compare-selection";
@@ -1424,6 +1424,26 @@ export function renderWorkspace(deps: UiDeps): void {
     setRow(t("settings.hosts"), t("settings.hostsSub")),
     mcpSec,
   );
+
+  let scopeEnabled = false;
+  try { scopeEnabled = localStorage.getItem("bv.flags.sandboxStatus") === "1"; } catch { /* default off */ }
+  if (scopeEnabled && tauriInvoke) {
+    const check = el("button", "set-btn", t("update.checkNow"));
+    const status = el("span", "set-sub", t("sandbox.unknown"));
+    status.setAttribute("role", "status");
+    const row = setRow(t("sandbox.title"), "", check);
+    row.querySelector(".set-sub")!.replaceWith(status);
+    secConn.insertBefore(row, mcpSec);
+    check.addEventListener("click", async () => {
+      if (check.disabled || workspaceDisposed) return;
+      check.disabled = true;
+      status.textContent = t("update.checking");
+      const result = await settleWithin(sandboxStatus(tauriInvoke, t), STOP_STEP_TIMEOUT_MS);
+      if (workspaceDisposed) return;
+      status.textContent = result.ok ? result.value : t("sandbox.unknown");
+      check.disabled = false;
+    });
+  }
 
   // COMPANION — broadcast THIS workspace session to the relay so the phone
   // (same account — owner-binding needs no pairing) can watch, steer and
