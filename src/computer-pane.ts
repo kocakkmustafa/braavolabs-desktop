@@ -13,6 +13,7 @@ import type { Translator } from "./i18n";
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 export interface ComputerStatus {
+  generation: string;
   supported: boolean;
   accessibility: boolean;
   screenRecording: boolean;
@@ -254,7 +255,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         if (disposed || stopping || stopFailed || deps.stopping?.() || start.disabled || !sessionBox.contains(start)) return;
         start.disabled = true;
         try {
-          await invoke("computer_session_start", { ts: Date.now() });
+          await invoke("computer_session_start", { generation: s.generation, ts: Date.now() });
           if (sessionBox.contains(start)) await refresh();
         } catch (e) {
           if (!disposed && sessionBox.contains(start)) say(message(e), true);

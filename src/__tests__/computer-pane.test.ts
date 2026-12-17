@@ -35,7 +35,7 @@ async function setup() {
   const focus = () => events.dispatchEvent(new Event("focus"));
   vi.stubGlobal("document", { createElement: (tag: string) => new NodeStub(tag) });
   const state: ComputerStatus = {
-    supported: true, accessibility: true, screenRecording: true,
+    generation: "7", supported: true, accessibility: true, screenRecording: true,
     apps: [{ ...app, blocked: null }], allowApps: [app.bundleId],
     session: { id: "one", actions: 0, maxActions: 50, remainingSecs: 30, readGranted: false },
   };
@@ -48,7 +48,7 @@ async function setup() {
   const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
     if (cmd === "computer_set_allow") return save(args!.apps as string[]);
     if (cmd === "computer_status") return status();
-    if (cmd === "computer_session_start") return startSession();
+    if (cmd === "computer_session_start") return startSession(args);
     if (cmd === "computer_session_stop") return stop();
     if (cmd === "computer_dispatch") return dispatch();
     throw new Error(cmd);
@@ -182,6 +182,7 @@ describe("computer pane preview lifetime", () => {
     expect(pane.session.id).toBe("");
     root.all().find(n => n.textContent === "Start session")!.handlers.get("click")!();
     expect(startSession).toHaveBeenCalledOnce();
+    expect(startSession).toHaveBeenCalledWith(expect.objectContaining({ generation: "7" }));
   });
   it("requires an applied status after dispatch even when a new refresh is pending", async () => {
     const { pane, shot, state, status } = await setup();
