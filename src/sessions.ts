@@ -54,6 +54,8 @@ export interface SessionStore {
   /** Retire this handle permanently without changing disk. */
   clearMemory(): void;
   status(): SessionStatus;
+  canMigrate(): boolean;
+  clearImported(snapshots: ReadonlyMap<string, string>): boolean;
   export(): string;
   /** Newest-first. */
   list(): ChatSession[];
@@ -92,9 +94,9 @@ export function groupSessions<T extends { updatedAt: number } = ChatSession>(
 function sanitize(raw: unknown): { sessions: ChatSession[]; changed: boolean } {
   if (!Array.isArray(raw)) return { sessions: [], changed: true };
   const out: ChatSession[] = []; let changed = false;
-  const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+  const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 8.64e15;
   for (const row of raw) {
-    if (!row || typeof row !== "object" || typeof row.id !== "string" || !Array.isArray(row.entries)) { changed = true; continue; }
+    if (!row || typeof row !== "object" || typeof row.id !== "string" || !row.id.trim() || row.id.length > 200 || out.some(s => s.id === row.id) || !Array.isArray(row.entries)) { changed = true; continue; }
     const entries: SessionEntry[] = [];
     for (const entry of row.entries) {
       if (!entry || typeof entry !== "object" || !["user", "assistant", "error"].includes(entry.role)
@@ -157,9 +159,11 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
 
   let state: SessionStatus = { persistence: options.volatile ? "volatile" : "saved", truncated: false, ...(options.legacy ? { legacy: true } : {}) };
   let original = "";
+  let persisted: string | null = null;
   let cache: ChatSession[] = [];
   try {
-    original = storage.getItem(storeKey) ?? "[]";
+    persisted = storage.getItem(storeKey);
+    original = persisted ?? "[]";
     const parsed: unknown = JSON.parse(original);
     if (!Array.isArray(parsed)) throw new Error("invalid transcript");
     const result = sanitize(parsed); cache = result.sessions;
@@ -176,18 +180,42 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
   cache = bound(cache);
   let retired = false;
   const load = () => retired ? [] : cache;
+  const write = (sessions: ChatSession[]) => {
+    const raw = JSON.stringify(sessions);
+    storage.setItem(storeKey, raw);
+    persisted = raw;
+    state.persistence = "saved";
+  };
+  const canMigrate = () => {
+    if (retired || !storeKey.startsWith("bv.sessions.v2:") || state.persistence !== "saved" || state.truncated) return false;
+    try { return storage.getItem(storeKey) === persisted; }
+    catch { return false; }
+  };
   const save = (sessions: ChatSession[]) => {
     if (retired) return;
     cache = bound(sessions);
     // Preserve the original corrupt record for recovery/export. Never silently
     // overwrite it or evict 3/4 of history after a quota failure.
     if (state.persistence === "corrupt" || state.persistence === "volatile") return;
-    try { storage.setItem(storeKey, JSON.stringify(cache)); state.persistence = "saved"; }
+    try { write(cache); }
     catch { state.persistence = "failed"; }
   };
 
   return {
+    canMigrate,
+    clearImported(snapshots) {
+      if (!canMigrate()) return false;
+      const keep = cache.filter(s => !snapshots.has(s.id));
+      if (cache.length - keep.length !== snapshots.size ||
+          cache.some(s => snapshots.has(s.id) && snapshots.get(s.id) !== JSON.stringify(s))) return false;
+      try { write(keep); }
+      catch { state.persistence = "failed"; return false; }
+      original = persisted ?? "[]";
+      cache = keep;
+      return true;
+    },
     clearMemory() {
+      persisted = null;
       // Late callbacks can still hold this store after sign-out. Drop recovery
       // bytes as well as parsed entries and never recreate the old disk key.
       retired = true;

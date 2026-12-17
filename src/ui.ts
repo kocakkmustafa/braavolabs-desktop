@@ -2152,14 +2152,14 @@ export function renderWorkspace(deps: UiDeps): void {
   };
 
   // --- local daemon: probe, migrate, models, conversations, search ---
-  const refreshDaemonConversations = async () => {
-    if (!daemon || !daemonOnline) return;
+  const refreshDaemonConversations = async (current = () => !workspaceDisposed && daemonOnline) => {
+    if (!daemon || !current()) return;
     try {
       const list = await daemon.listConversations({ limit: 50 });
-      if (workspaceDisposed) return;
+      if (!current()) return;
       daemonConversations = list;
     } catch { /* keep the last list; the next turn or probe retries */ }
-    refreshSessionList();
+    if (current()) refreshSessionList();
   };
   const fillDaemonModels = (options: ModelOption[]) => {
     const previous = daemonModelSel.value;
@@ -2173,10 +2173,12 @@ export function renderWorkspace(deps: UiDeps): void {
     if (previous && Number(previous) < options.length) daemonModelSel.value = previous;
     daemonModelSel.style.display = mode === "daemon" && options.length ? "block" : "none";
   };
-  const refreshDaemonModels = async () => {
-    if (!daemon) return;
-    try { fillDaemonModels(modelOptions(await daemon.models())); }
-    catch { fillDaemonModels([]); }
+  const refreshDaemonModels = async (current: () => boolean) => {
+    if (!daemon || !current()) return;
+    try {
+      const options = modelOptions(await daemon.models());
+      if (current()) fillDaemonModels(options);
+    } catch { if (current()) fillDaemonModels([]); }
   };
   /** Selected model: a typed PROVIDER/model wins over the suggestion list. */
   const readDaemonModel = (): { provider: string; model: string } | { error: string } => {
@@ -2192,25 +2194,32 @@ export function renderWorkspace(deps: UiDeps): void {
     else daemonModelInput.value = `${provider}/${model}`;
   };
   let daemonProbe: Promise<void> | null = null;
-  const connectDaemon = (explicit = false): Promise<void> => daemonProbe ??= (async () => {
+  const connectDaemon = (explicit = false): Promise<void> => stopsRunning ? Promise.resolve() : daemonProbe ??= (async () => {
+    const epoch = stopEpoch;
+    const current = () => !workspaceDisposed && !stopsRunning && epoch === stopEpoch && isCurrentSession(cfg, workspaceOwner);
+    let online = false;
     try {
-      if (!daemon) { daemonOnline = false; return; }
+      if (!daemon || !current()) return;
       const status = await daemon.status();
-      if (workspaceDisposed) return;
-      daemonOnline = status.running;
-      if (!daemonOnline) return;
+      if (!current() || !status.running) return;
       // One-time move of the localStorage transcript into the daemon. Each
       // session is cleared only after the daemon confirmed it; re-runs skip.
-      const report = await migrateLocalSessions(daemon, sessionStore, { exclude: activeSession ? [activeSession.id] : [] }).catch(() => null);
-      if (workspaceDisposed) return;
+      const report = await migrateLocalSessions(daemon, sessionStore, {
+        exclude: activeSession ? [activeSession.id] : [],
+        eligible: id => current() && activeSession?.id !== id,
+      }).catch(() => null);
+      if (!current()) return;
+      await Promise.all([refreshDaemonModels(current), refreshDaemonConversations(current)]);
+      if (!current()) return;
+      online = true;
       if (report?.failed) migrationNote = t("sessions.importPartial");
       else if (report?.cleared) migrationNote = t("sessions.imported", { n: report.cleared });
-      await Promise.all([refreshDaemonModels(), refreshDaemonConversations()]);
     } catch {
-      daemonOnline = false;
+      online = false;
     } finally {
       daemonProbe = null;
-      if (!workspaceDisposed) {
+      if (current()) {
+        daemonOnline = online;
         historySearch.style.display = daemonOnline ? "" : "none";
         searchBtn.disabled = !daemonOnline;
         if (daemonOnline && !modeChosenByUser && mode === "cascade" && !dispatching) applyMode("daemon");

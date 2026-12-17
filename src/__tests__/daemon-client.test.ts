@@ -272,6 +272,10 @@ function idempotentImporter() {
   return {
     bodies,
     seen,
+    async getConversation(id: string) {
+      const c = bodies.flatMap(b => b.conversations).find(c => id === "cv_" + c.externalId)!;
+      return { conversation: { id, source: IMPORT_SOURCE }, messages: c.messages };
+    },
     async importConversations(source: string, conversations: ImportConversation[]) {
       bodies.push({ source, conversations });
       let imported = 0; let skipped = 0;
@@ -302,7 +306,7 @@ describe("localStorage → daemon migration", () => {
     const { store, storage } = seededStore();
     const daemon = idempotentImporter();
     const report = await migrateLocalSessions(daemon, store);
-    expect(report).toEqual({ attempted: 2, imported: 2, skipped: 0, cleared: 2, failed: 0, empty: 1 });
+    expect(report).toEqual({ version: 1, blocked: false, attempted: 2, imported: 2, skipped: 0, cleared: 2, failed: 0, empty: 1 });
     expect(daemon.bodies[0].source).toBe(IMPORT_SOURCE);
     expect(daemon.bodies[0].source).toBe("desktop-localstorage");
     expect(store.list().map(s => s.id)).toEqual(["s3"]);
@@ -323,6 +327,68 @@ describe("localStorage → daemon migration", () => {
     expect(report).toMatchObject({ imported: 0, skipped: 2, cleared: 2, failed: 0 });
     expect(daemon.seen.size).toBe(2);
     expect(store.list().map(s => s.id)).toEqual(["s3"]);
+  });
+
+  it.each([
+    { imported: -1, skipped: 3 }, { imported: 3, skipped: 0 }, { imported: 1.5, skipped: 0.5 },
+    { imported: 2, skipped: 0, ids: ["a", "a"] }, { imported: 2, skipped: 0, ids: [] },
+  ])("keeps malformed acknowledgments local %j", async result => {
+    const { store } = seededStore();
+    const client = { importConversations: async () => ({ ids: ["a", "b"], ...result }) };
+    expect(await migrateLocalSessions(client, store)).toMatchObject({ cleared: 0, failed: 2 });
+    expect(store.list()).toHaveLength(3);
+  });
+
+  it("preserves late edits across restart even when the daemon skips the same ID", async () => {
+    const { store, storage } = seededStore();
+    const daemon = idempotentImporter();
+    const pending = migrateLocalSessions(daemon, store);
+    store.append("s1", { role: "user", mode: "local", text: "late", at: 4000 });
+    expect(await pending).toMatchObject({ failed: 2, cleared: 0 });
+    const reopened = createSessionStore(storage, undefined, { key: "bv.sessions.v2:test" });
+    expect(await migrateLocalSessions(daemon, reopened)).toMatchObject({ failed: 2, cleared: 0 });
+    expect(reopened.get("s1")?.entries.at(-1)?.text).toBe("late");
+  });
+
+  it.each(["retire", "stop", "disk", "quota"])("does not commit stale cleanup on %s", async reason => {
+    const { store, storage } = seededStore();
+    let live = true;
+    const pending = migrateLocalSessions(idempotentImporter(), store, { eligible: () => live });
+    if (reason === "retire") store.clearMemory();
+    if (reason === "stop") live = false;
+    if (reason === "disk") storage.raw.set("bv.sessions.v2:test", "other writer");
+    if (reason === "quota") storage.setItem = () => { throw Error("quota"); };
+    const before = [...storage.raw];
+    expect(await pending).toMatchObject({ failed: 2, cleared: 0 });
+    expect([...storage.raw]).toEqual(before);
+    if (reason === "quota") expect(store.list()).toHaveLength(3);
+  });
+
+  it("quarantines legacy, duplicate and future records without reporting contents", async () => {
+    const { storage, store } = seededStore();
+    const daemon = idempotentImporter();
+    for (const [key, raw] of [
+      ["bv.sessions.v1", JSON.stringify(store.list())],
+      ["bv.sessions.v2:test", JSON.stringify([store.get("s1"), store.get("s1")])],
+      ["bv.sessions.v2:test", JSON.stringify({ version: 9, sessions: store.list() })],
+    ]) {
+      storage.raw.set(key, raw);
+      const report = await migrateLocalSessions(daemon, createSessionStore(storage, undefined, { key }));
+      expect(report).toMatchObject({ version: 1, blocked: true, attempted: 0 });
+      expect(JSON.stringify(report)).not.toContain("question");
+      expect(storage.raw.get(key)).toBe(raw);
+    }
+    expect(daemon.bodies).toHaveLength(0);
+  });
+
+  it("does not export removed transcripts as recovery after later truncation", async () => {
+    const { storage } = seededStore();
+    const reopened = createSessionStore(storage, undefined, { key: "bv.sessions.v2:test" });
+    expect((await migrateLocalSessions(idempotentImporter(), reopened)).cleared).toBe(2);
+    reopened.append("s3", { role: "user", mode: "local", text: "x".repeat(5000), at: 5000 });
+    expect(reopened.status().truncated).toBe(true);
+    expect(reopened.export()).not.toContain("first question");
+    expect((await migrateLocalSessions(idempotentImporter(), reopened)).blocked).toBe(true);
   });
 
   it("leaves the session open in the chat pane alone", async () => {
@@ -368,7 +434,7 @@ describe("localStorage → daemon migration", () => {
     const flaky = { importConversations: async (_s: string, cs: ImportConversation[]) => {
       call += 1;
       if (call === 2) throw new Error("413");
-      return { imported: cs.length, skipped: 0, ids: [] };
+      return { imported: cs.length, skipped: 0, ids: cs.map(c => c.externalId) };
     } };
     const report = await migrateLocalSessions(flaky, store);
     expect(report.failed).toBeGreaterThan(0);
