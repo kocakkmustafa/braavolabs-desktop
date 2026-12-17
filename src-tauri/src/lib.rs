@@ -2422,7 +2422,9 @@ struct BrowserResult {
 /// completed dispatch had already put back, wrongly dropping the NEXT one).
 #[derive(Default)]
 struct BrowserSession {
+    // Drop the dedicated process before cleaning its private session directory.
     process: Option<BrowserProcess>,
+    profile: Option<tempfile::TempDir>,
     // Returned with the launch endpoint, before the webview queues browser_connect.
     stop_epoch: u64,
     // Dropping this sender wakes the opening socket and invalidates its install ticket.
@@ -2528,6 +2530,22 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        Ok(Self::disconnect(&mut s))
+    }
+
+    // Retire the socket, queued opens and process ownership atomically. Stop
+    // alone keeps the same login's browser profile available for reconnect.
+    fn retire_owner(&self) {
+        let (child, profile) = {
+            let mut s = self.0.lock().unwrap_or_else(|err| err.into_inner());
+            Self::disconnect(&mut s);
+            (s.process.take(), s.profile.take())
+        };
+        drop(child);
+        drop(profile);
+    }
+
+    fn disconnect(s: &mut BrowserSession) -> DisconnectOutcome {
         s.stop_epoch = s.stop_epoch.wrapping_add(1);
         let opening = s.opening.take().is_some_and(|tx| !tx.is_closed());
         let outcome = disconnect_decision(s.conn.is_some(), s.dispatch_active());
@@ -2536,10 +2554,10 @@ impl BrowserHostState {
             DisconnectOutcome::DeferredInFlight => {
                 if let Some(tx) = &s.in_flight { tx.send_replace(()); }
             }
-            DisconnectOutcome::Nothing if opening => return Ok(DisconnectOutcome::CancelledOpen),
+            DisconnectOutcome::Nothing if opening => return DisconnectOutcome::CancelledOpen,
             _ => {}
         }
-        Ok(outcome)
+        outcome
     }
 
     fn stop_epoch(&self) -> Result<u64, String> {
@@ -2650,8 +2668,11 @@ struct BrowserProcess(std::process::Child);
 
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if self.0.kill().is_ok() {
+            let _ = self.0.wait();
+        } else {
+            let _ = self.0.try_wait();
+        }
     }
 }
 
@@ -2663,12 +2684,39 @@ impl BrowserHostState {
         spawn: impl FnOnce(&std::path::Path) -> Result<std::process::Child, String>,
     ) -> Result<(std::path::PathBuf, bool), String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
-        let _ = epoch;
-        let profile = root.join("browser-profile");
-        std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-        let running = s.process.as_mut().is_some_and(|child| matches!(child.0.try_wait(), Ok(None)));
+        if epoch != s.stop_epoch {
+            return Err("browser launch cancelled".into());
+        }
+        if s.profile.is_none() {
+            // Never adopt the old unscoped config profile or reuse a directory
+            // after restart. The host owns selection, independent of JWT claims.
+            let parent = root.join("browser-profile");
+            std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let profile = builder.prefix("session-").tempdir_in(parent)
+                .map_err(|_| "cannot create private browser profile")?;
+            if profile.path().to_str().is_none() {
+                return Err("unsupported browser profile path".into());
+            }
+            s.profile = Some(profile);
+        }
+        let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
+        let running = match &mut s.process {
+            Some(child) => child.0.try_wait().map_err(|_| "cannot check browser process")?.is_none(),
+            None => false,
+        };
         if !running {
-            let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+            s.process = None;
+            match std::fs::remove_file(profile.join("DevToolsActivePort")) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("cannot reset browser endpoint".into()),
+            }
             s.process = Some(BrowserProcess(spawn(&profile)?));
         }
         Ok((profile, running))
@@ -2682,9 +2730,8 @@ struct BrowserTarget {
     stop_epoch: String,
 }
 
-/// Start (or reuse) a Chromium-family browser with the app's own profile
-/// (`<app config>/browser-profile`: separate cookies, history and sign-ins from the
-/// user's everyday browser) and return its loopback page-target WebSocket URL for
+/// Start or reuse a Chromium-family browser for the current login only.
+/// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
 #[tauri::command]
 async fn browser_launch(
@@ -2696,7 +2743,7 @@ async fn browser_launch(
     let epoch = state.stop_epoch()?;
     let stop_epoch = epoch.to_string();
     let ts = ts.unwrap_or(0);
-    let root = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let (profile, running) = state.launch_profile(&root, epoch, |profile| {
         let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
             .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
@@ -2706,6 +2753,7 @@ async fn browser_launch(
     })?;
     let port = browser::wait_devtools_port(&profile, std::time::Duration::from_secs(15)).await?;
     let ws = browser::discover_ws_endpoint(port).await?;
+    if state.stop_epoch()? != epoch { return Err("browser launch cancelled".into()); }
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
     }

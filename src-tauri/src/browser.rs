@@ -986,7 +986,7 @@ pub fn chromium_candidates() -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Arguments for a separate, persistent profile with a loopback DevTools port the
+/// Arguments for a separate, login-scoped profile with a loopback DevTools port the
 /// browser picks itself (written to `DevToolsActivePort` in the profile).
 pub fn launch_args(profile: &std::path::Path) -> Vec<String> {
     vec![
@@ -1800,6 +1800,40 @@ mod profile_tests {
     use super::*;
 
     #[test]
+    fn chromium_profile_is_private_and_never_adopts_a_previous_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("browser-profile");
+        std::fs::create_dir(&legacy).unwrap();
+        let marker = legacy.join("DevToolsActivePort");
+        std::fs::write(&marker, "legacy").unwrap();
+        let api = crate::api_proxy::ApiState::default();
+        let state = &api.browser;
+        let attempt = || {
+            let mut seen = None;
+            let result = state.launch_profile(root.path(), state.stop_epoch().unwrap(), |path| {
+                seen = Some(path.to_owned());
+                Err("no browser".into())
+            });
+            assert!(result.is_err());
+            seen.unwrap()
+        };
+        let epoch = state.stop_epoch().unwrap();
+        let a = attempt();
+        assert_eq!(a, attempt());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(a.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        api.retire_controls();
+        assert!(!a.exists());
+        assert!(state.launch_profile(root.path(), epoch, |_| panic!("stale launch")).is_err());
+        let b = attempt();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "legacy");
+    }
+
+    #[test]
     fn chromium_account_change_separates_profile_tab_and_cookies() {
         let exe = std::path::Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
         if !exe.is_file() { return; }
@@ -1833,6 +1867,12 @@ mod profile_tests {
             assert_eq!(cookies(&mut a).await[0]["value"], "owner-a");
             drop(a);
             assert_eq!(open(), (first.clone(), true));
+            state.request_disconnect().unwrap();
+            assert_eq!(open(), (first.clone(), true));
+            let mut same = connect(&first).await;
+            assert_eq!(cookies(&mut same).await[0]["value"], "owner-a");
+            assert_eq!(same.eval("window.name").await.unwrap(), "owner-a");
+            drop(same);
             api.retire_controls();
             let (second, reused) = open();
             let mut b = connect(&second).await;

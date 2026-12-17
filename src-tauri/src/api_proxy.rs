@@ -445,7 +445,7 @@ impl ApiState {
     // Called only while holding the credential epoch for the outgoing owner.
     pub(super) fn retire_controls(&self) {
         self.computer.retire();
-        let _ = self.browser.request_disconnect();
+        self.browser.retire_owner();
     }
 
     fn epoch_guard(&self) -> std::sync::MutexGuard<'_, u64> {
