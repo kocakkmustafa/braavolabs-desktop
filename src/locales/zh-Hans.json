@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "关闭微动画（始终遵循系统的减少动态效果设置）",
   "settings.telemetry": "遥测",
   "settings.telemetrySub": "无 — 本应用不含分析或跟踪代码",
+  "kill.compareUnknown": "未确认取消，服务器可能继续比较。",
+  "kill.compareFinished": "比较已结束。",
   "kill.title": "停止所有活动？",
   "kill.body": "将拒绝以下请求并断开所列连接。此操作无法撤销。",
   "kill.scopeApprovals": "所有待审批请求 → 拒绝（出错时阻止执行）",

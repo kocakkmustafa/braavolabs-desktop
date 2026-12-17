@@ -15,13 +15,13 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
+interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
     activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
-    activeDispatchStopper: () => { order.push("fence"); },
+    activeDispatchStopper: opts.dispatch ?? (() => { order.push("fence"); }),
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0, stopEpoch: 0,
     activeDaemonStopper: daemon && (async () => { order.push((ctx.stopsRunning as number) > 0 ? "daemon(flag on)" : "daemon(flag OFF)"); return daemon(); }),
@@ -131,7 +131,7 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
   it("the worst case is measured, not added up: with EVERY step hanging (native, both phone lines, daemon, relay, browser) Stop still ends within 20 s of virtual time", async () => {
     vi.useFakeTimers();
     const never = () => new Promise<never>(() => {});
-    const { ctx, result } = run(never, { invalidate: never, relay: never, browser: never, audit: never });
+    const { ctx, result } = run(never, { dispatch: async () => "unknown", invalidate: never, relay: never, browser: never, audit: never });
     let settled = false;
     void result.then(() => { settled = true; });
     const t0 = Date.now();
@@ -139,7 +139,7 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     const elapsed = Date.now() - t0;
     expect(settled).toBe(true);
     expect(elapsed).toBeLessThanOrEqual(20_000);
-    // 4 s native and browser together + 1.5 s phone + 8 s daemon + 1.5 s phone + 4 s relay = 19 s: a step that lost its limit would show here
+    // 4 s native and browser together + 1.5 s phone + 8 s daemon + 1.5 s phone + 0.9 s Compare audit + 4 s relay = 19.9 s: a step that lost its limit would show here
     expect(elapsed).toBeGreaterThanOrEqual(19_000);
     expect(ctx.stopsRunning).toBe(0);
   });
@@ -387,4 +387,13 @@ it("checks ownership again after the first phone audit", async () => {
   expect(audit).toHaveBeenCalledOnce();
   expect(previous).not.toHaveBeenCalled();
   expect(fresh).not.toHaveBeenCalled();
+});
+
+
+it("passes hard Stop to dispatch and tells the phone about uncertain Compare before teardown", async () => {
+  const dispatch = vi.fn(async (_hard: boolean) => "unknown");
+  const { order, result } = run(null, { dispatch });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(true);
+  expect(await result).toMatchObject({ compare: "unknown", relay: "stopped" });
+  expect(order.slice(-2)).toEqual(["phone:WARNING stop:warn", "relay"]);
 });

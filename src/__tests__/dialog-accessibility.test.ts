@@ -86,7 +86,10 @@ it("only an opted-in unclaimed workspace Escape starts Stop and shows that same 
     localStorage: { getItem }, deps, killEverything, showKillDialog };
   const key = runInNewContext(js + ";onWorkspaceKey", ctx);
   const event = { key: "Escape", isTrusted: true, preventDefault: vi.fn() };
+  const voiceChat = { active: true, end: vi.fn() };
+  Object.assign(ctx, { voiceChat });
   key(event);
+  expect(voiceChat.end).toHaveBeenCalledOnce();
   expect(getItem).toHaveBeenCalledWith("bv.flags.escapeStop");
   getItem.mockImplementationOnce(() => { throw Error("disabled"); }).mockReturnValue("1");
   key(event);
@@ -101,6 +104,7 @@ it("only an opted-in unclaimed workspace Escape starts Stop and shows that same 
   expect(killEverything).not.toHaveBeenCalled();
   expect(event.preventDefault).not.toHaveBeenCalled();
   key(event);
+  expect(voiceChat.end).toHaveBeenCalledTimes(2);
   expect(event.preventDefault).toHaveBeenCalledOnce();
   expect(killEverything).toHaveBeenCalledExactlyOnceWith(deps.gov);
   expect(showKillDialog).toHaveBeenCalledExactlyOnceWith(deps, pending);

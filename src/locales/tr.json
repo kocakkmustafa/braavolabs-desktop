@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "Tüm mikro-animasyonları kapat (işletim sistemi ayarı her zaman kazanır)",
   "settings.telemetry": "Telemetri",
   "settings.telemetrySub": "Yok — bu uygulamada analitik/izleme kodu bulunmuyor",
+  "kill.compareUnknown": "Karşılaştırmanın iptali doğrulanamadı. Sunucudaki işlem sürebilir.",
+  "kill.compareFinished": "Karşılaştırma zaten sona erdi.",
   "kill.title": "Her şey durdurulsun mu?",
   "kill.body": "Aşağıda listelenenler reddedilir ve bağlantıları kesilir. Geri alınamaz.",
   "kill.scopeApprovals": "açık her onay isteği → reddedilir (fail-closed)",

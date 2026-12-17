@@ -191,7 +191,8 @@ function settleAllApprovals(outcome: ApprovalOutcome): number {
 }
 
 /** Set while the companion broadcast is live so the kill switch can stop it. */
-let activeDispatchStopper: (() => void) | null = null;
+type CompareStop = "cancelled" | "finished" | "unknown";
+let activeDispatchStopper: ((hard?: boolean) => Promise<CompareStop> | undefined) | null = null;
 let activeComputerStop: (() => Promise<boolean>) | null = null;
 let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
@@ -247,7 +248,7 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
  * and governed browser connection. Remote completion and descendants remain
  * unknown, and each independent cleanup proceeds even if another fails.
  */
-async function killEverything(gov: Governance): Promise<{ approvals: number; native: boolean; computer: "inactive" | "stopped" | "failed"; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
+async function killEverything(gov: Governance): Promise<{ compare?: CompareStop; approvals: number; native: boolean; computer: "inactive" | "stopped" | "failed"; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
   stopEpoch++;
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
@@ -259,7 +260,7 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
     const approvals = settleAllApprovals({ approved: false });
     activeBrowserReset?.();
     // This host fence also cancels a native dialog already awaiting Allow.
-    activeDispatchStopper?.();
+    const comparePending = activeDispatchStopper?.(true);
     const computer = (async () => {
       if (!activeComputerStop) return "inactive";
       try {
@@ -296,6 +297,12 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
       }),
     });
 
+    const compare = comparePending ? await comparePending : undefined;
+    if (compare && audit && activeAuditSender === audit) {
+      const message = compare === "cancelled" ? "stop: Compare cancelled; in-flight calls may still finish and incur costs"
+        : compare === "finished" ? "stop: Compare already finished" : "WARNING stop: Compare cancellation unconfirmed; server work may continue";
+      await settleWithin(Promise.resolve().then(() => activeAuditSender === audit ? audit(message) : undefined), 900);
+    }
     let relay: "stopped" | "failed" | "inactive" = "inactive";
     if (stopRelay && activeRelayStopper === stopRelay) {
       activeRelayStopper = null;
@@ -304,7 +311,7 @@ async function killEverything(gov: Governance): Promise<{ approvals: number; nat
       relay = (await settleWithin(stopRelay(), STOP_STEP_TIMEOUT_MS)).ok ? "stopped" : "failed";
     }
 
-    return { approvals, native, computer: await computer, browser: await browser, relay, daemon };
+    return { compare, approvals, native, computer: await computer, browser: await browser, relay, daemon };
   } finally {
     stopsRunning -= 1;
   }
@@ -1172,7 +1179,7 @@ export function renderWorkspace(deps: UiDeps): void {
   const cancelBtn = el("button", "set-btn cancel-btn", t("chat.cancel"));
   cancelBtn.style.display = "none";
   let dispatchController: AbortController | null = null;
-  let compareOperation: { controller: AbortController; cancel(): Promise<void> } | null = null;
+  let compareOperation: { controller: AbortController; cancel(): Promise<void>; hardStop(): Promise<CompareStop> } | null = null;
   const clearCompareOperation = () => {
     const operation = compareOperation;
     compareOperation = null;
@@ -1188,7 +1195,8 @@ export function renderWorkspace(deps: UiDeps): void {
     void daemon.abort(turn.conversationId).catch(() => daemon.cancelStream(turn.conversationId));
     if (disconnect) { daemonTurn = null; void daemon.cancelStream(turn.conversationId); }
   };
-  const stopDispatch = () => {
+  const stopDispatch = (hard = false) => {
+    const compare = hard ? compareOperation?.hardStop() : undefined;
     companyPanel?.discardReview();
     localModels?.reset();
     chatMotionVersion += 1;
@@ -1198,7 +1206,16 @@ export function renderWorkspace(deps: UiDeps): void {
     for (const row of thinkingMotions.keys()) removeThinking(row);
     setChatMotion("idle", t("chat.stopped"));
     // The old run's finally will not free voice chat's lane (it no longer owns the workspace): drop a waiting sentence and listen.
-    voiceChat?.cancelTurn();
+    if (hard) {
+      // A global stop must never rearm a microphone or drain a queued sentence.
+      voiceCurrent = 0;
+      try { if (voiceChat?.active) voiceChat.end(); } catch { /* continue native cleanup */ }
+      micBtn?.setAttribute("aria-pressed", "false");
+      micBtn?.setAttribute("aria-label", t("chat.voiceStart"));
+      try { voice.abortDictation("dictation"); } catch { /* unavailable */ }
+      try { voice.stopSpeaking(); } catch { /* unavailable */ }
+    } else voiceChat?.cancelTurn();
+    return compare;
   };
   activeDispatchStopper = stopDispatch;
   const cancelCurrentCompare = () => {
@@ -1218,11 +1235,14 @@ export function renderWorkspace(deps: UiDeps): void {
     micBtn.setAttribute("aria-pressed", "false");
     const idle = () => { micBtn.setAttribute("aria-pressed", "false"); micBtn.setAttribute("aria-label", t("chat.voiceStart")); };
     micBtn.addEventListener("click", () => {
+      if (stopsRunning) return;
       if (voice.listening) { voice.stopDictation(); return; }
+      const epoch = stopEpoch;
+      const current = () => !workspaceDisposed && epoch === stopEpoch && isCurrentSession(cfg, workspaceOwner);
       const started = voice.dictate(getLocale(), ta.value, {
-        onText: (text) => { if (!workspaceDisposed) { ta.value = text; ta.dispatchEvent(new Event("input")); } },
+        onText: (text) => { if (current()) { ta.value = text; ta.dispatchEvent(new Event("input")); } },
         onEnd: (error) => {
-          if (workspaceDisposed) return;
+          if (!current()) return;
           idle();
           if (!error || error.kind === "no-speech") return;
           hint.textContent = error.kind === "denied" ? t("chat.voiceDenied") : t("chat.voiceFailed", { detail: error.detail });
@@ -1254,7 +1274,7 @@ export function renderWorkspace(deps: UiDeps): void {
     const dismissIntro = () => { intro?.remove(); intro = null; };
     const onAction = (id: VcAction) => {
       const vc = voiceChat;
-      if (!vc) return;
+      if (!vc || stopsRunning) return;
       if (id === "end") vc.end();
       else if (id === "cancel") {
         // A busy sentence is still waiting; the running reply belongs to something else: leave it alone.
@@ -1304,7 +1324,7 @@ export function renderWorkspace(deps: UiDeps): void {
     });
     waveBtn.addEventListener("click", () => {
       const vc = voiceChat;
-      if (!vc) return;
+      if (!vc || stopsRunning) return;
       if (vc.active) { vc.end(); return; }
       if (voice.listening) voice.stopDictation();
       voice.stopSpeaking();
@@ -1708,17 +1728,17 @@ export function renderWorkspace(deps: UiDeps): void {
     // and focus is in the chat (or nowhere in particular), never inside another dialog.
     const focus = document.activeElement;
     const inChat = !focus || focus === document.body || chat.contains(focus);
-    if (e.key === "Escape" && voiceChat?.active && !e.defaultPrevented && !settingsOpen && !nowOpen && inChat) voiceChat.end();
-    else if (e.key === "Escape" && settingsOpen) setSettings(false);
+    const voiceEscape = e.key === "Escape" && voiceChat?.active && !e.defaultPrevented && !settingsOpen && !nowOpen && inChat;
+    if (e.key === "Escape" && settingsOpen) setSettings(false);
     else if (e.key === "Escape" && nowOpen) { setNow(false); nowBtn.focus(); }
-    else if (e.key === "Escape" && e.isTrusted && !e.defaultPrevented && !e.repeat &&
-      !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !workspaceDisposed &&
-      !stopsRunning && isCurrentSession(cfg, workspaceOwner) &&
-      !Array.from(document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]'))
-        .some(dialog => dialog.getClientRects().length > 0)) {
-      // BRA-231: opt-in workspace shortcut. Dialogs and panels own Escape first.
-      try { if (localStorage.getItem("bv.flags.escapeStop") !== "1") return; }
-      catch { return; }
+    else if (e.key === "Escape" && !e.defaultPrevented) {
+      let enabled = false;
+      try { enabled = localStorage.getItem("bv.flags.escapeStop") === "1"; } catch { /* default off */ }
+      if (!enabled) { if (voiceEscape) voiceChat?.end(); return; }
+      if (!e.isTrusted || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || workspaceDisposed ||
+          stopsRunning || !isCurrentSession(cfg, workspaceOwner) ||
+          Array.from(document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]'))
+            .some(dialog => dialog.getClientRects().length > 0)) return;
       e.preventDefault();
       void showKillDialog(deps, killEverything(deps.gov));
     }
@@ -2404,7 +2424,7 @@ export function renderWorkspace(deps: UiDeps): void {
   };
 
   const run = async (retry?: { text: string; mode: Mode }, voiceTurn?: { text: string; token: number }) => {
-    if (workspaceDisposed || dispatching) return;
+    if (workspaceDisposed || dispatching || stopsRunning) return;
     const runMode = retry?.mode ?? mode;
     const text = retry?.text ?? voiceTurn?.text ?? ta.value.trim();
     if (!text) {
@@ -2646,14 +2666,31 @@ export function renderWorkspace(deps: UiDeps): void {
         await runDaemonTurn(wire, ownsRun, thinkingRow, setRunMotion, showAnswerMotion, voiceAnswer);
         if (ownsRun()) bumpActivity();
       } else {
+        // Polling and its abort signal are local. Cancel the server job separately
+        // using only the original session, including a late start acknowledgement.
+        let hardStopped = false;
+        const stopResearch = async (id: string): Promise<CompareStop> => {
+          if (!id || workspaceDisposed || !isCurrentSession(cfg, owner)) return "unknown";
+          const cancel = new AbortController();
+          try {
+            const reply = await settleWithin(cancelCompare(cfg, id, { save: deps.persist, signal: cancel.signal }), STOP_STEP_TIMEOUT_MS);
+            if (!reply.ok) return "unknown";
+            return reply.value.status === "CANCELLED" ? "cancelled" : "finished";
+          } catch { return "unknown"; }
+          finally { cancel.abort(); }
+        };
+        compareOperation = { controller, cancel: async () => {},
+          hardStop: async () => { hardStopped = true; return "unknown"; } };
         const stub = await startCompare(cfg, { companyId: runCompanyId, query: wire,
-          ...(runSelections !== undefined ? { selections: runSelections } : {}) }, { signal: controller.signal });
+          ...(runSelections !== undefined ? { selections: runSelections } : {}) }, { signal: controller.signal, retainAck: () => hardStopped });
+        if (hardStopped) { await stopResearch(stub.id); return; }
         if (!ownsRun()) return;
         let finishCancellation!: (result: { status: "CANCELLED"; error: string }) => void;
         const cancelled = new Promise<{ status: "CANCELLED"; error: string }>(resolve => { finishCancellation = resolve; });
         let cancelling = false;
         const operation = {
           controller,
+          hardStop: () => stopResearch(stub.id),
           cancel: async () => {
             const current = () => ownsRun() && compareOperation === operation;
             if (!current() || cancelling) return;
@@ -3200,6 +3237,8 @@ function showKillDialog(deps: UiDeps, started?: ReturnType<typeof killEverything
           el("div", undefined, `✓ ${t("kill.doneApprovals", { n: r.approvals })}`),
           el("div", undefined, t(r.native ? "kill.doneNative" : "kill.failedNative")),
           el("div", undefined, t("chat.stopped")),
+          ...(r.compare ? [el("div", r.compare === "unknown" ? "kill-warn" : undefined,
+            t(r.compare === "cancelled" ? "chat.cancelled" : r.compare === "finished" ? "kill.compareFinished" : "kill.compareUnknown"))] : []),
           el(
             "div",
             undefined,

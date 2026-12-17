@@ -1,3 +1,4 @@
+import { settleWithin } from "../hard-stop";
 import { formatUsd } from "../i18n";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -31,7 +32,7 @@ function local(name: string) {
 const gates = ["gateAction", "gateForToken"].map(name => source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source)).join("\n");
 const compiled = ts.transpileModule(`${gates}\nlet mode='cascade', dispatching=false, chatMotionVersion=0, workspaceDisposed=false, activeSession=null, nextDispatchRemote=false, daemonTurn=null, activeDaemonConv=null, daemonOnline=true, voiceCurrent=0, voiceChat=null;\n${local("dispatchController")}
 ${local("compareOperation")}\n${local("clearCompareOperation")}\n${local("stopDaemonTurn")}\n${local("stopDispatch")}
-${local("cancelCurrentCompare")}\n${local("record")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, stop:stopDispatch, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+${local("cancelCurrentCompare")}\n${local("record")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -56,7 +57,7 @@ function fixture(mode = "cascade") {
   const ollamaChat = vi.fn(async () => localReply);
   const directChat = vi.fn(async () => localReply);
   const get = vi.fn(async () => "synthetic-key-placeholder");
-  const startCompare = vi.fn(async () => ({ id: "synthetic-research", status: "PENDING" }));
+  const startCompare = vi.fn(async (_cfg: Config, _params: client.CompareParams, _opts: Parameters<typeof client.startCompare>[2]) => ({ id: "synthetic-research", status: "PENDING" }));
   const pollCompare = vi.fn(async (_cfg: Config, _id: string, _options: Parameters<typeof client.pollCompare>[2]): Promise<any> => ({ status: "COMPLETED", findings: { multiModel: { finalAnswer: "A-answer", synthesisParsed: true } } }));
   const cancelCompare = vi.fn(async (_cfg: Config, _id: string, _options: Parameters<typeof client.cancelCompare>[2]) => ({ success: true as const, status: "CANCELLED" as "CANCELLED" | "COMPLETED" | "FAILED" }));
   const cancelBtn = element(), hint = element();
@@ -84,7 +85,9 @@ function fixture(mode = "cascade") {
   const showDaemonHint = vi.fn();
   // BRA-UI-09: the real tray and composeWire; the sent-chip row is a spy (DOM only).
   const attachTray = createTray(), renderSentChips = vi.fn(() => element());
+  const voice = { abortDictation: vi.fn(), stopSpeaking: vi.fn() };
   const ui = runInNewContext(compiled, {
+    micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
     stopsRunning: 0, stopEpoch: 0, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() },
     ...client, deps, cfg, sessionStore, t: deps.t,
     ta, companyInput, compareControls,
@@ -104,7 +107,7 @@ function fixture(mode = "cascade") {
     daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
-  }) as { run(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; stop(): void; dispose(): void; setMode(mode: string): void };
+  }) as { run(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
   ui.setMode(mode);
   const switchOwner = (boundary: "logout" | "B" | "base" | "dispose" | "same-pair") => {
     if (boundary === "dispose") { ui.dispose(); return; }
@@ -115,7 +118,7 @@ function fixture(mode = "cascade") {
       void persist(cfg);
     }
   };
-  return { ...ui, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
+  return { ...ui, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
 }
 
 describe("actual workspace operation ownership", () => {
@@ -140,7 +143,7 @@ describe("actual workspace operation ownership", () => {
     f.compareControls.read.mockReturnValue([{ provider: "OPENAI", model: "other" }]);
     gate.resolve(f.grant); await pending;
     expect(f.startCompare).toHaveBeenCalledWith(f.cfg, { companyId: "A-company", query: "A-prompt",
-      selections: [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "high" }] }, { signal: expect.any(AbortSignal) });
+      selections: [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "high" }] }, { signal: expect.any(AbortSignal), retainAck: expect.any(Function) });
   });
   it("blocks unready explicit choices before governance, network or clearing the draft", async () => {
     const f = fixture("compare"); f.compareControls.read.mockImplementation(() => { throw Error("Load models"); });
@@ -333,6 +336,71 @@ describe("current server Compare terminal outcomes in the actual workspace", () 
     expect(painted).not.toContain("chat.unparsed");
     expect(painted).not.toContain("untrusted synthesis");
     expect(painted).not.toContain("untrusted consensus");
+  });
+});
+
+describe("workspace hard stop", () => {
+  it.each(["cascade", "direct", "local", "compare", "daemon"])("refuses %s while Stop is pending without clearing the draft", async mode => {
+    const f = fixture(mode), draft = f.ta.value;
+    f.setStopping(1);
+    await f.run();
+    expect(f.ta.value).toBe(draft);
+    expect(f.native).not.toHaveBeenCalled();
+    expect(f.startCompare).not.toHaveBeenCalled();
+    expect(f.daemon.sendMessage).not.toHaveBeenCalled();
+  });
+  it("ends voice rather than rearming the mic and stops read-aloud", () => {
+    const f = fixture(), vc = { active: true, end: vi.fn(), cancelTurn: vi.fn() };
+    f.setVoice(vc);
+    f.stop(true);
+    expect(vc.end).toHaveBeenCalledOnce();
+    expect(vc.cancelTurn).not.toHaveBeenCalled();
+    expect(f.voice.abortDictation).toHaveBeenCalledWith("dictation");
+    expect(f.voice.stopSpeaking).toHaveBeenCalledOnce();
+  });
+  it.each(["CANCELLED", "COMPLETED", "error"] as const)("reports Compare %s independently of the poll signal", async status => {
+    const f = fixture("compare"), polling = delayed<any>();
+    f.pollCompare.mockImplementation(() => polling.promise);
+    if (status === "error") f.cancelCompare.mockRejectedValue(new Error("offline"));
+    else f.cancelCompare.mockResolvedValue({ success: true, status });
+    const run = f.run();
+    await vi.waitFor(() => expect(f.pollCompare).toHaveBeenCalledOnce());
+    const poll = f.pollCompare.mock.calls[0][2]!.signal!;
+    const stopped = f.stop(true);
+    expect(poll.aborted).toBe(true);
+    expect(f.cancelCompare).toHaveBeenCalledOnce();
+    expect(f.cancelCompare.mock.calls[0][1]).toBe("synthetic-research");
+    expect(f.cancelCompare.mock.calls[0][2]!.signal).not.toBe(poll);
+    expect(await stopped).toBe(status === "error" ? "unknown" : status === "CANCELLED" ? "cancelled" : "finished");
+    polling.resolve({ status: "COMPLETED" });
+    await run;
+    expect(f.renderCompareAnswer).not.toHaveBeenCalled();
+  });
+  it("never refreshes or replays a stopped Compare start on late 401", async () => {
+    const f = fixture("compare"), starting = delayed<any>();
+    const fetchImpl = vi.fn(async () => starting.promise);
+    f.startCompare.mockImplementation((cfg, params, opts) => client.startCompare(cfg, params, { ...opts, fetchImpl }));
+    const run = f.run();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    await f.stop(true);
+    starting.resolve({ ok: false, status: 401 });
+    await run;
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(f.cancelCompare).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("only cancels a late job for its original account (switched=%s)", async switched => {
+    const f = fixture("compare"), starting = delayed<any>();
+    f.startCompare.mockImplementation((cfg, params, opts) => client.startCompare(cfg, params, {
+      ...opts, fetchImpl: async () => starting.promise,
+    }));
+    const run = f.run();
+    await vi.waitFor(() => expect(f.startCompare).toHaveBeenCalledOnce());
+    expect(await f.stop(true)).toBe("unknown");
+    if (switched) f.switchOwner("B");
+    starting.resolve({ ok: true, status: 200, json: async () => ({ id: "late", status: "PENDING" }) });
+    await run;
+    expect(f.cancelCompare).toHaveBeenCalledTimes(switched ? 0 : 1);
+    expect(f.pollCompare).not.toHaveBeenCalled();
   });
 });
 
@@ -652,4 +720,29 @@ describe("UI-02 sohbet durum/hata kartları (gerçek kapanışlar)", () => {
     expect(retry!()).toBe(false);
     expect(f.startCompare.mock.calls.length).toBe(calls);
   });
+});
+
+it("drops delayed composer dictation after a global Stop", () => {
+  const start = source.text.indexOf('micBtn.addEventListener("click"');
+  const end = source.text.indexOf("\n    });", start);
+  const js = ts.transpileModule(source.text.slice(start, end + 8), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let click!: () => void;
+  let handlers!: { onText(text: string): void; onEnd(): void };
+  const ctx = {
+    micBtn: { addEventListener: (_: string, handler: () => void) => { click = handler; } },
+    voice: { dictate: (_: string, _draft: string, h: typeof handlers) => { handlers = h; return false; } },
+    stopEpoch: 0, stopsRunning: 0, workspaceDisposed: false, getLocale: () => "en",
+    cfg: {}, workspaceOwner: {}, isCurrentSession: () => true, idle: vi.fn(),
+    ta: { value: "draft", dispatchEvent: vi.fn() }, Event,
+  };
+  runInNewContext(js, ctx);
+  click();
+  handlers.onText("live");
+  expect(ctx.ta.value).toBe("live");
+  ctx.stopEpoch++;
+  ctx.ta.value = "new";
+  handlers.onText("late");
+  handlers.onEnd();
+  expect(ctx.ta.value).toBe("new");
+  expect(ctx.idle).not.toHaveBeenCalled();
 });
