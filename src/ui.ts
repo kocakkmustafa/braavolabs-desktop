@@ -30,7 +30,7 @@ import {
   pauseCompany,
   resumeCompany,
 } from "./client";
-import { performSignOut } from "./session";
+import { beginSignIn, performSignOut } from "./session";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
 import { resolvePanelTransport } from "./company-panel/api";
@@ -550,19 +550,31 @@ export function renderLogin(deps: UiDeps): void {
   const btn = el("button", "login-btn", t("login.submit"));
   btn.type = "submit";
 
+  let view = captureSession(cfg);
   const submit = async () => {
-    if (btn.disabled || !card.reportValidity()) return;
+    if (btn.disabled || !isCurrentSession(cfg, view) || !card.reportValidity()) return;
+    const attempt = beginSignIn(cfg);
+    if (!attempt) return;
+    const credentials = { email: emailInput.value.trim(), password: pwInput.value };
+    const apiUrl = apiInput.value.trim() || cfg.apiUrl;
     errBox.style.display = "none";
     btn.disabled = true;
     btn.textContent = t("login.signingIn");
-    cfg.apiUrl = apiInput.value.trim() || cfg.apiUrl;
-    saveApiUrl(cfg.apiUrl);
-    const owner = captureSession(cfg);
     try {
+      if (attempt.ready && !await attempt.ready) {
+        errBox.textContent = t("common.signOutWarning");
+        errBox.style.display = "block";
+        return;
+      }
+      if (!isCurrentSession(cfg, view)) return;
+      cfg.apiUrl = apiUrl;
+      saveApiUrl(cfg.apiUrl);
+      const owner = captureSession(cfg);
+      view = owner;
       // raw mode → branch on status for a specific banner (401 vs 429 vs 503).
       const res = await login(
         cfg,
-        { email: emailInput.value.trim(), password: pwInput.value },
+        credentials,
         {},
       ).then((r) => ({ ok: true as const, data: r }))
         .catch((e: unknown) =>
@@ -582,18 +594,30 @@ export function renderLogin(deps: UiDeps): void {
       cfg.token = res.data.token;
       cfg.refreshToken = res.data.refreshToken;
       const signedIn = captureSession(cfg);
-      await deps.persist(cfg);
+      try {
+        await deps.persist(cfg);
+      } catch {
+        if (!isCurrentSession(cfg, signedIn)) return;
+        cfg.token = undefined;
+        cfg.refreshToken = undefined;
+        invalidateSession(cfg);
+        view = captureSession(cfg);
+        errBox.textContent = t("login.errUnavailable");
+        errBox.style.display = "block";
+        return;
+      }
       if (!isCurrentSession(cfg, signedIn)) return;
       rememberHistoryIdentity(cfg, res.data);
       // Email is identity, not a secret — localStorage (not the secure store)
       // so the account row can show who is signed in.
       try {
-        globalThis.localStorage?.setItem("bv.account.email", emailInput.value.trim());
+        globalThis.localStorage?.setItem("bv.account.email", credentials.email);
       } catch {
         /* webview without storage — the account row just stays generic */
       }
       renderWorkspace(deps);
     } finally {
+      attempt.release();
       btn.disabled = false;
       btn.textContent = t("login.submit");
     }
@@ -2690,7 +2714,9 @@ export function renderWorkspace(deps: UiDeps): void {
   // Thin wiring only — the revoke-then-clear logic + its ordering/gate
   // invariants live in the unit-tested performSignOut (session.ts), which is
   // where the C3/#1 regression is guarded.
-  signOutBtn.addEventListener("click", () => performSignOut(cfg, deps));
+  signOutBtn.addEventListener("click", () => {
+    if (!workspaceDisposed) performSignOut(cfg, deps);
+  });
 
   // --- çevrimdışı bandı (D30): tarayıcının ağ olayları; sahte durum yok ---
   const offlineBanner = el("div", "offline-banner");

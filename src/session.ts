@@ -6,6 +6,7 @@
  * the decision here (not inline in the untested view) means a regression fails a
  * test instead of silently re-opening the hole.
  */
+import { settleWithin } from "./hard-stop";
 import type { Config } from "./config";
 import { invalidateSession, logout as apiLogout } from "./client";
 
@@ -37,11 +38,41 @@ type DoLogout = (c: Config, o?: { save?: (c: Config) => void }) => Promise<unkno
  */
 const LOGOUT_SETTLE_MS = 8000;
 
+// The host stores login credentials before the webview receives its response.
+// Serialize the request itself with the old clear, including manual retries.
+const clearing = new WeakMap<Config, Promise<void>>();
+const signingIn = new WeakSet<Config>();
+
+function trackClear(cfg: Config, operation: Promise<void>) {
+  const pending = operation.catch(() => {});
+  clearing.set(cfg, pending);
+  void pending.then(() => { if (clearing.get(cfg) === pending) clearing.delete(cfg); });
+}
+
+export function beginSignIn(cfg: Config): { ready?: Promise<boolean>; release(): void } | undefined {
+  if (signingIn.has(cfg)) return;
+  signingIn.add(cfg);
+  const pending = clearing.get(cfg);
+  return {
+    ready: pending && settleWithin(pending, LOGOUT_SETTLE_MS + 4000).then(result => result.ok),
+    release() { signingIn.delete(cfg); },
+  };
+}
+
+export async function retrySignOutClear(cfg: Config, persist: SignOutDeps["persist"]): Promise<boolean> {
+  if (signingIn.has(cfg) || clearing.has(cfg) || cfg.token || cfg.refreshToken) return false;
+  const operation = Promise.resolve(persist(cfg));
+  trackClear(cfg, operation);
+  await operation;
+  return true;
+}
+
 export function performSignOut(
   cfg: Config,
   deps: SignOutDeps,
   doLogout: DoLogout = apiLogout,
 ): void {
+  if (clearing.has(cfg) && !cfg.token && !cfg.refreshToken) return;
   invalidateSession(cfg);
   let revoking: Promise<unknown> | undefined;
   if (cfg.token || cfg.refreshToken) {
@@ -63,22 +94,23 @@ export function performSignOut(
       deps.onSignOutError?.("Saved credentials could not be cleared. They may remain on this device. Retry clearing saved credentials before reopening the app.");
     }
   };
-  const clearLocal = () => {
+  const clearLocal = async () => {
+    if (cfg.token || cfg.refreshToken) return;
     try {
-      void Promise.resolve(deps.persist(cfg)).catch(reportFailure);
+      await deps.persist(cfg);
     } catch {
-      queueMicrotask(reportFailure);
+      reportFailure();
     }
   };
   if (revoking) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, LOGOUT_SETTLE_MS); });
-    void Promise.race([revoking, deadline]).then(() => {
+    trackClear(cfg, Promise.race([revoking, deadline]).then(() => {
       if (timer) clearTimeout(timer);
-      clearLocal();
-    });
+      return clearLocal();
+    }));
   } else {
-    clearLocal();
+    trackClear(cfg, clearLocal());
   }
   deps.onSignedOut();
 }

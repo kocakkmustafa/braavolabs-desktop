@@ -16,6 +16,7 @@ import { resolveMcpBridge } from "./mcp";
 import { detectLocale, makeT, applyLocale } from "./i18n";
 import { renderLogin, renderWorkspace, type UiDeps } from "./ui";
 import { verifyHistoryIdentity } from "./client";
+import { retrySignOutClear } from "./session";
 import { clearAllSessions } from "./sessions";
 
 async function boot(): Promise<void> {
@@ -57,7 +58,7 @@ async function boot(): Promise<void> {
         if (cfg.token || cfg.refreshToken) return;
         retry.disabled = true;
         try {
-          await persist(cfg);
+          if (!await retrySignOutClear(cfg, persist)) { retry.disabled = false; return; }
           if (!cfg.token && !cfg.refreshToken) { warning.remove(); retry.remove(); }
         } catch {
           // Keep the sanitized warning and retry action; never display backend details.
