@@ -26,7 +26,7 @@ function fixture() {
   const bridges: { handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
   const register = vi.fn(async () => ({ sessionId: "synthetic-session" }));
   const companionApprove = vi.fn(async (_env: any, _id: string) => "approved"), companionReject = vi.fn(async (_env: any, _id: string) => "rejected");
-  const openApprovals = new Map(), killEverything = vi.fn(async () => {}), run = vi.fn(), record = vi.fn();
+  const openApprovals = new Map(), killEverything = vi.fn(async () => ({ computer: "inactive", browser: "inactive" })), run = vi.fn(), record = vi.fn();
   class Bridge {
     handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {});
     constructor(_transport: unknown, handlers: any) { this.handlers = handlers; bridges.push(this); }
@@ -119,4 +119,26 @@ describe("actual companion startup, stop and error feedback", () => {
     await handlers.onApprove("act_1");
     expect(f.companionApprove).not.toHaveBeenCalled(); // the stale bridge no longer owns anything
   });
+});
+
+it("a retired Stop callback cannot disconnect a new companion in the same workspace", async () => {
+  const f = fixture();
+  await f.start();
+  const old = f.stopper() as () => Promise<void>;
+  await f.stop();
+  await f.start();
+  await old();
+  expect(f.bridge()).toBe(f.bridges[1]);
+  expect(f.bridges[1].stop).not.toHaveBeenCalled();
+});
+
+it("routes a current phone Stop once to workspace governance and ignores it after logout", async () => {
+  const f = fixture();
+  await f.start();
+  const { onKill } = f.bridges[0].handlers;
+  await onKill();
+  expect(f.killEverything).toHaveBeenCalledExactlyOnceWith(f.decorated);
+  invalidateSession(f.cfg);
+  await onKill();
+  expect(f.killEverything).toHaveBeenCalledOnce();
 });

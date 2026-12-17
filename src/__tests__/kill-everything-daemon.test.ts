@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<never>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
+interface Opts { computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
@@ -360,4 +360,30 @@ describe("workspace approval lifetime", () => {
     f.click();
     await vi.waitFor(() => expect(f.writeText).toHaveBeenCalledTimes(2));
   });
+});
+
+it("does not route a delayed Stop to the replacement workspace", async () => {
+  const previous = vi.fn(async () => ({ kind: "not-running" } as const));
+  const { ctx, result } = run(previous);
+  const stop = vi.fn(), audit = vi.fn(), relay = vi.fn();
+  Object.assign(ctx, { activeDaemonStopper: stop, activeAuditSender: audit, activeRelayStopper: relay });
+  expect(await result).toMatchObject({ relay: "inactive", daemon: { kind: "unreachable" } });
+  expect(previous).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+  expect(audit).not.toHaveBeenCalled();
+  expect(relay).not.toHaveBeenCalled();
+  expect(ctx.activeRelayStopper).toBe(relay);
+});
+
+it("checks ownership again after the first phone audit", async () => {
+  const previous = vi.fn(async () => ({ kind: "not-running" } as const));
+  const fresh = vi.fn();
+  const audit = vi.fn(async () => {
+    Object.assign(ctx, { activeDaemonStopper: fresh, activeAuditSender: fresh, activeRelayStopper: fresh });
+  });
+  const { ctx, result } = run(previous, { audit });
+  expect(await result).toMatchObject({ relay: "inactive", daemon: { kind: "unreachable" } });
+  expect(audit).toHaveBeenCalledOnce();
+  expect(previous).not.toHaveBeenCalled();
+  expect(fresh).not.toHaveBeenCalled();
 });
