@@ -4765,7 +4765,22 @@ mod governance_tests {
 // refused. Everything lands in the audit ledger; typed text never does (length only).
 
 #[derive(Clone, Default)]
-struct ComputerState(std::sync::Arc<Mutex<Option<computer::Session>>>);
+struct ComputerState(std::sync::Arc<Mutex<ComputerSlot>>);
+
+#[derive(Default)]
+struct ComputerSlot {
+    generation: u64,
+    session: Option<computer::Session>,
+}
+
+impl ComputerState {
+    fn retire(&self) -> Option<computer::Session> {
+        // Even a poisoned slot must lose the previous account's screen grant.
+        let mut slot = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.session.take()
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -4778,6 +4793,7 @@ struct ComputerApp {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ComputerStatus {
+    generation: String,
     supported: bool,
     accessibility: bool,
     screen_recording: bool,
@@ -4797,7 +4813,9 @@ fn computer_allow(app: &AppHandle) -> Vec<String> {
 /// Permissions, running apps (with why some can never be controlled), the allow list and the session.
 #[tauri::command]
 fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerStatus {
-    let session = state.0.lock().ok().and_then(|s| s.as_ref().map(|x| x.view()));
+    let (generation, session) = state.0.lock().map(|slot| {
+        (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
+    }).unwrap_or_default();
     let allow_apps = computer_allow(&app);
     #[cfg(target_os = "macos")]
     {
@@ -4808,11 +4826,11 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        ComputerStatus { supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session }
+        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        ComputerStatus { supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session }
+        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session }
     }
 }
 
@@ -4882,18 +4900,26 @@ fn write_owner_only(path: &Path, text: &str) -> Result<(), String> {
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn computer_session_start(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<computer::SessionView, String> {
-    let mut cur = state.0.lock().map_err(|_| "computer state poisoned")?;
-    if let Some(s) = cur.as_ref() {
-        if s.exhausted().is_none() {
+impl ComputerState {
+    fn start(&self, generation: &str) -> Result<computer::SessionView, String> {
+        let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
+        if slot.generation.to_string() != generation {
+            return Err("computer status changed".into());
+        }
+        if slot.session.as_ref().is_some_and(|s| s.exhausted().is_none()) {
             return Err("a computer-control session is already running".into());
         }
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let session = computer::Session::new(format!("cs_{nanos:x}_{}", slot.generation));
+        let view = session.view();
+        slot.session = Some(session);
+        Ok(view)
     }
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let session = computer::Session::new(format!("cs_{nanos:x}"));
-    let view = session.view();
-    *cur = Some(session);
+}
+
+#[tauri::command]
+fn computer_session_start(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, generation: String, ts: Option<u64>) -> Result<computer::SessionView, String> {
+    let view = state.start(&generation)?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "computer.session", "-", "started", &view.id, ts.unwrap_or(0));
     }
@@ -4902,7 +4928,7 @@ fn computer_session_start(app: AppHandle, gov: State<'_, Governance>, state: Sta
 
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
-    let ended = state.0.lock().map_err(|_| "computer state poisoned")?.take();
+    let ended = state.retire();
     if let (Some(s), Ok(mut gate)) = (ended, gov.0.lock()) {
         audit_append(&app, &mut gate, "computer.session", "-", "stopped", &format!("{} after {} actions", s.id, s.actions), ts.unwrap_or(0));
     }
@@ -4939,7 +4965,7 @@ struct ComputerOut {
 impl ComputerState {
     fn in_session<R>(&self, id: &str, f: impl FnOnce(&mut computer::Session) -> R) -> Result<R, String> {
         let mut cur = self.0.lock().map_err(|_| "computer state poisoned")?;
-        let session = cur.as_mut().filter(|s| s.id == id && s.exhausted().is_none())
+        let session = cur.session.as_mut().filter(|s| s.id == id && s.exhausted().is_none())
             .ok_or("computer-control session ended")?;
         Ok(f(session))
     }
@@ -4958,14 +4984,14 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
     let state = ComputerState::default();
     let image = || Ok(ComputerOut { ok: true, png: Some("fixture".into()), ..Default::default() });
     assert!(state.finish_action("old", true, image()).is_err());
-    *state.0.lock().unwrap() = Some(computer::Session::new("new".into()));
+    state.0.lock().unwrap().session = Some(computer::Session::new("new".into()));
     assert!(state.finish_action("old", true, image()).is_err());
-    let current = state.0.lock().unwrap().clone().unwrap();
+    let current = state.0.lock().unwrap().session.clone().unwrap();
     assert!(!current.read_granted);
     assert_eq!(current.actions, 0);
     assert!(state.in_session("old", |_| panic!("stale worker")).is_err());
     assert!(state.finish_action("new", true, image()).is_ok());
-    assert!(state.0.lock().unwrap().as_ref().unwrap().read_granted);
+    assert!(state.0.lock().unwrap().session.as_ref().unwrap().read_granted);
 }
 
 #[tauri::command]
@@ -5000,12 +5026,12 @@ async fn computer_dispatch(
     // 1. Session.
     let read_granted = {
         let mut cur = state.0.lock().map_err(|_| "computer state poisoned")?;
-        let s = match cur.as_ref() {
+        let s = match cur.session.as_ref() {
             Some(s) if s.id == input.session_id => s,
             _ => return Err("no computer-control session; start one first".into()),
         };
         if let Some(reason) = s.exhausted() {
-            *cur = None;
+            cur.session = None;
             audit("denied", reason);
             return Err(reason.into());
         }

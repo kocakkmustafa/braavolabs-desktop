@@ -440,6 +440,11 @@ impl Default for ApiState {
 }
 
 impl ApiState {
+    // Called only while holding the credential epoch for the outgoing owner.
+    fn retire_controls(&self) {
+        self.computer.retire();
+    }
+
     fn epoch_guard(&self) -> std::sync::MutexGuard<'_, u64> {
         self.epoch.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -966,9 +971,6 @@ mod gate {
         let token = body.get("token").and_then(Value::as_str).map(str::to_owned);
         let refresh_token = body.get("refreshToken").and_then(Value::as_str).map(str::to_owned);
         if let Some(t) = token {
-            if let Ok(mut g) = gov.0.lock() {
-                g.invalidate_all();
-            }
             {
                 // Lock write + credential store are ONE step under the adoption gate:
                 // two concurrent logins cannot leave base B locked with A's tokens.
@@ -980,6 +982,10 @@ mod gate {
                     return Err(LOGIN_REPLACED.to_owned());
                 }
                 *epoch += 1;
+                state.retire_controls();
+                if let Ok(mut g) = gov.0.lock() {
+                    g.invalidate_all();
+                }
                 // Lock first: if the lock cannot be written, no credential is stored.
                 lock_base(&p.dir, &p.base)?;
                 store_credentials(&p.dir, backend, &t, refresh_token.as_deref(), true)?;
@@ -1214,6 +1220,7 @@ fn clear_local_if(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov
         return Ok(());
     }
     *epoch += 1;
+    state.retire_controls();
     if let Ok(mut g) = gov.0.lock() {
         g.invalidate_all();
     }
@@ -1335,6 +1342,7 @@ async fn refresh(
             let mut epoch = state.epoch_guard();
             if *epoch == started_at {
                 *epoch += 1;
+                state.retire_controls();
                 if let Ok(mut g) = gov.0.lock() {
                     g.invalidate_all();
                 }
@@ -1455,6 +1463,14 @@ async fn perform_prepared(
     let id = req.id.clone();
     let cancel = state.register(&id)?;
     let is_logout = p.norm == "/auth/logout";
+    if is_logout {
+        // A slow revoke must not keep local control alive. A stale request
+        // cannot close the session belonging to a newer login.
+        let epoch = state.epoch_guard();
+        if *epoch == p.epoch {
+            state.retire_controls();
+        }
+    }
     let work = async {
         // Values to mask out of the response: what is stored now, and (below) after.
         let before = Masker::snapshot(dir, backend)?;
@@ -2567,7 +2583,37 @@ mod tests {
     fn grant_screen(state: &ApiState) {
         let mut session = crate::computer::Session::new("fixture".into());
         session.record_action(true, true, Some(17));
-        *state.computer.0.lock().unwrap() = Some(session);
+        state.computer.0.lock().unwrap().session = Some(session);
+    }
+
+    #[test]
+    fn account_control_stops_before_logout_network_and_survives_normal_rotation() {
+        let dir = tmpdir();
+        let be = signed_in_backend("access-A-0001", "refresh-A-0001");
+        let a = Fake::start(|req| {
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                json(r#"{"token":"new","refreshToken":"newr"}"#)
+            } else if req.to_ascii_lowercase().contains("authorization: bearer new") {
+                json("{}")
+            } else {
+                (401, String::new(), "{}".into())
+            }
+        });
+        lock(&dir, &a.api());
+        let (state, g) = (ApiState::default(), gov());
+        grant_screen(&state);
+        let r = run(perform_request(&state, &dir, &be, &g, &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(r.status, 200);
+        assert!(state.computer.0.lock().unwrap().session.as_ref().unwrap().read_granted);
+        let (reached, resume) = state.pause_at("send", 0);
+        std::thread::scope(|s| {
+            let h = s.spawn(|| run(perform_request(&state, &dir, &be, &g, &request("2", &a.api(), "POST", "/auth/logout"))));
+            reached.recv_timeout(WAIT).expect("logout send not reached");
+            let retired = state.computer.0.lock().unwrap().session.is_none();
+            resume.send(()).unwrap();
+            h.join().unwrap().unwrap();
+            assert!(retired);
+        });
     }
 
     #[test]
@@ -2578,15 +2624,18 @@ mod tests {
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "A");
         grant_screen(&state);
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "B");
-        assert!(state.computer.0.lock().unwrap().is_none());
+        assert!(state.computer.0.lock().unwrap().session.is_none());
     }
 
     #[test]
     fn account_control_local_clear_retires_screen_grant() {
         let state = ApiState::default();
         grant_screen(&state);
+        let command = state.computer.clone();
         clear_local(&state, &tmpdir(), &MemBackend::new(&[]), &gov()).unwrap();
-        assert!(state.computer.0.lock().unwrap().is_none());
+        assert!(command.0.lock().unwrap().session.is_none());
+        assert!(command.start("0").is_err());
+        assert!(!command.start("1").unwrap().read_granted);
     }
 
     #[test]
@@ -2601,7 +2650,7 @@ mod tests {
             let method = if path == "/runs" { "GET" } else { "POST" };
             let _ = run(perform_request(&state, &dir, &be, &gov(), &request("1", &a.api(), method, path)));
             assert!(be.val(ACCT_TOKEN).is_none());
-            assert!(state.computer.0.lock().unwrap().is_none(), "{path}");
+            assert!(state.computer.0.lock().unwrap().session.is_none(), "{path}");
         }
     }
 
@@ -2964,7 +3013,9 @@ mod tests {
         let req = request("L", &a.api(), "POST", "/auth/logout");
         let p = prepare_in(&state, &dir, &be, &req).unwrap();
         login_pair(&state, &dir, &be, &g, &a.api(), "N"); // another login lands first
+        grant_screen(&state);
         let r = run(perform_prepared(&state, &p, &be, &g, &req));
+        assert!(state.computer.0.lock().unwrap().session.is_some());
         assert!(r.is_err(), "the stale logout must be refused");
         assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-N-0001"), "the newer session was signed out");
         assert!(!auth_clear::is_signed_out(&dir).unwrap());
