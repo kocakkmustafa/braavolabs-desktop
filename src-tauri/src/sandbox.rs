@@ -60,6 +60,20 @@ pub const SYSTEM_READ_ROOTS: &[&str] = &[
     "/usr", "/bin", "/sbin", "/lib", "/opt", "/etc", "/dev", "/System", "/Library",
 ];
 
+// Root-level project controls shared by one-shot commands and managed PTYs.
+// Preserve Git index, object and ref writes. Bubblewrap can only bind existing paths.
+const PROJECT_CONTROLS: &[&str] = &[
+    ".github", ".gitlab-ci.yml", ".gitlab", ".circleci", ".buildkite",
+    "azure-pipelines.yml", "Jenkinsfile", ".travis.yml", "package.json",
+];
+
+pub(crate) fn project_read_only_paths(cwd: &Path) -> Vec<PathBuf> {
+    let git = cwd.join(".git");
+    ["config", "config.worktree", "hooks", "info"].iter().map(|n| git.join(n))
+        .chain(PROJECT_CONTROLS.iter().map(|n| cwd.join(n)))
+        .collect()
+}
+
 /// The governed least-privilege default for a process spawned in `cwd`: a trimmed
 /// system read set + cwd; write = cwd ONLY; network OFF.
 pub fn default_policy(cwd: &Path) -> SandboxPolicy {
@@ -69,7 +83,7 @@ pub fn default_policy(cwd: &Path) -> SandboxPolicy {
         read_roots,
         write_roots: vec![cwd.to_path_buf()],
         allow_network: false,
-        read_only_subpaths: vec![],
+        read_only_subpaths: project_read_only_paths(cwd),
     }
 }
 
@@ -282,6 +296,11 @@ fn names_secret_read_segment(canon_path: &str) -> bool {
 pub fn validate(p: &SandboxPolicy) -> Result<(), String> {
     for w in &p.write_roots {
         let ws = path_str(w);
+        // A nested cwd must not turn a protected directory into its own grant.
+        if w.iter().any(|part| part.eq_ignore_ascii_case(".git")
+            || PROJECT_CONTROLS.iter().any(|name| part.eq_ignore_ascii_case(name))) {
+            return Err("project control directory cannot be a write root".into());
+        }
         if !is_safe_write_root(&ws) {
             return Err(format!("unsafe write root (system/home/too-broad/dirty): {ws}"));
         }
@@ -554,51 +573,34 @@ pub fn resolve_policy(p: &SandboxPolicy) -> Result<SandboxPolicy, String> {
             read_roots.push(real);
         }
     }
-    // Read-only carve-outs: the real inode path when it exists (a symlinked `.git` →
-    // its target), and ALWAYS the literal spelling under its resolved parent so a
-    // path that does not exist yet (`git init` inside the session) is denied too.
-    // A carve-out only removes write authority, so an unresolvable one is kept
-    // literally rather than dropped (never fails open).
-    let mut read_only_subpaths: Vec<PathBuf> = Vec::new();
+    // Anchor exclusions to the already resolved write root. A Linux ro-bind
+    // must not grant read access through a link outside the approved workspace.
+    let mut read_only_subpaths = Vec::new();
     for ro in &p.read_only_subpaths {
-        let raw = ro.to_string_lossy();
-        if has_control_chars(&raw) {
-            return Err(format!("read-only path has control characters: {raw}"));
+        let (relative, base) = p.write_roots.iter().zip(&write_roots)
+            .filter_map(|(root, base)| ro.strip_prefix(root).ok().map(|rel| (rel, base)))
+            .min_by_key(|(rel, _)| rel.components().count())
+            .ok_or("read-only path outside write roots")?;
+        if relative.as_os_str().is_empty() || has_control_chars(&path_str(ro)) ||
+            relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return Err("invalid read-only path".into());
         }
-        if let Ok(real) = fs::canonicalize(ro) {
-            if !read_only_subpaths.contains(&real) {
-                read_only_subpaths.push(real);
-            }
-        }
-        // Resolve the NEAREST EXISTING ancestor (cwd may be a symlink and `.git` may not exist yet), then re-append the rest:
-        // seatbelt matches the kernel's resolved path, so the denied spelling must start from the real directory.
-        let literal = {
-            let mut rest: Vec<std::ffi::OsString> = Vec::new();
-            let mut cur: &Path = ro.as_path();
-            let mut resolved: Option<PathBuf> = None;
-            loop {
-                if let Ok(real) = fs::canonicalize(cur) {
-                    resolved = Some(real);
+        let mut literal = base.clone();
+        for part in relative {
+            literal.push(part);
+            match fs::symlink_metadata(&literal) {
+                Ok(meta) if meta.is_dir() => {}
+                // A linked worktree has a .git pointer file instead of a
+                // directory. Protect that file itself, never bind its children.
+                Ok(meta) if meta.is_file() => break,
+                Ok(_) => return Err("linked or special project control path".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    literal = base.join(relative);
                     break;
                 }
-                match (cur.parent(), cur.file_name()) {
-                    (Some(parent), Some(name)) => {
-                        rest.push(name.to_os_string());
-                        cur = parent;
-                    }
-                    _ => break,
-                }
+                Err(_) => return Err("unreadable project control path".into()),
             }
-            match resolved {
-                Some(mut base) => {
-                    for part in rest.iter().rev() {
-                        base.push(part);
-                    }
-                    base
-                }
-                None => ro.clone(),
-            }
-        };
+        }
         if !read_only_subpaths.contains(&literal) {
             read_only_subpaths.push(literal);
         }
@@ -756,6 +758,36 @@ mod tests {
     }
 
     // ── default_policy — least privilege (mirror TS) ──
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_controls_refuse_linked_targets() {
+        let root = std::env::temp_dir().join(format!("braavo-controls-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("package.json");
+        std::os::unix::fs::symlink(root.join("missing"), &path).unwrap();
+        assert!(resolve_policy(&default_policy(&root)).is_err());
+        fs::remove_file(path).unwrap();
+        let pointer = root.join(".git");
+        fs::write(&pointer, "gitdir: synthetic").unwrap();
+        let policy = resolve_policy(&default_policy(&root)).unwrap();
+        let real = fs::canonicalize(&pointer).unwrap();
+        assert!(policy.read_only_subpaths.contains(&real));
+        assert!(!policy.read_only_subpaths.contains(&real.join("hooks")));
+        let mut outside = default_policy(&root);
+        outside.read_only_subpaths.push(root.join("../outside"));
+        assert!(resolve_policy(&outside).is_err());
+        fs::remove_file(pointer).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_controls_cannot_become_write_roots() {
+        for dir in [".GiT/hooks", ".github/workflows", ".circleci", "package.json"] {
+            assert!(validate(&default_policy(&Path::new(CWD).join(dir))).is_err(), "{dir}");
+        }
+        assert!(validate(&default_policy(&Path::new(CWD).join("src"))).is_ok());
+    }
 
     #[test]
     fn default_policy_is_least_privilege() {

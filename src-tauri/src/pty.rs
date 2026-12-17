@@ -34,7 +34,7 @@ use std::sync::Mutex;
 // boxed `dyn` objects, so they need no `use`.
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
-use super::sandbox::{SandboxPolicy, SYSTEM_READ_ROOTS};
+use super::sandbox::{project_read_only_paths, SandboxPolicy, SYSTEM_READ_ROOTS};
 
 /// Host-authoritative fork-bomb guard: the most concurrent interactive sessions
 /// the host will hold. Mirrors the TS `MAX_RUNNING_SESSIONS`, but THIS is the
@@ -327,7 +327,7 @@ pub fn vendor_state_dir(vendor: &str, home: &Path) -> Option<PathBuf> {
 /// carved out of the write root as READ-ONLY (`read_only_subpaths`; a denylist,
 /// because the vendor's on-disk layout is not pinned — a full narrowing to a
 /// history subdir stays a follow-up). The same carve-out protects the project's
-/// own git control files (`git_read_only_paths`): `.git/config`, `.git/hooks`,
+/// CI files, package.json and git controls (`project_read_only_paths`): `.git/config`, `.git/hooks`,
 /// `.git/info`, which a later git run — the host's own (also pinned, see
 /// `publish::run_git_full`) or the user's terminal — would act on. Ordinary
 /// `.git` writes (index, objects, refs) stay allowed so the CLI can still commit.
@@ -341,19 +341,13 @@ pub fn pty_policy(cwd: &Path, vendor_state_dir: Option<&Path>) -> SandboxPolicy 
     let mut read_roots: Vec<PathBuf> = SYSTEM_READ_ROOTS.iter().map(PathBuf::from).collect();
     read_roots.push(cwd.to_path_buf());
     let mut write_roots = vec![cwd.to_path_buf()];
-    let mut read_only_subpaths = git_read_only_paths(cwd);
+    let mut read_only_subpaths = project_read_only_paths(cwd);
     if let Some(vdir) = vendor_state_dir {
         read_roots.push(vdir.to_path_buf());
         write_roots.push(vdir.to_path_buf());
         read_only_subpaths.extend(vendor_read_only_paths(vdir));
     }
     SandboxPolicy { read_roots, write_roots, allow_network: true, read_only_subpaths }
-}
-
-/// The git control paths of the project that a sandboxed session may not write.
-pub fn git_read_only_paths(cwd: &Path) -> Vec<PathBuf> {
-    let git = cwd.join(".git");
-    ["config", "config.worktree", "hooks", "info"].iter().map(|n| git.join(n)).collect()
 }
 
 /// Names inside a vendor state dir that carry a command or standing instruction
@@ -552,6 +546,21 @@ mod tests {
         assert!(super::super::sandbox::validate(&pol2).is_ok());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn workspace_controls_are_read_only_for_commands_and_pty() {
+        let cwd = PathBuf::from(std::env::var("HOME").unwrap()).join("braavo-policy-test");
+        for policy in [pty_policy(&cwd, None), super::super::sandbox::default_policy(&cwd)] {
+            assert_eq!(policy.write_roots, vec![cwd.clone()]);
+            for name in [".git/config", ".github", ".gitlab-ci.yml", ".circleci", "package.json"] {
+                assert!(policy.read_only_subpaths.contains(&cwd.join(name)), "{name}");
+            }
+            for name in ["src", ".git/index", "package.json.example"] {
+                assert!(!policy.read_only_subpaths.contains(&cwd.join(name)));
+            }
+        }
+    }
+
     // ── BRA-090: git control paths and vendor config/hooks are read-only inside the write roots ──
 
     #[cfg(unix)]
@@ -577,9 +586,9 @@ mod tests {
         // history/credential files of the vendor dir are NOT carved out (the CLI must keep writing them)
         let pol = pty_policy(&cwd, Some(&home.join(".claude")));
         assert!(!pol.read_only_subpaths.iter().any(|p| p.ends_with("projects") || p.ends_with(".credentials.json")));
-        // an unknown vendor dir adds nothing but the git paths; no vendor dir → only the git paths
-        assert_eq!(pty_policy(&cwd, Some(&home.join(".other"))).read_only_subpaths.len(), 4);
-        assert_eq!(pty_policy(&cwd, None).read_only_subpaths.len(), 4);
+        // An unknown or absent vendor adds no paths beyond the project controls.
+        assert_eq!(pty_policy(&cwd, Some(&home.join(".other"))).read_only_subpaths, project_read_only_paths(&cwd));
+        assert_eq!(pty_policy(&cwd, None).read_only_subpaths, project_read_only_paths(&cwd));
     }
 
     // ── base64: known RFC 4648 vectors ──
