@@ -401,3 +401,142 @@ it.each(["delete", "switch"])("prevents late PNG after %s", async reason => {
   expect(shot.hidden).toBe(true);
   pane.dispose();
 });
+
+describe("opt-in local preview review", () => {
+  async function reviewFixture() {
+    const write = vi.fn();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => key === "bv.flags.computerReview" ? "1" : null,
+      setItem: write,
+    });
+    const f = await setup();
+    const review = f.root.all().find(n => n.className === "cc-review")!;
+    const button = (key: string) => review.all().find(n => n.textContent === makeT("en")("review." + key))!;
+    const click = (key: string) => button(key).handlers.get("click")!();
+    const text = () => review.all().map(n => n.textContent).join(" ");
+    return { ...f, review, click, button, text, write };
+  }
+
+  it("keeps the feature off by default", async () => {
+    const f = await setup();
+    expect(f.root.all().some(n => n.className === "cc-review")).toBe(false);
+    f.pane.dispose();
+  });
+
+  it("reviews only subsequent outcomes without replaying actions or retaining sensitive data", async () => {
+    const f = await reviewFixture();
+    await f.pane.screenshot(app);
+    f.click("start");
+    expect(f.text()).toContain("Waiting for a preview");
+    await f.pane.screenshot(app);
+    f.dispatch.mockRejectedValueOnce(Error("private error"));
+    await f.pane.screenshot(app);
+    expect(f.text()).toContain("2 / 2 · Preview unavailable");
+    f.click("prev");
+    expect(f.text()).toContain("1 / 2 · Preview shown");
+    expect(f.text()).not.toMatch(/Notes|com.example|synthetic|private error|data:image/);
+    expect(f.review.all().some(n => n.tag === "img")).toBe(false);
+    f.click("redact");
+    f.click("next");
+    f.click("prev");
+    expect(f.text()).toContain("1 / 2 · Result hidden");
+    f.click("erase");
+    expect(f.text()).not.toContain("1 / 2");
+    expect(f.button("start").hidden).toBe(false);
+    expect(f.dispatch).toHaveBeenCalledTimes(3);
+    expect(f.write).not.toHaveBeenCalled();
+    f.pane.dispose();
+  });
+
+  it("bounds the list and clears it on chat changes without reenabling collection", async () => {
+    const f = await reviewFixture();
+    f.click("start");
+    for (let i = 0; i < 21; i++) await f.pane.screenshot(app);
+    expect(f.text()).toContain("20 / 20");
+    f.pane.discardPreview();
+    expect(f.text()).not.toContain("20 / 20");
+    expect(f.button("start").hidden).toBe(false);
+    f.pane.dispose();
+  });
+
+  it.each([true, false])("rechecks the owner on focus with visible image=%s", async visible => {
+    const f = await reviewFixture();
+    f.click("start");
+    await f.pane.screenshot(app);
+    if (!visible) f.root.all().find(n => n.textContent === "Delete preview")!.handlers.get("click")!();
+    const wait = deferred<ComputerStatus>();
+    f.status.mockReturnValueOnce(wait.promise);
+    f.focus();
+    expect(f.shot.src).toBeUndefined();
+    expect(f.review.hidden).toBe(true);
+    expect(f.pane.session.id).toBe("");
+    await f.pane.screenshot(app);
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    wait.resolve(structuredClone(f.state));
+    await vi.waitFor(() => expect(f.review.hidden).toBe(false));
+    expect(f.text()).toContain("1 / 1 · Preview shown");
+    f.state.session!.id = "replacement";
+    f.focus();
+    await vi.waitFor(() => expect(f.pane.session.id).toBe("replacement"));
+    expect(f.text()).not.toContain("Preview shown");
+    expect(f.button("start").hidden).toBe(false);
+    f.pane.dispose();
+  });
+
+  it("does not re-enable review or reads from a status started before expiry", async () => {
+    vi.useFakeTimers();
+    const f = await reviewFixture();
+    f.click("start");
+    await f.pane.screenshot(app);
+    const wait = deferred<ComputerStatus>();
+    f.status.mockReturnValueOnce(wait.promise);
+    f.focus();
+    await vi.advanceTimersByTimeAsync(31_000);
+    f.state.session!.readGranted = true;
+    wait.resolve(f.state);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.pane.session).toEqual({ id: "", readGranted: false });
+    expect(f.review.hidden).toBe(true);
+    expect(f.text()).not.toContain("Preview shown");
+    f.pane.dispose();
+  });
+
+  it("only the newest focus can resume review", async () => {
+    const f = await reviewFixture();
+    f.click("start");
+    await f.pane.screenshot(app);
+    const old = deferred<ComputerStatus>(), latest = deferred<ComputerStatus>();
+    f.status.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+    f.focus();
+    f.focus();
+    old.resolve(structuredClone(f.state));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.review.hidden).toBe(true);
+    expect(f.pane.session.id).toBe("");
+    f.state.session!.id = "new";
+    latest.resolve(f.state);
+    await vi.waitFor(() => expect(f.pane.session.id).toBe("new"));
+    expect(f.text()).not.toContain("Preview shown");
+    f.pane.dispose();
+  });
+
+  it.each(["erase", "session", "stop", "dispose"])("ignores late outcomes after %s", async boundary => {
+    const f = await reviewFixture();
+    f.click("start");
+    await f.pane.screenshot(app);
+    const pending = deferred<typeof image>();
+    f.dispatch.mockReturnValueOnce(pending.promise);
+    const work = f.pane.screenshot(app);
+    await vi.waitFor(() => expect(f.dispatch).toHaveBeenCalledTimes(2));
+    if (boundary === "erase") { f.click("erase"); f.click("start"); }
+    if (boundary === "session") { f.state.session!.id = "other"; await f.pane.refresh(); }
+    if (boundary === "stop") await f.pane.stop();
+    if (boundary === "dispose") f.pane.dispose();
+    pending.resolve(image);
+    await work;
+    expect(f.text()).not.toMatch(/Preview shown|Preview unavailable/);
+    if (boundary === "erase") expect(f.text()).toContain("Waiting for a preview");
+    else expect(f.button("start").hidden).toBe(false);
+    f.pane.dispose();
+  });
+});
