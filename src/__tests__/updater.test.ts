@@ -48,6 +48,10 @@ describe("update engine state machine", () => {
     { version: "1.2.0", url: asset.url.replace("B.app.tar.gz", "") },
     { ...GOOD_RAW, platforms: { ...GOOD_RAW.platforms, bad: {} } },
     { ...GOOD_RAW, platforms: [asset] },
+    { ...GOOD_RAW, platforms: { "windows-x86_64": { ...asset, url: asset.url.replace("B.app.tar.gz", "Braavolabs_1.1.0_x64-setup.exe") } } },
+    { ...GOOD_RAW, platforms: { "linux-x86_64": { ...asset, url: asset.url.replace("B.app.tar.gz", "Braavolabs_1.1.0_amd64.AppImage") } } },
+    { ...GOOD_RAW, platforms: { "windows-x86_64": asset } },
+    { ...GOOD_RAW, platforms: { "linux-x86_64": asset } },
     { ...GOOD_RAW, url: asset.url },
   ])("refuses inconsistent metadata before download (#%#)", async rawJson => {
     const download = vi.fn(async () => {});

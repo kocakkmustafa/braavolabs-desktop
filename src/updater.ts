@@ -48,9 +48,17 @@ export function downloadLinksOk(raw: unknown, expectedVersion?: string): boolean
   if ("url" in r) return !("platforms" in r) && isUpdateAsset(r.url, r.version);
   const p = r.platforms;
   if (!p || typeof p !== "object" || Array.isArray(p)) return false;
-  const entries = Object.values(p);
-  return entries.length > 0 && entries.every(e =>
-    e !== null && typeof e === "object" && !Array.isArray(e) && "url" in e && isUpdateAsset(e.url, r.version));
+  if (typeof r.version !== "string") return false;
+  const entries = Object.entries(p);
+  const suffixes = new Map([
+    ["darwin-aarch64", ".app.tar.gz"], ["darwin-x86_64", ".app.tar.gz"],
+    ["windows-x86_64", `/Braavolabs_${r.version}_x64-setup.exe`], ["linux-x86_64", `/Braavolabs_${r.version}_amd64.AppImage`],
+  ]);
+  return entries.length > 0 && entries.every(([platform, entry]) => {
+    const suffix = suffixes.get(platform);
+    return !!suffix && entry !== null && typeof entry === "object" && !Array.isArray(entry) &&
+      typeof entry.url === "string" && isUpdateAsset(entry.url, r.version) && entry.url.endsWith(suffix);
+  });
 }
 
 /** Only a signature/minisign message counts. A TLS "certificate verify failed" or similar network error is an ordinary failure. */
