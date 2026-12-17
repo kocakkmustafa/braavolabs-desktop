@@ -151,6 +151,7 @@
   "chat.speakStop": "Hentikan bacaan",
   "browser.title": "Peramban Braavo",
   "browser.note": "Membuka Chrome (atau Chromium, Edge, Brave) dengan profil sendiri: login dan cookie terpisah dari peramban sehari-hari Anda. Setiap kunjungan dan pembacaan meminta persetujuan. Situs bank, pembayaran, pemerintah, dan alamat lokal diblokir; ubah daftarnya di ~/.braavo/browser.json.",
+  "browser.sessionProfile": "Simpan pekerjaan sebelum keluar dari akun atau menutup aplikasi. Jendela browser ini akan ditutup dan sesi berikutnya akan memakai profil baru.",
   "browser.open": "Buka peramban",
   "browser.url": "Alamat",
   "browser.go": "Buka",

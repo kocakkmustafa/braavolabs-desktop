@@ -1869,6 +1869,15 @@ mod profile_tests {
         rt.block_on(async {
             let (first, reused) = open();
             assert!(!reused);
+            let epoch = state.stop_epoch().unwrap();
+            let port = wait_devtools_port(&first, std::time::Duration::from_secs(15)).await.unwrap();
+            let ws = discover_ws_endpoint(port).await.unwrap();
+            assert!(state.issue_target(epoch, port.wrapping_add(1), &ws).is_err());
+            state.issue_target(epoch, port, &ws).unwrap();
+            state.check_target(epoch, &ws).unwrap();
+            assert_eq!(state.current_target(port).unwrap(), ws);
+            assert!(state.current_target(port.wrapping_add(1)).is_err());
+            assert!(state.check_target(epoch, &format!("{ws}X")).is_err());
             let mut a = connect(&first).await;
             a.send("Network.setCookie", json!({"url":"https://fixture.invalid/", "name":"fixture", "value":"owner-a"})).await.unwrap();
             a.eval("window.name = 'owner-a'").await.unwrap();
@@ -1883,6 +1892,9 @@ mod profile_tests {
             drop(same);
             api.retire_controls();
             let (second, reused) = open();
+            assert!(state.current_target(port).is_err());
+            assert!(state.issue_target(epoch, port, &ws).is_err());
+            assert!(state.check_target(state.stop_epoch().unwrap(), &ws).is_err());
             let mut b = connect(&second).await;
             assert!(cookies(&mut b).await.is_empty(), "new owner inherited a cookie");
             assert_ne!(b.eval("window.name").await.unwrap(), "owner-a");

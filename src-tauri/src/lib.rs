@@ -2424,6 +2424,7 @@ struct BrowserResult {
 struct BrowserSession {
     // Drop the dedicated process before cleaning its private session directory.
     process: Option<BrowserProcess>,
+    target: Option<(u16, String)>,
     profile: Option<tempfile::TempDir>,
     // Returned with the launch endpoint, before the webview queues browser_connect.
     stop_epoch: u64,
@@ -2547,6 +2548,7 @@ impl BrowserHostState {
 
     fn disconnect(s: &mut BrowserSession) -> DisconnectOutcome {
         s.stop_epoch = s.stop_epoch.wrapping_add(1);
+        s.target = None;
         let opening = s.opening.take().is_some_and(|tx| !tx.is_closed());
         let outcome = disconnect_decision(s.conn.is_some(), s.dispatch_active());
         match outcome {
@@ -2677,11 +2679,42 @@ impl Drop for BrowserProcess {
 }
 
 impl BrowserHostState {
-    fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
-        if epoch != self.stop_epoch()? || !browser::is_loopback_ws_host(url) {
-            return Err("invalid browser launch".into());
+    fn with_live_browser<T>(&self, f: impl FnOnce(&mut BrowserSession) -> Result<T, String>) -> Result<T, String> {
+        let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        let child = s.process.as_mut().ok_or("no managed browser")?;
+        if child.0.try_wait().map_err(|_| "cannot check browser process")?.is_some() {
+            return Err("browser closed".into());
         }
-        Ok(())
+        f(&mut s)
+    }
+
+    fn issue_target(&self, epoch: u64, port: u16, url: &str) -> Result<(), String> {
+        let prefix = format!("ws://127.0.0.1:{port}/devtools/page/");
+        let page = url.strip_prefix(&prefix).ok_or("unexpected browser endpoint")?;
+        if page.is_empty() || !page.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("unexpected page target".into());
+        }
+        self.with_live_browser(|s| {
+            if s.stop_epoch != epoch { return Err("browser launch cancelled".into()); }
+            s.target = Some((port, url.to_owned()));
+            Ok(())
+        })
+    }
+
+    fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
+        self.with_live_browser(|s| {
+            if epoch == s.stop_epoch && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
+                return Ok(());
+            }
+            Err("invalid browser launch".into())
+        })
+    }
+
+    fn current_target(&self, port: u16) -> Result<String, String> {
+        self.with_live_browser(|s| {
+            s.target.as_ref().filter(|(issued, _)| *issued == port)
+                .map(|(_, url)| url.clone()).ok_or_else(|| "no managed page for this port".into())
+        })
     }
 
     fn launch_profile(
@@ -2719,6 +2752,7 @@ impl BrowserHostState {
         };
         if !running {
             s.process = None;
+            s.target = None;
             match std::fs::remove_file(profile.join("DevToolsActivePort")) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2760,18 +2794,17 @@ async fn browser_launch(
     })?;
     let port = browser::wait_devtools_port(&profile, std::time::Duration::from_secs(15)).await?;
     let ws = browser::discover_ws_endpoint(port).await?;
-    if state.stop_epoch()? != epoch { return Err("browser launch cancelled".into()); }
+    state.issue_target(epoch, port, &ws)?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
     }
     Ok(BrowserTarget { cdp_url: ws, stop_epoch })
 }
 
-/// Discover a page target's WebSocket debugger URL from a loopback DevTools HTTP
-/// endpoint. Read-only discovery (loopback only) — NOT gated, like `mcp_list_tools`.
+/// Only the current managed target may be rediscovered by the webview.
 #[tauri::command]
-async fn browser_discover(port: u16) -> Result<String, String> {
-    browser::discover_ws_endpoint(port).await
+fn browser_discover(state: State<'_, BrowserHostState>, port: u16) -> Result<String, String> {
+    state.current_target(port)
 }
 
 /// The user's browser URL policy (`~/.braavo/browser.json`); defaults when absent or broken.

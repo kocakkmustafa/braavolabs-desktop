@@ -151,6 +151,7 @@
   "chat.speakStop": "停止朗读",
   "browser.title": "Braavo 浏览器",
   "browser.note": "用独立的配置文件打开 Chrome（或 Chromium、Edge、Brave）：其登录和 Cookie 与你日常使用的浏览器分开。每次访问和读取都需要批准。银行、支付、政府网站和本地地址会被拦截；可编辑 ~/.braavo/browser.json 修改名单。",
+  "browser.sessionProfile": "退出登录或关闭应用前，请保存工作。此浏览器窗口将关闭，下次会话会使用新的配置文件。",
   "browser.open": "打开浏览器",
   "browser.url": "地址",
   "browser.go": "前往",
