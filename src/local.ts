@@ -125,10 +125,15 @@ export async function ollamaChat(
 export async function resolveOllamaModel(
   host: string,
   explicit: string | undefined,
-  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
+  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number; verifyInstalled?: boolean } = {},
 ): Promise<string> {
-  if (explicit) return explicit;
+  if (explicit && !o.verifyInstalled) return explicit;
   const models = await listOllamaModels(host, o);
+  if (explicit) {
+    const match = models.find(name => name === explicit || (!explicit.includes(":") && name === explicit + ":latest"));
+    if (!match) throw new Error(makeT(getLocale())("models.empty"));
+    return match;
+  }
   if (!models.length) {
     throw new Error(makeT(getLocale())("chat.localNoModels", { command: "ollama pull <model>" }));
   }

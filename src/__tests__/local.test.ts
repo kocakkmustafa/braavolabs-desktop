@@ -189,3 +189,14 @@ it("never auto-selects a remote alias or cloud tag for first local chat", async 
   await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).resolves.toBe("local:1");
   await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow();
 });
+
+it("checks typed chat selections against installed local tags and never substitutes another model", async () => {
+  const fetchImpl = vi.fn().mockResolvedValue(resp(200, { models: [
+    { name: "other:1" }, { name: "fixture:latest" }, { name: "alias:1", remote_host: "elsewhere" },
+  ] }));
+  const choose = (name: string) => resolveOllamaModel(DEFAULT_OLLAMA_HOST, name, { fetchImpl, verifyInstalled: true });
+  expect(await choose("fixture")).toBe("fixture:latest");
+  expect(await choose("other:1")).toBe("other:1");
+  await expect(choose("alias:1")).rejects.toThrow();
+  await expect(choose("missing")).rejects.toThrow();
+});

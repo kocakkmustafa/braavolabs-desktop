@@ -2545,7 +2545,7 @@ export function renderWorkspace(deps: UiDeps): void {
           scroll.append(thinking);
           scrollToEnd();
           try {
-            const model = await resolveOllamaModel(host, localModelInput.value.trim() || undefined, { signal: controller.signal });
+            const model = await resolveOllamaModel(host, localModelInput.value.trim() || undefined, { signal: controller.signal, verifyInstalled: true });
             if (!ownsRun()) return;
             const res = await ollamaChat(host, model, wire, { signal: controller.signal });
             if (!ownsRun()) return;
