@@ -1,3 +1,4 @@
+import { mountLocalModels } from "./local-models";
 /**
  * DOM shell for the 3-pane obsidian UI. Deliberately thin: every decision that
  * matters (what to render, honesty gates, error mapping) lives in the pure,
@@ -1081,6 +1082,8 @@ export function renderWorkspace(deps: UiDeps): void {
   localModelInput.placeholder = t("chat.localModel");
   localModelInput.setAttribute("aria-label", t("chat.localModel"));
   localModelInput.style.display = "none";
+  const localModels = mountLocalModels(t, localModelInput, () =>
+    !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) && mode === "local" && !stopsRunning);
 
   // Direct (BYOK): provider select + optional model override.
   const directProviderSel = el("select", "company-input") as HTMLSelectElement;
@@ -1128,6 +1131,7 @@ export function renderWorkspace(deps: UiDeps): void {
     companyInput.style.display = m === "compare" ? "block" : "none";
     compareControls.element.style.display = m === "compare" ? "" : "none";
     if (m !== "compare") compareControls.invalidate();
+    localModels?.show(m === "local");
     localModelInput.style.display = m === "local" ? "block" : "none";
     directProviderSel.style.display = m === "direct" ? "block" : "none";
     directModelInput.style.display = m === "direct" ? "block" : "none";
@@ -1183,6 +1187,7 @@ export function renderWorkspace(deps: UiDeps): void {
     if (disconnect) { daemonTurn = null; void daemon.cancelStream(turn.conversationId); }
   };
   const stopDispatch = () => {
+    localModels?.reset();
     chatMotionVersion += 1;
     stopDaemonTurn(true);
     dispatchController?.abort(); dispatchController = null;
@@ -1312,7 +1317,7 @@ export function renderWorkspace(deps: UiDeps): void {
   }
   bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
 
-  composer.append(storageNotice, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
+  composer.append(storageNotice, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
   chat.append(chatPresence, scroll, composer);
 
   // Boş sohbet (D5): karşılama + 3 sade öneri. Mesaj gelince kendiliğinden kaybolur.
