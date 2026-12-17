@@ -247,11 +247,12 @@ it.each(["Stop during lookup", "selection change during approval request"])("ret
   await vi.waitFor(() => expect(mcp.listServers).toHaveBeenCalledOnce());
   if (scenario === "Stop during lookup") {
     await f.start();
-    lookup.resolve({});
+    lookup.resolve({ fixture: { command: "runner" } });
     await result;
+    expect(f.ctx.toolsPanel).toMatchObject({ style: { display: "none" } });
     expect(f.gov.request).not.toHaveBeenCalled();
   } else {
-    lookup.resolve({});
+    lookup.resolve({ fixture: { command: "runner" } });
     await vi.waitFor(() => expect(f.gov.request).toHaveBeenCalledOnce());
     f.ctx.discovery = 2;
     reply.resolve(f.pending);

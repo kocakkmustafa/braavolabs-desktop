@@ -3598,13 +3598,15 @@ function renderMcpSection(deps: UiDeps) {
       // to the server's CURRENT resolved command+args.
       const cfg = await mcp.listServers();
       if (request !== discovery) return;
-      const def = cfg[server];
+      if (stopsRunning || epoch !== stopEpoch) { toolsPanel.innerHTML = ""; toolsPanel.style.display = "none"; return; }
+      if (!Object.hasOwn(cfg, server)) throw new Error("Unknown MCP server");
       const detail: ActionDetail = {
         server,
-        argv: def ? [def.command, ...def.args] : undefined,
         summary: t("gov.kindMcpDiscover", { server }),
       };
-      const gate = await gateForToken(deps, "mcp.discover", detail, undefined, epoch, () => request === discovery);
+      // Keep launch arguments inside the gate, even with an older host.
+      const prepared = await mcp.prepareDiscovery?.(server);
+      const gate = await gateForToken(deps, "mcp.discover", detail, prepared, epoch, () => request === discovery);
       if (request !== discovery) return;
       if (!gate.ok) {
         toolsPanel.innerHTML = "";
@@ -3650,7 +3652,7 @@ function renderMcpSection(deps: UiDeps) {
       const row = el("div", "mcp-row");
       const info = el("div", "mcp-row-info");
       info.append(ltr(el("span", "mcp-name mono", name)));
-      info.append(ltr(el("span", "mcp-cmd mono", [def.command, ...def.args].join(" "))));
+      info.append(ltr(el("span", "mcp-cmd mono", def.command)));
       info.setAttribute("role", "button"); info.tabIndex = 0;
       const discover = () => {
         if (request === revision && !addBtn.disabled) void loadTools(name);
