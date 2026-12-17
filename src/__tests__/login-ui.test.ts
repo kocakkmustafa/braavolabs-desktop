@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../client";
+import * as sessionModule from "../session";
 import * as clientModule from "../client";
 import type { Config } from "../config";
 import { toLoginError } from "../render";
@@ -45,7 +46,7 @@ class Element {
   }
 }
 
-function fixture(locale: Locale = "en") {
+function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
   const nodes: Element[] = [];
   const el = (tag: string, cls = "", text = "") => {
     const node = new Element(tag.toUpperCase(), cls); node.textContent = text; nodes.push(node); return node;
@@ -54,11 +55,12 @@ function fixture(locale: Locale = "en") {
   const saveApiUrl = vi.fn(); const persist = vi.fn(); const renderWorkspace = vi.fn();
   const accountStore = vi.fn(); const cfg: Config = { apiUrl: "https://api.braavolabs.com/api/v1" };
   const ui = runInNewContext(`${compiled}\n({renderLogin,mapLoginErrorText});`, {
-    ...clientModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
+    ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
     rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, saveApiUrl,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
   }) as { renderLogin(deps: unknown): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
   const deps = { root: el("div"), cfg, t: makeT(locale), persist };
+  beforeRender?.(cfg);
   ui.renderLogin(deps);
   const field = (id: string) => nodes.find(node => node.id === id)!;
   const form = nodes.find(node => node.className === "login-card")!;
@@ -270,3 +272,88 @@ for (const locale of LOCALES.filter(value => value !== "en" && value !== "tr")) 
     }
   });
 }
+
+it("keeps a new host login behind revoke and local clear, including a changed API address", async () => {
+  const revoke = delayed<void>(), clear = delayed<void>();
+  const f = fixture("en", cfg => {
+    cfg.token = "old";
+    sessionModule.performSignOut(cfg, { persist: () => clear.promise, onSignedOut: () => {} }, () => revoke.promise);
+  });
+  f.field("login-apiUrl").value = "https://new.invalid/api";
+  f.field("login-email").value = "new@example.invalid";
+  f.login.mockResolvedValue({ token: "new" });
+  f.submit();
+  expect(f.login).not.toHaveBeenCalled();
+  f.field("login-email").value = "edited@example.invalid";
+  revoke.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(f.login).not.toHaveBeenCalled();
+  clear.resolve();
+  await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+  expect(f.login.mock.calls[0][1].email).toBe("new@example.invalid");
+  expect(f.cfg.apiUrl).toBe("https://new.invalid/api");
+  expect(f.accountStore).toHaveBeenCalledWith("bv.account.email", "new@example.invalid");
+});
+
+it("does not send a retained sign-in form after another login view replaces it", () => {
+  const f = fixture();
+  f.renderLogin(f.deps);
+  f.submit();
+  expect(f.login).not.toHaveBeenCalled();
+});
+
+it("waits for retry cleanup and refuses another clear during login", async () => {
+  const f = fixture(), clear = delayed<void>(), response = delayed<{ token: string }>();
+  const persist = vi.fn(() => clear.promise);
+  const retry = sessionModule.retrySignOutClear(f.cfg, persist);
+  f.login.mockReturnValue(response.promise);
+  f.submit();
+  expect(f.login).not.toHaveBeenCalled();
+  clear.resolve();
+  expect(await retry).toBe(true);
+  await vi.waitFor(() => expect(f.login).toHaveBeenCalledOnce());
+  expect(await sessionModule.retrySignOutClear(f.cfg, persist)).toBe(false);
+  expect(persist).toHaveBeenCalledOnce();
+  response.resolve({ token: "new" });
+  await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+});
+
+it("returns control without sending credentials when storage cleanup hangs", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture("en", cfg => {
+      sessionModule.performSignOut(cfg, { persist: () => new Promise<void>(() => {}), onSignedOut: () => {} });
+    });
+    f.submit();
+    await vi.advanceTimersByTimeAsync(12001);
+    expect(f.login).not.toHaveBeenCalled();
+    expect(f.button.disabled).toBe(false);
+    expect(f.error.textContent).toBe(makeT("en")("common.signOutWarning"));
+  } finally { vi.useRealTimers(); }
+});
+
+it("ignores the sign-out button retained by a disposed workspace", () => {
+  const workspace = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "renderWorkspace") as ts.FunctionDeclaration;
+  const listener = workspace.body!.statements.find(node => node.getText(source).startsWith("signOutBtn.addEventListener"))!;
+  const signOutBtn = new Element("BUTTON");
+  const performSignOut = vi.fn();
+  const ctx = { signOutBtn, performSignOut, cfg: {}, deps: {}, workspaceDisposed: false };
+  runInNewContext(listener.getText(source), ctx);
+  signOutBtn.fire("click");
+  expect(performSignOut).toHaveBeenCalledOnce();
+  ctx.workspaceDisposed = true;
+  signOutBtn.fire("click");
+  expect(performSignOut).toHaveBeenCalledOnce();
+});
+
+it("shows a sanitized storage failure and accepts a fresh sign-in", async () => {
+  const f = fixture();
+  f.login.mockResolvedValue({ token: "fixture" });
+  f.persist.mockRejectedValueOnce(new Error("private detail"));
+  f.submit();
+  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
+  expect(f.renderWorkspace).not.toHaveBeenCalled();
+  expect(f.error.textContent).toBe(makeT("en")("login.errUnavailable"));
+  f.submit();
+  await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+});
