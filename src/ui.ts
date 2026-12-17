@@ -2287,6 +2287,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     sendBtn.disabled = false;
     setChatMotion("idle", t("app.tagline"));
     for (const row of thinkingMotions.keys()) removeThinking(row);
+    computerPane?.discardPreview();
     activeSession = null;
     activeDaemonConv = loaded.conversation;
     scroll.replaceChildren();
@@ -2325,12 +2326,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const loadSession = (id: string) => {
     const s = sessionStore.get(id);
     if (!s) return;
+    daemonLoadVersion++;
     chatMotionVersion += 1;
     clearCompareOperation();
     dispatching = false;
     sendBtn.disabled = false;
     setChatMotion("idle", t("app.tagline"));
     for (const row of thinkingMotions.keys()) removeThinking(row);
+    computerPane?.discardPreview();
     activeSession = s;
     activeDaemonConv = null;
     scroll.replaceChildren();
@@ -2345,12 +2348,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   };
 
   const startNewSession = () => {
+    daemonLoadVersion++;
     stopDispatch();
     clearCompareOperation();
     dispatching = false;
     sendBtn.disabled = false;
     setChatMotion("idle", t("app.tagline"));
     for (const row of thinkingMotions.keys()) removeThinking(row);
+    computerPane?.discardPreview();
     activeSession = null; // created lazily on first send, so empty chats don't pile up
     activeDaemonConv = null; // likewise created by the daemon on first send
     scroll.replaceChildren();

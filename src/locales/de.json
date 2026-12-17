@@ -3,6 +3,8 @@
   "sessions.recoveryTitle": "Was kann ich wiederherstellen?",
   "sessions.recoveryLimits": "Wichtige lokale Chats vor dem Abmelden exportieren und die lesbare JSON-Datei schützen. Sie enthält weder Dienstverlauf noch App-Einstellungen. Kein Import oder Geräteabgleich möglich.",
   "settings.companionGap": "Auf dem Handy fehlen eventuell Updates. Aufgabe am Computer prüfen. Companion aus- und einschalten. Verpasste Ereignisse werden nicht erneut gesendet.",
+  "computer.retention": "Die Aufnahme nutzt einen privaten temporären Ordner auf diesem Mac. Die App versucht, die Datei sofort zu löschen. Die Vorschau bleibt bis zum Löschen, Ersetzen, Wechsel oder Ende des Chats oder der Steuerung im Speicher.",
+  "computer.deletePreview": "Vorschau löschen",
   "titlebar.settings": "Einstellungen",
   "sessions.today": "Heute",
   "sessions.untitled": "Neuer Chat",

@@ -3,6 +3,8 @@
   "sessions.recoveryTitle": "Co mogę odzyskać?",
   "sessions.recoveryLimits": "Przed wylogowaniem wyeksportuj ważne czaty lokalne i chroń czytelny plik JSON. Nie zawiera historii usługi lokalnej ani ustawień aplikacji. Aplikacja nie przywraca pliku ani nie synchronizuje go z innym urządzeniem.",
   "settings.companionGap": "Telefon może nie mieć wszystkich aktualizacji. Sprawdź zadanie tutaj. Wyłącz i włącz Companion. Pominięte zdarzenia nie są wysyłane ponownie.",
+  "computer.retention": "Zrzut trafia do prywatnego folderu tymczasowego na tym Macu. Aplikacja próbuje od razu usunąć plik. Podgląd pozostaje w pamięci do usunięcia, zastąpienia, zmiany lub końca czatu albo sesji sterowania.",
+  "computer.deletePreview": "Usuń podgląd",
   "titlebar.settings": "Ustawienia",
   "sessions.today": "Dzisiaj",
   "sessions.untitled": "Nowy czat",

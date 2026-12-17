@@ -3,6 +3,8 @@
   "sessions.recoveryTitle": "Neleri kurtarabilirim?",
   "sessions.recoveryLimits": "Çıkıştan önce önemli yerel sohbetleri dışa aktarın. Okunabilir JSON dosyasını koruyun. Yerel hizmetin geçmişi ve uygulama ayarları dosyaya dahil değildir. Uygulama dosyadan geri yükleme veya başka cihaza eşitleme yapamaz.",
   "settings.companionGap": "Telefondaki bilgiler eksik olabilir. Görevi bu bilgisayarda kontrol edin. Yeniden bağlanmak için Companion’ı kapatıp açın. Kaçırılan olaylar tekrar gönderilmez.",
+  "computer.retention": "Bu Mac’te çekim için özel bir geçici klasör kullanılır. Dosya hemen silinmeye çalışılır. Önizleme silinene, yenilenene ya da sohbet veya denetim oturumu değişene veya bitene kadar bellekte kalır.",
+  "computer.deletePreview": "Önizlemeyi sil",
   "titlebar.settings": "Ayarlar",
   "sessions.today": "Bugün",
   "sessions.untitled": "Yeni sohbet",
