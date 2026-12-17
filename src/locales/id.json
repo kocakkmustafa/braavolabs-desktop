@@ -43,6 +43,8 @@
   "sandbox.missing": "Peluncur tidak ditemukan. Peluncuran terisolasi diblokir.",
   "sandbox.unsupported": "Sistem tidak didukung. Peluncuran terisolasi diblokir.",
   "sandbox.unknown": "Status peluncur tidak diketahui.",
+  "inventory.agents": "Agen lokal menurut nama berkas",
+  "inventory.partial": "Sebagian definisi tidak dapat ditampilkan.",
   "settings.hosts": "Host",
   "settings.hostsSub": "Di macOS dan Linux, perintah terisolasi sekali jalan hanya dapat menulis di folder kerja dan tidak memiliki akses jaringan. PTY terkelola dapat mengakses jaringan dan juga menulis di bagian folder data penyedia yang diizinkan. Server MCP dan terminal eksternal berjalan di luar isolasi ini dan dapat mengakses berkas serta jaringan.",
   "settings.policyTitle": "Kebijakan persetujuan",

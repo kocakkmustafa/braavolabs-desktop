@@ -57,6 +57,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 // + the host-only realpath resolution the TS delegates). See sandbox.rs.
 mod sandbox;
 mod model_memory;
+mod agent_inventory;
 
 // R6 Lane-B real-PTY host: the reusable session registry / sandbox policy /
 // low-level PTY open for governed interactive vendor-CLI sessions. The
@@ -5450,6 +5451,7 @@ pub fn run() {
             github_pat_status,
             mcp_capabilities,
             model_memory::model_free_bytes,
+            agent_inventory::local_agent_inventory,
             sandbox::sandbox_status,
             mcp_list_servers,
             mcp_add_server,

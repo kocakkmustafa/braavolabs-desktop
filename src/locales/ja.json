@@ -43,6 +43,8 @@
   "sandbox.missing": "ランチャーがないため、隔離起動はブロックされます。",
   "sandbox.unsupported": "非対応のシステムです。隔離起動はブロックされます。",
   "sandbox.unknown": "ランチャーの状態は不明です。",
+  "inventory.agents": "ファイル名別のローカルエージェント定義",
+  "inventory.partial": "一部の定義を表示できませんでした。",
   "settings.hosts": "ホスト",
   "settings.hostsSub": "macOS と Linux では、隔離された単発コマンドは作業フォルダにのみ書き込み可能で、ネットワークには接続できません。管理対象の PTY はネットワークに接続でき、プロバイダーのデータフォルダの一部にも書き込める場合があります。MCP サーバーと外部端末はこの隔離の対象外で、ファイルやネットワークにアクセスできます。",
   "settings.policyTitle": "承認ポリシー",

@@ -43,6 +43,8 @@
   "sandbox.missing": "Launcher missing. Sandboxed launches are blocked.",
   "sandbox.unsupported": "Unsupported system. Sandboxed launches are blocked.",
   "sandbox.unknown": "Launcher status unknown.",
+  "inventory.agents": "Local agent definitions by filename",
+  "inventory.partial": "Some definitions could not be listed.",
   "settings.hosts": "Hosts",
   "settings.hostsSub": "On macOS and Linux, one-shot sandboxed commands can write only in the working folder and have no network access. Managed PTYs can use the network and may also write to parts of the vendor data folder. MCP servers and external terminals run outside this sandbox and can access files and the network.",
   "settings.policyTitle": "Approval policy",

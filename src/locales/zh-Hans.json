@@ -43,6 +43,8 @@
   "sandbox.missing": "找不到启动器，已阻止沙箱启动。",
   "sandbox.unsupported": "系统不受支持，已阻止沙箱启动。",
   "sandbox.unknown": "启动器状态未知。",
+  "inventory.agents": "按文件名列出的本地代理定义",
+  "inventory.partial": "部分定义无法列出。",
   "settings.hosts": "主机",
   "settings.hostsSub": "在 macOS 和 Linux 上，隔离的单次命令只能写入工作文件夹，无法访问网络。受管理的 PTY 可访问网络，还可能写入供应商数据文件夹的部分区域。MCP 服务器和外部终端在此沙箱外运行，可访问文件和网络。",
   "settings.policyTitle": "审批策略",

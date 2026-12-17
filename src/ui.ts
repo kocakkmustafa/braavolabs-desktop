@@ -1,3 +1,4 @@
+import { agentInventory } from "./agent-inventory";
 import { mountLocalModels } from "./local-models";
 /**
  * DOM shell for the 3-pane obsidian UI. Deliberately thin: every decision that
@@ -1489,6 +1490,12 @@ export function renderWorkspace(deps: UiDeps): void {
     mcpSec,
   );
 
+  let inventoryEnabled = false;
+  try { inventoryEnabled = localStorage.getItem("bv.flags.agentInventory") === "1"; } catch { /* default off */ }
+  if (inventoryEnabled && tauriInvoke) {
+    secConn.insertBefore(agentInventory(t, tauriInvoke, () =>
+      !workspaceDisposed && isCurrentSession(cfg, workspaceOwner)), mcpSec);
+  }
   let scopeEnabled = false;
   try { scopeEnabled = localStorage.getItem("bv.flags.sandboxStatus") === "1"; } catch { /* default off */ }
   if (scopeEnabled && tauriInvoke) {

@@ -43,6 +43,8 @@
   "sandbox.missing": "Başlatıcı bulunamadı. Yalıtım gerektiren işlemler engellenir.",
   "sandbox.unsupported": "Sistem desteklenmiyor. Yalıtım gerektiren işlemler engellenir.",
   "sandbox.unknown": "Başlatıcının durumu bilinmiyor.",
+  "inventory.agents": "Dosya adına göre yerel ajan tanımları",
+  "inventory.partial": "Bazı tanımlar listelenemedi.",
   "settings.hosts": "Host'lar",
   "settings.hostsSub": "macOS ve Linux’ta tek seferlik yalıtılmış komutlar yalnızca çalışma klasörüne yazabilir ve ağa erişemez. Yönetilen PTY oturumları ağa erişebilir ve sağlayıcının veri klasörünün izin verilen bölümlerine de yazabilir. MCP sunucuları ve harici terminaller bu yalıtımın dışında çalışır, dosyalara ve ağa erişebilir.",
   "settings.policyTitle": "Onay politikası",

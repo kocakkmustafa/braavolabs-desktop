@@ -43,6 +43,8 @@
   "sandbox.missing": "Lanceur absent. Lancements isolés bloqués.",
   "sandbox.unsupported": "Système non pris en charge. Lancements isolés bloqués.",
   "sandbox.unknown": "État du lanceur inconnu.",
+  "inventory.agents": "Définitions locales des agents par nom de fichier",
+  "inventory.partial": "Certaines définitions sont indisponibles.",
   "settings.hosts": "Hôtes",
   "settings.hostsSub": "Sous macOS et Linux, les commandes isolées ponctuelles écrivent uniquement dans le dossier de travail, sans accès au réseau. Les PTY gérés peuvent utiliser le réseau et parfois écrire aussi dans certaines parties du dossier de données du fournisseur. Les serveurs MCP et les terminaux externes fonctionnent hors de ce bac à sable et peuvent accéder aux fichiers et au réseau.",
   "settings.policyTitle": "Politique d’approbation",
