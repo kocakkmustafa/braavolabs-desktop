@@ -151,6 +151,7 @@
   "chat.speakStop": "Interrompi lettura",
   "browser.title": "Browser Braavo",
   "browser.note": "Apre Chrome (o Chromium, Edge, Brave) con un profilo dedicato: accessi e cookie restano separati dal browser di tutti i giorni. Ogni visita e lettura chiede approvazione. Siti bancari, di pagamento e governativi e indirizzi locali sono bloccati; modifica ~/.braavo/browser.json per cambiare gli elenchi.",
+  "browser.sessionProfile": "Salva il lavoro prima di disconnetterti o uscire dall’app. Questa finestra si chiuderà e la prossima sessione userà un nuovo profilo.",
   "browser.open": "Apri browser",
   "browser.url": "Indirizzo",
   "browser.go": "Vai",

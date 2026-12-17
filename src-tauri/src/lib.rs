@@ -2422,6 +2422,10 @@ struct BrowserResult {
 /// completed dispatch had already put back, wrongly dropping the NEXT one).
 #[derive(Default)]
 struct BrowserSession {
+    // Drop the dedicated process before cleaning its private session directory.
+    process: Option<BrowserProcess>,
+    target: Option<(u16, String)>,
+    profile: Option<tempfile::TempDir>,
     // Returned with the launch endpoint, before the webview queues browser_connect.
     stop_epoch: u64,
     // Dropping this sender wakes the opening socket and invalidates its install ticket.
@@ -2527,7 +2531,24 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        Ok(Self::disconnect(&mut s))
+    }
+
+    // Retire the socket, queued opens and process ownership atomically. Stop
+    // alone keeps the same login's browser profile available for reconnect.
+    fn retire_owner(&self) {
+        let (child, profile) = {
+            let mut s = self.0.lock().unwrap_or_else(|err| err.into_inner());
+            Self::disconnect(&mut s);
+            (s.process.take(), s.profile.take())
+        };
+        drop(child);
+        drop(profile);
+    }
+
+    fn disconnect(s: &mut BrowserSession) -> DisconnectOutcome {
         s.stop_epoch = s.stop_epoch.wrapping_add(1);
+        s.target = None;
         let opening = s.opening.take().is_some_and(|tx| !tx.is_closed());
         let outcome = disconnect_decision(s.conn.is_some(), s.dispatch_active());
         match outcome {
@@ -2535,10 +2556,10 @@ impl BrowserHostState {
             DisconnectOutcome::DeferredInFlight => {
                 if let Some(tx) = &s.in_flight { tx.send_replace(()); }
             }
-            DisconnectOutcome::Nothing if opening => return Ok(DisconnectOutcome::CancelledOpen),
+            DisconnectOutcome::Nothing if opening => return DisconnectOutcome::CancelledOpen,
             _ => {}
         }
-        Ok(outcome)
+        outcome
     }
 
     fn stop_epoch(&self) -> Result<u64, String> {
@@ -2645,9 +2666,105 @@ async fn browser_drive(
     }
 }
 
-/// The Braavo browser process (plan 5.1): one Chromium with its own profile.
-#[derive(Default)]
-pub struct BrowserLaunchState(Mutex<Option<std::process::Child>>);
+struct BrowserProcess(std::process::Child);
+
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        if self.0.kill().is_ok() {
+            let _ = self.0.wait();
+        } else {
+            let _ = self.0.try_wait();
+        }
+    }
+}
+
+impl BrowserHostState {
+    fn with_live_browser<T>(&self, f: impl FnOnce(&mut BrowserSession) -> Result<T, String>) -> Result<T, String> {
+        let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        let child = s.process.as_mut().ok_or("no managed browser")?;
+        if child.0.try_wait().map_err(|_| "cannot check browser process")?.is_some() {
+            return Err("browser closed".into());
+        }
+        f(&mut s)
+    }
+
+    fn issue_target(&self, epoch: u64, port: u16, url: &str) -> Result<(), String> {
+        let prefix = format!("ws://127.0.0.1:{port}/devtools/page/");
+        let page = url.strip_prefix(&prefix).ok_or("unexpected browser endpoint")?;
+        if page.is_empty() || !page.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("unexpected page target".into());
+        }
+        self.with_live_browser(|s| {
+            if s.stop_epoch != epoch { return Err("browser launch cancelled".into()); }
+            s.target = Some((port, url.to_owned()));
+            Ok(())
+        })
+    }
+
+    fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
+        self.with_live_browser(|s| {
+            if epoch == s.stop_epoch && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
+                return Ok(());
+            }
+            Err("invalid browser launch".into())
+        })
+    }
+
+    fn current_target(&self, port: u16) -> Result<String, String> {
+        self.with_live_browser(|s| {
+            s.target.as_ref().filter(|(issued, _)| *issued == port)
+                .map(|(_, url)| url.clone()).ok_or_else(|| "no managed page for this port".into())
+        })
+    }
+
+    fn launch_profile(
+        &self,
+        root: &std::path::Path,
+        epoch: u64,
+        spawn: impl FnOnce(&std::path::Path) -> Result<std::process::Child, String>,
+    ) -> Result<(std::path::PathBuf, bool, u64), String> {
+        let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
+        if epoch != s.stop_epoch {
+            return Err("browser launch cancelled".into());
+        }
+        if s.profile.is_none() {
+            // Never adopt the old unscoped config profile or reuse a directory
+            // after restart. The host owns selection, independent of JWT claims.
+            let parent = root.join("browser-profile");
+            std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let profile = builder.prefix("session-").tempdir_in(parent)
+                .map_err(|_| "cannot create private browser profile")?;
+            if profile.path().to_str().is_none() {
+                return Err("unsupported browser profile path".into());
+            }
+            s.profile = Some(profile);
+        }
+        let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
+        let running = match &mut s.process {
+            Some(child) => child.0.try_wait().map_err(|_| "cannot check browser process")?.is_none(),
+            None => false,
+        };
+        if !running {
+            // Changing the process retires the previous page, its discovery
+            // results and any pending socket, even within the same login.
+            Self::disconnect(&mut s);
+            s.process = None;
+            match std::fs::remove_file(profile.join("DevToolsActivePort")) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("cannot reset browser endpoint".into()),
+            }
+            s.process = Some(BrowserProcess(spawn(&profile)?));
+        }
+        Ok((profile, running, s.stop_epoch))
+    }
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2656,52 +2773,39 @@ struct BrowserTarget {
     stop_epoch: String,
 }
 
-/// Start (or reuse) a Chromium-family browser with the app's own profile
-/// (`<app config>/browser-profile`: separate cookies, history and sign-ins from the
-/// user's everyday browser) and return its loopback page-target WebSocket URL for
+/// Start or reuse a Chromium-family browser for the current login only.
+/// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
 #[tauri::command]
 async fn browser_launch(
     app: AppHandle,
     gov: State<'_, Governance>,
-    launch: State<'_, BrowserLaunchState>,
     state: State<'_, BrowserHostState>,
     ts: Option<u64>,
 ) -> Result<BrowserTarget, String> {
-    let stop_epoch = state.stop_epoch()?.to_string();
+    let epoch = state.stop_epoch()?;
     let ts = ts.unwrap_or(0);
-    let profile = app.path().app_config_dir().map_err(|e| e.to_string())?.join("browser-profile");
-    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    let running = {
-        let mut guard = launch.0.lock().map_err(|_| "browser state poisoned".to_string())?;
-        let alive = guard.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        match alive {
-            true => true,
-            false => {
-                let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-                let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
-                    .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
-                let child = std::process::Command::new(exe).args(browser::launch_args(&profile))
-                    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                    .spawn().map_err(|e| format!("could not start the browser: {e}"))?;
-                *guard = Some(child);
-                false
-            }
-        }
-    };
+    let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| {
+        let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
+            .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
+        std::process::Command::new(exe).args(browser::launch_args(profile))
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map_err(|e| format!("could not start the browser: {e}"))
+    })?;
     let port = browser::wait_devtools_port(&profile, std::time::Duration::from_secs(15)).await?;
     let ws = browser::discover_ws_endpoint(port).await?;
+    state.issue_target(epoch, port, &ws)?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
     }
-    Ok(BrowserTarget { cdp_url: ws, stop_epoch })
+    Ok(BrowserTarget { cdp_url: ws, stop_epoch: epoch.to_string() })
 }
 
-/// Discover a page target's WebSocket debugger URL from a loopback DevTools HTTP
-/// endpoint. Read-only discovery (loopback only) — NOT gated, like `mcp_list_tools`.
+/// Only the current managed target may be rediscovered by the webview.
 #[tauri::command]
-async fn browser_discover(port: u16) -> Result<String, String> {
-    browser::discover_ws_endpoint(port).await
+fn browser_discover(state: State<'_, BrowserHostState>, port: u16) -> Result<String, String> {
+    state.current_target(port)
 }
 
 /// The user's browser URL policy (`~/.braavo/browser.json`); defaults when absent or broken.
@@ -2735,6 +2839,7 @@ async fn browser_connect(
     };
     let deps = BrowserHostDeps { gov: gov.inner(), state: state.inner(), policy: &policy, resolver: browser::system_shared_resolver(), audit: &audit, ts: ts.unwrap_or(0) };
     let stop_epoch = stop_epoch.parse::<u64>().map_err(|_| "invalid browser launch")?;
+    state.check_target(stop_epoch, &cdp_url)?;
     let host = RealConnectHost { deps, stop_epoch };
     browser_connect_flow(&host, &cdp_url).await
 }
@@ -5188,7 +5293,6 @@ pub fn run() {
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
-        .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
             api_proxy::auth_session,
@@ -5257,6 +5361,9 @@ pub fn run() {
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // ExitRequested fires when the last window closes / quit is requested.
             if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    state.retire_owner();
+                }
                 if let Some(gov) = app_handle.try_state::<Governance>() { if let Ok(mut gate) = gov.0.lock() { gate.invalidate_all(); } }
                 if let Some(state) = app_handle.try_state::<pty::PtyHostState>() {
                     state.kill_all();

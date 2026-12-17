@@ -986,7 +986,7 @@ pub fn chromium_candidates() -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Arguments for a separate, persistent profile with a loopback DevTools port the
+/// Arguments for a separate, login-scoped profile with a loopback DevTools port the
 /// browser picks itself (written to `DevToolsActivePort` in the profile).
 pub fn launch_args(profile: &std::path::Path) -> Vec<String> {
     vec![
@@ -1792,5 +1792,121 @@ mod tests {
         assert!(loc.starts_with("data:text/html"), "location.href reflects the navigation: {loc}");
         assert_eq!(two, json!(2), "eval(1+1) returns 2 by-value");
         assert!(dom.contains("hi"), "dom read sees the page body: {dom}");
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn chromium_old_endpoint_is_not_valid_with_a_fresh_epoch() {
+        let api = crate::api_proxy::ApiState::default();
+        api.retire_controls();
+        let fresh = api.browser.stop_epoch().unwrap();
+        assert!(api.browser.check_target(fresh, "ws://127.0.0.1:1234/devtools/page/OLD").is_err());
+    }
+
+    #[test]
+    fn chromium_profile_is_private_and_never_adopts_a_previous_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("browser-profile");
+        std::fs::create_dir(&legacy).unwrap();
+        let marker = legacy.join("DevToolsActivePort");
+        std::fs::write(&marker, "legacy").unwrap();
+        let api = crate::api_proxy::ApiState::default();
+        let state = &api.browser;
+        let attempt = || {
+            let mut seen = None;
+            let result = state.launch_profile(root.path(), state.stop_epoch().unwrap(), |path| {
+                seen = Some(path.to_owned());
+                Err("no browser".into())
+            });
+            assert!(result.is_err());
+            seen.unwrap()
+        };
+        let epoch = state.stop_epoch().unwrap();
+        let a = attempt();
+        assert_eq!(a, attempt());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(a.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        api.retire_controls();
+        assert!(!a.exists());
+        assert!(state.launch_profile(root.path(), epoch, |_| panic!("stale launch")).is_err());
+        let b = attempt();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "legacy");
+    }
+
+    #[test]
+    fn chromium_account_change_separates_profile_tab_and_cookies() {
+        let exe = std::path::Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        if !exe.is_file() { return; }
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::api_proxy::ApiState::default();
+        let state = &api.browser;
+        let open = || state.launch_profile(root.path(), state.stop_epoch().unwrap(), |profile| {
+            std::process::Command::new(exe)
+                .args(["--headless=new", "--disable-background-networking", "--disable-sync", "--disable-gpu",
+                    "--use-mock-keychain", "--password-store=basic", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"])
+                .args(launch_args(profile))
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .spawn().map_err(|e| e.to_string())
+        }).unwrap();
+        async fn connect(profile: &std::path::Path) -> CdpConnection {
+            let port = wait_devtools_port(profile, std::time::Duration::from_secs(15)).await.unwrap();
+            let ws = discover_ws_endpoint(port).await.unwrap();
+            CdpConnection::connect(&ws).await.unwrap()
+        }
+        async fn cookies(c: &mut CdpConnection) -> Vec<Value> {
+            let result = c.send("Network.getCookies", json!({"urls":["https://fixture.invalid/"]})).await.unwrap();
+            result["cookies"].as_array().unwrap().clone()
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (first, reused, epoch) = open();
+            assert!(!reused);
+            let port = wait_devtools_port(&first, std::time::Duration::from_secs(15)).await.unwrap();
+            let ws = discover_ws_endpoint(port).await.unwrap();
+            assert!(state.issue_target(epoch, port.wrapping_add(1), &ws).is_err());
+            state.issue_target(epoch, port, &ws).unwrap();
+            state.check_target(epoch, &ws).unwrap();
+            assert_eq!(state.current_target(port).unwrap(), ws);
+            assert!(state.current_target(port.wrapping_add(1)).is_err());
+            assert!(state.check_target(epoch, &format!("{ws}X")).is_err());
+            let mut a = connect(&first).await;
+            a.send("Network.setCookie", json!({"url":"https://fixture.invalid/", "name":"fixture", "value":"owner-a"})).await.unwrap();
+            a.eval("window.name = 'owner-a'").await.unwrap();
+            assert_eq!(cookies(&mut a).await[0]["value"], "owner-a");
+            drop(a);
+            assert_eq!(open(), (first.clone(), true, state.stop_epoch().unwrap()));
+            state.request_disconnect().unwrap();
+            assert_eq!(open(), (first.clone(), true, state.stop_epoch().unwrap()));
+            let mut same = connect(&first).await;
+            assert_eq!(cookies(&mut same).await[0]["value"], "owner-a");
+            assert_eq!(same.eval("window.name").await.unwrap(), "owner-a");
+            drop(same);
+            let old = state.stop_epoch().unwrap();
+            let mut ticket = state.begin_connect(old).unwrap();
+            drop(state.0.lock().unwrap().process.take());
+            let restarted = open();
+            assert_eq!(restarted.0, first);
+            assert!(!restarted.1);
+            assert!(state.issue_target(old, port, &ws).is_err(), "stale process response");
+            assert!(ticket.try_recv().is_err_and(|e| e == tokio::sync::oneshot::error::TryRecvError::Closed));
+            api.retire_controls();
+            let (second, reused, _) = open();
+            assert!(state.current_target(port).is_err());
+            assert!(state.issue_target(epoch, port, &ws).is_err());
+            assert!(state.check_target(state.stop_epoch().unwrap(), &ws).is_err());
+            let mut b = connect(&second).await;
+            assert!(cookies(&mut b).await.is_empty(), "new owner inherited a cookie");
+            assert_ne!(b.eval("window.name").await.unwrap(), "owner-a");
+            assert!(!reused);
+            assert_ne!(first, second);
+        });
     }
 }

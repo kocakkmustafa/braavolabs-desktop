@@ -68,6 +68,7 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
 
   const root = el("section", "bp-root");
   root.append(el("div", "rail-section-label", t("browser.title")), el("p", "cp-hint", t("browser.note")));
+  root.append(el("p", "cp-hint", t("browser.sessionProfile")));
   const openBtn = el("button", "set-btn", t("browser.open"));
   const urlInput = el("input", "company-input bp-url") as HTMLInputElement;
   urlInput.type = "url"; urlInput.placeholder = "https://"; urlInput.setAttribute("aria-label", t("browser.url")); urlInput.dir = "ltr";

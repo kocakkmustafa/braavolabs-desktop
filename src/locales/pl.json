@@ -151,6 +151,7 @@
   "chat.speakStop": "Zatrzymaj czytanie",
   "browser.title": "Przeglądarka Braavo",
   "browser.note": "Otwiera Chrome (lub Chromium, Edge, Brave) z osobnym profilem: logowania i pliki cookie są oddzielone od codziennej przeglądarki. Każda wizyta i odczyt wymaga zgody. Strony banków, płatności i urzędów oraz adresy lokalne są blokowane; listy zmienisz w ~/.braavo/browser.json.",
+  "browser.sessionProfile": "Zapisz pracę przed wylogowaniem lub zamknięciem aplikacji. Okno przeglądarki zostanie zamknięte, a kolejna sesja użyje nowego profilu.",
   "browser.open": "Otwórz przeglądarkę",
   "browser.url": "Adres",
   "browser.go": "Przejdź",

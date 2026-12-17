@@ -151,6 +151,7 @@
   "chat.speakStop": "読み上げを停止",
   "browser.title": "Braavo ブラウザー",
   "browser.note": "Chrome（または Chromium、Edge、Brave）を専用プロファイルで開きます。ログインや Cookie は普段のブラウザーと分かれます。閲覧と読み取りのたびに承認が必要です。銀行・決済・行政のサイトとローカルアドレスはブロックされます。リストは ~/.braavo/browser.json で変更できます。",
+  "browser.sessionProfile": "ログアウトやアプリの終了前に作業内容を保存してください。このブラウザウィンドウは閉じ、次のセッションでは新しいプロファイルが使われます。",
   "browser.open": "ブラウザーを開く",
   "browser.url": "アドレス",
   "browser.go": "移動",

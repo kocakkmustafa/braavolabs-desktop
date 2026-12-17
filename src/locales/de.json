@@ -151,6 +151,7 @@
   "chat.speakStop": "Vorlesen beenden",
   "browser.title": "Braavo-Browser",
   "browser.note": "Öffnet Chrome (oder Chromium, Edge, Brave) mit eigenem Profil: Anmeldungen und Cookies bleiben getrennt von deinem Alltagsbrowser. Jeder Aufruf und jedes Lesen braucht eine Freigabe. Banken-, Zahlungs- und Behördenseiten sowie lokale Adressen sind gesperrt; die Listen änderst du in ~/.braavo/browser.json.",
+  "browser.sessionProfile": "Speichere deine Arbeit vor dem Abmelden oder Beenden der App. Dieses Browserfenster wird geschlossen. Die nächste Sitzung startet mit einem neuen Profil.",
   "browser.open": "Browser öffnen",
   "browser.url": "Adresse",
   "browser.go": "Öffnen",

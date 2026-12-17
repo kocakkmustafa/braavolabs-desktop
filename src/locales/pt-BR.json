@@ -151,6 +151,7 @@
   "chat.speakStop": "Parar leitura",
   "browser.title": "Navegador Braavo",
   "browser.note": "Abre o Chrome (ou Chromium, Edge, Brave) com um perfil próprio: logins e cookies ficam separados do seu navegador do dia a dia. Cada visita e leitura pede aprovação. Sites de bancos, pagamentos e governo e endereços locais são bloqueados; edite ~/.braavo/browser.json para mudar as listas.",
+  "browser.sessionProfile": "Salve seu trabalho antes de sair da conta ou fechar o aplicativo. Esta janela será fechada e a próxima sessão usará um novo perfil.",
   "browser.open": "Abrir navegador",
   "browser.url": "Endereço",
   "browser.go": "Ir",
