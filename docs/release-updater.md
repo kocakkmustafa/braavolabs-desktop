@@ -40,7 +40,13 @@ Yol A: macOS Developer ID imzalı + notarize, Windows kod imzasız, Linux AppIma
 `Release (Linux)` iş akışı (`v*` etiketi ya da elle başlatma) `.deb` ve `.AppImage` yanında `SHA256SUMS.txt` üretir, yüklemeden önce `sha256sum -c` ile denetler ve her pakete Sigstore imzalı yapı kökeni kaydı (GitHub artifact attestation) bağlar. İmza anahtarı ya da sır gerekmez.
 - Özet: indirilen dosyaların yanında `sha256sum -c SHA256SUMS.txt` → her satır `OK`.
 - İmza: `gh attestation verify <dosya> --repo kocakkmustafa/braavolabs-desktop` → kayıt bu depo, bu iş akışı ve bu commit'le eşleşir.
-- Sürüm sayfasına iş akışı çıktısındaki `SHA256SUMS.txt` aynen yüklenir (adım 6).
+- Linux çıktısındaki iki doğrulanmış satırı koruyun. Tüm platformların dağıtımı için aşağıdaki birleşik listeyi hazırlayın.
 
 ## Geri alma
 Yanlış sürümde silmek yerine `latest.json`'ı önceki sürümü gösterecek biçimde yeniden yükle ya da daha yüksek numaralı düzeltme yayımla (updater yalnız ileri gider). Önceki sürümler silinmez.
+
+## Offline installer and update consistency check
+
+Before uploading the stable release, run `node scripts/verify-desktop-bundle.mjs <release-directory>` on a flat directory containing the three update payloads above, their adjacent .sig files, latest.json, the universal installer Braavolabs_X.Y.Z_universal.dmg, Braavolabs_X.Y.Z_amd64.deb and SHA256SUMS.txt. Use the actual bundle version in each filename. Start with a copy of the verified Linux checksums for the DEB and AppImage. Append the Windows installer, Mac archive and DMG checksums for exactly five entries. Use this combined file for the cross-platform upload in step 6. Both Mac entries must refer to the same archive and sidecar. A missing file, symlink, mismatched platform, version, sidecar or digest fails the check.
+
+This compares local inputs only. Signature verification, OS signing, notarization, installation, upgrade and public download checks remain independent release evidence.
