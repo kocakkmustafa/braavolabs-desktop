@@ -2722,7 +2722,7 @@ impl BrowserHostState {
         root: &std::path::Path,
         epoch: u64,
         spawn: impl FnOnce(&std::path::Path) -> Result<std::process::Child, String>,
-    ) -> Result<(std::path::PathBuf, bool), String> {
+    ) -> Result<(std::path::PathBuf, bool, u64), String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
         if epoch != s.stop_epoch {
             return Err("browser launch cancelled".into());
@@ -2751,8 +2751,10 @@ impl BrowserHostState {
             None => false,
         };
         if !running {
+            // Changing the process retires the previous page, its discovery
+            // results and any pending socket, even within the same login.
+            Self::disconnect(&mut s);
             s.process = None;
-            s.target = None;
             match std::fs::remove_file(profile.join("DevToolsActivePort")) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2760,7 +2762,7 @@ impl BrowserHostState {
             }
             s.process = Some(BrowserProcess(spawn(&profile)?));
         }
-        Ok((profile, running))
+        Ok((profile, running, s.stop_epoch))
     }
 }
 
@@ -2782,10 +2784,9 @@ async fn browser_launch(
     ts: Option<u64>,
 ) -> Result<BrowserTarget, String> {
     let epoch = state.stop_epoch()?;
-    let stop_epoch = epoch.to_string();
     let ts = ts.unwrap_or(0);
     let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let (profile, running) = state.launch_profile(&root, epoch, |profile| {
+    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| {
         let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
             .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
         std::process::Command::new(exe).args(browser::launch_args(profile))
@@ -2798,7 +2799,7 @@ async fn browser_launch(
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
     }
-    Ok(BrowserTarget { cdp_url: ws, stop_epoch })
+    Ok(BrowserTarget { cdp_url: ws, stop_epoch: epoch.to_string() })
 }
 
 /// Only the current managed target may be rediscovered by the webview.
@@ -5360,6 +5361,9 @@ pub fn run() {
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // ExitRequested fires when the last window closes / quit is requested.
             if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    state.retire_owner();
+                }
                 if let Some(gov) = app_handle.try_state::<Governance>() { if let Ok(mut gate) = gov.0.lock() { gate.invalidate_all(); } }
                 if let Some(state) = app_handle.try_state::<pty::PtyHostState>() {
                     state.kill_all();

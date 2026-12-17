@@ -1867,9 +1867,8 @@ mod profile_tests {
         }
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let (first, reused) = open();
+            let (first, reused, epoch) = open();
             assert!(!reused);
-            let epoch = state.stop_epoch().unwrap();
             let port = wait_devtools_port(&first, std::time::Duration::from_secs(15)).await.unwrap();
             let ws = discover_ws_endpoint(port).await.unwrap();
             assert!(state.issue_target(epoch, port.wrapping_add(1), &ws).is_err());
@@ -1883,15 +1882,23 @@ mod profile_tests {
             a.eval("window.name = 'owner-a'").await.unwrap();
             assert_eq!(cookies(&mut a).await[0]["value"], "owner-a");
             drop(a);
-            assert_eq!(open(), (first.clone(), true));
+            assert_eq!(open(), (first.clone(), true, state.stop_epoch().unwrap()));
             state.request_disconnect().unwrap();
-            assert_eq!(open(), (first.clone(), true));
+            assert_eq!(open(), (first.clone(), true, state.stop_epoch().unwrap()));
             let mut same = connect(&first).await;
             assert_eq!(cookies(&mut same).await[0]["value"], "owner-a");
             assert_eq!(same.eval("window.name").await.unwrap(), "owner-a");
             drop(same);
+            let old = state.stop_epoch().unwrap();
+            let mut ticket = state.begin_connect(old).unwrap();
+            drop(state.0.lock().unwrap().process.take());
+            let restarted = open();
+            assert_eq!(restarted.0, first);
+            assert!(!restarted.1);
+            assert!(state.issue_target(old, port, &ws).is_err(), "stale process response");
+            assert!(ticket.try_recv().is_err_and(|e| e == tokio::sync::oneshot::error::TryRecvError::Closed));
             api.retire_controls();
-            let (second, reused) = open();
+            let (second, reused, _) = open();
             assert!(state.current_target(port).is_err());
             assert!(state.issue_target(epoch, port, &ws).is_err());
             assert!(state.check_target(state.stop_epoch().unwrap(), &ws).is_err());

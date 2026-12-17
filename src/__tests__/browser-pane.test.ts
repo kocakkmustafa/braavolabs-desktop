@@ -33,5 +33,8 @@ describe("Braavo browser pane (plan 5.1)", () => {
     const lib = readFileSync(new URL("../../src-tauri/src/lib.rs", import.meta.url), "utf8");
     expect(lib).toMatch(/join\("browser-profile"\)/);
     expect(lib).toContain("browser_launch,");
+    const exit = lib.split("if let tauri::RunEvent::ExitRequested")[1].split("state.kill_all()")[0];
+    expect(exit).toContain("try_state::<BrowserHostState>()");
+    expect(exit).toContain("state.retire_owner()");
   });
 });
