@@ -1698,7 +1698,9 @@ export function renderWorkspace(deps: UiDeps): void {
     else if (e.key === "Escape" && nowOpen) { setNow(false); nowBtn.focus(); }
     else if (e.key === "Escape" && e.isTrusted && !e.defaultPrevented && !e.repeat &&
       !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !workspaceDisposed &&
-      !stopsRunning && isCurrentSession(cfg, workspaceOwner) && !document.querySelector('[aria-modal="true"]')) {
+      !stopsRunning && isCurrentSession(cfg, workspaceOwner) &&
+      !Array.from(document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]'))
+        .some(dialog => dialog.getClientRects().length > 0)) {
       // BRA-231: opt-in workspace shortcut. Dialogs and panels own Escape first.
       try { if (localStorage.getItem("bv.flags.escapeStop") !== "1") return; }
       catch { return; }
@@ -3140,10 +3142,8 @@ function showApprovalModal(
 }
 
 /**
- * Two-step kill switch. Step one is the molten button in Settings; THIS dialog
- * is step two — it lists exactly what will be stopped (honest scope: open
- * approvals, local requests, managed processes and companion) and only acts on the explicit confirm. Afterwards it
- * reports what actually happened instead of claiming "everything".
+ * Settings asks before stopping. The opt-in Escape shortcut starts Stop
+ * immediately and passes its existing operation here for reporting only.
  */
 function showKillDialog(deps: UiDeps, started?: ReturnType<typeof killEverything>): Promise<void> {
   const { t, root } = deps;

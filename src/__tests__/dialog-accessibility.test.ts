@@ -80,8 +80,8 @@ it("only an opted-in unclaimed workspace Escape starts Stop and shows that same 
   const end = source.text.indexOf('window.addEventListener("keydown", onWorkspaceKey)', start);
   const js = ts.transpileModule(source.text.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const pending = Promise.resolve(), killEverything = vi.fn(() => pending), showKillDialog = vi.fn();
-  const deps = { gov: {} }, getItem = vi.fn(), querySelector = vi.fn(), isCurrentSession = vi.fn(() => true);
-  const ctx = { document: { querySelector }, voiceChat: null, settingsOpen: false, nowOpen: false,
+  const deps = { gov: {} }, getItem = vi.fn(), querySelectorAll = vi.fn(() => [{ getClientRects: () => [] as object[] }]), isCurrentSession = vi.fn(() => true);
+  const ctx = { document: { querySelectorAll }, voiceChat: null, settingsOpen: false, nowOpen: false,
     workspaceDisposed: false, stopsRunning: 0, cfg: {}, workspaceOwner: {}, isCurrentSession,
     localStorage: { getItem }, deps, killEverything, showKillDialog };
   const key = runInNewContext(js + ";onWorkspaceKey", ctx);
@@ -92,7 +92,9 @@ it("only an opted-in unclaimed workspace Escape starts Stop and shows that same 
   key(event);
   for (const patch of [{ repeat: true }, { isComposing: true }, { defaultPrevented: true },
     { isTrusted: false }, { metaKey: true }, { key: "Enter" }]) key({ ...event, ...patch });
-  querySelector.mockReturnValueOnce({}); key(event);
+  // Hidden settings remain mounted, but a visible inbox dialog owns Escape.
+  querySelectorAll.mockReturnValueOnce([{ getClientRects: () => [{}] }]); key(event);
+  expect(querySelectorAll).toHaveBeenCalledWith(expect.stringContaining('[role="dialog"]'));
   isCurrentSession.mockReturnValueOnce(false); key(event);
   ctx.stopsRunning = 1; key(event); ctx.stopsRunning = 0;
   ctx.workspaceDisposed = true; key(event); ctx.workspaceDisposed = false;
