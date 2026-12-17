@@ -80,6 +80,7 @@ mod daemon;
 mod computer;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
 mod publish;
+mod hunks;
 // BRA-UI-11: open a release page in the system browser (manual install; no updater); see external.rs.
 mod external;
 
@@ -668,6 +669,7 @@ fn classify(kind: &str, argv: &[String], path: Option<&str>) -> (&'static str, &
             | "browser.eval"
             | "computer.read"
             | "computer.interact"
+            | "git.stage"
             | "git.commit"
             | "git.push"
             | "github.pr"
@@ -1373,6 +1375,7 @@ fn sanitize_field(s: &str) -> String {
 /// scope line), or an error when it would not fit in full. Used by
 /// `request_action` so no code path can show a truncated approval.
 fn build_dialog_text(detail: &ActionDetail, kind: &str) -> Result<String, String> {
+    if kind == "git.stage" { return hunks::dialog(detail); }
     let mut dialog_text = detail.enforced_dialog_text(kind);
     if let Some(line) = sandbox_dialog_line(kind, detail.cwd.as_deref()) {
         dialog_text.push('\n');
@@ -1624,6 +1627,7 @@ fn mint_id(prefix: &str, seq: u64) -> String {
 
 #[tauri::command]
 fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, kind: String, detail: Option<ActionDetail>, ts: Option<u64>) -> Result<GateResult, String> {
+    if kind == "git.stage" && window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     if kind == "mcp.discover" {
         let server = detail.as_ref().and_then(|d| d.server.clone()).ok_or("MCP server required")?;
         return prepare_mcp_invocation(app, window, gov, server, None, None);
@@ -5435,6 +5439,8 @@ pub fn run() {
             computer_session_stop,
             computer_dispatch,
             git_changed_files,
+            hunks::git_hunks,
+            hunks::git_stage_hunk,
             git_publish_info,
             git_publish_commit,
             git_publish_push,

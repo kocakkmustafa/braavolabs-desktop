@@ -869,6 +869,8 @@ export function renderWorkspace(deps: UiDeps): void {
       changesSec.append(publishUi.button, publishUi.note, publishUi.panel);
     }
   }
+  let hunksEnabled = false;
+  try { hunksEnabled = localStorage.getItem("bv.flags.hunks") === "1"; } catch { /* default off */ }
   const renderChanges = (views: ChangeView[], error?: string) => {
     lastViews = error ? [] : views;
     publishUi?.sync();
@@ -920,13 +922,55 @@ export function renderWorkspace(deps: UiDeps): void {
         else counts.append(el("span", "diff-add", `+${v.added}`), document.createTextNode(" "), el("span", "diff-del", `−${v.removed}`));
         row.append(icon("file", 14), el("span", "changes-status mono", v.status), name, counts);
         group.append(row);
+        if (hunksEnabled && !v.untracked && !v.countless && tauriInvoke) {
+          const cwd = changesPathInput.value.trim();
+          const review = el("button", "set-btn", t("hunk.review"));
+          const region = el("div", "cp-field");
+          region.setAttribute("aria-live", "polite");
+          group.append(review, region);
+          const live = () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) &&
+            changesBody.contains(region) && changesPathInput.value.trim() === cwd;
+          review.onclick = async () => {
+            if (review.disabled || !live()) return;
+            review.disabled = true;
+            region.replaceChildren();
+            try {
+              const data = await tauriInvoke("git_hunks", { cwd, file: v.path }) as { snapshot: string; ranges: string[] };
+              if (!live()) return;
+              for (const [i, range] of data.ranges.entries()) {
+                const button = el("button", "set-btn mono", range);
+                region.append(button);
+                button.onclick = async () => {
+                  if (!live() || !region.contains(button)) return;
+                  const epoch = stopEpoch;
+                  const current = () => live() && epoch === stopEpoch && region.contains(button);
+                  review.disabled = true;
+                  for (const item of region.querySelectorAll("button")) item.disabled = true;
+                  try {
+                    const detail = { cwd, path: v.path, title: String(i), body: data.snapshot,
+                      summary: t("hunk.review") + " " + range };
+                    const grant = await gateForToken(deps, "git.stage", detail, undefined, epoch, current);
+                    if (!grant.ok || !current()) throw Error();
+                    await tauriInvoke("git_stage_hunk", { token: grant.token, detail });
+                    if (live()) region.textContent = t("hunk.done");
+                  } catch {
+                    if (live()) region.textContent = t("hunk.failed");
+                  } finally { review.disabled = false; }
+                };
+              }
+            } catch { if (live()) region.textContent = t("hunk.failed"); }
+            finally { review.disabled = false; }
+          };
+        }
       }
       tree.append(group);
     }
     changesBody.append(tree);
   };
 
+  let changeRequest = 0;
   const loadChanges = async () => {
+    const request = ++changeRequest;
     const cwd = changesPathInput.value.trim();
     if (!cwd) {
       renderChanges([], t("changes.needPath"));
@@ -949,9 +993,9 @@ export function renderWorkspace(deps: UiDeps): void {
     }
     try {
       const raw = await inv("git_changed_files", { cwd });
-      renderChanges(toChangeViews(raw));
+      if (request === changeRequest && cwd === changesPathInput.value.trim()) renderChanges(toChangeViews(raw));
     } catch (e) {
-      renderChanges([], String(e instanceof Error ? e.message : e));
+      if (request === changeRequest && cwd === changesPathInput.value.trim()) renderChanges([], String(e instanceof Error ? e.message : e));
     }
   };
   changesBtn.addEventListener("click", () => void loadChanges());
