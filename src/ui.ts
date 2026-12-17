@@ -213,6 +213,8 @@ let disposeWorkspace: (() => void) | null = null;
 let disposeMotionPreference: (() => void) | null = null;
 
 function runWorkspaceTeardown(): void {
+  // Fence IPC replies that have not yet opened an approval modal.
+  stopEpoch++;
   const dispose = disposeWorkspace;
   disposeWorkspace = null;
   dispose?.();
@@ -799,7 +801,8 @@ export function renderWorkspace(deps: UiDeps): void {
   // Configuration moved out of the rail and into Settings (design v3): the
   // rail is for what you're working on, Settings for how the app is wired.
   const keysSec = renderKeysSection(deps);
-  const laneBSec = renderLaneBSection(deps);
+  const workspaceOwner = captureSession(cfg);
+  const laneBSec = renderLaneBSection(deps, () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner));
   const mcpSec = renderMcpSection(deps);
 
   // Lane-B lives in the Code surface, so it is moved (not copied) out of the
@@ -2285,7 +2288,7 @@ export function renderWorkspace(deps: UiDeps): void {
     if ("error" in choice) { fail(choice.error); return; }
     const modelLabel = `${choice.provider}/${choice.model}`;
     const detail: ActionDetail = { summary: t("gov.kindDaemonDispatch", { model: modelLabel }) };
-    const gate = await gateAction(deps, "local.dispatch", detail);
+    const gate = await gateAction(deps, "local.dispatch", detail, ownsRun);
     if (!ownsRun()) return;
     if (!gate.ok) { fail(gate.reason, false); return; } // onay/politika reddi: yeniden dene yok
     const thinking = thinkingRow(t("chat.daemonThinking", { model: modelLabel }));
@@ -2467,7 +2470,7 @@ export function renderWorkspace(deps: UiDeps): void {
         const serverDetail: ActionDetail = {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
         };
-        const gate = await gateAction(deps, "server.dispatch", serverDetail);
+        const gate = await gateAction(deps, "server.dispatch", serverDetail, ownsRun);
         if (!ownsRun()) return;
         if (!gate.ok) {
           setRunMotion("error", gate.reason);
@@ -2498,7 +2501,7 @@ export function renderWorkspace(deps: UiDeps): void {
         // Lane-A local — governed (auto-allow), keyless, offline. Even an
         // auto-allowed action is audited so the ledger is a complete record.
         const localDetail: ActionDetail = { summary: t("gov.kindLocalDispatch") };
-        const gate = await gateAction(deps, "local.dispatch", localDetail);
+        const gate = await gateAction(deps, "local.dispatch", localDetail, ownsRun);
         if (!ownsRun()) return;
         if (!gate.ok) {
           setRunMotion("error", gate.reason);
@@ -2553,7 +2556,7 @@ export function renderWorkspace(deps: UiDeps): void {
           // the HOST spends it at key_get — the raw key is only released when the
           // host verifies this exact governance grant (R4). A webview that skips
           // the gate has no token, so key_get rejects it.
-          const gate = await gateForToken(deps, "direct.dispatch", directDetail);
+          const gate = await gateForToken(deps, "direct.dispatch", directDetail, undefined, stopEpoch, ownsRun);
           if (!ownsRun()) return;
           if (!gate.ok) {
             setRunMotion("error", gate.reason);
@@ -2975,14 +2978,15 @@ async function gateAction(
   deps: UiDeps,
   kind: string,
   detail: ActionDetail,
+  stillCurrent: () => boolean = () => true,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const { gov, t } = deps;
   const epoch = stopEpoch;
-  const grant = await gateForToken(deps, kind, detail);
+  const grant = await gateForToken(deps, kind, detail, undefined, epoch, stillCurrent);
   if (!grant.ok) return grant;
-  if (epoch !== stopEpoch) return { ok: false, reason: t("gov.resolvedElsewhere") };
+  if (epoch !== stopEpoch || !stillCurrent()) return { ok: false, reason: t("gov.resolvedElsewhere") };
   const consumed = await gov.consume(grant.token, kind, detail);
-  if (epoch !== stopEpoch) return { ok: false, reason: t("gov.resolvedElsewhere") };
+  if (epoch !== stopEpoch || !stillCurrent()) return { ok: false, reason: t("gov.resolvedElsewhere") };
   // A failed consume (replay/forgery/mismatch) means the effect must NOT run.
   if (!consumed) return { ok: false, reason: t("gov.rejectedByUser") };
   return { ok: true };
@@ -3314,7 +3318,7 @@ function renderKeysSection(deps: UiDeps) {
  * user's terminal, never captured here. When absent, it degrades to the honest
  * API-key path (→ Direct). No vendor token/output ever crosses into this UI.
  */
-function renderLaneBSection(deps: UiDeps): HTMLElement {
+function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
   const { t, spawn } = deps;
   const sec = el("div", "laneb-sec");
   sec.append(el("div", "rail-section-label", t("laneB.title")));
@@ -3342,7 +3346,9 @@ function renderLaneBSection(deps: UiDeps): HTMLElement {
     if (status.installed) {
       const plan = buildLaunchCommand(status.vendor);
       const cmdText = plan.cliDelegation.join(" ");
-      const copyBtn = el("button", "laneb-btn", t("laneB.copy"));
+      const copyBtn = el("button", "laneb-btn");
+      const label = el("span", undefined, t("laneB.copy"));
+      copyBtn.append(label);
       copyBtn.append(el("span", "laneb-gov-badge", t("gov.governedBadge")));
       const cmdBox = el("div", "laneb-cmd mono");
       cmdBox.style.display = "none";
@@ -3350,7 +3356,14 @@ function renderLaneBSection(deps: UiDeps): HTMLElement {
       cmdBox.append(ltr(el("code", undefined, cmdText)));
       const gateErr = el("div", "laneb-gate-err");
       gateErr.style.display = "none";
+      // Keep the trigger focusable when the approval dialog returns focus.
+      let copying = false;
       copyBtn.addEventListener("click", () => {
+        if (!current() || copying) return;
+        copying = true;
+        copyBtn.setAttribute("aria-disabled", "true");
+        const epoch = stopEpoch;
+        const active = () => current() && epoch === stopEpoch;
         void (async () => {
           // Revealing/copying a launch command is a GOVERNED action — a human
           // approves before Braavolabs surfaces a command it could run for you.
@@ -3358,7 +3371,8 @@ function renderLaneBSection(deps: UiDeps): HTMLElement {
             vendor: status.vendor,
             summary: t("gov.kindSpawnLaunch", { vendor: status.vendor }),
           };
-          const gate = await gateAction(deps, "spawn.launch", detail);
+          const gate = await gateAction(deps, "spawn.launch", detail, active);
+          if (!active()) return;
           if (!gate.ok) {
             gateErr.textContent = gate.reason;
             gateErr.style.display = "block";
@@ -3370,13 +3384,21 @@ function renderLaneBSection(deps: UiDeps): HTMLElement {
           // Best-effort clipboard; the visible command is the reliable fallback.
           void navigator.clipboard?.writeText(cmdText).then(
             () => {
-              copyBtn.textContent = t("laneB.copied");
-              setTimeout(() => (copyBtn.textContent = t("laneB.copy")), 1600);
+              if (!active()) return;
+              label.textContent = t("laneB.copied");
+              setTimeout(() => { if (current()) label.textContent = t("laneB.copy"); }, 1600);
             },
             () => {},
           );
           await deps.gov.settle("spawn.launch", "success", detail);
-        })();
+        })().catch(() => {
+          if (!active()) return;
+          gateErr.textContent = t("gov.resolvedElsewhere");
+          gateErr.style.display = "block";
+        }).finally(() => {
+          copying = false;
+          if (current()) copyBtn.removeAttribute("aria-disabled");
+        });
       });
       row.append(copyBtn, cmdBox, gateErr);
     } else {
@@ -3392,9 +3414,11 @@ function renderLaneBSection(deps: UiDeps): HTMLElement {
   void (async () => {
     try {
       const statuses = await spawn.probeAll();
+      if (!current()) return;
       listEl.innerHTML = "";
       for (const s of statuses) listEl.append(renderVendor(s));
     } catch {
+      if (!current()) return;
       // Detection is best-effort; a probe failure must never break the rail.
       listEl.innerHTML = "";
       for (const vendor of SPAWN_VENDORS) {

@@ -323,7 +323,7 @@ describe("workspace approval lifetime", () => {
     Object.assign(f.ctx, {
       navigator: { clipboard: { writeText } }, ltr: (x: unknown) => x,
       buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
-      el: () => ({ style: {}, append() {}, addEventListener(_: string, handler: () => void) { click = handler; } }),
+      el: () => ({ style: {}, append() {}, setAttribute() {}, removeAttribute() {}, addEventListener(_: string, handler: () => void) { click = handler; } }),
     });
     const spawn = { probeAll: async () => [{ vendor: "fixture", installed: true }] };
     uiFunction("renderLaneBSection", f.ctx)({ ...f.deps, spawn }, () => current);
