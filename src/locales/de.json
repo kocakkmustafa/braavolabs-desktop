@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "Alle Mikroanimationen deaktivieren (die Betriebssystemeinstellung hat Vorrang)",
   "settings.telemetry": "Telemetrie",
   "settings.telemetrySub": "Keine — diese App enthält keinen Analyse- oder Tracking-Code",
+  "kill.compareUnknown": "Abbruch unbestätigt. Der Vergleich kann auf dem Server weiterlaufen.",
+  "kill.compareFinished": "Vergleich bereits beendet.",
   "kill.title": "Alles stoppen?",
   "kill.body": "Die unten genannten Elemente werden abgelehnt oder getrennt. Das lässt sich nicht rückgängig machen.",
   "kill.scopeApprovals": "alle offenen Freigabeanfragen → abgelehnt (bei Fehlern geschlossen)",

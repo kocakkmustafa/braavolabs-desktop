@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "Wyłącz drobne animacje (ustawienie systemu ma pierwszeństwo)",
   "settings.telemetry": "Telemetria",
   "settings.telemetrySub": "Brak — aplikacja nie zawiera kodu analitycznego ani śledzącego",
+  "kill.compareUnknown": "Nie potwierdzono anulowania. Porównanie może trwać na serwerze.",
+  "kill.compareFinished": "Porównanie już się zakończyło.",
   "kill.title": "Zatrzymać wszystko?",
   "kill.body": "Poniższe prośby zostaną odrzucone, a połączenia rozłączone. Nie można tego cofnąć.",
   "kill.scopeApprovals": "wszystkie otwarte prośby o zgodę → odrzucone (blokada przy błędzie)",

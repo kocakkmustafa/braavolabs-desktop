@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "Turn off every micro-animation (the OS setting always wins)",
   "settings.telemetry": "Telemetry",
   "settings.telemetrySub": "None — this app ships no analytics or tracking code",
+  "kill.compareUnknown": "Compare cancellation unconfirmed. Server work may continue.",
+  "kill.compareFinished": "Compare already finished.",
   "kill.title": "Stop everything?",
   "kill.body": "This rejects and disconnects what is listed below. It cannot be undone.",
   "kill.scopeApprovals": "every open approval request → rejected (fail-closed)",

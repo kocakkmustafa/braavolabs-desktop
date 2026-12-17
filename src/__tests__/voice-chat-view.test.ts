@@ -204,7 +204,7 @@ describe("ui.ts voice wiring (source-level guarantees; the workspace needs a GUI
   });
   it("A/B: abandoning a turn kills its token; stopDispatch cancels the waiting voice turn", () => {
     expect(ui).toContain("onAbandon: () => { voiceCurrent = 0; }");
-    const stop = ui.slice(ui.indexOf("const stopDispatch = () => {"), ui.indexOf("activeDispatchStopper = stopDispatch"));
+    const stop = ui.slice(ui.indexOf("const stopDispatch = (hard = false) => {"), ui.indexOf("activeDispatchStopper = stopDispatch"));
     expect(stop).toContain("voiceChat?.cancelTurn()");
   });
   it("daemon answers are handed to voice chat", () => {

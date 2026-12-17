@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "細かなアニメーションを無効化（OS設定が常に優先されます）",
   "settings.telemetry": "テレメトリー",
   "settings.telemetrySub": "なし — このアプリに分析・追跡コードは含まれていません",
+  "kill.compareUnknown": "キャンセル未確認。サーバーで比較が続く可能性があります。",
+  "kill.compareFinished": "比較はすでに終了しました。",
   "kill.title": "すべて停止しますか？",
   "kill.body": "以下の項目を拒否・切断します。取り消すことはできません。",
   "kill.scopeApprovals": "未処理の承認リクエストすべて → 拒否（エラー時も拒否）",

@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "Désactivez les microanimations (le réglage du système prévaut toujours)",
   "settings.telemetry": "Télémétrie",
   "settings.telemetrySub": "Aucune — cette application ne contient aucun code d’analyse ni de suivi",
+  "kill.compareUnknown": "Annulation non confirmée. La comparaison peut continuer sur le serveur.",
+  "kill.compareFinished": "Comparaison déjà terminée.",
   "kill.title": "Tout arrêter ?",
   "kill.body": "Ceci refuse et déconnecte les éléments ci-dessous. Cette opération est irréversible.",
   "kill.scopeApprovals": "toutes les demandes d’approbation ouvertes → refusées (blocage en cas d’échec)",

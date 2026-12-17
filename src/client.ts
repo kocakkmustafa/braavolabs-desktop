@@ -73,6 +73,8 @@ export interface RequestOpts {
   stream?: boolean;
   /** Cancel this request, including its replay after a shared refresh. */
   signal?: AbortSignal;
+  /** Block new sends/replays while retaining an already sent response for cleanup. */
+  dispatchSignal?: AbortSignal;
   cfg: Config;
   /** Persist cfg after a refresh; defaults to the registered secure backend. */
   save?: (c: Config) => void | Promise<void>;
@@ -214,6 +216,7 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
 
   const req = (tok?: string) => {
     assertSession(cfg, owner);
+    opts.dispatchSignal?.throwIfAborted();
     if (opts.signal?.aborted) throw opts.signal.reason ?? new Error("Request aborted");
     return doFetch(apiRequestUrl(owner.apiUrl, path), {
       redirect: "error",
@@ -233,6 +236,7 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
 
   // Transparent single refresh on 401 (never on /auth/* to avoid loops).
   if (res.status === 401 && authed && owner.refreshToken && !path.startsWith("/auth/")) {
+    opts.dispatchSignal?.throwIfAborted();
     let token: string | undefined;
     try {
       token = await refreshSession(cfg, owner, doFetch, save);
@@ -393,7 +397,7 @@ export interface CompareParams {
 export async function startCompare(
   cfg: Config,
   p: CompareParams,
-  o: { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void>; signal?: AbortSignal } = {},
+  o: { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void>; signal?: AbortSignal; retainAck?: () => boolean } = {},
 ): Promise<{ id: string; status: string }> {
   const body: Record<string, unknown> = { companyId: p.companyId, query: p.query };
   if (p.selections !== undefined) body.selections = p.selections;
@@ -402,7 +406,24 @@ export async function startCompare(
   if (p.maxCostUsd !== undefined) body.maxCostUsd = p.maxCostUsd;
   // Explicit selections must never degrade to an automatic compare on an older server.
   const path = p.selections === undefined ? "/research/compare" : "/research/compare/selected";
-  return withinRequestBudget(signal => apiFetch(path, { method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), o);
+  // A global Stop may arrive after the POST left but before its job ID
+  // came back. Keep just that response briefly, never a refresh replay.
+  const response = new AbortController();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const abort = () => {
+    if (o.retainAck?.()) deadline = setTimeout(() => response.abort(), 4000);
+    else response.abort();
+  };
+  o.signal?.throwIfAborted();
+  o.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    return await withinRequestBudget(signal => apiFetch(path, {
+      method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal, dispatchSignal: o.signal,
+    }), { signal: response.signal });
+  } finally {
+    clearTimeout(deadline);
+    o.signal?.removeEventListener("abort", abort);
+  }
 }
 
 /** Verify rehydrated transcript ownership through the existing authenticated

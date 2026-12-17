@@ -56,6 +56,8 @@
   "settings.reducedMotionSub": "Disattiva le microanimazioni (la preferenza del sistema ha sempre priorità)",
   "settings.telemetry": "Telemetria",
   "settings.telemetrySub": "Nessuna: questa app non include codice di analisi o tracciamento",
+  "kill.compareUnknown": "Annullamento non confermato. Il confronto può continuare sul server.",
+  "kill.compareFinished": "Confronto già terminato.",
   "kill.title": "Arrestare tutto?",
   "kill.body": "Le voci seguenti verranno rifiutate o disconnesse. L'operazione non può essere annullata.",
   "kill.scopeApprovals": "tutte le richieste di approvazione aperte → rifiutate (blocco in caso di errore)",
