@@ -8,6 +8,7 @@ import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
+import { createComputerReview } from "./computer-review";
 import type { Translator } from "./i18n";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -58,6 +59,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   forget.hidden = true;
   root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, el("p", "cp-hint", t("computer.retention")), sessionBox, status, forget, shot);
 
+  const review = (() => {
+    try {
+      if (globalThis.localStorage?.getItem("bv.flags.computerReview") === "1") return createComputerReview(t);
+    } catch { /* disabled */ }
+  })();
+  if (review) root.append(review.element);
+
   let state: ComputerStatus | null = null;
   const session = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
@@ -81,11 +89,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     shot.removeAttribute("src");
     say("");
   };
-  const discardPreview = () => {
+  const removeImage = () => {
     if (!disposed && previewApp) clearPreview();
   };
-  forget.addEventListener("click", discardPreview);
+  forget.addEventListener("click", removeImage);
+  // Chat transitions also retire the local review and its opt-in.
+  const discardPreview = () => { removeImage(); review?.reset(); };
+  let recheckingId = "";
   const resetSession = () => {
+    recheckingId = "";
+    review?.setActive(false);
     clearTimeout(expiry);
     session.id = "";
     session.readGranted = false;
@@ -205,8 +218,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
     if (s.session && active(s.session)) {
       session.id = s.session.id;
+      review?.setActive(ready);
       session.readGranted = s.session.readGranted;
       expiry = setTimeout(() => {
+        statusRequest++;
         resetSession();
         renderSession({ ...s, session: null });
       }, s.session.remainingSecs * 1000);
@@ -283,11 +298,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
       if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
-      if (!active(fresh.session) || fresh.session?.id !== session.id || !fresh.supported) {
+      if (!active(fresh.session) || fresh.session?.id !== (recheckingId || session.id) || !fresh.supported) {
         resetSession();
       } else if (previewApp && !canRead(fresh, previewApp)) {
         clearPreview();
       }
+      recheckingId = "";
       state = fresh;
       if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
@@ -309,6 +325,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     previewApp = app.bundleId;
     forget.hidden = false;
     const request = preview;
+    const recordOutcome = review?.begin();
     // An approval belongs to the session that requested it, even if the host replaces it while waiting.
     const snapshot = { ...session };
     const current = () => request === preview && snapshot.id === session.id;
@@ -327,15 +344,26 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
     } catch (e) { if (current()) say(message(e), true); }
     finally {
+      if (current()) recordOutcome?.(!shot.hidden);
       if (current() && shot.hidden) { previewApp = ""; forget.hidden = true; }
     }
   }
 
-  // Permissions or the session may have changed outside the window. Retire
-  // only displayed shots: native approval itself can also return focus.
+  // Native approval can itself return focus. During an ordinary refocus,
+  // retire pixels and read authority immediately. Preserve summaries only
+  // if the host confirms the same session before the original expiry.
   const onFocus = () => {
-    if (disposed || stopping || savingApps || (shot.hidden && !statusFailed)) return;
-    resetSession();
+    if (disposed || stopping || savingApps || (shot.hidden && previewApp)) return;
+    if (review && (session.id || recheckingId)) {
+      recheckingId ||= session.id;
+      session.id = "";
+      session.readGranted = false;
+      clearPreview();
+      review.suspend();
+    } else {
+      if (shot.hidden && !statusFailed) return;
+      resetSession();
+    }
     void refresh();
   };
   globalThis.addEventListener?.("focus", onFocus);
