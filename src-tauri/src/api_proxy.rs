@@ -408,6 +408,7 @@ fn exposable(name: &str) -> bool {
 
 pub struct ApiState {
     pub(super) computer: crate::ComputerState,
+    pub(super) browser: crate::BrowserHostState,
     /// The only handle to the network; its inner client is private to `gate`.
     client: gate::Sender,
     refresh_gate: tokio::sync::Mutex<()>,
@@ -429,6 +430,7 @@ impl Default for ApiState {
     fn default() -> Self {
         Self {
             computer: Default::default(),
+            browser: Default::default(),
             client: gate::Sender::new(),
             refresh_gate: tokio::sync::Mutex::new(()),
             epoch: Mutex::new(0),
@@ -441,8 +443,9 @@ impl Default for ApiState {
 
 impl ApiState {
     // Called only while holding the credential epoch for the outgoing owner.
-    fn retire_controls(&self) {
+    pub(super) fn retire_controls(&self) {
         self.computer.retire();
+        let _ = self.browser.request_disconnect();
     }
 
     fn epoch_guard(&self) -> std::sync::MutexGuard<'_, u64> {
@@ -2623,7 +2626,11 @@ mod tests {
         let (state, g) = (ApiState::default(), gov());
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "A");
         grant_screen(&state);
+        let generation = state.browser.stop_epoch().unwrap();
+        let mut pending = state.browser.begin_connect(generation).unwrap();
         login_pair(&state, &dir, &be, &g, "https://a.example/api", "B");
+        assert!(pending.try_recv().is_err_and(|e| e == tokio::sync::oneshot::error::TryRecvError::Closed));
+        assert!(state.browser.begin_connect(generation).is_err());
         assert!(state.computer.0.lock().unwrap().session.is_none());
     }
 

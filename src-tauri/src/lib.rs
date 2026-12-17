@@ -2428,14 +2428,22 @@ struct BrowserSession {
     opening: Option<tokio::sync::oneshot::Sender<()>>,
     conn: Option<browser::CdpConnection>,
     /// A dispatch currently holds `conn` OUT (so `conn` is None but a session lives).
-    in_flight: bool,
-    /// disconnect() was called while a dispatch was in-flight — honour it when the
-    /// dispatch finishes (drop the connection, never revive the closed session).
-    disconnect_requested: bool,
+    in_flight: Option<tokio::sync::watch::Sender<()>>,
 }
 
-#[derive(Default)]
-struct BrowserHostState(Mutex<BrowserSession>);
+impl BrowserSession {
+    fn dispatch_active(&self) -> bool {
+        self.in_flight.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+}
+
+struct BrowserFlight {
+    conn: browser::CdpConnection,
+    cancel: tokio::sync::watch::Receiver<()>,
+}
+
+#[derive(Clone, Default)]
+struct BrowserHostState(std::sync::Arc<Mutex<BrowserSession>>);
 
 /// What an explicit disconnect did — the caller audits accordingly.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2478,12 +2486,13 @@ impl BrowserHostState {
     /// Take the connection OUT for a dispatch, marking it in-flight. `Ok(None)` when
     /// no session is connected (the caller errors without burning a token). Brief
     /// lock — never held across the async drive.
-    fn begin_dispatch(&self) -> Result<Option<browser::CdpConnection>, String> {
+    fn begin_dispatch(&self) -> Result<Option<BrowserFlight>, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
         match s.conn.take() {
             Some(c) => {
-                s.in_flight = true;
-                Ok(Some(c))
+                let (tx, cancel) = tokio::sync::watch::channel(());
+                s.in_flight = Some(tx);
+                Ok(Some(BrowserFlight { conn: c, cancel }))
             }
             None => Ok(None),
         }
@@ -2495,24 +2504,24 @@ impl BrowserHostState {
     /// connection is dropped (never revived) regardless of `keep`. Returns true iff a
     /// pending disconnect was honoured, so the caller can audit it. On a poisoned
     /// lock the connection is dropped and the session ends — fail-closed.
-    fn end_dispatch(&self, conn: browser::CdpConnection, keep: bool) -> bool {
+    fn end_dispatch(&self, flight: BrowserFlight, keep: bool) -> bool {
         match self.0.lock() {
             Ok(mut s) => {
-                s.in_flight = false;
-                let requested = std::mem::take(&mut s.disconnect_requested);
+                let requested = flight.cancel.has_changed().unwrap_or(true);
+                s.in_flight = None;
                 let (put_back, honored) = end_dispatch_decision(keep, requested);
                 if put_back {
-                    s.conn = Some(conn);
+                    s.conn = Some(flight.conn);
                 }
                 // else → `conn` is dropped here (session ended / not revived)
                 honored
             }
-            Err(_) => false, // poisoned → conn dropped, session stays None (fail-closed)
+            Err(_) => true, // poisoned: discard both connection and result
         }
     }
 
     /// Explicit disconnect. Drops a connected session immediately; if a dispatch is
-    /// in-flight, records the request so `end_dispatch` drops the connection on
+    /// in-flight, wakes the driver so `end_dispatch` drops the connection on
     /// completion (the closed session must NOT revive). Never sets the flag when
     /// nothing is connected — otherwise it would wrongly drop the NEXT dispatch's
     /// fresh connection.
@@ -2520,10 +2529,12 @@ impl BrowserHostState {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
         s.stop_epoch = s.stop_epoch.wrapping_add(1);
         let opening = s.opening.take().is_some_and(|tx| !tx.is_closed());
-        let outcome = disconnect_decision(s.conn.is_some(), s.in_flight);
+        let outcome = disconnect_decision(s.conn.is_some(), s.dispatch_active());
         match outcome {
             DisconnectOutcome::Dropped => s.conn = None,
-            DisconnectOutcome::DeferredInFlight => s.disconnect_requested = true,
+            DisconnectOutcome::DeferredInFlight => {
+                if let Some(tx) = &s.in_flight { tx.send_replace(()); }
+            }
             DisconnectOutcome::Nothing if opening => return Ok(DisconnectOutcome::CancelledOpen),
             _ => {}
         }
@@ -2539,7 +2550,7 @@ impl BrowserHostState {
         if stop_epoch != s.stop_epoch {
             return Err("browser connection cancelled".into());
         }
-        if s.in_flight || s.opening.as_ref().is_some_and(|tx| !tx.is_closed()) {
+        if s.dispatch_active() || s.opening.as_ref().is_some_and(|tx| !tx.is_closed()) {
             return Err("browser busy".into());
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2554,12 +2565,11 @@ impl BrowserHostState {
         if !matches!(ticket.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)) {
             return Err("browser connection cancelled".into());
         }
-        if s.in_flight {
+        if s.dispatch_active() {
             return Err("browser busy".into());
         }
         s.opening = None;
         s.conn = Some(conn);
-        s.disconnect_requested = false;
         Ok(())
     }
 }
@@ -2889,15 +2899,27 @@ trait PageDriver {
     async fn drive(&mut self, kind: &str, action: &BrowserActionInput) -> Result<serde_json::Value, String>;
 }
 
-impl PageDriver for browser::CdpConnection {
+impl PageDriver for BrowserFlight {
     async fn gate_page(&mut self) -> browser::PageGate {
-        browser::gate_page(self).await
+        use futures_util::future::{select, Either};
+        // Poll a clone so end_dispatch still sees the disconnect for its audit.
+        let mut signal = self.cancel.clone();
+        match select(Box::pin(async move { signal.changed().await }), Box::pin(browser::gate_page(&mut self.conn))).await {
+            Either::Left(_) => browser::PageGate::Drop("browser disconnected".into()),
+            Either::Right((gate, _)) => gate,
+        }
     }
     fn take_event_errors(&mut self) -> Vec<String> {
-        browser::CdpConnection::take_event_errors(self)
+        self.conn.take_event_errors()
     }
     async fn drive(&mut self, kind: &str, action: &BrowserActionInput) -> Result<serde_json::Value, String> {
-        browser_drive(self, kind, action).await
+        use futures_util::future::{select, Either};
+        // Poll a clone so end_dispatch still sees the disconnect for its audit.
+        let mut signal = self.cancel.clone();
+        match select(Box::pin(async move { signal.changed().await }), Box::pin(browser_drive(&mut self.conn, kind, action))).await {
+            Either::Left(_) => Err("browser disconnected".into()),
+            Either::Right((result, _)) => result,
+        }
     }
 }
 
@@ -3060,10 +3082,11 @@ async fn drive_browser_action<H: DispatchHost>(host: &H, token: &str, action: &B
                 }
             }
             let honored = host.end_dispatch(conn, true);
-            audit_browser("success", &browser_audit_summary(action));
             if honored {
                 audit_disconnect_honored();
+                return Ok(BrowserResult { ok: false, value: None, error: Some("browser disconnected".into()) });
             }
+            audit_browser("success", &browser_audit_summary(action));
             Ok(BrowserResult { ok: true, value: Some(value), error: None })
         }
         Err(e) => {
@@ -3084,7 +3107,7 @@ struct RealDispatchHost<'a> {
 }
 
 impl DispatchHost for RealDispatchHost<'_> {
-    type Conn = browser::CdpConnection;
+    type Conn = BrowserFlight;
 
     async fn navigate_precheck(&self, url: Option<&str>) -> Option<String> {
         let policy = (self.deps.policy)();
@@ -5159,12 +5182,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build()) // BRA-UI-11c: signed updates (pubkey in tauri.conf.json; verification cannot be turned off)
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         .manage(Governance(Mutex::new(GateState::default())))
+        .manage(api.browser.clone())
         .manage(api.computer.clone())
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
-        .manage(BrowserHostState::default()) // R6 Lane-C governed CDP browser connection
         .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
@@ -5525,10 +5548,21 @@ mod browser_wiring_tests {
     }
 
     #[test]
+    fn account_browser_disconnect_discards_completed_dom_before_return() {
+        let mut h = FakeHost::new(None, Ok(serde_json::json!("old document")));
+        h.honor = true;
+        let result = dispatch(&h, serde_json::json!({"op":"read","what":"dom"})).unwrap();
+        assert!(!result.ok && result.value.is_none());
+        assert!(!h.has("audit:browser.read:success"));
+    }
+
+    #[test]
     fn braavo_flow_interception_errors_after_the_drive_are_audited_and_a_deferred_disconnect_is_honoured() {
         let mut h = FakeHost::new(None, Ok(serde_json::json!("https://example.com/"))).with_events(&["Fetch.continueRequest could not be sent: x"]);
         h.honor = true;
-        assert!(dispatch(&h, nav("https://example.com/")).unwrap().ok);
+        let result = dispatch(&h, nav("https://example.com/")).unwrap();
+        assert!(!result.ok && result.value.is_none());
+        assert!(h.has("drive:"));
         assert!(h.lines().contains(&"audit:browser.navigate:error:Fetch.continueRequest could not be sent: x".to_string()));
         assert!(h.has("audit:browser.connect:success:disconnect honored after in-flight action"));
     }
@@ -6079,6 +6113,39 @@ mod browser_real_host_tests {
             assert!(!rig.ledger_has("browser.navigate:success"), "{landed}");
             assert!(rig.ledger_has("browser.navigate:error:"), "{landed}");
         }
+    }
+
+    #[test]
+    fn account_browser_disconnect_drops_active_session() {
+        let api = crate::api_proxy::ApiState::default();
+        let mut rig = Rig::new("https://example.com/");
+        rig.state = api.browser.clone();
+        rig.connect().unwrap();
+        api.retire_controls();
+        assert!(!rig.has_conn());
+    }
+
+    #[test]
+    fn account_browser_disconnect_interrupts_a_pending_page_check() {
+        use futures_util::FutureExt;
+        let api = crate::api_proxy::ApiState::default();
+        let mut rig = Rig::new("https://example.com/");
+        rig.state = api.browser.clone();
+        rig.connect().unwrap();
+        let token = rig.mint("browser.read", &ActionDetail::default());
+        let action = serde_json::from_value(read()).unwrap();
+        rig.with_deps(|deps| rig.run(async {
+            let host = RealDispatchHost { deps };
+            let mut pending = Box::pin(drive_browser_action(&host, &token, &action));
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert_eq!(rig.tokens_left(), 0);
+            api.retire_controls();
+            let result = pending.now_or_never().expect("must not wait for the page").unwrap();
+            assert!(!result.ok && result.value.is_none());
+        }));
+        assert!(!rig.has_conn());
+        assert!(!rig.ledger_has("browser.read:success"));
+        assert!(rig.ledger_has("browser.connect:success:disconnect honored"));
     }
 
     #[test]
