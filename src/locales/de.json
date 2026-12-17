@@ -52,7 +52,7 @@
   "inventory.agents": "Lokale Agentendefinitionen nach Dateiname",
   "inventory.partial": "Einige Definitionen fehlen.",
   "settings.hosts": "Hosts",
-  "settings.hostsSub": "Unter macOS und Linux können isolierte Einzelbefehle nur ins Arbeitsverzeichnis schreiben und haben keinen Netzwerkzugriff. Verwaltete PTYs können das Netzwerk nutzen und ggf. auch in Teile des Anbieterdatenordners schreiben. MCP-Server und externe Terminals laufen außerhalb dieser Sandbox und können auf Dateien und das Netzwerk zugreifen.",
+  "settings.hostsSub": "Unter macOS sind auch verschachtelte Projektkonfigurationen geschützt. Unter Linux ist das Projekt schreibgeschützt. Einzelbefehle haben keinen Netzwerkzugriff. Verwaltete PTYs können das Netzwerk nutzen und teilweise Anbieterdaten schreiben. MCP-Server und externe Terminals können außerhalb der Sandbox auf Dateien und Netzwerk zugreifen.",
   "settings.policyTitle": "Freigaberichtlinie",
   "settings.policySub": "Vorgaben je Aktion — bei Fehlern geschlossen; unbekannte Typen werden abgelehnt",
   "settings.policyAuto": "automatisch",

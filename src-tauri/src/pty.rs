@@ -330,7 +330,8 @@ pub fn vendor_state_dir(vendor: &str, home: &Path) -> Option<PathBuf> {
 /// CI files, package.json and git controls (`project_read_only_paths`): `.git/config`, `.git/hooks`,
 /// `.git/info`, which a later git run — the host's own (also pinned, see
 /// `publish::run_git_full`) or the user's terminal — would act on. Ordinary
-/// `.git` writes (index, objects, refs) stay allowed so the CLI can still commit.
+/// `.git` writes (index, objects, refs) stay allowed on macOS. Linux mounts
+/// the project read-only because future names cannot be individually bound.
 ///
 /// STILL OPEN (documented, not mitigated): network stays ON with no host filter —
 /// seatbelt/bwrap cannot filter by DNS name, so "only the provider API" needs a

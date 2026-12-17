@@ -52,7 +52,7 @@
   "inventory.agents": "Agentes locais por nome de arquivo",
   "inventory.partial": "Algumas definições não foram listadas.",
   "settings.hosts": "Hosts",
-  "settings.hostsSub": "No macOS e no Linux, comandos isolados de execução única só podem gravar na pasta de trabalho e não têm acesso à rede. Os PTYs gerenciados podem usar a rede e gravar também nas áreas permitidas da pasta de dados do fornecedor. Servidores MCP e terminais externos operam fora desse isolamento e podem acessar arquivos e a rede.",
+  "settings.hostsSub": "O macOS protege configurações de projetos aninhados. No Linux o projeto é somente leitura. Comandos avulsos não têm rede. PTYs gerenciados podem usar a rede e gravar alguns dados do fornecedor. Servidores MCP e terminais externos podem acessar arquivos e rede fora do isolamento.",
   "settings.policyTitle": "Política de aprovação",
   "settings.policySub": "Padrões por ação — bloqueia em caso de falha e nega tipos desconhecidos",
   "settings.policyAuto": "automático",

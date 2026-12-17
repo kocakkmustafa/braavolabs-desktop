@@ -52,7 +52,7 @@
   "inventory.agents": "Dosya adına göre yerel ajan tanımları",
   "inventory.partial": "Bazı tanımlar listelenemedi.",
   "settings.hosts": "Host'lar",
-  "settings.hostsSub": "macOS ve Linux’ta tek seferlik yalıtılmış komutlar yalnızca çalışma klasörüne yazabilir ve ağa erişemez. Yönetilen PTY oturumları ağa erişebilir ve sağlayıcının veri klasörünün izin verilen bölümlerine de yazabilir. MCP sunucuları ve harici terminaller bu yalıtımın dışında çalışır, dosyalara ve ağa erişebilir.",
+  "settings.hostsSub": "Yalıtım macOS’ta iç içe proje ayarlarını korur. Linux’ta proje salt okunur. Tek seferlik komutlar ağa erişemez. Yönetilen PTY oturumları ağı kullanabilir ve bazı sağlayıcı verilerini yazabilir. MCP sunucuları ve harici terminaller yalıtım dışında dosyalara ve ağa erişebilir.",
   "settings.policyTitle": "Onay politikası",
   "settings.policySub": "Eylem başına varsayılanlar — fail-closed, bilinmeyen tür reddedilir",
   "settings.policyAuto": "oto",
