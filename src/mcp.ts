@@ -362,9 +362,13 @@ export function resultBorderColor(isError: boolean): string {
 /** The MCP surface the UI drives. Backends: memory (dev/test) or Tauri host. */
 export interface McpCapabilities { launchEnabled: boolean; reasonCode?: string; }
 
+export type McpInventory = Record<string, Pick<McpServerDef, "command">>;
+
 export interface McpBridge {
   capabilities(): Promise<McpCapabilities>;
-  listServers(): Promise<McpConfig>;
+  listServers(): Promise<McpInventory>;
+  /** Memory only. Native discovery resolves private argv inside the host gate. */
+  prepareDiscovery?(server: string): Promise<GateResult>;
   addServer(name: string, command: string, args: string[]): Promise<void>;
   removeServer(name: string): Promise<void>;
   /**
@@ -423,7 +427,7 @@ export function createMemoryMcpBridge(opts: MemoryMcpOpts): McpBridge {
   return {
     async capabilities() { return { launchEnabled: opts.launchEnabled ?? true, ...(opts.launchEnabled === false ? { reasonCode: "MCP_HOST_REQUIRED" } : {}) }; },
     async listServers() {
-      return Object.fromEntries([...cfg.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([n, d]) => [n, { command: d.command, args: [...d.args] }]));
+      return Object.fromEntries([...cfg.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([n, d]) => [n, { command: d.command }]));
     },
     async addServer(name, command, args) {
       const n = name.trim();
@@ -437,6 +441,10 @@ export function createMemoryMcpBridge(opts: MemoryMcpOpts): McpBridge {
       revision += 1; plans.clear();
       await opts.gov.invalidate();
       cfg.delete(name.trim());
+    },
+    async prepareDiscovery(server) {
+      const d = def(server);
+      return opts.gov.request("mcp.discover", { server, argv: [d.command, ...d.args] });
     },
     async listTools(server, token) {
       const d = def(server); // unknown server → McpError, before any gate check
@@ -480,7 +488,6 @@ export function createMemoryMcpBridge(opts: MemoryMcpOpts): McpBridge {
 interface RawServerEntry {
   name?: string;
   command?: string;
-  args?: string[];
 }
 interface RawCallResult {
   content?: McpContentBlock[];
@@ -501,11 +508,11 @@ export function createTauriMcpBridge(invoke: Invoke): McpBridge {
     },
     async listServers() {
       const raw = (await invoke("mcp_list_servers")) as RawServerEntry[] | null;
-      const out: McpConfig = {};
+      const out: McpInventory = Object.create(null);
       if (Array.isArray(raw)) {
         for (const e of raw) {
           const name = String(e?.name ?? "");
-          if (name) out[name] = { command: String(e?.command ?? ""), args: Array.isArray(e?.args) ? e!.args!.map(String) : [] };
+          if (name && typeof e?.command === "string") out[name] = { command: e.command };
         }
       }
       return out;

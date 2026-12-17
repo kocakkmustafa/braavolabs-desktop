@@ -3353,7 +3353,6 @@ struct McpServerDef {
 struct McpServerEntry {
     name: String,
     command: String,
-    args: Vec<String>,
 }
 
 fn mcp_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -3399,11 +3398,13 @@ fn mcp_capabilities() -> serde_json::Value {
 
 #[tauri::command]
 fn mcp_list_servers(app: AppHandle) -> Result<Vec<McpServerEntry>, String> {
-    let map = read_mcp(&app)?;
-    Ok(map
-        .into_iter()
-        .map(|(name, d)| McpServerEntry { name, command: d.command, args: d.args })
-        .collect())
+    Ok(mcp_inventory(read_mcp(&app)?))
+}
+
+fn mcp_inventory(map: BTreeMap<String, McpServerDef>) -> Vec<McpServerEntry> {
+    map.into_iter()
+        .map(|(name, d)| McpServerEntry { name, command: d.command })
+        .collect()
 }
 
 #[tauri::command]
@@ -3853,6 +3854,16 @@ mod mcp_tests {
     #[test]
     fn mcp_tool_classifies_as_require_approval() {
         assert_eq!(classify("mcp.tool", &[], None).0, "require-approval");
+    }
+
+    #[test]
+    fn mcp_inventory_serializes_only_name_and_command() {
+        let map = BTreeMap::from([("fixture".into(), McpServerDef {
+            command: "server".into(),
+            args: vec!["--token".into(), "SYNTHETIC_PRIVATE_ARG".into()],
+        })]);
+        let rows = serde_json::to_value(mcp_inventory(map)).unwrap();
+        assert_eq!(rows, serde_json::json!([{"name": "fixture", "command": "server"}]));
     }
 
     #[test]

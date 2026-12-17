@@ -23,7 +23,7 @@ class Stub {
   click() { this.handlers.get("click")!(); }
 }
 
-const saved = { fixture: { command: "synthetic", args: [] } };
+const saved = { fixture: { command: "synthetic", args: [] as string[] } };
 function fixture(listServers = vi.fn(async () => saved)) {
   const gate = vi.fn(async () => ({ ok: true, token: "synthetic" }));
   const gov = { reject: vi.fn(async () => {}), settle: vi.fn(async () => {}) };
@@ -141,4 +141,13 @@ it.each(["capability", "prepare", "approval"])("retires an old tool form during 
   if (stage === "prepare") expect(f.gov.reject).toHaveBeenCalledWith("id");
   expect(f.gate).toHaveBeenCalledTimes(stage === "approval" ? 2 : 1);
   expect(f.mcp.executeCall).not.toHaveBeenCalled();
+});
+
+it("keeps legacy launch arguments out of the inventory and discovery summary", async () => {
+  const f = fixture(vi.fn(async () => ({ fixture: { command: "runner", args: ["--token", "SYNTHETIC_PRIVATE_ARG"] } })));
+  await vi.waitFor(() => expect(f.text()).toContain("runner"));
+  expect(f.text()).not.toContain("SYNTHETIC_PRIVATE_ARG");
+  f.find("mcp-row-info").click();
+  await vi.waitFor(() => expect(f.gate).toHaveBeenCalledOnce());
+  expect(f.gate.mock.calls[0]?.at(2)).toEqual({ server: "fixture", summary: "gov.kindMcpDiscover" });
 });

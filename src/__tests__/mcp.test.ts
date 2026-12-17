@@ -209,14 +209,14 @@ describe("timeout + stderr", () => {
 
 // ── the gate: tools/call MUST pass governance (the moat, applied to MCP) ─────────
 describe("createMemoryMcpBridge — config + gated callTool", () => {
-  it("add/list/remove round-trips through the bridge (arg array intact)", async () => {
+  it("keeps launch arguments private during add/list/remove", async () => {
     const gov = createMemoryGovernance();
     const bridge = createMemoryMcpBridge({ spawnImpl: () => makeFakeServer().child, gov });
     await bridge.addServer("fs", "npx", ["-y", "srv"]);
     await bridge.addServer("git", "mcp-git", []);
-    expect(await bridge.listServers()).toEqual({ fs: { command: "npx", args: ["-y", "srv"] }, git: { command: "mcp-git", args: [] } });
+    expect(await bridge.listServers()).toEqual({ fs: { command: "npx" }, git: { command: "mcp-git" } });
     await bridge.removeServer("fs");
-    expect(await bridge.listServers()).toEqual({ git: { command: "mcp-git", args: [] } });
+    expect(await bridge.listServers()).toEqual({ git: { command: "mcp-git" } });
   });
 
   it("callTool RUNS after request→approve→consume (tools/call reaches the server)", async () => {
@@ -285,7 +285,7 @@ describe("createMemoryMcpBridge — gated listTools (discovery)", () => {
       gov,
       config: { fs: { command: "mcp-fs", args: ["--stdio"] } },
     });
-    const req = await gov.request("mcp.discover", { server: "fs", argv: ["mcp-fs", "--stdio"] });
+    const req = await bridge.prepareDiscovery!("fs");
     expect(req.decision).toBe("require-approval");
     const { token } = await gov.approve(req.actionId);
     const tools = await bridge.listTools("fs", token);
@@ -367,10 +367,10 @@ describe("createTauriMcpBridge — hands the token to the host to consume", () =
     expect(calls).toEqual([{ cmd: "mcp_call_tool", args: { token: "tok_1" } }]);
   });
 
-  it("listServers maps the host's entry array into an McpConfig", async () => {
+  it("listServers discards legacy host arguments", async () => {
     const invoke = vi.fn(async () => [{ name: "fs", command: "npx", args: ["-y", "srv"] }]);
     const bridge = createTauriMcpBridge(invoke);
-    expect(await bridge.listServers()).toEqual({ fs: { command: "npx", args: ["-y", "srv"] } });
+    expect(await bridge.listServers()).toEqual({ fs: { command: "npx" } });
   });
 });
 
