@@ -1,0 +1,36 @@
+{
+  "approved": {
+    "protocol": "braavo.decision-audit",
+    "version": 1,
+    "receiptRef": "c33d2025bbeca226b7f3068083a80811",
+    "actorRef": "b3ea6eb80bf0aea36aa9e2ae06a8f4c0",
+    "deviceRef": "be096b57fc631ea82118d5462f0613ea",
+    "sessionRef": "7a5bb3267f5e06a7ef154c8796286b5a",
+    "phoneSessionRef": "90b58135c47649aecccf9b2ac93c8b35",
+    "decidedAtMs": 1800000001000,
+    "decision": "APPROVED",
+    "scope": {
+      "tenantRef": "ca065a8303b4bb785b10acfb91306483",
+      "runRef": "a0c0ed64aa0036b8b144f834ad037be3",
+      "approvalRef": "daa467994bd4c1f418327bc2a7286057",
+      "actionRef": "b580f56f1336dd73d61a4d83c2efeaf8"
+    }
+  },
+  "rejected": {
+    "protocol": "braavo.decision-audit",
+    "version": 1,
+    "receiptRef": "4059e2d623691dfd0471a1e28b7d742f",
+    "actorRef": "b3ea6eb80bf0aea36aa9e2ae06a8f4c0",
+    "deviceRef": "10681e7fb506da748e569c82292a959d",
+    "sessionRef": "7a5bb3267f5e06a7ef154c8796286b5a",
+    "phoneSessionRef": "b97b211c6fadd64c066f44a1d7e191a5",
+    "decidedAtMs": 1800000002000,
+    "decision": "REJECTED",
+    "scope": {
+      "tenantRef": "ca065a8303b4bb785b10acfb91306483",
+      "runRef": "a0c0ed64aa0036b8b144f834ad037be3",
+      "approvalRef": "1b4fc9756fd915056f13b580fd912058",
+      "actionRef": "91178e7ace337a4f0770fac821d327ee"
+    }
+  }
+}
