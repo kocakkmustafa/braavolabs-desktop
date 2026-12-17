@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../client";
+import * as sessionModule from "../session";
 import * as clientModule from "../client";
 import type { Config } from "../config";
 import { toLoginError } from "../render";
@@ -54,7 +55,7 @@ function fixture(locale: Locale = "en") {
   const saveApiUrl = vi.fn(); const persist = vi.fn(); const renderWorkspace = vi.fn();
   const accountStore = vi.fn(); const cfg: Config = { apiUrl: "https://api.braavolabs.com/api/v1" };
   const ui = runInNewContext(`${compiled}\n({renderLogin,mapLoginErrorText});`, {
-    ...clientModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
+    ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
     rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, saveApiUrl,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
   }) as { renderLogin(deps: unknown): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
@@ -270,3 +271,31 @@ for (const locale of LOCALES.filter(value => value !== "en" && value !== "tr")) 
     }
   });
 }
+
+it("keeps a new host login behind revoke and local clear, including a changed API address", async () => {
+  const f = fixture();
+  const revoke = delayed<void>(), clear = delayed<void>();
+  f.cfg.token = "old";
+  sessionModule.performSignOut(f.cfg, { persist: () => clear.promise, onSignedOut: () => {} }, () => revoke.promise);
+  f.field("login-apiUrl").value = "https://new.invalid/api";
+  f.field("login-email").value = "new@example.invalid";
+  f.login.mockResolvedValue({ token: "new" });
+  f.submit();
+  expect(f.login).not.toHaveBeenCalled();
+  f.field("login-email").value = "edited@example.invalid";
+  revoke.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(f.login).not.toHaveBeenCalled();
+  clear.resolve();
+  await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+  expect(f.login.mock.calls[0][1].email).toBe("new@example.invalid");
+  expect(f.cfg.apiUrl).toBe("https://new.invalid/api");
+  expect(f.accountStore).toHaveBeenCalledWith("bv.account.email", "new@example.invalid");
+});
+
+it("does not send a retained sign-in form after another login view replaces it", () => {
+  const f = fixture();
+  f.renderLogin(f.deps);
+  f.submit();
+  expect(f.login).not.toHaveBeenCalled();
+});

@@ -95,3 +95,14 @@ describe("performSignOut", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it("does not persist a replacement account on behalf of an earlier sign-out", async () => {
+  let finish!: () => void;
+  const c: Config = { apiUrl: "https://fixture.invalid", token: "old" };
+  const persist = vi.fn();
+  performSignOut(c, { persist, onSignedOut: vi.fn() }, () => new Promise<void>(resolve => { finish = resolve; }));
+  c.token = "new";
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(persist).not.toHaveBeenCalled();
+});
