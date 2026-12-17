@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — 使用您自己的订阅，由提供商计费",
   "settings.openCode": "打开代码",
   "settings.hosts": "主机",
-  "settings.hostsSub": "sandbox · PTY · 浏览器 — 权限范围独立，每个会话均经过检查",
+  "settings.hostsSub": "在 macOS 和 Linux 上，隔离的单次命令只能写入工作文件夹，无法访问网络。受管理的 PTY 可访问网络，还可能写入供应商数据文件夹的部分区域。MCP 服务器和外部终端在此沙箱外运行，可访问文件和网络。",
   "settings.policyTitle": "审批策略",
   "settings.policySub": "按操作设置默认策略；未知操作需要审批",
   "settings.policyAuto": "自动",

@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — Twoja subskrypcja, rozliczana przez dostawcę",
   "settings.openCode": "Otwórz Kod",
   "settings.hosts": "Hosty",
-  "settings.hostsSub": "sandbox · PTY · przeglądarka — oddzielne uprawnienia, każda sesja przechodzi kontrolę",
+  "settings.hostsSub": "W systemach macOS i Linux izolowane polecenia jednorazowe mogą zapisywać dane tylko w folderze roboczym i nie mają dostępu do sieci. Zarządzane sesje PTY mogą korzystać z sieci i zapisywać dane również w dozwolonych częściach folderu danych dostawcy. Serwery MCP i zewnętrzne terminale działają poza tą izolacją i mogą korzystać z plików i sieci.",
   "settings.policyTitle": "Zasady zatwierdzania",
   "settings.policySub": "Ustawienia dla działań; nieznane działania wymagają zgody",
   "settings.policyAuto": "automatycznie",

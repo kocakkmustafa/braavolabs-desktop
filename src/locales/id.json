@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — langganan Anda sendiri, ditagih oleh penyedia",
   "settings.openCode": "Buka Kode",
   "settings.hosts": "Host",
-  "settings.hostsSub": "sandbox · PTY · browser — lingkup izin terpisah, setiap sesi melewati pemeriksaan",
+  "settings.hostsSub": "Di macOS dan Linux, perintah terisolasi sekali jalan hanya dapat menulis di folder kerja dan tidak memiliki akses jaringan. PTY terkelola dapat mengakses jaringan dan juga menulis di bagian folder data penyedia yang diizinkan. Server MCP dan terminal eksternal berjalan di luar isolasi ini dan dapat mengakses berkas serta jaringan.",
   "settings.policyTitle": "Kebijakan persetujuan",
   "settings.policySub": "Default per tindakan; tindakan tidak dikenal memerlukan persetujuan",
   "settings.policyAuto": "otomatis",

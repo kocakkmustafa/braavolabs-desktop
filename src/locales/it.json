@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — il tuo abbonamento, fatturato dal fornitore",
   "settings.openCode": "Apri Codice",
   "settings.hosts": "Host",
-  "settings.hostsSub": "sandbox · PTY · browser — autorizzazioni separate, ogni sessione passa il controllo",
+  "settings.hostsSub": "Su macOS e Linux i singoli comandi isolati possono scrivere solo nella cartella di lavoro e non hanno accesso alla rete. Le sessioni PTY gestite possono usare la rete e scrivere anche in alcune parti della cartella dati del fornitore, se consentito. I server MCP e i terminali esterni operano fuori da questa sandbox e possono accedere ai file e alla rete.",
   "settings.policyTitle": "Criteri di approvazione",
   "settings.policySub": "Predefiniti per azione; le azioni sconosciute richiedono approvazione",
   "settings.policyAuto": "automatica",

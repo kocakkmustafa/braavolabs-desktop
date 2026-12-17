@@ -36,7 +36,7 @@
   "settings.vendorCliSub": "claude / codex — kendi aboneliğin, faturası sağlayıcıda",
   "settings.openCode": "Code'u aç",
   "settings.hosts": "Host'lar",
-  "settings.hostsSub": "sandbox · PTY · tarayıcı — ayrı izin kapsamları, her oturum kapıdan geçer",
+  "settings.hostsSub": "macOS ve Linux’ta tek seferlik yalıtılmış komutlar yalnızca çalışma klasörüne yazabilir ve ağa erişemez. Yönetilen PTY oturumları ağa erişebilir ve sağlayıcının veri klasörünün izin verilen bölümlerine de yazabilir. MCP sunucuları ve harici terminaller bu yalıtımın dışında çalışır, dosyalara ve ağa erişebilir.",
   "settings.policyTitle": "Onay politikası",
   "settings.policySub": "Eylem başına varsayılanlar — fail-closed, bilinmeyen tür reddedilir",
   "settings.policyAuto": "oto",
