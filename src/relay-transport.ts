@@ -131,9 +131,16 @@ export function parseSseEvent(block: string): unknown | null {
 
 export function createRelayTransport(opts: RelayTransportOptions): RelayTransport {
   const { cfg } = opts;
+  // Late mirrors and recovery attempts belong to the original account, even
+  // when the workspace reuses its mutable Config after a new login.
+  const owner = captureSession(cfg);
+  const assertOwner = () => {
+    if (!isCurrentSession(cfg, owner)) throw new SessionChangedError();
+  };
 
   return {
     async register(reg: SessionRegistration) {
+      assertOwner();
       const res = await withTimeout(
         apiFetch("/relay/sessions", {
           method: "POST",
@@ -152,6 +159,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
     },
 
     async postEvent(sessionId: string, ev: SessionEventInput) {
+      assertOwner();
       await withTimeout(
         apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/events`, {
           method: "POST",
@@ -168,7 +176,6 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
     subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, subscribeOptions: SubscribeOptions = {}) {
       const { onGone, onSeq } = subscribeOptions;
       const controller = new AbortController();
-      const owner = captureSession(cfg);
       let stopped = false;
       // Why the SERVER ended this stream for good (never set by the caller's own unsubscribe): a 404
       // (session unknown/expired) or the `done` marker, or a refusal that keeps the session.

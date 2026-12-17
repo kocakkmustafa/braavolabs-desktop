@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRelayTransport, splitSseEvents } from "../relay-transport";
-import { invalidateSession } from "../client";
+import { invalidateSession, SessionChangedError } from "../client";
 import type { Config } from "../config";
 import { RelayBridge, type RelayTransport } from "../relay-bridge";
 
@@ -137,5 +137,46 @@ describe("bridge registration and shutdown ownership", () => {
     expect(bridge.getSessionId()).toBe("new"); expect(transport.subscribeCommands).toHaveBeenCalledOnce();
     callbacks[0]({ type: "steer", message: "current" }); expect(actions.onSteer).toHaveBeenCalledExactlyOnceWith("current");
     await bridge.stop();
+  });
+});
+
+describe("relay transport ownership", () => {
+  it.each(["account", "same-pair-restored", "api"])("keeps old relay traffic off the replacement session after %s", async transition => {
+    const cfg = cfgA();
+    const fetchImpl = vi.fn(async (_url: string, _init: any) => response(200, { sessionId: "new" }));
+    const old = createRelayTransport({ cfg, fetchImpl });
+    if (transition === "account") { cfg.token = "B-token"; cfg.refreshToken = "B-refresh"; }
+    if (transition === "api") cfg.apiUrl = "https://api.braavolabs.com/api/v2";
+    if (transition === "same-pair-restored") invalidateSession(cfg);
+
+    const unsubscribe = old.subscribeCommands("old", vi.fn());
+    const results = await Promise.allSettled([
+      old.register({ surface: "desktop" }),
+      old.postEvent("old", { type: "approval-request", actionId: "a", kind: "command.run", dialogText: "old request" }),
+      old.postEvent("old", { type: "audit", summary: "old outcome" }),
+      old.postEvent("old", { type: "status", state: "ended" }),
+    ]);
+    unsubscribe();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(results).toEqual(Array(4).fill({ status: "rejected", reason: expect.any(SessionChangedError) }));
+
+    const fresh = createRelayTransport({ cfg, fetchImpl });
+    await fresh.postEvent("new", { type: "audit", summary: "new outcome" });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(cfg.apiUrl + "/relay/sessions/new/events",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer " + cfg.token }) }));
+  });
+
+  it("does not refresh or retry a pending notification with the next account", async () => {
+    const cfg = cfgA();
+    let finish!: () => void;
+    const fetchImpl = vi.fn(() => new Promise<ReturnType<typeof response>>(resolve => {
+      finish = () => resolve(response(401, {}));
+    }));
+    const pending = createRelayTransport({ cfg, fetchImpl }).postEvent("old",
+      { type: "approval-request", actionId: "a", kind: "command.run", dialogText: "pending" });
+    cfg.token = "B-token"; cfg.refreshToken = "B-refresh";
+    finish();
+    await expect(pending).rejects.toBeInstanceOf(SessionChangedError);
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });
