@@ -1696,6 +1696,15 @@ export function renderWorkspace(deps: UiDeps): void {
     if (e.key === "Escape" && voiceChat?.active && !e.defaultPrevented && !settingsOpen && !nowOpen && inChat) voiceChat.end();
     else if (e.key === "Escape" && settingsOpen) setSettings(false);
     else if (e.key === "Escape" && nowOpen) { setNow(false); nowBtn.focus(); }
+    else if (e.key === "Escape" && e.isTrusted && !e.defaultPrevented && !e.repeat &&
+      !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !workspaceDisposed &&
+      !stopsRunning && isCurrentSession(cfg, workspaceOwner) && !document.querySelector('[aria-modal="true"]')) {
+      // BRA-231: opt-in workspace shortcut. Dialogs and panels own Escape first.
+      try { if (localStorage.getItem("bv.flags.escapeStop") !== "1") return; }
+      catch { return; }
+      e.preventDefault();
+      void showKillDialog(deps, killEverything(deps.gov));
+    }
   };
   window.addEventListener("keydown", onWorkspaceKey);
 
@@ -3136,13 +3145,13 @@ function showApprovalModal(
  * approvals, local requests, managed processes and companion) and only acts on the explicit confirm. Afterwards it
  * reports what actually happened instead of claiming "everything".
  */
-function showKillDialog(deps: UiDeps): Promise<void> {
+function showKillDialog(deps: UiDeps, started?: ReturnType<typeof killEverything>): Promise<void> {
   const { t, root } = deps;
   return new Promise<void>((resolve) => {
     const overlay = el("div", "approve-overlay");
     const card = el("div", "approve-card kill-card");
-    card.append(el("h2", "approve-title", t("kill.title")));
-    card.append(el("div", "approve-body", t("kill.body")));
+    card.append(el("h2", "approve-title", t(started ? "kill.confirm" : "kill.title")));
+    if (!started) card.append(el("div", "approve-body", t("kill.body")));
 
     const scope = el("div", "kill-scope mono"); scope.setAttribute("role", "status");
     scope.append(
@@ -3169,9 +3178,9 @@ function showKillDialog(deps: UiDeps): Promise<void> {
     overlay.addEventListener("click", (e) => {
       if (e.target === overlay) close();
     });
-    confirmBtn.addEventListener("click", () => {
+    const report = (pending: ReturnType<typeof killEverything>) => {
       confirmBtn.disabled = true;
-      void killEverything(deps.gov).then((r) => {
+      void pending.then((r) => {
         scope.replaceChildren(
           el("div", undefined, `✓ ${t("kill.doneApprovals", { n: r.approvals })}`),
           el("div", undefined, t(r.native ? "kill.doneNative" : "kill.failedNative")),
@@ -3201,11 +3210,18 @@ function showKillDialog(deps: UiDeps): Promise<void> {
         btns.replaceChildren(cancelBtn);
         cancelBtn.textContent = t("kill.closeBtn");
       });
-    });
+    };
+    if (started) {
+      cancelBtn.textContent = t("kill.closeBtn");
+      btns.replaceChildren(cancelBtn);
+      report(started);
+    } else {
+      confirmBtn.addEventListener("click", () => report(killEverything(deps.gov)));
+    }
 
     overlay.append(card);
     root.append(overlay);
-    card.setAttribute("aria-label", t("kill.title"));
+    card.setAttribute("aria-label", t(started ? "kill.confirm" : "kill.title"));
     releaseFocus = containDialog(card, close);
     cancelBtn.focus(); // default focus on the SAFE action
   });

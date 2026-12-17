@@ -74,3 +74,32 @@ it("leaves Escape to the IME before closing settings", () => {
   key({ key: "Escape", isComposing: false });
   expect(setSettings).toHaveBeenCalledWith(false);
 });
+
+it("only an opted-in unclaimed workspace Escape starts Stop and shows that same operation", () => {
+  const start = source.text.indexOf("const onWorkspaceKey =");
+  const end = source.text.indexOf('window.addEventListener("keydown", onWorkspaceKey)', start);
+  const js = ts.transpileModule(source.text.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const pending = Promise.resolve(), killEverything = vi.fn(() => pending), showKillDialog = vi.fn();
+  const deps = { gov: {} }, getItem = vi.fn(), querySelector = vi.fn(), isCurrentSession = vi.fn(() => true);
+  const ctx = { document: { querySelector }, voiceChat: null, settingsOpen: false, nowOpen: false,
+    workspaceDisposed: false, stopsRunning: 0, cfg: {}, workspaceOwner: {}, isCurrentSession,
+    localStorage: { getItem }, deps, killEverything, showKillDialog };
+  const key = runInNewContext(js + ";onWorkspaceKey", ctx);
+  const event = { key: "Escape", isTrusted: true, preventDefault: vi.fn() };
+  key(event);
+  expect(getItem).toHaveBeenCalledWith("bv.flags.escapeStop");
+  getItem.mockImplementationOnce(() => { throw Error("disabled"); }).mockReturnValue("1");
+  key(event);
+  for (const patch of [{ repeat: true }, { isComposing: true }, { defaultPrevented: true },
+    { isTrusted: false }, { metaKey: true }, { key: "Enter" }]) key({ ...event, ...patch });
+  querySelector.mockReturnValueOnce({}); key(event);
+  isCurrentSession.mockReturnValueOnce(false); key(event);
+  ctx.stopsRunning = 1; key(event); ctx.stopsRunning = 0;
+  ctx.workspaceDisposed = true; key(event); ctx.workspaceDisposed = false;
+  expect(killEverything).not.toHaveBeenCalled();
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  key(event);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(killEverything).toHaveBeenCalledExactlyOnceWith(deps.gov);
+  expect(showKillDialog).toHaveBeenCalledExactlyOnceWith(deps, pending);
+});
