@@ -2434,8 +2434,8 @@ struct BrowserSession {
     disconnect_requested: bool,
 }
 
-#[derive(Default)]
-struct BrowserHostState(Mutex<BrowserSession>);
+#[derive(Clone, Default)]
+struct BrowserHostState(std::sync::Arc<Mutex<BrowserSession>>);
 
 /// What an explicit disconnect did — the caller audits accordingly.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -5159,12 +5159,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build()) // BRA-UI-11c: signed updates (pubkey in tauri.conf.json; verification cannot be turned off)
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         .manage(Governance(Mutex::new(GateState::default())))
+        .manage(api.browser.clone())
         .manage(api.computer.clone())
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
-        .manage(BrowserHostState::default()) // R6 Lane-C governed CDP browser connection
         .manage(BrowserLaunchState::default()) // plan 5.1: the Braavo browser process (own profile)
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
@@ -5522,6 +5522,15 @@ mod browser_wiring_tests {
         assert_eq!(h.count("end:keep=false"), 1);
         assert!(h.lines().contains(&"audit:browser.read:error:browser action failed".to_string()));
         assert!(h.has("audit:browser.connect:success:disconnect honored"));
+    }
+
+    #[test]
+    fn account_browser_disconnect_discards_completed_dom_before_return() {
+        let mut h = FakeHost::new(None, Ok(serde_json::json!("old document")));
+        h.honor = true;
+        let result = dispatch(&h, serde_json::json!({"op":"read","what":"dom"})).unwrap();
+        assert!(!result.ok && result.value.is_none());
+        assert!(!h.has("audit:browser.read:success"));
     }
 
     #[test]
@@ -6079,6 +6088,38 @@ mod browser_real_host_tests {
             assert!(!rig.ledger_has("browser.navigate:success"), "{landed}");
             assert!(rig.ledger_has("browser.navigate:error:"), "{landed}");
         }
+    }
+
+    #[test]
+    fn account_browser_disconnect_drops_active_session() {
+        let api = crate::api_proxy::ApiState::default();
+        let mut rig = Rig::new("https://example.com/");
+        rig.state = api.browser.clone();
+        rig.connect().unwrap();
+        api.retire_controls();
+        assert!(!rig.has_conn());
+    }
+
+    #[test]
+    fn account_browser_disconnect_interrupts_a_pending_page_check() {
+        use futures_util::FutureExt;
+        let api = crate::api_proxy::ApiState::default();
+        let mut rig = Rig::new("https://example.com/");
+        rig.state = api.browser.clone();
+        rig.connect().unwrap();
+        let token = rig.mint("browser.read", &ActionDetail::default());
+        let action = serde_json::from_value(read()).unwrap();
+        rig.with_deps(|deps| rig.run(async {
+            let host = RealDispatchHost { deps };
+            let mut pending = Box::pin(drive_browser_action(&host, &token, &action));
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert_eq!(rig.tokens_left(), 0);
+            api.retire_controls();
+            let result = pending.now_or_never().expect("must not wait for the page").unwrap();
+            assert!(!result.ok && result.value.is_none());
+        }));
+        assert!(!rig.has_conn());
+        assert!(!rig.ledger_has("browser.read:success"));
     }
 
     #[test]
