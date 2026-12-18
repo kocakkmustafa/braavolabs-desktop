@@ -1,0 +1,46 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+
+// A bounded Node fixture with synthetic files, no real daemon, socket or system service.
+it("preloads the desktop bridge and gracefully shuts down only the matching synthetic CLI", () => {
+  const home = mkdtempSync(join(tmpdir(), "desktop-service-"));
+  try {
+    const dir = join(home, ".braavo", "daemon");
+    mkdirSync(dir, { recursive:true });
+    const id = "a".repeat(20);
+    writeFileSync(join(dir, "desktop-owner"), id);
+    const source = readFileSync(new URL("../../src-tauri/src/service-bridge.mjs", import.meta.url), "utf8");
+    const rust = readFileSync(new URL("../../src-tauri/src/service.rs", import.meta.url), "utf8");
+    const init = rust.match(/r#"(\s*import \* as fs from 'node:fs';[\s\S]+?)"#/)![1];
+    const preload = "data:text/javascript;base64," + Buffer.from(source + init).toString("base64");
+    const script = join(home, "synthetic.cjs");
+    writeFileSync(script, `
+      const fs = require("node:fs");
+      if (process.env.BRAAVO_DESKTOP_LEASE) process.exit(2);
+      const state = JSON.stringify({pid:process.pid,port:1000});
+      fs.writeFileSync("state.json", state);
+      process.once("SIGTERM", () => {
+        clearInterval(loop);
+        fs.unlinkSync("state.json");
+        process.stdout.write("closed");
+      });
+      const loop = setInterval(() => {
+        if (!fs.existsSync("ready-${id}")) return;
+        if (fs.readFileSync("ready-${id}", "utf8") !== state) process.exit(3);
+        fs.writeFileSync("stop-${id}", "");
+      }, 50);
+      setTimeout(() => process.exit(4), 5000).unref();
+    `);
+    const env = { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, BRAAVO_DESKTOP_LEASE: id };
+    const launch = () => execFileSync(process.execPath, ["--import", preload, script, "daemon", "run"],
+      {cwd: dir, env, timeout: 8000, stdio:["ignore","pipe","pipe"], encoding:"utf8"});
+    expect(launch()).toBe("closed");
+    expect(readdirSync(dir)).toEqual([]);
+    writeFileSync(join(dir, "desktop-owner"), "b".repeat(20));
+    expect(launch).toThrow();
+    expect(readdirSync(dir)).toEqual(["desktop-owner"]);
+  } finally { rmSync(home,{recursive:true,force:true}); }
+}, 20000);
