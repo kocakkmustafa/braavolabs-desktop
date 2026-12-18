@@ -108,6 +108,7 @@ async fn start(s: &ApiState, d: &Path, b: &MemBackend) {
 async fn review(s: &ApiState, d: &Path, b: &MemBackend) {
     start(s, d, b).await;
     let qr = call(s, d, b, json!({"op":"issue"})).await.unwrap();
+    assert!(qr.get("link").is_none());
     assert!(qr["qrText"].as_str().unwrap().starts_with("BRAAVO-PAIR|1|"));
     assert_eq!(
         call(s, d, b, json!({"op":"review"})).await.unwrap(),
@@ -325,4 +326,47 @@ fn idle_review_expires_without_another_command_and_old_timer_spares_replacement(
             assert_eq!(s.relay.erased(), !replace);
         });
     }
+}
+
+#[test]
+fn explicit_link_only_returns_verified_uri_and_uses_same_review() {
+    let (s, d, b) = setup();
+    run(async {
+        start(&s, &d, &b).await;
+        let view = call(&s, &d, &b, json!({"op":"link"})).await.unwrap();
+        assert_eq!(view.as_object().unwrap().len(), 2);
+        assert_eq!(
+            view["link"],
+            format!("braavolabs://pair/v1#{}", "c".repeat(64))
+        );
+        assert!(view["expiresAtMs"].as_u64().unwrap() > now());
+        assert_eq!(
+            call(&s, &d, &b, json!({"op":"review"})).await.unwrap(),
+            json!({"deviceId":"phone","keyId":"key"})
+        );
+        assert!(call(&s, &d, &b, json!({"op":"link"})).await.is_none());
+    });
+}
+
+#[test]
+fn mismatched_link_retires_the_flow_before_display() {
+    let (mut s, d, b) = setup();
+    run(async {
+        start(&s, &d, &b).await;
+        s.owner_fake = Some(|req| {
+            assert!(req.url().path().ends_with("/issue"));
+            let body = json!({
+                "qrText": format!("BRAAVO-PAIR|1|{}", "c".repeat(64)),
+                "link": format!("braavolabs://pair/v1#{}", "a".repeat(64)),
+                "expiresAtMs": now() + 10000
+            });
+            tauri::http::Response::builder()
+                .status(200)
+                .body(body.to_string())
+                .unwrap()
+                .into()
+        });
+        assert!(call(&s, &d, &b, json!({"op":"link"})).await.is_none());
+        assert!(s.owner.snapshot().is_none());
+    });
 }

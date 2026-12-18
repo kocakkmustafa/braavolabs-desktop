@@ -6,6 +6,7 @@ class NodeStub {
   textContent = "";
   value = "";
   src = "";
+  style = { userSelect: "" };
   onclick?: () => void;
   constructor(readonly tag: string) {}
   setAttribute() {}
@@ -30,7 +31,7 @@ function fixture(issue?: () => Promise<unknown>, local?: () => Promise<unknown>)
     switch (req.op) {
       case "local": return local?.();
       case "prepare": case "open": case "approve": case "verify": return {expiresAtMs};
-      case "issue": return issue ? issue() : {qrText: "BRAAVO-PAIR|1|" + "a".repeat(64),expiresAtMs};
+      case "link": case "issue": return issue ? issue() : {qrText: "BRAAVO-PAIR|1|" + "a".repeat(64),expiresAtMs};
       case "review": return {deviceId:"phone", keyId:"key"};
       case "list": return {devices:[{deviceId:"phone",keyId:"key"}]};
       default: return {};
@@ -44,13 +45,13 @@ function fixture(issue?: () => Promise<unknown>, local?: () => Promise<unknown>)
     btn!.onclick!();
     await vi.advanceTimersByTimeAsync(0);
   };
-  const begin = async () => {
+  const begin = async (key = "pair.qr") => {
     await click("pair.start");
     const pw = root.querySelector("input");
     pw.value = "example";
     await click("pair.start");
     expect(pw.value).toBe("");
-    await click("pair.qr");
+    await click(key);
   };
   return { ui, root, requests, begin, click, switchRelay: () => { relay = null; ui.reset(); } };
 }
@@ -138,4 +139,62 @@ it.each([true,false])("only retires the observed native flow (replacement %s)", 
   await vi.advanceTimersByTimeAsync(0);
   expect(f.root.children[0].textContent).toBe(replace ? "" : "pair.failed");
   expect(f.requests.at(-1)?.op).toBe(replace ? "prepare" : "cancel");
+});
+
+const link = "braavolabs://pair/v1#" + "a".repeat(64);
+const reveal = "Show one-time link";
+const inspect = "Review after entering the link";
+it("only shows the requested link as temporary text and retains independent review", async () => {
+  const f = fixture(async () => ({ link, expiresAtMs: Date.now() + 10000 }));
+  await f.begin(reveal);
+  const code = f.root.querySelector("code");
+  expect(code.textContent).toBe(link);
+  expect(code.style.userSelect).toBe("none");
+  expect(f.root.querySelector("a")).toBeUndefined();
+  expect(f.root.querySelector("img")).toBeUndefined();
+  expect(f.requests.map(r => r.op)).toEqual(["prepare", "open", "link"]);
+  await f.click(inspect);
+  expect(code.textContent).toBe("");
+  expect(f.root.querySelectorAll("input").map(field => field.value)).toEqual(["", ""]);
+  expect(f.requests.at(-1)?.op).toBe("review");
+  expect(JSON.stringify(f.requests)).not.toContain(link);
+});
+
+it.each(["cancel", "hide", "switch", "expiry", "blur"])("scrubs the issued link on %s", async why => {
+  let blur!: () => void;
+  vi.stubGlobal("addEventListener", (_: string, fn: () => void) => { blur = fn; });
+  const f = fixture(async () => ({ link, expiresAtMs: Date.now() + 5000 }));
+  await f.begin(reveal);
+  const code = f.root.querySelector("code");
+  if (why === "cancel") await f.click("panel.cancel");
+  if (why === "hide") f.ui.hide();
+  if (why === "switch") f.switchRelay();
+  if (why === "expiry") await vi.advanceTimersByTimeAsync(5001);
+  if (why === "blur") blur();
+  expect(code.textContent).toBe("");
+  expect(f.requests.at(-1)?.op).toBe("cancel");
+});
+
+it.each(["bad", "extra", "expired", "missing"])("rejects %s link data", async why => {
+  const f = fixture(async () => ({
+    link: why === "bad" ? link + "?redirect" : link,
+    ...(why === "extra" && { qrText: "secret" }),
+    ...(why !== "missing" && { expiresAtMs: Date.now() + (why === "expired" ? -1 : 5000) }),
+  }));
+  await f.begin(reveal);
+  expect(f.root.querySelector("code")).toBeUndefined();
+  expect(f.requests.at(-1)?.op).toBe("cancel");
+});
+
+it("drops an issue reply after losing focus", async () => {
+  let blur!: () => void;
+  vi.stubGlobal("addEventListener", (_: string, fn: () => void) => { blur = fn; });
+  let finish!: (v: unknown) => void;
+  const f = fixture(() => new Promise(r => { finish = r; }));
+  await f.begin(reveal);
+  blur();
+  finish({ link, expiresAtMs: Date.now() + 5000 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.root.querySelector("code")).toBeUndefined();
+  expect(f.requests.at(-1)?.op).toBe("cancel");
 });
