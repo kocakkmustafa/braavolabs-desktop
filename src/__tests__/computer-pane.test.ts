@@ -452,6 +452,22 @@ describe("opt-in local preview review", () => {
     f.pane.dispose();
   });
 
+  it("retires summaries, opt-in and pixels on a changed allowlist in the same session", async () => {
+    const f = await reviewFixture();
+    f.click("start");
+    await f.pane.screenshot(app);
+    expect(f.text()).toContain("1 / 1");
+    f.state.allowApps.push("example.other");
+    await f.pane.refresh();
+    expect(f.shot.src).toBeUndefined();
+    expect(f.text()).not.toContain("1 / 1");
+    expect(f.button("start").hidden).toBe(false);
+    await f.pane.screenshot(app);
+    expect(f.shot.hidden).toBe(false);
+    expect(f.text()).not.toContain("1 / 1");
+    f.pane.dispose();
+  });
+
   it("bounds the list and clears it on chat changes without reenabling collection", async () => {
     const f = await reviewFixture();
     f.click("start");
@@ -615,11 +631,12 @@ describe("local computer control", () => {
 });
 
 describe("supervised preview step", () => {
-  async function preview() {
+  async function preview(revision = 1) {
     vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith("computerStep") ? "1" : null });
     const ctx = await setup();
     ctx.state.session!.actions = 1;
-    const frame = { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 };
+    ctx.state.session!.remainingSecs = 120;
+    const frame = { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision };
     ctx.dispatch.mockResolvedValueOnce(frame);
     await ctx.pane.screenshot(app);
     Object.assign(ctx.shot, { complete: true, naturalWidth: 800,
@@ -631,6 +648,74 @@ describe("supervised preview step", () => {
       return handler({ isTrusted: trusted, button: 0, clientX, clientY: 45 });
     } };
   }
+
+  it("never displays a superseded frame", async () => {
+    const f = await preview(2);
+    expect(f.shot.src).toBeUndefined();
+    await f.click();
+    expect(f.gate).toHaveBeenCalledOnce();
+    f.pane.dispose();
+  });
+
+  it.each(["visible", "approval"])("expires the supervised frame while %s", async phase => {
+    vi.useFakeTimers();
+    const f = await preview();
+    expect(f.root.all().some(n => n.textContent.includes("60 seconds"))).toBe(true);
+    expect(f.shot.src).toContain("synthetic");
+    vi.advanceTimersByTime(59_999);
+    expect(f.shot.hidden).toBe(false);
+    const wait = deferred<typeof approved>();
+    f.gate.mockReturnValueOnce(wait.promise);
+    const action = phase === "approval" ? f.click() : undefined;
+    vi.advanceTimersByTime(1);
+    expect(f.shot.src).toBeUndefined();
+    wait.resolve(approved);
+    await action;
+    await f.click();
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.pane.session.id).toBe("one");
+    f.pane.dispose();
+  });
+
+  it.each(["cancel", "new revision", "scope"])("drops pending approval on %s", async reason => {
+    const f = await preview();
+    const wait = deferred<typeof approved>();
+    f.gate.mockReturnValueOnce(wait.promise);
+    const action = f.click();
+    const cancel = f.root.all().find(n => n.className.includes("cc-delete"))!;
+    expect(cancel.hidden).toBe(false);
+    expect(cancel.textContent).toBe("Cancel");
+    if (reason === "cancel") cancel.handlers.get("click")!();
+    else {
+      if (reason === "scope") f.state.allowApps.push("example.other");
+      else f.state.session!.actions++;
+      await f.pane.refresh();
+    }
+    expect(cancel.hidden).toBe(true);
+    wait.resolve(approved);
+    await action;
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.shot.src).toBeUndefined();
+    f.pane.dispose();
+  });
+
+  it.each(["delete", "scope", "end"])("drops supervised PNG awaiting status after %s", async reason => {
+    const f = await preview();
+    const wait = deferred<ComputerStatus>();
+    f.status.mockReturnValueOnce(wait.promise);
+    const next = { ...image, pointsWidth: 20, pointsHeight: 10, revision: 2 };
+    f.dispatch.mockResolvedValueOnce(next);
+    const pending = f.pane.screenshot(app);
+    await vi.waitFor(() => expect(f.status).toHaveBeenCalledTimes(3));
+    f.state.session!.actions = 2;
+    if (reason === "delete") f.root.all().find(n => n.textContent === "Delete preview")!.handlers.get("click")!();
+    if (reason === "scope") f.state.generation = "8";
+    if (reason === "end") f.pane.dispose();
+    wait.resolve(f.state);
+    await pending;
+    expect(f.shot.src).toBeUndefined();
+    f.pane.dispose();
+  });
 
   it("maps scaled points, binds the capture and requires one approval even with read access", async () => {
     const { pane, gate, dispatch, click, shot } = await preview();

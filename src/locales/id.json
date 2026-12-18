@@ -22,7 +22,7 @@
   "awake.active": "Layar tetap menyala.",
   "awake.failed": "Berakhirnya permintaan sebelumnya untuk menjaga layar menyala belum terkonfirmasi.",
   "computer.refreshPreview": "Sasaran tidak dapat diverifikasi. Ambil pratinjau baru dan setujui lagi.",
-  "computer.memoryCheck": "Pratinjau dan pemeriksaan jendela sebelum klik hanya menggunakan memori. Pratinjau tetap di memori hingga dihapus, diganti, atau obrolan maupun sesi kontrol berubah atau berakhir.",
+  "computer.memoryCheck": "Pratinjau dan pemeriksaan klik hanya menggunakan memori. Pratinjau hilang setelah 60 detik atau lebih awal jika dihapus, diganti, titik dipilih, izin berubah, atau obrolan maupun sesi kontrol berubah atau berakhir.",
   "computer.choosePoint": "Pilih titik untuk meminta satu klik. Periksa sasaran sebelum menyetujui.",
   "computer.clicked": "Klik terkirim. Ambil gambar baru untuk melanjutkan.",
   "computer.take": "Ambil kendali",

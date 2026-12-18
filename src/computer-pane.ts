@@ -92,11 +92,25 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let takeOver: (() => void) | undefined;
   let preview = 0;
   let previewApp = "";
+  let pendingPng: string | undefined;
+  let previewExpiry: ReturnType<typeof setTimeout> | undefined;
+  let deadline = 0;
+  let pendingRevision: number | undefined;
+  const now = deps.now ?? Date.now;
+  const scope = (s: ComputerStatus) => JSON.stringify([s.generation, s.session?.id, authority(s.session),
+    s.session?.manual ?? false, s.accessibility, s.screenRecording, [...s.allowApps].sort(),
+    s.apps.filter(a => a.blocked && s.allowApps.includes(a.bundleId)).map(a => a.bundleId).sort()]);
+  let lastScope = "";
   let target: { sessionId: string; id: string } | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   const clearPreview = () => {
     preview++;
+    clearTimeout(previewExpiry);
+    deadline = 0;
+    pendingPng = undefined;
+    forget.textContent = t("computer.deletePreview");
+    pendingRevision = undefined;
     clickTarget = pressed = undefined;
     pendingGate?.abort();
     pendingGate = undefined;
@@ -105,6 +119,15 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     shot.hidden = true;
     shot.removeAttribute("src");
     say("");
+  };
+  const expirePreview = () => {
+    clearPreview();
+    say(t("computer.refreshPreview"), true);
+  };
+  const armExpiry = (until: number) => {
+    const owner = preview;
+    deadline = until;
+    previewExpiry = setTimeout(() => { if (owner === preview) expirePreview(); }, Math.max(0, until - now()));
   };
   const removeImage = () => {
     if (!disposed && previewApp) clearPreview();
@@ -183,7 +206,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked;
       box.addEventListener("change", () => {
         if (disposed || state !== s || box.disabled || !appsBox.contains(box)) return;
-        clearPreview();
+        discardPreview();
         const next = new Set(desiredApps ?? allowed);
         if (box.checked) next.add(a.bundleId); else next.delete(a.bundleId);
         desiredApps = next;
@@ -345,6 +368,11 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
       if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
+      const nextScope = scope(fresh);
+      if (lastScope && lastScope !== nextScope) discardPreview();
+      lastScope = nextScope;
+      const revision = clickTarget?.revision ?? pendingRevision;
+      if (revision !== undefined && revision !== fresh.session?.actions) expirePreview();
       if (!active(fresh.session) || authority(fresh.session) !== (recheckingId || session.id) || !fresh.supported) {
         resetSession();
       } else if (previewApp && !canRead(fresh, previewApp)) {
@@ -382,18 +410,29 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       pendingGate = controller;
       const gate: GateFn = (kind, detail) => deps.gate(kind, detail, controller.signal, takeOver ? () => { if (current()) takeOver?.(); } : undefined);
       const out = await governedComputer({ op: "screenshot" }, app, snapshot, gate, {
-        dispatch: async (...args) => current() ? driver.dispatch(...args) : { ok: false },
+        dispatch: async (...args) => {
+          if (!current() || deps.stopping?.()) return { ok: false };
+          if (stepEnabled) armExpiry(now() + 60_000);
+          return driver.dispatch(...args);
+        },
       });
       if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
+      // A stalled host refresh must not keep a deleted PNG in this async frame.
+      pendingPng = out.result.png;
+      delete out.result.png;
       const applied = await refresh();
       if (!current()) return;
-      if (!applied) { clearPreview(); return; }
-      if (!out.result.ok || !out.result.png) { say(out.result.error ?? t("computer.failed"), true); return; }
-      shot.src = `data:image/png;base64,${out.result.png}`; shot.hidden = false;
+      if (!applied || deps.stopping?.()) { clearPreview(); return; }
+      if (!out.result.ok || !pendingPng) { say(out.result.error ?? t("computer.failed"), true); return; }
       const { pointsWidth: width, pointsHeight: height, revision } = out.result;
-      if (stepEnabled && width && height && width > 0 && height > 0 && Number.isFinite(width + height)
-        && revision && Number.isSafeInteger(revision) && revision === state.session?.actions) {
+      if (stepEnabled && (!width || !height || width <= 0 || height <= 0 || !Number.isFinite(width + height)
+        || !deadline || now() >= deadline || !Number.isSafeInteger(revision)
+        || !revision || revision !== state.session?.actions)) { expirePreview(); return; }
+      shot.src = `data:image/png;base64,${pendingPng}`;
+      pendingPng = undefined;
+      shot.hidden = false;
+      if (stepEnabled && width && height && revision) {
         clickTarget = { app, width, height, revision };
         say(t("computer.choosePoint"));
         return;
@@ -402,7 +441,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
     finally {
       if (current()) recordOutcome?.(!shot.hidden);
-      if (current() && shot.hidden) { previewApp = ""; forget.hidden = true; }
+      if (current() && shot.hidden) {
+        pendingPng = undefined;
+        clearTimeout(previewExpiry);
+        deadline = 0;
+        previewApp = "";
+        forget.hidden = true;
+      }
     }
   }
 
@@ -425,7 +470,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const x = Math.floor((event.clientX - rect.left) * selected.width / rect.width);
       const y = Math.floor((event.clientY - rect.top) * selected.height / rect.height);
       if (!(rect.width > 0 && rect.height > 0 && x >= 0 && x < selected.width && y >= 0 && y < selected.height)) return;
+      const until = deadline;
+      if (!until || now() >= until) { expirePreview(); return; }
       clearPreview();
+      armExpiry(until);
+      pendingRevision = selected.revision;
+      forget.textContent = t("panel.cancel");
+      forget.hidden = false;
       previewApp = selected.app.bundleId;
       const request = preview;
       const snapshot = { ...session };
@@ -436,14 +487,30 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       say(t("computer.working"));
       try {
         const out = await governedComputer({ op: "click", x, y, revision: selected.revision }, selected.app, snapshot, gate, {
-          dispatch: async (...args) => current() ? driver.dispatch(...args) : { ok: false },
+          dispatch: async (...args) => {
+            if (!current()) return { ok: false };
+            if (now() >= until) { expirePreview(); return { ok: false }; }
+            pendingRevision = undefined;
+            forget.hidden = true;
+            clearTimeout(previewExpiry);
+            return driver.dispatch(...args);
+          },
         });
         if (!current()) return;
         if (!out.ok) { say(out.reason, true); return; }
         await refresh();
         if (current()) say(t(out.result.ok ? "computer.clicked" : "computer.failed"), !out.result.ok);
       } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
-      finally { if (current()) previewApp = ""; }
+      finally {
+        if (request === preview) {
+          clearTimeout(previewExpiry);
+          deadline = 0;
+          pendingRevision = undefined;
+          forget.hidden = true;
+          previewApp = "";
+          pendingGate = undefined;
+        }
+      }
     });
   }
 
