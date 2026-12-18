@@ -163,3 +163,27 @@ it("opens the matching server evidence and distinguishes unverified dry runs", a
   await host.button("Show server evidence").handlers.get("click")!();
   expect(host.all().some(e => e.textContent.includes("UNAVAILABLE · yalnız dry-run"))).toBe(true);
 });
+it("retains an in-flight evidence view across polling and drops it on a new attempt", async () => {
+  vi.useFakeTimers();
+  const host = stubDom();
+  let attempt = 1;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  vi.stubGlobal("fetch", async (url:string) => {
+    if (url.endsWith("/runs/r1/receipt")) { await pending; return res(200, receipt); }
+    if (url.endsWith("/runs/r1/evidence")) return res(200, pack);
+    if (url.includes("bucket=done")) return res(200, {runs:[{id:"r1",state:"COMPLETED",resultStatus:"UNVERIFIED",startedAt:String(attempt)}]});
+    return res(200, []);
+  });
+  mountInbox(host as unknown as HTMLElement, cfg(), t).open();
+  await vi.advanceTimersByTimeAsync(29000);
+  const click = host.button("Show server evidence").handlers.get("click")!();
+  await vi.advanceTimersByTimeAsync(1500);
+  release();
+  await click;
+  const visible = () => host.all().some(e => e.textContent.includes("yalnız dry-run"));
+  expect(visible()).toBe(true);
+  attempt++;
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(visible()).toBe(false);
+});
