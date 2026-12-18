@@ -380,7 +380,12 @@ pub(super) async fn mirror(
             return None;
         }
         lease.handle.as_ref()?;
-        if lease.enrollment.flow().is_some_and(|f| !f.bound()) {
+        // No trusted task producer: leave ordinary relay traffic unchanged.
+        if lease
+            .enrollment
+            .flow()
+            .is_some_and(|f| !f.bound() || !f.task_bound(&lease.relay, body))
+        {
             return None;
         }
         Permit {

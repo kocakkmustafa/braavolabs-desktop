@@ -158,6 +158,16 @@ pub(in crate::api_proxy) struct Flow {
     phase: Mutex<Phase>,
 }
 impl Flow {
+    pub(super) fn task_bound(&self, _relay: &str, _event: &Value) -> bool {
+        #[cfg(test)]
+        if _relay == "relay_one"
+            && _event
+                == &json!({"type":"approval-request","actionId":"act_1","kind":"sample","dialogText":"synthetic"})
+        {
+            return true;
+        }
+        false
+    }
     pub(super) fn erase(&self) {
         self.cancelled.store(true, SeqCst);
         *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Busy;
@@ -198,14 +208,7 @@ impl Enrollment for Flow {
     // Enrollment is not task authority. No production task binding yet.
     // The synthetic harness supplies one exact fixture only.
     fn permits(&self, _handle: &str, _relay: &str, _event: &Value) -> bool {
-        #[cfg(test)]
-        if _relay == "relay_one"
-            && _event
-                == &json!({"type":"approval-request","actionId":"act_1","kind":"sample","dialogText":"synthetic"})
-        {
-            return self.current() && self.bound();
-        }
-        false
+        self.current() && self.bound() && self.task_bound(_relay, _event)
     }
 }
 struct Client<'a> {
@@ -302,6 +305,7 @@ pub(super) async fn recheck(
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Operation {
+    Local,
     Prepare,
     Open {
         password: String,
@@ -363,17 +367,21 @@ pub(in crate::api_proxy) async fn step<F: std::future::Future<Output = bool>>(
             if let Some(old) = r.flow.take() {
                 close(state, &old);
             }
+            let ceiling = now().checked_add(300000)?;
             r.flow = Some(Arc::new(Flow {
                 name,
                 cancelled: AtomicBool::new(false),
-                ceiling: now().checked_add(300000)?,
-                until: AtomicU64::new(now().checked_add(300000)?),
+                ceiling,
+                until: AtomicU64::new(ceiling),
                 phase: Mutex::new(Phase::New),
             }));
-            return Some(json!({}));
+            return Some(json!({"expiresAtMs":ceiling}));
         }
         r.flow.as_ref().filter(|f| f.name == name)?.clone()
     };
+    if matches!(op, Operation::Local) {
+        return (f.current() && f.bound()).then(|| json!({"active":true}));
+    }
     if matches!(op, Operation::Cancel) {
         close(state, &f);
         return Some(json!({}));

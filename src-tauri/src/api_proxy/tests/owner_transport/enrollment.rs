@@ -251,7 +251,7 @@ fn earlier_event_cannot_gain_authority_or_end_successor() {
 }
 
 #[test]
-fn no_task_proof_and_revoked_status_both_erase_state() {
+fn unbound_events_remain_ordinary_and_revoked_status_erases_evidence() {
     for revoked in [true, false] {
         let (mut s, d, b) = setup();
         run(async {
@@ -271,10 +271,29 @@ fn no_task_proof_and_revoked_status_both_erase_state() {
             let mut req = event();
             if !revoked {
                 req.body.as_mut().unwrap()["actionId"] = json!("unbound");
+                s.owner_fake = Some(|req| {
+                    assert!(req.url().path().ends_with("/events"));
+                    assert!(!req.headers().contains_key(HEADER));
+                    tauri::http::Response::builder()
+                        .status(202)
+                        .body("{}".to_owned())
+                        .unwrap()
+                        .into()
+                });
+                assert_eq!(
+                    perform_request(&s, &d, &b, &gov(), &req)
+                        .await
+                        .unwrap()
+                        .status,
+                    202
+                );
+                assert!(call(&s, &d, &b, json!({"op":"local"})).await.is_some());
+                return;
             }
             assert!(perform_request(&s, &d, &b, &gov(), &req).await.is_err());
             assert!(s.owner.snapshot().is_none());
             assert!(s.relay.erased());
+            assert!(call(&s, &d, &b, json!({"op":"local"})).await.is_none());
         });
     }
 }
