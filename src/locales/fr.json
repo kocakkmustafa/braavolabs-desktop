@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "Le chat local utilise Ollama sur cet ordinateur. L’application n’envoie aucune clé de fournisseur. Le brouillon ne précise pas qui paie.",
   "setup.estimated": "Mémoire estimée suffisante",
   "setup.draft": "Préparer une tâche locale avec {model}",
   "demo.catalog": "Catalogue de démos",

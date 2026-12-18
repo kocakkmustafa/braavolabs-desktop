@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "本地聊天使用此电脑上的 Ollama。应用不会发送服务商密钥。草稿中没有付款方信息。",
   "setup.estimated": "预计内存足够",
   "setup.draft": "用 {model} 起草本地任务",
   "demo.catalog": "演示目录",

@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "Local chat uses Ollama on this computer. The app sends no provider key. This draft has no payer information.",
   "setup.estimated": "Estimated to fit in memory",
   "setup.draft": "Draft a local task with {model}",
   "demo.catalog": "Demo catalog",

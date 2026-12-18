@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "Czat lokalny używa Ollama na tym komputerze. Aplikacja nie wysyła klucza dostawcy. Szkic nie zawiera informacji o płatniku.",
   "setup.estimated": "Pamięć prawdopodobnie wystarczy",
   "setup.draft": "Przygotuj szkic lokalnego zadania z {model}",
   "demo.catalog": "Katalog demonstracyjny",

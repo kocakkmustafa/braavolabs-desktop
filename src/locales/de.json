@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "Der lokale Chat nutzt Ollama auf diesem Computer. Die App sendet keinen Anbieterschlüssel. Im Entwurf ist nicht angegeben, wer zahlt.",
   "setup.estimated": "Speicher reicht voraussichtlich aus",
   "setup.draft": "Lokale Aufgabe mit {model} entwerfen",
   "demo.catalog": "Demokatalog",

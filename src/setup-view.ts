@@ -5,6 +5,7 @@
  */
 import { resolveOllamaHost } from "./local";
 import { localModels, supportsLocalInventory } from "./local-models";
+import { runSourceEnabled } from "./run-attribution";
 import { checkModels } from "./model-fit";
 import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
@@ -327,10 +328,16 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     else deps.onLocalChat?.();
   };
 
+  // Local drafts have no server run or observed payer. A saved provider
+  // key in the setup summary is independent of the Ollama request.
+  const localSource = () => !!deps.onLocalChat && supportsLocalInventory(modelHost) &&
+    runSourceEnabled(deps.storage);
+
   function modelScreen(result?: Report | null) {
     const title = make("h1", "setup-title", t("models.manage"));
     const list = make("div", "setup-list setup-models");
     const back = btn(t("setup.back"), "ghost", cancelModels);
+    if (localSource()) list.append(make("p", "setup-row-desc", t("setup.localSource")));
     if (result === undefined) list.append(make("p", "setup-sub", t("company.loading")));
     else if (!result) list.append(make("p", "setup-err", t("chat.localUnreachable", { host: modelHost })));
     else if (!result.rows.length) list.append(make("p", "setup-sub", t("models.empty")));
@@ -380,8 +387,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const foot = make("div", "setup-foot");
     if (host?.supported && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
-    if (canCheck() && !savingKey && !requestingPermission) {
-      list.className += " setup-models";
+    const showCheck = canCheck() && !savingKey && !requestingPermission;
+    const showSource = localSource();
+    if (showCheck || showSource) list.className += " setup-models";
+    if (showSource) list.append(make("p", "setup-row-desc", t("setup.localSource")));
+    if (showCheck) {
       list.append(btn(t("models.check") + " · Ollama", "ghost", () => void checkInstalled()));
     }
     if (demo && !savingKey && !requestingPermission) list.append(btn(t("demo.open"), "ghost", () => {

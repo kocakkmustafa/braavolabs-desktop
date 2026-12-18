@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "El chat local usa Ollama en este equipo. La aplicación no envía claves de proveedor. El borrador no indica quién paga.",
   "setup.estimated": "Se estima que cabe en memoria",
   "setup.draft": "Preparar una tarea local con {model}",
   "demo.catalog": "Catálogo de demos",

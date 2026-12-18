@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "ローカルチャットはこのコンピューターの Ollama を使用します。アプリはプロバイダーのキーを送信しません。下書きに支払者の情報はありません。",
   "setup.estimated": "メモリは足りる見込みです",
   "setup.draft": "{model} でローカルタスクの下書きを作成",
   "demo.catalog": "デモカタログ",
