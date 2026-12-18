@@ -1,4 +1,6 @@
 {
+  "setup.estimated": "メモリは足りる見込みです",
+  "setup.draft": "{model} でローカルタスクの下書きを作成",
   "demo.catalog": "デモカタログ",
   "demo.local": "ローカルの例",
   "demo.loading": "デモを読み込み中…",

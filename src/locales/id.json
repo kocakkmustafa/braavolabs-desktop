@@ -1,4 +1,6 @@
 {
+  "setup.estimated": "Memori diperkirakan cukup",
+  "setup.draft": "Buat draf tugas lokal dengan {model}",
   "demo.catalog": "Katalog demo",
   "demo.local": "Contoh lokal",
   "demo.loading": "Memuat demo…",

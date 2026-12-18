@@ -825,7 +825,7 @@ describe("i18n (14 languages)", () => {
 it("hands setup to the current local composer without dispatching or touching a replacement workspace", async () => {
   const { runInNewContext } = await import("node:vm");
   const source = read("../ui.ts");
-  const start = source.indexOf("onLocalChat: () => {");
+  const start = source.indexOf("onLocalChat: (model) => {");
   const handler = source.slice(start, source.indexOf("\n      },", start) + 8);
   const ctx = { applySurface: vi.fn(), pickMode: vi.fn(), ta: { focus: vi.fn() },
     workspaceDisposed: false, cfg: {}, workspaceOwner: {}, isCurrentSession: vi.fn(() => true) };
@@ -1034,6 +1034,102 @@ describe("starter demo catalog", () => {
     resolve(list); await flush();
     expect(el.hasButton(t("setup.finish"))).toBe(true);
     expect(el.hasButton(t("demo.catalog") + " · " + market.name)).toBe(false);
+    ui.dispose();
+  });
+});
+
+describe("optional installed model assessment during setup", () => {
+  const t = makeT("en");
+  const check = t("models.check") + " · Ollama";
+  const draft = (model: string) => t("setup.draft", { model });
+  const reply = (data: unknown) => ({ ok: true, json: async () => data });
+  async function start(flag = "1", memory: unknown = 4 * 2 ** 30) {
+    stubDom();
+    let active = true;
+    const storage = mem({ "bv.flags.localModels": flag, "bv.flags.starterDemo": "1" });
+    const onLocalChat = vi.fn();
+    const invoke = vi.fn(async (cmd: string) => cmd === "model_free_bytes" ? memory : null);
+    const transport = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/tags")) return reply({ models: [
+        { name: "big:v1", size: 2 ** 33 }, { name: "tiny:v1", size: 123 },
+        { name: "embed:v1", size: 100 }, { name: "missing:v1" }, { name: "remote:cloud", size: 1 },
+      ] });
+      return reply({ capabilities: JSON.parse(String(init.body)).model === "embed:v1" ? ["tools"] : ["completion", "tools"] });
+    });
+    vi.stubGlobal("fetch", transport);
+    const ui = mountSetup({ t, vault: createMemoryKeyVault(), invoke, storage, onLocalChat,
+      providers: ["openai"], current: () => active });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.key.later")).click();
+    return { ui, el, storage, onLocalChat, transport, invoke, expire: () => { active = false; } };
+  }
+  const settle = async () => { for (let i = 0; i < 6; i++) await flush(); };
+
+  it("uses only explicit loopback metadata and opens the chosen local draft after exiting demo", async () => {
+    const { el, storage, transport, onLocalChat } = await start();
+    el.button(t("demo.open")).click();
+    expect(el.hasButton(check)).toBe(false);
+    el.button(t("demo.exit")).click();
+    expect(transport).not.toHaveBeenCalled();
+    el.button(check).click(); await settle();
+    expect(transport.mock.calls.map(([url]) => url)).toEqual(["tags", "show", "show", "show", "show"]
+      .map(path => "http://localhost:11434/api/" + path));
+    for (const key of ["models.advisory", "models.tools.declared", "setup.estimated", "models.fit.unknown",
+      "models.fit.no-completion", "models.fit.insufficient"]) expect(el.text()).toContain(t(key));
+    for (const name of ["embed:v1", "missing:v1", "big:v1"]) expect(el.hasButton(draft(name))).toBe(false);
+    expect(isSetupDone(storage)).toBe(false);
+    expect(onLocalChat).not.toHaveBeenCalled();
+    const button = el.button(draft("tiny:v1"));
+    button.click(); button.click();
+    expect(onLocalChat).toHaveBeenCalledExactlyOnceWith("tiny:v1");
+    expect(isSetupDone(storage)).toBe(true);
+  });
+
+  it("leaves ordinary local chat available with the flag off", async () => {
+    const { ui, el, transport } = await start("0");
+    expect(el.hasButton(check)).toBe(false);
+    expect(el.hasButton(t("setup.localChat"))).toBe(true);
+    expect(transport).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it("does not suggest models without memory evidence and handles an unreachable inventory", async () => {
+    const { ui, el, transport } = await start("1", null);
+    el.button(check).click(); await settle();
+    expect(el.text()).toContain(t("models.fit.unknown"));
+    expect(el.hasButton(draft("tiny:v1"))).toBe(false);
+    el.button(t("setup.back")).click();
+    transport.mockRejectedValueOnce(Error("private"));
+    el.button(check).click(); await settle();
+    expect(el.text()).not.toContain("private");
+    expect(el.text()).toContain(t("chat.localUnreachable", { host: "http://localhost:11434" }));
+    ui.dispose();
+  });
+
+  it.each(["stop", "back", "dispose", "session"])("rejects stale choices after %s", async reason => {
+    const { ui, el, storage, expire, onLocalChat } = await start();
+    el.button(check).click(); await settle();
+    const old = el.button(draft("tiny:v1"));
+    if (reason === "stop") ui.cancelModels();
+    if (reason === "back") el.button(t("setup.back")).click();
+    if (reason === "dispose") ui.dispose();
+    if (reason === "session") expire();
+    old.click();
+    expect(isSetupDone(storage)).toBe(false);
+    expect(onLocalChat).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it("aborts pending inventory before returning to demo", async () => {
+    const { ui, el, transport, invoke } = await start();
+    transport.mockImplementationOnce(() => new Promise(() => {}));
+    el.button(check).click(); await flush();
+    ui.cancelModels();
+    expect(transport.mock.calls[0][1].signal?.aborted).toBe(true);
+    el.button(t("demo.open")).click(); await settle();
+    expect(el.text()).toContain(t("demo.note"));
+    expect(invoke).not.toHaveBeenCalledWith("model_free_bytes");
     ui.dispose();
   });
 });

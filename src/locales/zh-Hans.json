@@ -1,4 +1,6 @@
 {
+  "setup.estimated": "预计内存足够",
+  "setup.draft": "用 {model} 起草本地任务",
   "demo.catalog": "演示目录",
   "demo.local": "本地示例",
   "demo.loading": "正在加载演示…",

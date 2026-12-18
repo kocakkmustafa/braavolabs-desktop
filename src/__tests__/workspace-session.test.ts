@@ -94,7 +94,7 @@ function fixture(mode = "cascade") {
     localAwake,
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
-    stopsRunning: 0, stopEpoch: 0, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() },
+    stopsRunning: 0, stopEpoch: 0, setupUi: null, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() },
     ...client, deps, cfg, sessionStore, t: deps.t,
     ta, companyInput, compareControls,
     localModelInput: { value: "synthetic-model" }, directProviderSel: { value: "synthetic-provider" }, directModelInput: { value: "synthetic-model" },

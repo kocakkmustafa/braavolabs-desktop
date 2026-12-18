@@ -1,4 +1,6 @@
 {
+  "setup.estimated": "Tahminen belleğe sığar",
+  "setup.draft": "{model} ile yerel görev taslağı aç",
   "demo.catalog": "Demo kataloğu",
   "demo.local": "Yerel örnek",
   "demo.loading": "Demo yükleniyor…",

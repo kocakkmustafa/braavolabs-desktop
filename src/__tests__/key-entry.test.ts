@@ -7,8 +7,11 @@ const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", imp
 const section = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderKeysSection")!;
 const start = source.text.indexOf("const setSettings =");
 const settings = source.text.slice(start, source.text.indexOf('settingsBtn.addEventListener("click"', start));
-const setupStart = source.text.indexOf("mountSetup({");
-const setup = source.text.slice(setupStart, source.text.indexOf(";", setupStart));
+function findSetup(node: ts.Node): ts.CallExpression | undefined {
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "mountSetup") return node;
+  return ts.forEachChild(node, findSetup);
+}
+const setup = findSetup(source)!.getText(source);
 const code = ts.transpileModule(section.getText(source) + "\n" + settings + "\nconst setupVault = () => " + setup, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 class ElementStub {
@@ -134,4 +137,22 @@ it("ignores delayed write completion after workspace disposal", async () => {
   enter();
   expect(vault.list).toHaveBeenCalledOnce();
   expect(vault.add).toHaveBeenCalledOnce();
+});
+
+it.each([["", 0], ["existing", 0], ["", 1]] as const)("opens a local draft preserving text %s and files %i", (value, count) => {
+  const ta = { value, focus: vi.fn(), dispatchEvent: vi.fn() };
+  const localModelInput = { value: "" }, pickMode = vi.fn(), applySurface = vi.fn();
+  const script = ts.transpileModule("const options = " + setup + '; options.onLocalChat("tiny:v1")',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  runInNewContext(script, {
+    mountSetup: (options: unknown) => options, tauriInvoke: null, containDialog: null,
+    deps: {}, keysSec: {}, DIRECT_PROVIDERS: [], t: (key: string) => key,
+    workspaceDisposed: false, cfg: {}, workspaceOwner: {}, isCurrentSession: () => true,
+    ta, Event, localModelInput, applySurface, pickMode, attachTray: { items: () => Array(count) },
+  });
+  expect(pickMode).toHaveBeenCalledExactlyOnceWith("local");
+  expect(applySurface).toHaveBeenCalledExactlyOnceWith("chat");
+  expect(localModelInput.value).toBe("tiny:v1");
+  expect(ta.value).toBe(value || count ? value : "chat.suggest.c.prompt");
+  expect(ta.focus).toHaveBeenCalledOnce();
 });

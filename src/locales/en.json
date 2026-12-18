@@ -1,4 +1,6 @@
 {
+  "setup.estimated": "Estimated to fit in memory",
+  "setup.draft": "Draft a local task with {model}",
   "demo.catalog": "Demo catalog",
   "demo.local": "Local example",
   "demo.loading": "Loading demo…",
