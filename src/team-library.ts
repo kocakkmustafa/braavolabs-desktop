@@ -93,6 +93,7 @@ const step = z
 const primitives = z.array(text(80)).max(128);
 const snapshot = z
   .object({
+    schemaVersion: z.literal(1).optional(),
     name: label,
     description: text(4000).nullable(),
     primitives,

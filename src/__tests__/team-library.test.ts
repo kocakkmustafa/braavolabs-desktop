@@ -427,3 +427,21 @@ it("captures a native generation once, including on the final write", async () =
     await createLibraryFetch(cfg.apiUrl, { invoke: async () => "unknown" }),
   ).toBeNull();
 });
+
+it("reviews v1 snapshots and rejects unsupported versions before approval", async () => {
+  const f = fixture("MEMBER");
+  const lib = await f.open();
+  Object.assign(f.review.snapshot, { schemaVersion: 1 });
+  const action = await lib.prepare({ op: "review", slug });
+  expect(action.preview).toContain("writer");
+  Object.assign(f.review.snapshot, { schemaVersion: 2 });
+  await expect(action.confirm()).rejects.toThrow();
+  expect(f.writes()).toEqual([]);
+});
+
+it.each([0, null, "1", 2])("rejects snapshot version %j", async (schemaVersion) => {
+  const f = fixture("MEMBER");
+  Object.assign(f.review.snapshot, { schemaVersion });
+  await expect((await f.open()).prepare({ op: "review", slug })).rejects.toThrow();
+  expect(f.writes()).toEqual([]);
+});
