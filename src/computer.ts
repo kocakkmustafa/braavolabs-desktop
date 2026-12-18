@@ -89,7 +89,7 @@ export type ComputerAction =
 export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionId: string): { kind: ActionKind; detail: ActionDetail } {
   const who = app.name || app.bundleId;
   if (a.op === "screenshot") return { kind: "computer.read", detail: { app: app.bundleId, selector: sessionId, summary: `read the screen (session ${sessionId.slice(0, 8)})` } };
-  const base = { app: app.bundleId, interactKind: a.op };
+  const base = { selector: sessionId, app: app.bundleId, interactKind: a.op };
   switch (a.op) {
     case "click": case "double_click": case "right_click":
       return { kind: "computer.interact", detail: { ...base, x: Math.round(a.x), y: Math.round(a.y), summary: `${a.op.replace("_", " ")} at ${Math.round(a.x)},${Math.round(a.y)} in ${who}` } };

@@ -1,4 +1,7 @@
 {
+  "computer.take": "Take control",
+  "computer.return": "Return control to the agent",
+  "computer.manual": "You have control. The session timer is still running.",
   "review.note": "Keep the last 20 preview results in memory for this session only. No images or app names. Deleting this list leaves the security log intact.",
   "review.start": "Start local history",
   "review.prev": "Previous",

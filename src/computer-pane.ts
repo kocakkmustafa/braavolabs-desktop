@@ -20,7 +20,7 @@ export interface ComputerStatus {
   screenRecording: boolean;
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
-  session: { id: string; actions: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
+  session: { controlId?: string; manual?: boolean; id: string; actions: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
 }
 
 /** The host command for an already-gated action: the same fields the gate bound. */
@@ -35,7 +35,7 @@ export function tauriComputerDriver(invoke: Invoke): ComputerDriver {
   };
 }
 
-export interface ComputerPaneDeps { t: Translator; invoke: Invoke; gate: GateFn; now?: () => number; stopping?: () => boolean }
+export interface ComputerPaneDeps { t: Translator; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -76,6 +76,14 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let stopFailed = false;
   let statusRequest = 0;
   let statusFailed = false;
+  let pendingGate: AbortController | undefined;
+  let handoffPending: symbol | undefined;
+  const handoffEnabled = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerHandoff") === "1"; }
+    catch { return false; }
+  })();
+  const authority = (s: ComputerStatus["session"]) => s?.controlId ?? s?.id;
+  let takeOver: (() => void) | undefined;
   let preview = 0;
   let previewApp = "";
   let target: { sessionId: string; id: string } | undefined;
@@ -83,6 +91,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const clearPreview = () => {
     preview++;
+    pendingGate?.abort();
+    pendingGate = undefined;
     forget.hidden = true;
     previewApp = "";
     shot.hidden = true;
@@ -107,7 +117,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const active = (s: ComputerStatus["session"]) =>
     !!s && s.remainingSecs > 0 && s.actions < s.maxActions;
   const canRead = (s: ComputerStatus, id: string) =>
-    s.supported && s.accessibility && s.screenRecording && active(s.session)
+    !s.session?.manual && s.supported && s.accessibility && s.screenRecording && active(s.session)
     && s.allowApps.includes(id) && !s.apps.some(a => a.bundleId === id && a.blocked);
 
   const permCard = (key: "screen" | "accessibility", granted: boolean) => {
@@ -184,6 +194,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (stopPending) return stopPending;
     if (disposed) return Promise.resolve(false);
     stopping = true;
+    handoffPending = undefined;
     statusRequest++;
     resetSession();
     sessionBox.replaceChildren();
@@ -214,11 +225,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   }
 
   const renderSession = (s: ComputerStatus) => {
+    takeOver = undefined;
     sessionBox.replaceChildren();
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
     if (s.session && active(s.session)) {
-      session.id = s.session.id;
-      review?.setActive(ready);
+      session.id = s.session.controlId ?? s.session.id;
+      review?.setActive(ready && !s.session.manual);
       session.readGranted = s.session.readGranted;
       expiry = setTimeout(() => {
         statusRequest++;
@@ -234,6 +246,34 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       stopButton.addEventListener("click", () => {
         if (!disposed && state === s && sessionBox.contains(stopButton)) void stop();
       });
+      const manual = !!s.session.manual;
+      if (handoffEnabled && s.session.controlId) {
+        const controlId = s.session.controlId;
+        const button = el("button", "set-btn cc-handoff", t(manual ? "computer.return" : "computer.take"));
+        const change = async () => {
+          if (disposed || stopping || deps.stopping?.() || handoffPending || state !== s
+            || !sessionBox.contains(button) || session.id !== controlId) return;
+          const transfer = Symbol();
+          handoffPending = transfer;
+          button.disabled = true;
+          statusRequest++;
+          resetSession();
+          let error: string | undefined;
+          try {
+            await invoke("computer_handoff", { controlId, manual: !manual, ts: Date.now() });
+          } catch (e) { error = message(e); }
+          if (disposed || handoffPending !== transfer) return;
+          handoffPending = undefined;
+          if (await refresh() && error && !disposed && !stopping) say(error, true);
+        };
+        if (!manual) takeOver = () => void change();
+        button.addEventListener("click", change);
+        sessionBox.append(button);
+      }
+      if (manual) {
+        sessionBox.append(banner, el("p", "cp-hint", t("computer.manual")), stopButton);
+        return;
+      }
       const pick = el("select", "company-input") as HTMLSelectElement;
       pick.setAttribute("aria-label", t("computer.apps"));
       // A focus refresh retires the image, not the user's choice. Never
@@ -256,7 +296,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       }
       pick.value = id;
       const test = el("button", "set-btn", t("computer.testShot"));
-      const current = () => !disposed && state === s && session.id === s.session?.id && sessionBox.contains(pick);
+      const current = () => !disposed && state === s && session.id === authority(s.session) && sessionBox.contains(pick);
       pick.addEventListener("change", () => {
         if (!current()) return;
         clearPreview();
@@ -291,14 +331,14 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
 
   async function refresh(): Promise<boolean> {
-    if (disposed || stopping || stopFailed) return false;
+    if (disposed || stopping || stopFailed || handoffPending) return false;
     statusFailed = false;
     const request = ++statusRequest;
     try {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
       if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
-      if (!active(fresh.session) || fresh.session?.id !== (recheckingId || session.id) || !fresh.supported) {
+      if (!active(fresh.session) || authority(fresh.session) !== (recheckingId || session.id) || !fresh.supported) {
         resetSession();
       } else if (previewApp && !canRead(fresh, previewApp)) {
         clearPreview();
@@ -331,7 +371,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const current = () => request === preview && snapshot.id === session.id;
     say(t("computer.working"));
     try {
-      const out = await governedComputer({ op: "screenshot" }, app, snapshot, deps.gate, {
+      const controller = new AbortController();
+      pendingGate = controller;
+      const gate: GateFn = (kind, detail) => deps.gate(kind, detail, controller.signal, takeOver ? () => { if (current()) takeOver?.(); } : undefined);
+      const out = await governedComputer({ op: "screenshot" }, app, snapshot, gate, {
         dispatch: async (...args) => current() ? driver.dispatch(...args) : { ok: false },
       });
       if (!current()) return;

@@ -40,7 +40,7 @@ describe("never-controllable apps", () => {
 describe("gate mapping and policy", () => {
   it("binds app + point + text; the audit summary never carries typed text", () => {
     const click = computerActionToGate({ op: "click", x: 10.4, y: 20.6 }, notes, "cs_1");
-    expect(click).toEqual({ kind: "computer.interact", detail: { app: "com.apple.Notes", interactKind: "click", x: 10, y: 21, summary: "click at 10,21 in Notes" } });
+    expect(click).toEqual({ kind: "computer.interact", detail: { selector: "cs_1", app: "com.apple.Notes", interactKind: "click", x: 10, y: 21, summary: "click at 10,21 in Notes" } });
     const typed = computerActionToGate({ op: "type", text: "hunter2" }, notes, "cs_1");
     expect(typed.detail.value).toBe("hunter2");
     expect(typed.detail.summary).toBe("type 7 chars in Notes");

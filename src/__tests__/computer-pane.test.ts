@@ -43,6 +43,9 @@ async function setup() {
   const dispatch = vi.fn(async () => image);
   const status = vi.fn(async () => structuredClone(state));
   const startSession = vi.fn();
+  const handoff = vi.fn(async (manual: boolean) => {
+    Object.assign(state.session!, { manual, controlId: manual ? "paused" : "returned", readGranted: false });
+  });
   const stop = vi.fn(async () => { state.session = null; });
   const gate = vi.fn(async () => approved);
   const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
@@ -50,6 +53,7 @@ async function setup() {
     if (cmd === "computer_status") return status();
     if (cmd === "computer_session_start") return startSession(args);
     if (cmd === "computer_session_stop") return stop();
+    if (cmd === "computer_handoff") return handoff(args!.manual as boolean);
     if (cmd === "computer_dispatch") return dispatch();
     throw new Error(cmd);
   } });
@@ -57,7 +61,7 @@ async function setup() {
   const root = pane.element as unknown as NodeStub;
   const shot = root.all().find(n => n.tag === "img")!;
   const clickStop = () => root.all().find(n => n.className.includes("cc-stop"))!.handlers.get("click")!();
-  return { focus, startSession, pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
+  return { handoff, focus, startSession, pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -538,5 +542,74 @@ describe("opt-in local preview review", () => {
     if (boundary === "erase") expect(f.text()).toContain("Waiting for a preview");
     else expect(f.button("start").hidden).toBe(false);
     f.pane.dispose();
+  });
+});
+
+describe("local computer control", () => {
+  it.each(["stop", "allowlist"])("refreshes when %s completes before a delayed return", async operation => {
+    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    const { state, pane, root, handoff } = await setup();
+    Object.assign(state.session!, { controlId: "paused", manual: true });
+    await pane.refresh();
+    const wait = deferred<void>();
+    handoff.mockReturnValueOnce(wait.promise);
+    const pending = root.all().find(n => n.className.includes("cc-handoff"))!.handlers.get("click")!();
+    const start = () => root.all().some(n => n.textContent === "Start session");
+    if (operation === "stop") {
+      await pane.stop();
+      await vi.waitFor(() => expect(start()).toBe(true));
+    } else {
+      const box = root.all().find(n => n.tag === "input" && n.checked)!;
+      box.checked = false;
+      box.handlers.get("change")!();
+      await vi.waitFor(() => expect(state.allowApps).toEqual([]));
+    }
+    wait.resolve();
+    await pending;
+    if (operation === "stop") expect(start()).toBe(true);
+    else {
+      expect(pane.session.id).toBe("paused");
+      expect(root.all().some(n => n.tag === "input" && !n.checked)).toBe(true);
+    }
+    pane.dispose();
+  });
+  it("keeps handoff hidden by default", async () => {
+    const { state, pane, root } = await setup();
+    state.session!.controlId = "one";
+    await pane.refresh();
+    expect(root.all().some(n => n.className.includes("cc-handoff"))).toBe(false);
+    pane.dispose();
+  });
+  it.each(["approval", "capture"])("retires a pending %s across takeover and explicit return", async stage => {
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith("computerHandoff") ? "1" : null });
+    const { state, pane, root, dispatch, shot, gate, handoff } = await setup();
+    state.session!.controlId = "one";
+    await pane.refresh();
+    const approval = deferred<typeof approved>();
+    const capture = deferred<typeof image>();
+    if (stage === "approval") gate.mockReturnValueOnce(approval.promise);
+    else dispatch.mockReturnValueOnce(capture.promise);
+    const pending = pane.screenshot(app);
+    if (stage === "capture") await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+    const change = () => root.all().find(n => n.className.includes("cc-handoff"))!.handlers.get("click")!();
+    await change();
+    expect(state.session!.manual).toBe(true);
+    expect(shot.hidden).toBe(true);
+    await pane.screenshot(app);
+    expect(gate).toHaveBeenCalledOnce();
+    handoff.mockRejectedValueOnce(new Error("declined"));
+    await change();
+    expect(state.session!.manual).toBe(true);
+    await change();
+    expect(pane.session.id).toBe("returned");
+    approval.resolve(approved);
+    capture.resolve(image);
+    await pending;
+    expect(dispatch).toHaveBeenCalledTimes(stage === "approval" ? 0 : 1);
+    expect(shot.src).toBeUndefined();
+    await pane.screenshot(app);
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(shot.hidden).toBe(false);
+    pane.dispose();
   });
 });

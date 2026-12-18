@@ -1,4 +1,7 @@
 {
+  "computer.take": "Przejmij kontrolę",
+  "computer.return": "Oddaj kontrolę agentowi",
+  "computer.manual": "Masz kontrolę. Czas sesji nadal płynie.",
   "review.note": "Ostatnie 20 wyników pozostaje w pamięci tylko w tej sesji, bez obrazów i nazw aplikacji. Usunięcie listy zachowuje dziennik zabezpieczeń.",
   "review.start": "Włącz historię lokalną",
   "review.prev": "Poprzedni",

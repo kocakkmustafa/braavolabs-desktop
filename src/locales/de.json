@@ -1,4 +1,7 @@
 {
+  "computer.take": "Kontrolle übernehmen",
+  "computer.return": "Kontrolle an den Agenten zurückgeben",
+  "computer.manual": "Sie haben die Kontrolle. Die Sitzungszeit läuft weiter.",
   "review.note": "Die letzten 20 Vorschauergebnisse bleiben nur für diese Sitzung im Speicher. Keine Bilder oder App-Namen. Das Löschen lässt das Sicherheitsprotokoll unverändert.",
   "review.start": "Lokalen Verlauf starten",
   "review.prev": "Zurück",

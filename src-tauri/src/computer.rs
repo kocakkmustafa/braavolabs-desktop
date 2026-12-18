@@ -112,6 +112,8 @@ pub fn settings_anchor(pane: &str) -> &'static str {
 #[derive(Clone)]
 pub struct Session {
     pub id: String,
+    pub control_id: String,
+    pub manual: bool,
     pub started: Instant,
     pub actions: u32,
     pub read_granted: bool,
@@ -123,6 +125,8 @@ pub struct Session {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
+    pub control_id: String,
+    pub manual: bool,
     pub id: String,
     pub actions: u32,
     pub max_actions: u32,
@@ -132,7 +136,7 @@ pub struct SessionView {
 
 impl Session {
     pub fn new(id: String) -> Self {
-        Session { id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None }
+        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None }
     }
     /// Remember the window of the last screenshot (None after a failed one).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
@@ -165,6 +169,8 @@ impl Session {
     pub fn view(&self) -> SessionView {
         SessionView {
             id: self.id.clone(),
+            control_id: self.control_id.clone(),
+            manual: self.manual,
             actions: self.actions,
             max_actions: SESSION_MAX_ACTIONS,
             remaining_secs: SESSION_MAX_SECS.saturating_sub(self.started.elapsed().as_secs()),

@@ -5162,6 +5162,81 @@ fn computer_session_start(app: AppHandle, gov: State<'_, Governance>, state: Sta
     Ok(view)
 }
 
+impl ComputerState {
+    // Never hold the session lock over a native prompt. Revalidate the exact
+    // control interval after consent, including Stop and the original deadline.
+    fn handoff(&self, expected: &str, manual: bool, confirmed: bool) -> Result<String, String> {
+        use std::hash::{BuildHasher, RandomState};
+        let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
+        let session = slot.session.as_mut().filter(|s| {
+            s.control_id == expected && s.manual != manual && s.exhausted().is_none()
+        }).ok_or("computer control changed or expired")?;
+        if !manual && !confirmed {
+            return Err("computer control remains with you".into());
+        }
+        // Rotate even on return. Old approvals, workers and captures must
+        // never become valid again within the same session.
+        let nonce = RandomState::new().hash_one(expected);
+        session.control_id = mint_id("control", nonce);
+        session.manual = manual;
+        session.read_granted = false;
+        session.shot_window = None;
+        Ok(session.id.clone())
+    }
+}
+
+#[tauri::command]
+async fn computer_handoff(
+    app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>,
+    state: State<'_, ComputerState>, control_id: String, manual: bool, ts: u64,
+) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    let confirmed = if manual {
+        false
+    } else {
+        let paused = state.0.lock().map_err(|_| "computer state poisoned")?.session.as_ref()
+            .is_some_and(|s| s.manual && s.control_id == control_id && s.exhausted().is_none());
+        if !paused { return Err("computer control changed or expired".into()); }
+        let locale = gov.0.lock().map_err(|_| "gate poisoned")?.ui_locale.clone();
+        native_confirm(&app, Some(&window), native_presentation::message(&locale, "resume_control")).await
+    };
+    let id = state.handoff(&control_id, manual, confirmed)?;
+    if let Ok(mut gate) = gov.0.lock() {
+        if manual {
+            let unrelated = |_: &String, b: &mut Bound| !matches!(b.kind.as_str(), "computer.read" | "computer.interact");
+            gate.pending.retain(unrelated);
+            gate.tokens.retain(unrelated);
+        }
+        audit_append(&app, &mut gate, "computer.session", "-", if manual { "taken-over" } else { "returned" }, &id, ts);
+    }
+    Ok(())
+}
+
+#[test]
+fn computer_handoff_fences_workers_and_preserves_limits() {
+    let state = ComputerState::default();
+    let id = state.start("0").unwrap().id;
+    let start = state.in_session(&id, |s| { s.record_action(true, true, Some(12)); s.started }).unwrap();
+    state.handoff(&id, true, false).unwrap();
+    let paused = state.0.lock().unwrap().session.clone().unwrap();
+    assert!(paused.manual && !paused.read_granted && paused.shot_window.is_none());
+    assert!(state.in_session(&paused.control_id, |_| ()).is_err());
+    assert!(state.handoff(&paused.control_id, false, false).is_err());
+    state.handoff(&paused.control_id, false, true).unwrap();
+    assert!(state.handoff(&paused.control_id, false, true).is_err());
+    assert!(state.finish_action(&id, true, Ok(ComputerOut::default())).is_err());
+    let live = state.0.lock().unwrap().session.clone().unwrap();
+    assert_eq!((&live.id, live.actions, live.started), (&id, 1, start));
+    state.in_session(&live.control_id, |s| assert!(!s.read_granted)).unwrap();
+    state.handoff(&live.control_id, true, false).unwrap();
+    let key = state.0.lock().unwrap().session.as_ref().unwrap().control_id.clone();
+    state.0.lock().unwrap().session.as_mut().unwrap().started -= std::time::Duration::from_secs(901);
+    assert!(state.handoff(&key, false, true).is_err());
+    state.retire();
+    state.start("1").unwrap();
+    assert!(state.handoff(&key, false, true).is_err());
+}
+
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
     let ended = state.retire();
@@ -5201,7 +5276,7 @@ struct ComputerOut {
 impl ComputerState {
     fn in_session<R>(&self, id: &str, f: impl FnOnce(&mut computer::Session) -> R) -> Result<R, String> {
         let mut cur = self.0.lock().map_err(|_| "computer state poisoned")?;
-        let session = cur.session.as_mut().filter(|s| s.id == id && s.exhausted().is_none())
+        let session = cur.session.as_mut().filter(|s| !s.manual && s.control_id == id && s.exhausted().is_none())
             .ok_or("computer-control session ended")?;
         Ok(f(session))
     }
@@ -5263,7 +5338,7 @@ async fn computer_dispatch(
     let read_granted = {
         let mut cur = state.0.lock().map_err(|_| "computer state poisoned")?;
         let s = match cur.session.as_ref() {
-            Some(s) if s.id == input.session_id => s,
+            Some(s) if !s.manual && s.control_id == input.session_id => s,
             _ => return Err("no computer-control session; start one first".into()),
         };
         if let Some(reason) = s.exhausted() {
@@ -5297,7 +5372,7 @@ async fn computer_dispatch(
         let detail = if kind == "computer.read" {
             ActionDetail { app: Some(input.app.clone()), selector: Some(input.session_id.clone()), ..Default::default() }
         } else {
-            ActionDetail { app: Some(input.app.clone()), interact_kind: Some(op.to_string()), x: input.x, y: input.y, value: input.value.clone(), ..Default::default() }
+            ActionDetail { app: Some(input.app.clone()), selector: Some(input.session_id.clone()), interact_kind: Some(op.to_string()), x: input.x, y: input.y, value: input.value.clone(), ..Default::default() }
         };
         let consumed = {
             let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
@@ -5438,6 +5513,7 @@ pub fn run() {
             computer_set_allow,
             computer_session_start,
             computer_session_stop,
+            computer_handoff,
             computer_dispatch,
             git_changed_files,
             hunks::git_hunks,
