@@ -160,13 +160,15 @@ pub(in crate::api_proxy) struct Flow {
 impl Flow {
     pub(super) fn task_bound(&self, _relay: &str, _event: &Value) -> bool {
         #[cfg(test)]
-        if _relay == "relay_one"
-            && _event
-                == &json!({"type":"approval-request","actionId":"act_1","kind":"sample","dialogText":"synthetic"})
         {
-            return true;
+            _relay == "relay_one"
+                && _event
+                    == &json!({"type":"approval-request","actionId":"act_1","kind":"sample","dialogText":"synthetic"})
         }
-        false
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
     pub(super) fn erase(&self) {
         self.cancelled.store(true, SeqCst);
