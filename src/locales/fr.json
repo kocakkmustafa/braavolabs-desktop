@@ -22,7 +22,7 @@
   "awake.active": "Écran maintenu allumé.",
   "awake.failed": "Impossible de confirmer la fin de la demande précédente de maintien de l’écran allumé.",
   "computer.refreshPreview": "Cible non vérifiée. Prenez une nouvelle capture et confirmez à nouveau.",
-  "computer.memoryCheck": "Cet aperçu et les contrôles avant le clic utilisent uniquement la mémoire. L’aperçu reste en mémoire jusqu’à sa suppression, son remplacement, un changement ou la fin du chat ou de la session de contrôle.",
+  "computer.memoryCheck": "L’aperçu et les vérifications du clic restent en mémoire vive. L’aperçu disparaît après 60 secondes ou plus tôt en cas de suppression, remplacement, sélection d’un point, modification des accès, changement ou fin de conversation ou de session de contrôle.",
   "computer.choosePoint": "Sélectionnez un point pour demander un clic. Vérifiez la cible avant de confirmer.",
   "computer.clicked": "Clic envoyé. Prenez une nouvelle capture pour continuer.",
   "computer.take": "Prendre le contrôle",

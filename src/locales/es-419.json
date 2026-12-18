@@ -22,7 +22,7 @@
   "awake.active": "Pantalla activa.",
   "awake.failed": "No se pudo confirmar la cancelación de la solicitud anterior de mantener la pantalla activa.",
   "computer.refreshPreview": "No se pudo verificar el destino. Toma otra captura y vuelve a aprobar.",
-  "computer.memoryCheck": "La vista previa y las verificaciones antes del clic solo usan la memoria. La vista previa queda en memoria hasta borrarla, reemplazarla o cambiar o finalizar el chat o la sesión de control.",
+  "computer.memoryCheck": "La vista previa y las comprobaciones del clic solo usan la memoria. La vista previa se borra a los 60 segundos o antes si la eliminas, la reemplazas, eliges un punto, cambian los permisos o cambia o termina el chat o la sesión de control.",
   "computer.choosePoint": "Selecciona un punto para solicitar un clic. Verifica el destino antes de aprobar.",
   "computer.clicked": "Clic enviado. Toma otra captura para continuar.",
   "computer.take": "Tomar el control",

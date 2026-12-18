@@ -22,7 +22,7 @@
   "awake.active": "Schermo mantenuto acceso.",
   "awake.failed": "Impossibile confermare la fine della richiesta precedente di mantenere lo schermo acceso.",
   "computer.refreshPreview": "Impossibile verificare la destinazione. Acquisisci una nuova anteprima e conferma di nuovo.",
-  "computer.memoryCheck": "Anteprima e verifiche prima del clic usano solo la memoria. L’anteprima resta in memoria fino alla rimozione, sostituzione o al cambio o termine della chat o della sessione di controllo.",
+  "computer.memoryCheck": "L’anteprima e le verifiche del clic usano solo la memoria. L’anteprima scompare dopo 60 secondi o prima se la elimini, la sostituisci, scegli un punto, cambiano i permessi o cambia o termina la chat o la sessione di controllo.",
   "computer.choosePoint": "Seleziona un punto per richiedere un clic. Verifica la destinazione prima di approvare.",
   "computer.clicked": "Clic inviato. Acquisisci una nuova immagine per continuare.",
   "computer.take": "Prendi il controllo",

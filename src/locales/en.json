@@ -22,7 +22,7 @@
   "awake.active": "Keeping the screen awake.",
   "awake.failed": "Could not confirm release of the earlier screen wake request.",
   "computer.refreshPreview": "The target could not be verified. Capture a new preview and approve again.",
-  "computer.memoryCheck": "This preview and the window checks before a click use memory only. The preview stays in memory until deleted, replaced, or the chat or control session changes or ends.",
+  "computer.memoryCheck": "Preview and click checks use memory only. The preview clears after 60 seconds, or sooner on deletion, replacement, point selection, a change in access, or a chat or control session change or end.",
   "computer.choosePoint": "Select a point in this preview to request one click. Check the target before approving.",
   "computer.clicked": "Click sent. Capture a new preview for another step.",
   "computer.take": "Take control",

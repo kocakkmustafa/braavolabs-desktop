@@ -22,7 +22,7 @@
   "awake.active": "Bildschirm bleibt an.",
   "awake.failed": "Das Ende der vorherigen Bildschirmaktivierung konnte nicht bestätigt werden.",
   "computer.refreshPreview": "Ziel nicht bestätigt. Neue Vorschau aufnehmen und erneut bestätigen.",
-  "computer.memoryCheck": "Vorschau und Fensterprüfungen vor dem Klick verwenden nur den Arbeitsspeicher. Die Vorschau bleibt bis zum Löschen, Ersetzen, Wechsel oder Ende des Chats oder der Steuerung im Speicher.",
+  "computer.memoryCheck": "Vorschau und Klickprüfung nutzen nur den Arbeitsspeicher. Die Vorschau verschwindet nach 60 Sekunden oder früher beim Löschen, Ersetzen, Auswählen eines Punkts, bei geänderten Rechten oder bei Wechsel oder Ende von Chat oder Steuerungssitzung.",
   "computer.choosePoint": "Punkt für einen Klick auswählen. Ziel vor der Freigabe prüfen.",
   "computer.clicked": "Klick gesendet. Für den nächsten Schritt neues Bild aufnehmen.",
   "computer.take": "Kontrolle übernehmen",
