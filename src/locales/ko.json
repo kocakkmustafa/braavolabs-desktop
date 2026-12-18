@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "한 번 클릭할 지점을 선택하세요. 승인 전에 대상을 확인하세요.",
+  "computer.clicked": "클릭을 전송했습니다. 다음 단계에는 새 캡처가 필요합니다.",
   "computer.take": "제어권 가져오기",
   "computer.return": "에이전트에 제어권 반환",
   "computer.manual": "직접 제어 중입니다. 세션 시간은 계속 흐릅니다.",

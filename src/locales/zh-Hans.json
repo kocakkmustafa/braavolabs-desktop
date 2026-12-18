@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "选择一个点以请求单击。批准前请检查目标。",
+  "computer.clicked": "已发送单击。请重新截图以继续。",
   "computer.take": "接管控制",
   "computer.return": "将控制权交还给智能体",
   "computer.manual": "你正在控制。会话仍在计时。",

@@ -77,7 +77,7 @@ export function normalizeKeys(combo: string): string {
 
 export type ComputerAction =
   | { op: "screenshot" }
-  | { op: "click" | "double_click" | "right_click"; x: number; y: number }
+  | { op: "click" | "double_click" | "right_click"; revision?: number; x: number; y: number }
   | { op: "type"; text: string }
   | { op: "key"; keys: string }
   | { op: "scroll"; x: number; y: number; dx: number; dy: number };
@@ -92,7 +92,7 @@ export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionI
   const base = { selector: sessionId, app: app.bundleId, interactKind: a.op };
   switch (a.op) {
     case "click": case "double_click": case "right_click":
-      return { kind: "computer.interact", detail: { ...base, x: Math.round(a.x), y: Math.round(a.y), summary: `${a.op.replace("_", " ")} at ${Math.round(a.x)},${Math.round(a.y)} in ${who}` } };
+      return { kind: "computer.interact", detail: { ...base, ...(a.op === "click" && a.revision !== undefined ? { value: String(a.revision) } : {}), x: Math.round(a.x), y: Math.round(a.y), summary: `${a.op.replace("_", " ")} at ${Math.round(a.x)},${Math.round(a.y)} in ${who}` } };
     case "type":
       return { kind: "computer.interact", detail: { ...base, value: a.text, summary: `type ${a.text.length} chars in ${who}` } };
     case "key": {
@@ -106,7 +106,7 @@ export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionI
 
 // ── driver + governed chokepoint ────────────────────────────────────────────
 
-export interface ComputerResult { ok: boolean; png?: string; width?: number; height?: number; scale?: number; error?: string }
+export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; width?: number; height?: number; scale?: number; error?: string }
 
 export interface ComputerDriver {
   /** Run an already-gated action; the host spends the token (screenshots after the first use the session grant). */

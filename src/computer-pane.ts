@@ -29,8 +29,8 @@ export function tauriComputerDriver(invoke: Invoke): ComputerDriver {
     async dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> {
       const { detail } = computerActionToGate(action, app, sessionId);
       const input = { op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value };
-      const out = (await invoke("computer_dispatch", { token, input, ts: Date.now() })) as { ok: boolean; png?: string; width?: number; height?: number; pointsWidth?: number };
-      return { ok: out.ok, png: out.png, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
+      const out = (await invoke("computer_dispatch", { token, input, ts: Date.now() })) as ComputerResult;
+      return { ok: out.ok, pointsWidth: out.pointsWidth, pointsHeight: out.pointsHeight, revision: out.revision, png: out.png, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
     },
   };
 }
@@ -76,6 +76,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let stopFailed = false;
   let statusRequest = 0;
   let statusFailed = false;
+  const stepEnabled = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerStep") === "1"; }
+    catch { return false; }
+  })();
+  let clickTarget: { app: TargetApp; width: number; height: number; revision: number } | undefined;
+  let pressed: typeof clickTarget;
   let pendingGate: AbortController | undefined;
   let handoffPending: symbol | undefined;
   const handoffEnabled = (() => {
@@ -91,6 +97,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const clearPreview = () => {
     preview++;
+    clickTarget = pressed = undefined;
     pendingGate?.abort();
     pendingGate = undefined;
     forget.hidden = true;
@@ -384,12 +391,60 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (!applied) { clearPreview(); return; }
       if (!out.result.ok || !out.result.png) { say(out.result.error ?? t("computer.failed"), true); return; }
       shot.src = `data:image/png;base64,${out.result.png}`; shot.hidden = false;
+      const { pointsWidth: width, pointsHeight: height, revision } = out.result;
+      if (stepEnabled && width && height && width > 0 && height > 0 && Number.isFinite(width + height)
+        && revision && Number.isSafeInteger(revision) && revision === state.session?.actions) {
+        clickTarget = { app, width, height, revision };
+        say(t("computer.choosePoint"));
+        return;
+      }
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
     } catch (e) { if (current()) say(message(e), true); }
     finally {
       if (current()) recordOutcome?.(!shot.hidden);
       if (current() && shot.hidden) { previewApp = ""; forget.hidden = true; }
     }
+  }
+
+  // Consume the visible preview before opening approval. A second event,
+  // rejection or stale result can never replay the same selection.
+  if (stepEnabled) {
+    shot.addEventListener("pointerdown", event => {
+      pressed = event.isTrusted && event.button === 0 && event.isPrimary && shot.complete && shot.naturalWidth ? clickTarget : undefined;
+    });
+    shot.addEventListener("pointercancel", () => { pressed = undefined; });
+    shot.addEventListener("click", async event => {
+      const down = pressed;
+      pressed = undefined;
+      const selected = clickTarget;
+      if (!event.isTrusted || !selected || selected !== down || event.button !== 0 || shot.hidden || !shot.complete || !shot.naturalWidth
+        || disposed || stopping || stopFailed || deps.stopping?.() || savingApps || handoffPending
+        || !session.id || !state || !canRead(state, selected.app.bundleId)
+        || state.session?.actions !== selected.revision || previewApp !== selected.app.bundleId) return;
+      const rect = shot.getBoundingClientRect();
+      const x = Math.floor((event.clientX - rect.left) * selected.width / rect.width);
+      const y = Math.floor((event.clientY - rect.top) * selected.height / rect.height);
+      if (!(rect.width > 0 && rect.height > 0 && x >= 0 && x < selected.width && y >= 0 && y < selected.height)) return;
+      clearPreview();
+      previewApp = selected.app.bundleId;
+      const request = preview;
+      const snapshot = { ...session };
+      const current = () => request === preview && snapshot.id === session.id && !deps.stopping?.();
+      const controller = new AbortController();
+      pendingGate = controller;
+      const gate: GateFn = (kind, detail) => deps.gate(kind, detail, controller.signal, takeOver ? () => { if (current()) takeOver?.(); } : undefined);
+      say(t("computer.working"));
+      try {
+        const out = await governedComputer({ op: "click", x, y, revision: selected.revision }, selected.app, snapshot, gate, {
+          dispatch: async (...args) => current() ? driver.dispatch(...args) : { ok: false },
+        });
+        if (!current()) return;
+        if (!out.ok) { say(out.reason, true); return; }
+        await refresh();
+        if (current()) say(t(out.result.ok ? "computer.clicked" : "computer.failed"), !out.result.ok);
+      } catch (e) { if (current()) say(message(e), true); }
+      finally { if (current()) previewApp = ""; }
+    });
   }
 
   // Native approval can itself return focus. During an ordinary refocus,

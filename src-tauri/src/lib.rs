@@ -5181,6 +5181,7 @@ impl ComputerState {
         session.manual = manual;
         session.read_granted = false;
         session.shot_window = None;
+        session.preview = None;
         Ok(session.id.clone())
     }
 }
@@ -5266,6 +5267,10 @@ struct ComputerOut {
     height: Option<u32>,
     points_width: Option<f64>,
     points_height: Option<f64>,
+    revision: Option<u32>,
+    #[serde(skip)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    captured_app: Option<(String, std::time::Instant)>,
     /// Window the screenshot showed; kept in the session, not sent to the webview.
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only by the macOS path
@@ -5281,13 +5286,45 @@ impl ComputerState {
         Ok(f(session))
     }
 
-    fn finish_action(&self, id: &str, read: bool, result: Result<ComputerOut, String>) -> Result<ComputerOut, String> {
+    fn finish_action(&self, id: &str, read: bool, mut result: Result<ComputerOut, String>) -> Result<ComputerOut, String> {
         // A late screenshot must neither leave the host nor grant a replacement session.
         self.in_session(id, |s| {
             s.record_action(read, result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
+            s.preview = None;
+            if let (true, Ok(out)) = (read, &mut result) {
+                if let (Some((app, captured)), Some(w), Some(h)) = (out.captured_app.take(), out.points_width, out.points_height) {
+                    s.preview = Some((app, w, h, captured));
+                    out.revision = Some(s.actions);
+                }
+            }
         })?;
         result
     }
+}
+
+#[test]
+fn computer_preview_requires_same_app_and_latest_unspent_capture() {
+    let state = ComputerState::default();
+    let id = state.start("0").unwrap().id;
+    let image = || Ok(ComputerOut { ok: true, captured_app: Some(("notes".into(), std::time::Instant::now())), window_id: Some(3),
+        points_width: Some(240.0), points_height: Some(120.0), ..Default::default() });
+    assert_eq!(state.finish_action(&id, true, image()).unwrap().revision, Some(1));
+    state.finish_action(&id, true, image()).unwrap();
+    state.in_session(&id, |s| {
+        assert!(s.take_preview("notes", None).is_err());
+        assert!(s.take_preview("notes", Some("1")).is_err());
+        assert!(s.take_preview("mail", Some("2")).is_err());
+        assert_eq!(s.take_preview("notes", Some("2")).unwrap().0, (240.0, 120.0));
+        assert!(s.take_preview("notes", Some("2")).is_err());
+    }).unwrap();
+    let mut delayed = image().unwrap();
+    delayed.captured_app.as_mut().unwrap().1 -= std::time::Duration::from_secs(61);
+    state.finish_action(&id, true, Ok(delayed)).unwrap();
+    state.in_session(&id, |s| {
+        assert!(s.take_preview("notes", Some("3")).is_err());
+    }).unwrap();
+    let _ = state.finish_action(&id, true, Err("capture failed".into()));
+    state.in_session(&id, |s| assert!(s.preview.is_none())).unwrap();
 }
 
 #[test]
@@ -5395,7 +5432,17 @@ async fn computer_dispatch(
             // Check after queueing and again after bringing the target forward.
             // Do not hold the session mutex while calling the OS or blocking Stop.
             let state = worker_app.state::<ComputerState>();
-            let current = || state.in_session(&session_id, |_| ());
+            let preview = if op_owned == "click" {
+                Some(state.in_session(&session_id, |s| {
+                    s.take_preview(&target, value.as_deref()).map(|size| (s.actions, size))
+                })??)
+            } else { None };
+            let current = || -> Result<(), String> {
+                if !computer_allow(&worker_app).contains(&target) { return Err("app no longer allowed".into()); }
+                let actions = state.in_session(&session_id, |s| s.actions)?;
+                if preview.is_some_and(|(revision, (_, captured))| actions != revision || captured.elapsed().as_secs() >= 60) { return Err("preview changed".into()); }
+                Ok(())
+            };
             current()?;
             if !host::bring_forward(&target) {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
@@ -5405,16 +5452,23 @@ async fn computer_dispatch(
             match op_owned.as_str() {
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
+                    let captured = std::time::Instant::now();
                     let (png, win) = host::screenshot_window(&target)?;
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
                     let (pw, ph) = (win.width, win.height);
-                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id) })
+                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), captured_app: Some((target.clone(), captured)), revision: None })
                 }
                 "click" | "double_click" | "right_click" => {
-                    let (px, py) = point()?;
-                    let (px, py) = host::window_point(&target, shot_window, px, py)?;
-                    current()?;
-                    host::click(px, py, &op_owned, current)?;
+                    let (local_x, local_y) = point()?;
+                    let locate = || host::window_point(&target, shot_window, preview.map(|(_, (size, _))| size), local_x, local_y);
+                    let (px, py) = locate()?;
+                    // Hover can move the target or open an overlay. Repeat the
+                    // full window, coverage and display check before each down.
+                    host::click(px, py, &op_owned, || {
+                        current()?;
+                        if locate()? != (px, py) { return Err("target moved".into()); }
+                        current()
+                    })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "type" => {
@@ -5432,7 +5486,7 @@ async fn computer_dispatch(
                 }
                 _ => {
                     let (px, py) = point()?;
-                    let (px, py) = host::window_point(&target, shot_window, px, py)?;
+                    let (px, py) = host::window_point(&target, shot_window, None, px, py)?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))

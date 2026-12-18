@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "Wybierz punkt do jednego kliknięcia. Sprawdź cel przed zatwierdzeniem.",
+  "computer.clicked": "Wysłano kliknięcie. Zrób nowy zrzut, aby kontynuować.",
   "computer.take": "Przejmij kontrolę",
   "computer.return": "Oddaj kontrolę agentowi",
   "computer.manual": "Masz kontrolę. Czas sesji nadal płynie.",

@@ -120,6 +120,7 @@ pub struct Session {
     /// Id of the window the last screenshot showed; click/scroll are bound to it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
+    pub preview: Option<(String, f64, f64, Instant)>,
 }
 
 #[derive(Serialize, Clone)]
@@ -136,7 +137,21 @@ pub struct SessionView {
 
 impl Session {
     pub fn new(id: String) -> Self {
-        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None }
+        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None, preview: None }
+    }
+    // A supervised click consumes exactly one successful capture, including
+    // on failure to focus or validate the window. No implicit retry.
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn take_preview(&mut self, app: &str, revision: Option<&str>) -> Result<((f64, f64), Instant), String> {
+        let Some((owner, width, height, captured)) = self.preview.as_ref() else {
+            return Err("capture a fresh preview".into());
+        };
+        if captured.elapsed() >= Duration::from_secs(60) || owner != app || revision != Some(self.actions.to_string().as_str()) || self.shot_window.is_none() {
+            return Err("preview changed".into());
+        }
+        let size = ((*width, *height), *captured);
+        self.preview = None;
+        Ok(size)
     }
     /// Remember the window of the last screenshot (None after a failed one).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
@@ -706,10 +721,13 @@ pub mod host {
     /// A point in the target window (points) as a screen point. Refused when the window is
     /// not the one the screenshot showed, the point is outside it or off the displays, or
     /// another app's window is on top of the point.
-    pub fn window_point(bundle_id: &str, captured: Option<u32>, x: f64, y: f64) -> Result<(f64, f64), String> {
+    pub fn window_point(bundle_id: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
         let windows = list_windows();
         let pids = pids_of(bundle_id);
         let win = pick_window(&windows, &pids).ok_or_else(|| format!("no visible window of {bundle_id} to capture"))?;
+        if size.is_some_and(|expected| expected != (win.width, win.height)) {
+            return Err("window resized since capture".into());
+        }
         authorize_point(&win, captured, &windows, &screens(), x, y)
     }
 
@@ -725,6 +743,7 @@ pub mod host {
             (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left)
         };
         let mv = CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, p, CGMouseButton::Left).map_err(|_| "mouse event")?;
+        current()?;
         mv.post(CGEventTapLocation::HID);
         let clicks = if kind == "double_click" { 2 } else { 1 };
         for n in 1..=clicks {
