@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Menüleiste oder Infobereich",
+  "sessionMenu.add": "Symbol zeigen",
+  "sessionMenu.remove": "Symbol entfernen",
+  "sessionMenu.failed": "Menü nicht verfügbar.",
+  "sessionMenu.note": "Über das Symbol das Fenster für diese Sitzung minimieren oder wiederherstellen. Schließen beendet die App. Hintergrundaufgaben können pausieren.",
   "awake.pending": "Bildschirmaktivität wird angefordert…",
   "awake.interrupted": "Wachzustand unbestätigt. Im Ruhezustand kann die Antwort abbrechen. Ergebnis prüfen.",
   "awake.next": "Bei der nächsten getippten lokalen Nachricht den Bildschirm bei sichtbarem Fenster wach halten",

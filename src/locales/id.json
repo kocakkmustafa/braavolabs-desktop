@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Bilah menu atau baki sistem",
+  "sessionMenu.add": "Tampilkan ikon",
+  "sessionMenu.remove": "Hapus ikon",
+  "sessionMenu.failed": "Menu tidak tersedia.",
+  "sessionMenu.note": "Gunakan ikon untuk meminimalkan atau memulihkan jendela selama sesi ini. Menutup jendela mengakhiri aplikasi. Tugas latar dapat dijeda.",
   "awake.pending": "Meminta agar layar tetap menyala…",
   "awake.interrupted": "Layar tetap menyala belum dikonfirmasi. Jika perangkat tidur, balasan bisa terputus. Periksa hasilnya.",
   "awake.next": "Jaga layar menyala untuk pesan lokal berikut yang saya ketik selama jendela terlihat",

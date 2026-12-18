@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Barra dei menu o area di notifica",
+  "sessionMenu.add": "Mostra icona",
+  "sessionMenu.remove": "Rimuovi icona",
+  "sessionMenu.failed": "Menu non disponibile.",
+  "sessionMenu.note": "Usa l’icona per ridurre o ripristinare la finestra in questa sessione. La chiusura termina l’app. Le attività in background possono essere sospese.",
   "awake.pending": "Richiesta di mantenere lo schermo acceso…",
   "awake.interrupted": "Schermo acceso non confermato. La sospensione può interrompere la risposta. Verifica il risultato.",
   "awake.next": "Mantieni lo schermo acceso per il prossimo messaggio locale digitato con la finestra visibile",

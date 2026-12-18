@@ -60,6 +60,8 @@ libc = "0.2"
 # system dependency is dragged into a Linux `cargo check` (CI never builds this
 # crate anyway; keeping the dep target-scoped avoids surprising a Linux dev).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# Use the already locked native menu backend without enabling tray IPC.
+tray-icon = { version = "=0.25.1", default-features = false }
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 
 # Dismiss a stale native approval sheet after Kill/expiry (macOS). Same

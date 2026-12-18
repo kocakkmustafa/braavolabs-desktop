@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "菜单栏或系统托盘",
+  "sessionMenu.add": "显示图标",
+  "sessionMenu.remove": "移除图标",
+  "sessionMenu.failed": "菜单不可用。",
+  "sessionMenu.note": "本次会话可通过图标最小化或恢复窗口。关闭窗口会退出应用。后台任务可能暂停。",
   "awake.pending": "正在请求屏幕常亮…",
   "awake.interrupted": "无法确认屏幕常亮。设备休眠可能中断回复，请检查结果。",
   "awake.next": "窗口可见时，为下一条手动输入的本地消息保持屏幕常亮",

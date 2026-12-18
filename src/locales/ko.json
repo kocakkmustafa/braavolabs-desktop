@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "메뉴 막대 또는 시스템 트레이",
+  "sessionMenu.add": "아이콘 표시",
+  "sessionMenu.remove": "아이콘 제거",
+  "sessionMenu.failed": "메뉴를 사용할 수 없습니다.",
+  "sessionMenu.note": "이번 세션에서 아이콘으로 창을 최소화하거나 복원할 수 있습니다. 창을 닫으면 앱이 종료됩니다. 백그라운드 작업은 일시 중지될 수 있습니다.",
   "awake.pending": "화면 켜짐 유지 요청 중…",
   "awake.interrupted": "화면 켜짐 유지가 확인되지 않았습니다. 기기가 절전 모드에 들어가면 응답이 중단될 수 있습니다. 결과를 확인하세요.",
   "awake.next": "창이 보일 때 다음에 입력하는 로컬 메시지 처리 중 화면 켜기 유지",

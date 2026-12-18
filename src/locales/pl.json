@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Pasek menu lub zasobnik systemowy",
+  "sessionMenu.add": "Pokaż ikonę",
+  "sessionMenu.remove": "Usuń ikonę",
+  "sessionMenu.failed": "Menu niedostępne.",
+  "sessionMenu.note": "Ikona pozwala zminimalizować lub przywrócić okno w tej sesji. Zamknięcie kończy aplikację. Zadania w tle mogą zostać wstrzymane.",
   "awake.pending": "Wysyłanie prośby o utrzymanie aktywnego ekranu…",
   "awake.interrupted": "Nie potwierdzono aktywności ekranu. Uśpienie urządzenia może przerwać odpowiedź. Sprawdź wynik.",
   "awake.next": "Utrzymaj ekran aktywny podczas następnej wpisanej wiadomości lokalnej, gdy okno jest widoczne",

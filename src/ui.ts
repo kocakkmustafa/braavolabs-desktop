@@ -1,4 +1,5 @@
 import { agentInventory } from "./agent-inventory";
+import { mountSessionMenu } from "./session-menu";
 import { mountLocalAwake } from "./local-awake";
 import { mountLocalModels } from "./local-models";
 /**
@@ -1726,6 +1727,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     setRow(t("settings.reducedMotion"), t("settings.reducedMotionSub"), rmToggle),
     rmNotice,
   );
+  const sessionMenu = mountSessionMenu(t, tauriInvoke, () => workspaceDisposed);
+  if (sessionMenu) {
+    secAppearance.append(setRow(t("sessionMenu.title"), t("sessionMenu.note"), sessionMenu.button), sessionMenu.status);
+  }
   const secPrivacy = el("div", "sheet-sec");
   secPrivacy.append(setRow(t("settings.telemetry"), t("settings.telemetrySub")));
 
