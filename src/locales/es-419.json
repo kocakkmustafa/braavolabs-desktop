@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "Selecciona un punto para solicitar un clic. Verifica el destino antes de aprobar.",
+  "computer.clicked": "Clic enviado. Toma otra captura para continuar.",
   "computer.take": "Tomar el control",
   "computer.return": "Devolver el control al agente",
   "computer.manual": "Tienes el control. El tiempo sigue corriendo.",

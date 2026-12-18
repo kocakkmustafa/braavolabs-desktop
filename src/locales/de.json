@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "Punkt für einen Klick auswählen. Ziel vor der Freigabe prüfen.",
+  "computer.clicked": "Klick gesendet. Für den nächsten Schritt neues Bild aufnehmen.",
   "computer.take": "Kontrolle übernehmen",
   "computer.return": "Kontrolle an den Agenten zurückgeben",
   "computer.manual": "Sie haben die Kontrolle. Die Sitzungszeit läuft weiter.",

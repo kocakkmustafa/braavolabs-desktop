@@ -613,3 +613,56 @@ describe("local computer control", () => {
     pane.dispose();
   });
 });
+
+describe("supervised preview step", () => {
+  async function preview() {
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith("computerStep") ? "1" : null });
+    const ctx = await setup();
+    ctx.state.session!.actions = 1;
+    const frame = { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 };
+    ctx.dispatch.mockResolvedValueOnce(frame);
+    await ctx.pane.screenshot(app);
+    Object.assign(ctx.shot, { complete: true, naturalWidth: 800,
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 200, height: 100 }) });
+    const handler = ctx.shot.handlers.get("click")! as unknown as (event: Partial<MouseEvent>) => Promise<void>;
+    const down = ctx.shot.handlers.get("pointerdown")! as unknown as (event: Partial<PointerEvent>) => void;
+    return { ...ctx, click: (clientX = 60, trusted = true, press = true) => {
+      if (press) down({ isTrusted: trusted, isPrimary: true, button: 0 });
+      return handler({ isTrusted: trusted, button: 0, clientX, clientY: 45 });
+    } };
+  }
+
+  it("maps scaled points, binds the capture and requires one approval even with read access", async () => {
+    const { pane, gate, dispatch, click, shot } = await preview();
+    pane.session.readGranted = true;
+    await click(60, false);
+    await click(60, true, false);
+    await click(210);
+    await click(NaN);
+    expect(gate).toHaveBeenCalledOnce();
+    await Promise.all([click(), click()]);
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(gate).toHaveBeenLastCalledWith("computer.interact", expect.objectContaining({
+      app: app.bundleId, selector: "one", interactKind: "click", value: "1", x: 100, y: 50,
+    }), expect.any(AbortSignal), undefined);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(shot.src).toBeUndefined();
+    pane.dispose();
+  });
+
+  it.each(["stop", "delete", "reject", "permission"])("blocks delayed or repeated clicks after %s", async reason => {
+    const { pane, gate, dispatch, click, state } = await preview();
+    const wait = deferred<typeof approved>();
+    if (reason === "reject") gate.mockRejectedValueOnce(new Error("declined"));
+    else gate.mockReturnValueOnce(wait.promise);
+    const pending = click();
+    if (reason === "stop") await pane.stop();
+    if (reason === "delete") pane.discardPreview();
+    if (reason === "permission") { state.accessibility = false; await pane.refresh(); }
+    wait.resolve(approved);
+    await pending;
+    await click();
+    expect(dispatch).toHaveBeenCalledOnce();
+    pane.dispose();
+  });
+});

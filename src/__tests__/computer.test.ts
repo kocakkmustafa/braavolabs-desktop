@@ -104,7 +104,7 @@ describe("host driver", () => {
     const { tauriComputerDriver } = await import("../computer-pane");
     const invoke = vi.fn(async () => ({ ok: true, png: "iVBOR", width: 2880, height: 1800, pointsWidth: 1440 }));
     const driver = tauriComputerDriver(invoke);
-    expect(await driver.dispatch({ op: "screenshot" }, notes, "cs_1", "tok")).toEqual({ ok: true, png: "iVBOR", width: 2880, height: 1800, scale: 2 });
+    expect(await driver.dispatch({ op: "screenshot" }, notes, "cs_1", "tok")).toEqual({ ok: true, png: "iVBOR", width: 2880, height: 1800, pointsWidth: 1440, scale: 2 });
     await driver.dispatch({ op: "key", keys: "Shift+Cmd+S" }, notes, "cs_1", "tok");
     await driver.dispatch({ op: "scroll", x: 5.2, y: 6, dx: 0, dy: -300 }, notes, "cs_1", "tok");
     const inputs = invoke.mock.calls.map(c => (c as unknown as [string, { input: unknown }])[1].input);

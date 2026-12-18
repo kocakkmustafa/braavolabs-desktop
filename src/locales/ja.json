@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "クリックする点を選択してください。承認前に対象を確認してください。",
+  "computer.clicked": "クリックを送信しました。次の操作には再撮影が必要です。",
   "computer.take": "操作を引き継ぐ",
   "computer.return": "操作をエージェントに戻す",
   "computer.manual": "あなたが操作中です。セッション時間は進みます。",

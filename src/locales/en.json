@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "Select a point in this preview to request one click. Check the target before approving.",
+  "computer.clicked": "Click sent. Capture a new preview for another step.",
   "computer.take": "Take control",
   "computer.return": "Return control to the agent",
   "computer.manual": "You have control. The session timer is still running.",

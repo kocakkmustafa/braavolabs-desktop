@@ -1,4 +1,6 @@
 {
+  "computer.choosePoint": "Pilih titik untuk meminta satu klik. Periksa sasaran sebelum menyetujui.",
+  "computer.clicked": "Klik terkirim. Ambil gambar baru untuk melanjutkan.",
   "computer.take": "Ambil kendali",
   "computer.return": "Kembalikan kendali ke agen",
   "computer.manual": "Anda memegang kendali. Waktu sesi tetap berjalan.",
