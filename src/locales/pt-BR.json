@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Tarefa de exemplo no servidor",
+  "setup.jobPlan": "Ver plano",
+  "setup.jobBudget": "{name} · {usd} USD · Coletar fontes, redigir e sintetizar. Consome cota e pode gerar custos. Voltar não interrompe a tarefa.",
+  "setup.jobStart": "Aprovar e iniciar",
+  "setup.jobRefresh": "Atualizar fonte",
+  "setup.jobUnavailable": "Sem confirmação. Verifique a caixa de entrada.",
+  "setup.jobAudit": "Falha no registro de auditoria.",
   "room.title": "Sala da equipe",
   "room.join": "Entrar na sala",
   "room.leave": "Sair da sala",

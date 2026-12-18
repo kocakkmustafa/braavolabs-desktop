@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Przykładowe zadanie na serwerze",
+  "setup.jobPlan": "Zobacz plan",
+  "setup.jobBudget": "{name} · {usd} USD · Zbierz źródła, utwórz szkic i podsumuj. Zużywa limit i może kosztować. Powrót nie zatrzymuje zadania.",
+  "setup.jobStart": "Zatwierdź i uruchom",
+  "setup.jobRefresh": "Odśwież źródło",
+  "setup.jobUnavailable": "Brak potwierdzenia. Sprawdź skrzynkę odbiorczą.",
+  "setup.jobAudit": "Błąd zapisu audytu.",
   "room.title": "Pokój zespołu",
   "room.join": "Dołącz do pokoju",
   "room.leave": "Opuść pokój",

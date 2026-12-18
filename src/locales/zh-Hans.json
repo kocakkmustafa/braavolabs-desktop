@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "服务器示例任务",
+  "setup.jobPlan": "预览计划",
+  "setup.jobBudget": "{name} · {usd} USD · 收集资料、起草并总结。消耗配额，可能产生费用。返回不会停止任务。",
+  "setup.jobStart": "批准并开始",
+  "setup.jobRefresh": "刷新来源",
+  "setup.jobUnavailable": "无法验证。请检查收件箱。",
+  "setup.jobAudit": "审计记录失败。",
   "room.title": "团队房间",
   "room.join": "加入房间",
   "room.leave": "离开房间",

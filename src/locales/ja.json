@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "サーバーのサンプルタスク",
+  "setup.jobPlan": "計画を確認",
+  "setup.jobBudget": "{name} · {usd} USD · 資料収集、下書き、要約。利用枠を消費し、料金が発生する場合があります。戻っても停止しません。",
+  "setup.jobStart": "承認して開始",
+  "setup.jobRefresh": "情報源を更新",
+  "setup.jobUnavailable": "確認できません。受信箱を確認してください。",
+  "setup.jobAudit": "監査記録に失敗しました。",
   "room.title": "チームルーム",
   "room.join": "入室",
   "room.leave": "退室",

@@ -161,6 +161,7 @@ import { isPublishEnabled } from "./publish";
 import { composeWire, createTray, isAttachmentsEnabled, splitWire, wireExceeds, type AttachmentTray } from "./attachments";
 import { createAttachUi, renderSentChips, type AttachUi } from "./attachments-view";
 import { version as APP_VERSION } from "../package.json";
+import { runSourceEnabled } from "./run-attribution";
 import { isSetupDone, isSetupEnabled } from "./setup";
 import { starterSource } from "./starter-demo";
 import { mountSetup, pairingSteps } from "./setup-view";
@@ -1465,6 +1466,27 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   if (isSetupEnabled() && !isSetupDone()) {
     const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, demos: () => starterSource(cfg), vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog,
       current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
+      jobRequest: tauriInvoke && cfg.token ? async (path, signal, body, auditFailed) => {
+        const epoch = stopEpoch;
+        const live = () => isSetupEnabled() && runSourceEnabled() && !signal.aborted && !workspaceDisposed && !stopsRunning &&
+          epoch === stopEpoch && isCurrentSession(cfg, workspaceOwner);
+        if (!live()) throw new Error("Inactive setup");
+        const send = () => apiFetch(path, { cfg, signal, save: deps.persist, method: body ? "POST" : "GET", body });
+        if (path !== "/jobs/start") return send();
+        const detail = { summary: t("gov.kindServerDispatch", { mode: "jobs/start", origin: "local" }) };
+        const gate = await gateAction(deps, "server.dispatch", detail, live);
+        if (!gate.ok || !live()) throw new Error("Dispatch denied");
+        let dispatched = false;
+        try {
+          const result = await send();
+          dispatched = true;
+          return result;
+        } finally {
+          // An audit outage must never swallow the accepted run or cause another start.
+          void Promise.resolve().then(() => deps.gov.settle("server.dispatch",
+            dispatched ? "success" : "error", detail)).catch(() => auditFailed?.());
+        }
+      } : undefined,
       onPairPhone: ownerPairingEnabled ? () => {
         if (workspaceDisposed || stopsRunning || !isCurrentSession(cfg, workspaceOwner)) return;
         showPage("companion");
