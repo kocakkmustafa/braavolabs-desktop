@@ -1,3 +1,4 @@
+import { watchActivity } from "./notification-activity";
 import { mountTeamLibrary } from "./team-library-ui";
 import { mountService } from "./background-service";
 import { mountOwnerEnrollment } from "./owner-enrollment";
@@ -27,6 +28,7 @@ import {
   invalidateSession,
   isCurrentSession,
   login,
+  apiFetch,
   startCompare,
   pollCompare,
   cancelCompare,
@@ -1580,7 +1582,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     : undefined;
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
+  const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
+  let stopActivity: (() => void) | undefined;
   const stopCompanion = async () => {
+    stopActivity?.();
+    stopActivity = undefined;
     deps.gov = baseGov;
     compMirror = null;
     activeRelayStopper = null;
@@ -1676,6 +1682,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       }
       startingCompanion = null;
       compBridge = b;
+      if (activityEnabled) {
+        stopActivity = watchActivity(sessionId,
+          () => current() && compBridge === b && b.getSessionId() === sessionId,
+          body => apiFetch("/devices/desktop-interaction", { method: "POST", cfg, body }));
+      }
       compMirror = bridgeGovernance(baseGov, b);
       deps.gov = compMirror;
       activeRelayStopper = stopRegistration;
