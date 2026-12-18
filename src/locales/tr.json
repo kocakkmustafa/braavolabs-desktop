@@ -1,4 +1,12 @@
 {
+  "room.title": "Ekip odası",
+  "room.join": "Odaya katıl",
+  "room.leave": "Odadan ayrıl",
+  "room.claim": "Kontrolü al",
+  "room.release": "Kontrolü bırak",
+  "room.transfer": "Kontrolü devret",
+  "room.owner": "Kontrol eden",
+  "room.failed": "Oda değişti veya erişilemiyor. Güncel durumu kontrol et.",
   "setup.localSource": "Yerel sohbet bu bilgisayardaki Ollama’yı kullanır. Uygulama sağlayıcı anahtarı göndermez. Taslakta ödeyen bilgisi yoktur.",
   "setup.estimated": "Tahminen belleğe sığar",
   "setup.draft": "{model} ile yerel görev taslağı aç",

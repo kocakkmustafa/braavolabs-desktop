@@ -1,4 +1,12 @@
 {
+  "room.title": "팀 회의실",
+  "room.join": "입장",
+  "room.leave": "퇴장",
+  "room.claim": "제어권 가져오기",
+  "room.release": "제어권 놓기",
+  "room.transfer": "제어권 넘기기",
+  "room.owner": "제어 중",
+  "room.failed": "회의실이 변경되었거나 사용할 수 없습니다. 상태를 확인하세요.",
   "setup.localSource": "로컬 채팅은 이 컴퓨터의 Ollama를 사용합니다. 앱은 제공업체 키를 전송하지 않습니다. 초안에는 결제자 정보가 없습니다.",
   "setup.estimated": "메모리가 충분할 것으로 예상됨",
   "setup.draft": "{model} 모델로 로컬 작업 초안 작성",

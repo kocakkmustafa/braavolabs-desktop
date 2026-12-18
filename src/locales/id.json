@@ -1,4 +1,12 @@
 {
+  "room.title": "Ruang tim",
+  "room.join": "Masuk ruang",
+  "room.leave": "Keluar ruang",
+  "room.claim": "Ambil kendali",
+  "room.release": "Lepas kendali",
+  "room.transfer": "Serahkan kendali ke",
+  "room.owner": "Pengendali",
+  "room.failed": "Ruang berubah atau tidak tersedia. Periksa status.",
   "setup.localSource": "Obrolan lokal memakai Ollama di komputer ini. Aplikasi tidak mengirim kunci penyedia. Draf tidak memuat informasi pembayar.",
   "setup.estimated": "Memori diperkirakan cukup",
   "setup.draft": "Buat draf tugas lokal dengan {model}",

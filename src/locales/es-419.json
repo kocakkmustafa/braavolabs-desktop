@@ -1,4 +1,12 @@
 {
+  "room.title": "Sala del equipo",
+  "room.join": "Entrar en la sala",
+  "room.leave": "Salir de la sala",
+  "room.claim": "Tomar el control",
+  "room.release": "Soltar el control",
+  "room.transfer": "Ceder el control a",
+  "room.owner": "En control",
+  "room.failed": "La sala cambió o no está disponible. Revisa el estado actual.",
   "setup.localSource": "El chat local usa Ollama en este equipo. La aplicación no envía claves de proveedor. El borrador no indica quién paga.",
   "setup.estimated": "Se estima que cabe en memoria",
   "setup.draft": "Preparar una tarea local con {model}",

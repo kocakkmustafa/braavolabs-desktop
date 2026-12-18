@@ -1,4 +1,12 @@
 {
+  "room.title": "Team room",
+  "room.join": "Join room",
+  "room.leave": "Leave room",
+  "room.claim": "Take control",
+  "room.release": "Release control",
+  "room.transfer": "Pass control to",
+  "room.owner": "Controller",
+  "room.failed": "Room changed or unavailable. Check the current state.",
   "setup.localSource": "Local chat uses Ollama on this computer. The app sends no provider key. This draft has no payer information.",
   "setup.estimated": "Estimated to fit in memory",
   "setup.draft": "Draft a local task with {model}",
