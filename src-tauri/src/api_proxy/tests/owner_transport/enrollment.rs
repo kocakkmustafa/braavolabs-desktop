@@ -228,3 +228,72 @@ fn expired_challenge_cannot_be_reviewed() {
         assert!(s.owner.snapshot().is_none());
     });
 }
+
+#[test]
+fn earlier_event_cannot_gain_authority_or_end_successor() {
+    let (s, d, b) = setup();
+    run(async {
+        review(&s, &d, &b).await;
+        let req = event();
+        let before = prepare_in(&s, &d, &b, &req).unwrap();
+        call(&s, &d, &b, approve()).await.unwrap();
+        call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+        assert!(perform_prepared(&s, &before, &b, &gov(), &req)
+            .await
+            .is_err());
+        let mut end = event();
+        end.body = Some(json!({"type":"status","state":"ended"}));
+        let old = prepare_in(&s, &d, &b, &end).unwrap();
+        start(&s, &d, &b).await;
+        assert!(perform_prepared(&s, &old, &b, &gov(), &end).await.is_err());
+        call(&s, &d, &b, json!({"op":"list"})).await.unwrap();
+    });
+}
+
+#[test]
+fn no_task_proof_and_revoked_status_both_erase_state() {
+    for revoked in [true, false] {
+        let (mut s, d, b) = setup();
+        run(async {
+            review(&s, &d, &b).await;
+            call(&s, &d, &b, approve()).await.unwrap();
+            call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+            if revoked {
+                s.owner_fake = Some(|req| {
+                    assert!(req.url().path().ends_with("/status"));
+                    tauri::http::Response::builder()
+                        .status(403)
+                        .body(String::new())
+                        .unwrap()
+                        .into()
+                });
+            }
+            let mut req = event();
+            if !revoked {
+                req.body.as_mut().unwrap()["actionId"] = json!("unbound");
+            }
+            assert!(perform_request(&s, &d, &b, &gov(), &req).await.is_err());
+            assert!(s.owner.snapshot().is_none());
+            assert!(s.relay.erased());
+        });
+    }
+}
+
+#[test]
+fn idle_review_expires_without_another_command_and_old_timer_spares_replacement() {
+    for replace in [true, false] {
+        let (s, d, b) = setup();
+        run(async {
+            tokio::time::pause();
+            review(&s, &d, &b).await;
+            tokio::task::yield_now().await;
+            if replace {
+                start(&s, &d, &b).await;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(121)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(s.owner.snapshot().is_some(), replace);
+            assert_eq!(s.relay.erased(), !replace);
+        });
+    }
+}

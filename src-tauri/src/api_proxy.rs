@@ -1310,7 +1310,7 @@ pub fn api_cancel(state: State<'_, ApiState>, id: String) {
 }
 
 struct Prepared {
-    pairing_id: Option<std::sync::Arc<()>>,
+    pairing_id: Option<(std::sync::Arc<()>, bool)>,
     dir: std::path::PathBuf,
     base: Url,
     url: Url,

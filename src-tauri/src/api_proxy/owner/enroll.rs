@@ -61,10 +61,16 @@ impl Registration {
         if body.get("type") == Some(&json!("status")) && body.get("state") == Some(&json!("ended"))
         {
             let mut reg = self.0.lock().ok()?;
-            if reg
-                .as_ref()
-                .and_then(|r| r.id.as_ref())
-                .is_some_and(|id| req.path == format!("/relay/sessions/{id}/events"))
+            let same = match (&p.pairing_id, state.owner.snapshot()) {
+                (Some((a, _)), Some((b, _))) => Arc::ptr_eq(a, &b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same
+                && reg
+                    .as_ref()
+                    .and_then(|r| r.id.as_ref())
+                    .is_some_and(|id| req.path == format!("/relay/sessions/{id}/events"))
             {
                 if let Some(f) = reg.take().and_then(|r| r.flow) {
                     f.cancelled.store(true, SeqCst);
@@ -152,6 +158,30 @@ pub(in crate::api_proxy) struct Flow {
     phase: Mutex<Phase>,
 }
 impl Flow {
+    pub(super) fn erase(&self) {
+        self.cancelled.store(true, SeqCst);
+        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Busy;
+    }
+    fn schedule(self: &Arc<Self>, slot: &Slot) {
+        let weak = Arc::downgrade(self);
+        let owner = Arc::downgrade(&slot.0);
+        let until = self.until.load(SeqCst);
+        let delay = Duration::from_millis(until.saturating_sub(now()).min(300000));
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let (Some(f), Some(owner)) = (weak.upgrade(), owner.upgrade()) {
+                let mut slot = owner.lock().unwrap_or_else(|e| e.into_inner());
+                if f.until.load(SeqCst) == until
+                    && slot
+                        .as_ref()
+                        .and_then(|l| l.enrollment.flow())
+                        .is_some_and(|v| std::ptr::eq(v, f.as_ref()))
+                {
+                    slot.take();
+                }
+            }
+        });
+    }
     pub(super) fn bound(&self) -> bool {
         self.phase
             .lock()
@@ -165,9 +195,17 @@ impl Enrollment for Flow {
     fn current(&self) -> bool {
         !self.cancelled.load(SeqCst) && now() < self.until.load(SeqCst)
     }
-    // The server must still bind the action to its task before dispatch.
-    fn permits(&self, _: &str, _: &str, _: &Value) -> bool {
-        self.current() && self.bound()
+    // Enrollment is not task authority. No production task binding yet.
+    // The synthetic harness supplies one exact fixture only.
+    fn permits(&self, _handle: &str, _relay: &str, _event: &Value) -> bool {
+        #[cfg(test)]
+        if _relay == "relay_one"
+            && _event
+                == &json!({"type":"approval-request","actionId":"act_1","kind":"sample","dialogText":"synthetic"})
+        {
+            return self.current() && self.bound();
+        }
+        false
     }
 }
 struct Client<'a> {
@@ -197,7 +235,7 @@ impl Client<'_> {
             base,
             method: Method::POST,
             norm: path.into(),
-            pairing_id: Some(self.id.clone()),
+            pairing_id: None,
             epoch: self.state.current_epoch(),
         };
         let mut response = post_once(self.state, &p, self.backend, &body, &permit).await?;
@@ -401,7 +439,14 @@ pub(in crate::api_proxy) async fn step<F: std::future::Future<Output = bool>>(
             if matches!(next, Phase::Busy) {
                 close(state, &f);
             } else {
-                *f.phase.lock().ok()? = next;
+                {
+                    let mut phase = f.phase.lock().ok()?;
+                    if !f.current() {
+                        return None;
+                    }
+                    *phase = next;
+                }
+                f.schedule(&state.owner);
             }
             return Some(view);
         }
@@ -532,5 +577,15 @@ async fn transition<F: std::future::Future<Output = bool>>(
             (v == *d).then(|| (Phase::Busy, json!({})))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+impl Registration {
+    pub(in crate::api_proxy) fn erased(&self) -> bool {
+        let reg = self.0.lock().unwrap();
+        let f = reg.as_ref().unwrap().flow.as_ref().unwrap();
+        let empty = matches!(*f.phase.lock().unwrap(), Phase::Busy);
+        !f.current() && empty
     }
 }

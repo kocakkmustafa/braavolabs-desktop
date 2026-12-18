@@ -36,8 +36,13 @@ struct Lease {
 pub(super) struct Slot(Arc<Mutex<Option<Lease>>>);
 
 impl Slot {
-    pub(super) fn snapshot(&self) -> Option<Arc<()>> {
-        self.0.lock().ok()?.as_ref().map(|l| l.id.clone())
+    pub(super) fn snapshot(&self) -> Option<(Arc<()>, bool)> {
+        self.0.lock().ok()?.as_ref().map(|l| {
+            (
+                l.id.clone(),
+                l.enrollment.flow().map_or(true, |f| f.bound()),
+            )
+        })
     }
     pub(super) fn clear(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -59,9 +64,18 @@ impl Drop for Guard {
     }
 }
 
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(f) = self.enrollment.flow() {
+            f.erase();
+        }
+    }
+}
+
 impl Lease {
     fn live(&self, epoch: u64) -> bool {
         self.epoch == epoch
+            && self.enrollment.flow().map_or(true, |f| f.current())
             && self.base.scheme() == "https"
             && self.started.elapsed() < TTL
             && self.wall.elapsed().is_ok_and(|age| age < TTL)
@@ -263,7 +277,7 @@ pub(super) async fn open(
         drop(timer);
     });
     let p = Prepared {
-        pairing_id: Some(id.clone()),
+        pairing_id: None,
         dir: dir.to_owned(),
         base,
         url,
@@ -354,10 +368,10 @@ pub(super) async fn mirror(
         }
         if p.epoch != lease.epoch
             || p.base != lease.base
-            || !p
-                .pairing_id
-                .as_ref()
-                .is_some_and(|id| Arc::ptr_eq(id, &lease.id))
+            || !p.pairing_id.as_ref().is_some_and(|(id, eligible)| {
+                Arc::ptr_eq(id, &lease.id)
+                    && (ending || *eligible || lease.enrollment.flow().is_some_and(|f| !f.bound()))
+            })
         {
             return Some(Err("Stale relay session".into()));
         }
