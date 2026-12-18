@@ -7,8 +7,11 @@ const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", imp
 const section = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderKeysSection")!;
 const start = source.text.indexOf("const setSettings =");
 const settings = source.text.slice(start, source.text.indexOf('settingsBtn.addEventListener("click"', start));
-const setupStart = source.text.indexOf("mountSetup({");
-const setup = source.text.slice(setupStart, source.text.indexOf(");\n    root.append(setup.element)", setupStart) + 1);
+function findSetup(node: ts.Node): ts.CallExpression | undefined {
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "mountSetup") return node;
+  return ts.forEachChild(node, findSetup);
+}
+const setup = findSetup(source)!.getText(source);
 const code = ts.transpileModule(section.getText(source) + "\n" + settings + "\nconst setupVault = () => " + setup, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 class ElementStub {
