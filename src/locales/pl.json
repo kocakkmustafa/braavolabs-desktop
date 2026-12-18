@@ -1,4 +1,6 @@
 {
+  "computer.refreshPreview": "Nie udało się sprawdzić celu. Zrób nowy zrzut i zatwierdź ponownie.",
+  "computer.memoryCheck": "Podgląd i kontrola okna przed kliknięciem korzystają tylko z pamięci operacyjnej. Podgląd pozostaje w pamięci do usunięcia, zastąpienia, zmiany lub końca czatu albo sesji sterowania.",
   "computer.choosePoint": "Wybierz punkt do jednego kliknięcia. Sprawdź cel przed zatwierdzeniem.",
   "computer.clicked": "Wysłano kliknięcie. Zrób nowy zrzut, aby kontynuować.",
   "computer.take": "Przejmij kontrolę",

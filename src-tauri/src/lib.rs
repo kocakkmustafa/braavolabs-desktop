@@ -5250,6 +5250,9 @@ fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: Stat
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComputerInput {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[serde(default)]
+    supervised: bool,
     op: String,
     app: String,
     session_id: String,
@@ -5270,7 +5273,7 @@ struct ComputerOut {
     revision: Option<u32>,
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    captured_app: Option<(String, std::time::Instant)>,
+    frame: Option<computer::Preview>,
     /// Window the screenshot showed; kept in the session, not sent to the webview.
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only by the macOS path
@@ -5292,8 +5295,8 @@ impl ComputerState {
             s.record_action(read, result.is_ok(), result.as_ref().ok().and_then(|o| o.window_id));
             s.preview = None;
             if let (true, Ok(out)) = (read, &mut result) {
-                if let (Some((app, captured)), Some(w), Some(h)) = (out.captured_app.take(), out.points_width, out.points_height) {
-                    s.preview = Some((app, w, h, captured));
+                if let Some(frame) = out.frame.take() {
+                    s.preview = Some(frame);
                     out.revision = Some(s.actions);
                 }
             }
@@ -5306,7 +5309,7 @@ impl ComputerState {
 fn computer_preview_requires_same_app_and_latest_unspent_capture() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let image = || Ok(ComputerOut { ok: true, captured_app: Some(("notes".into(), std::time::Instant::now())), window_id: Some(3),
+    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A") }), window_id: Some(3),
         points_width: Some(240.0), points_height: Some(120.0), ..Default::default() });
     assert_eq!(state.finish_action(&id, true, image()).unwrap().revision, Some(1));
     state.finish_action(&id, true, image()).unwrap();
@@ -5314,14 +5317,22 @@ fn computer_preview_requires_same_app_and_latest_unspent_capture() {
         assert!(s.take_preview("notes", None).is_err());
         assert!(s.take_preview("notes", Some("1")).is_err());
         assert!(s.take_preview("mail", Some("2")).is_err());
-        assert_eq!(s.take_preview("notes", Some("2")).unwrap().0, (240.0, 120.0));
+        assert_eq!(s.take_preview("notes", Some("2")).unwrap().size, (240.0, 120.0));
         assert!(s.take_preview("notes", Some("2")).is_err());
     }).unwrap();
+    for (bytes, allowed) in [(Some(b"screen A".as_slice()), true), (Some(b"screen B".as_slice()), false), (None, false), (Some(&[][..]), false)] {
+        let revision = state.finish_action(&id, true, image()).unwrap().revision.unwrap().to_string();
+        state.in_session(&id, |s| {
+            let frame = s.take_preview("notes", Some(&revision)).unwrap();
+            assert_eq!(frame.verify(bytes).is_ok(), allowed);
+            assert!(s.take_preview("notes", Some(&revision)).is_err());
+        }).unwrap();
+    }
     let mut delayed = image().unwrap();
-    delayed.captured_app.as_mut().unwrap().1 -= std::time::Duration::from_secs(61);
+    delayed.frame.as_mut().unwrap().captured -= std::time::Duration::from_secs(61);
     state.finish_action(&id, true, Ok(delayed)).unwrap();
     state.in_session(&id, |s| {
-        assert!(s.take_preview("notes", Some("3")).is_err());
+        assert!(s.take_preview("notes", Some("7")).is_err());
     }).unwrap();
     let _ = state.finish_action(&id, true, Err("capture failed".into()));
     state.in_session(&id, |s| assert!(s.preview.is_none())).unwrap();
@@ -5423,6 +5434,7 @@ async fn computer_dispatch(
     // 4. Act, off the main thread: bring the app forward, re-check, then the event.
     #[cfg(target_os = "macos")]
     {
+        let supervised = input.supervised;
         let target = input.app.clone();
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
@@ -5434,13 +5446,16 @@ async fn computer_dispatch(
             let state = worker_app.state::<ComputerState>();
             let preview = if op_owned == "click" {
                 Some(state.in_session(&session_id, |s| {
-                    s.take_preview(&target, value.as_deref()).map(|size| (s.actions, size))
+                    s.take_preview(&target, value.as_deref()).map(|frame| (s.actions, frame))
                 })??)
             } else { None };
             let current = || -> Result<(), String> {
                 if !computer_allow(&worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
-                if preview.is_some_and(|(revision, (_, captured))| actions != revision || captured.elapsed().as_secs() >= 60) { return Err("preview changed".into()); }
+                if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
+                    return Err("preview changed".into());
+                }
+                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || frame.captured.elapsed().as_secs() >= 60) { return Err("preview changed".into()); }
                 Ok(())
             };
             current()?;
@@ -5452,20 +5467,36 @@ async fn computer_dispatch(
             match op_owned.as_str() {
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
+                    current()?;
+                    if !host::screen_granted() { return Err("preview changed".into()); }
                     let captured = std::time::Instant::now();
-                    let (png, win) = host::screenshot_window(&target)?;
+                    let (png, win) = if supervised {
+                        let win = host::target_window(&target)?;
+                        current()?;
+                        let png = host::supervised_frame(win.id).ok_or("preview changed")?;
+                        (png, win)
+                    } else { host::screenshot_window(&target)? };
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
                     let (pw, ph) = (win.width, win.height);
-                    Ok(ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), captured_app: Some((target.clone(), captured)), revision: None })
+                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png) }), revision: None };
+                    current()?;
+                    if !host::screen_granted() { return Err("preview changed".into()); }
+                    Ok(result)
                 }
                 "click" | "double_click" | "right_click" => {
                     let (local_x, local_y) = point()?;
-                    let locate = || host::window_point(&target, shot_window, preview.map(|(_, (size, _))| size), local_x, local_y);
+                    let locate = || host::window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
                     let (px, py) = locate()?;
                     // Hover can move the target or open an overlay. Repeat the
                     // full window, coverage and display check before each down.
                     host::click(px, py, &op_owned, || {
                         current()?;
+                        if let Some((_, frame)) = &preview {
+                            if locate()? != (px, py) { return Err("preview changed".into()); }
+                            current()?;
+                            let window = shot_window.ok_or("preview changed")?;
+                            frame.verify(host::supervised_frame(window).as_deref())?;
+                        }
                         if locate()? != (px, py) { return Err("target moved".into()); }
                         current()
                     })?;

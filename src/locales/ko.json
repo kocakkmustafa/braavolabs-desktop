@@ -1,4 +1,6 @@
 {
+  "computer.refreshPreview": "대상을 확인할 수 없습니다. 새로 캡처하고 다시 승인하세요.",
+  "computer.memoryCheck": "미리보기와 클릭 전 창 확인은 메모리만 사용합니다. 미리보기는 삭제, 교체 또는 채팅이나 제어 세션 변경 및 종료 시까지 메모리에 남습니다.",
   "computer.choosePoint": "한 번 클릭할 지점을 선택하세요. 승인 전에 대상을 확인하세요.",
   "computer.clicked": "클릭을 전송했습니다. 다음 단계에는 새 캡처가 필요합니다.",
   "computer.take": "제어권 가져오기",

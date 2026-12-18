@@ -1,4 +1,6 @@
 {
+  "computer.refreshPreview": "Não foi possível verificar o alvo. Faça outra captura e aprove novamente.",
+  "computer.memoryCheck": "A prévia e as verificações antes do clique usam apenas a memória. A prévia fica na memória até ser excluída, substituída ou até a troca ou o fim da conversa ou da sessão de controle.",
   "computer.choosePoint": "Selecione um ponto para solicitar um clique. Confira o alvo antes de aprovar.",
   "computer.clicked": "Clique enviado. Faça outra captura para continuar.",
   "computer.take": "Assumir o controle",

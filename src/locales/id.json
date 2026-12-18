@@ -1,4 +1,6 @@
 {
+  "computer.refreshPreview": "Sasaran tidak dapat diverifikasi. Ambil pratinjau baru dan setujui lagi.",
+  "computer.memoryCheck": "Pratinjau dan pemeriksaan jendela sebelum klik hanya menggunakan memori. Pratinjau tetap di memori hingga dihapus, diganti, atau obrolan maupun sesi kontrol berubah atau berakhir.",
   "computer.choosePoint": "Pilih titik untuk meminta satu klik. Periksa sasaran sebelum menyetujui.",
   "computer.clicked": "Klik terkirim. Ambil gambar baru untuk melanjutkan.",
   "computer.take": "Ambil kendali",
