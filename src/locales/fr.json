@@ -1,4 +1,12 @@
 {
+  "room.title": "Salle d’équipe",
+  "room.join": "Rejoindre la salle",
+  "room.leave": "Quitter la salle",
+  "room.claim": "Prendre le contrôle",
+  "room.release": "Libérer le contrôle",
+  "room.transfer": "Passer le contrôle à",
+  "room.owner": "Aux commandes",
+  "room.failed": "Salle modifiée ou indisponible. Vérifiez son état.",
   "setup.localSource": "Le chat local utilise Ollama sur cet ordinateur. L’application n’envoie aucune clé de fournisseur. Le brouillon ne précise pas qui paie.",
   "setup.estimated": "Mémoire estimée suffisante",
   "setup.draft": "Préparer une tâche locale avec {model}",

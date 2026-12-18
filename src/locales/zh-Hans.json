@@ -1,4 +1,12 @@
 {
+  "room.title": "团队房间",
+  "room.join": "加入房间",
+  "room.leave": "离开房间",
+  "room.claim": "获取控制权",
+  "room.release": "释放控制权",
+  "room.transfer": "转交控制权给",
+  "room.owner": "控制者",
+  "room.failed": "房间已更改或不可用。请检查当前状态。",
   "setup.localSource": "本地聊天使用此电脑上的 Ollama。应用不会发送服务商密钥。草稿中没有付款方信息。",
   "setup.estimated": "预计内存足够",
   "setup.draft": "用 {model} 起草本地任务",

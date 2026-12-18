@@ -1,4 +1,12 @@
 {
+  "room.title": "Stanza del team",
+  "room.join": "Entra nella stanza",
+  "room.leave": "Esci dalla stanza",
+  "room.claim": "Prendi il controllo",
+  "room.release": "Lascia il controllo",
+  "room.transfer": "Passa il controllo a",
+  "room.owner": "Al comando",
+  "room.failed": "Stanza modificata o non disponibile. Verifica lo stato.",
   "setup.localSource": "La chat locale usa Ollama su questo computer. L’app non invia chiavi del fornitore. La bozza non indica chi paga.",
   "setup.estimated": "Memoria stimata sufficiente",
   "setup.draft": "Prepara una bozza di attività locale con {model}",

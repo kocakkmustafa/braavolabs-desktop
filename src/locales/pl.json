@@ -1,4 +1,12 @@
 {
+  "room.title": "Pokój zespołu",
+  "room.join": "Dołącz do pokoju",
+  "room.leave": "Opuść pokój",
+  "room.claim": "Przejmij kontrolę",
+  "room.release": "Zwolnij kontrolę",
+  "room.transfer": "Przekaż kontrolę",
+  "room.owner": "Steruje",
+  "room.failed": "Pokój zmieniony lub niedostępny. Sprawdź stan.",
   "setup.localSource": "Czat lokalny używa Ollama na tym komputerze. Aplikacja nie wysyła klucza dostawcy. Szkic nie zawiera informacji o płatniku.",
   "setup.estimated": "Pamięć prawdopodobnie wystarczy",
   "setup.draft": "Przygotuj szkic lokalnego zadania z {model}",

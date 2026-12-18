@@ -1,4 +1,12 @@
 {
+  "room.title": "Sala da equipe",
+  "room.join": "Entrar na sala",
+  "room.leave": "Sair da sala",
+  "room.claim": "Assumir controle",
+  "room.release": "Liberar controle",
+  "room.transfer": "Passar controle para",
+  "room.owner": "No controle",
+  "room.failed": "Sala alterada ou indisponível. Confira o estado atual.",
   "setup.localSource": "O chat local usa o Ollama neste computador. O aplicativo não envia chaves de provedor. O rascunho não indica quem paga.",
   "setup.estimated": "Memória estimada suficiente",
   "setup.draft": "Criar rascunho de tarefa local com {model}",

@@ -1,4 +1,12 @@
 {
+  "room.title": "Teamraum",
+  "room.join": "Raum betreten",
+  "room.leave": "Raum verlassen",
+  "room.claim": "Steuerung übernehmen",
+  "room.release": "Steuerung abgeben",
+  "room.transfer": "Steuerung übergeben an",
+  "room.owner": "Steuerung",
+  "room.failed": "Raum geändert oder nicht verfügbar. Status prüfen.",
   "setup.localSource": "Der lokale Chat nutzt Ollama auf diesem Computer. Die App sendet keinen Anbieterschlüssel. Im Entwurf ist nicht angegeben, wer zahlt.",
   "setup.estimated": "Speicher reicht voraussichtlich aus",
   "setup.draft": "Lokale Aufgabe mit {model} entwerfen",

@@ -1,4 +1,12 @@
 {
+  "room.title": "チームルーム",
+  "room.join": "入室",
+  "room.leave": "退室",
+  "room.claim": "操作権を取得",
+  "room.release": "操作権を放棄",
+  "room.transfer": "操作権の譲渡先",
+  "room.owner": "操作中",
+  "room.failed": "ルームが変更されたか利用できません。状態を確認してください。",
   "setup.localSource": "ローカルチャットはこのコンピューターの Ollama を使用します。アプリはプロバイダーのキーを送信しません。下書きに支払者の情報はありません。",
   "setup.estimated": "メモリは足りる見込みです",
   "setup.draft": "{model} でローカルタスクの下書きを作成",
