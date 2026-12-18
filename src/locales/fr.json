@@ -1,4 +1,8 @@
 {
+  "demo.open": "Voir une entreprise de démonstration",
+  "demo.note": "Démo en lecture seule, résultats simulés. Aucun envoi, enregistrement, frais ou essai utilisé.",
+  "demo.exit": "Quitter la démo",
+  "demo.replay": "Revoir l’exemple",
   "sessionMenu.title": "Barre de menus ou zone de notification",
   "sessionMenu.add": "Afficher l’icône",
   "sessionMenu.remove": "Retirer l’icône",

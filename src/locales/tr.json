@@ -1,4 +1,8 @@
 {
+  "demo.open": "Demo şirketini incele",
+  "demo.note": "Salt okunur demo. Sonuçlar örnektir. Hiçbir şey kaydedilmez veya gönderilmez. Ücret alınmaz, deneme hakkı kullanılmaz.",
+  "demo.exit": "Demodan çık",
+  "demo.replay": "Örneği tekrarla",
   "sessionMenu.title": "Menü çubuğu veya sistem tepsisi",
   "sessionMenu.add": "Simgeyi göster",
   "sessionMenu.remove": "Simgeyi kaldır",

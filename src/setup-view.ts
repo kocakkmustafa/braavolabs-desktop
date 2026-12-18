@@ -3,6 +3,7 @@
  * `textContent`. Status is glyph + word + colour (colour only touches the glyph). The permission rows come from the
  * host's real answers (see setup.ts); the key value goes only to the existing key vault and is cleared at once.
  */
+import { readStarterDemo } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
 import {
   SETTINGS_PANE, computerReady, mapPermissions, markSetupDone, planSteps, readHostStatus, readMic, requestMic, summarize,
@@ -53,6 +54,12 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   let keyProvider: string | null | undefined;
   let refreshRevision = 0;
   let disposed = false;
+  let demoStep: number | null = null;
+  let screen = 0;
+  const demo = (() => {
+    try { return (deps.storage ?? globalThis.localStorage)?.getItem("bv.flags.starterDemo") === "1" ? readStarterDemo() : null; }
+    catch { return null; }
+  })();
   let requestingPermission = false;
   let savingKey = false;
   let submittedProvider: string | undefined;
@@ -74,6 +81,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   };
 
   const refreshStatus = async () => {
+    if (disposed || demoStep !== null) return;
     // Focus and visibility changes can trigger overlapping checks.
     const revision = ++refreshRevision;
     let report: HostStatus | null;
@@ -100,7 +108,10 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   const btn = (label: string, cls: string, on: () => void, disabled = false) => {
     const b = make("button", `setup-btn ${cls}`.trim(), label);
     b.type = "button"; b.disabled = disabled;
-    b.addEventListener("click", on);
+    const owner = screen;
+    b.addEventListener("click", () => {
+      if (!disposed && owner === screen && !b.disabled) on();
+    });
     return b;
   };
 
@@ -136,7 +147,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       await refreshStatus();
     } finally {
       requestingPermission = false;
-      if (!disposed && steps[idx] !== "key") draw();
+      if (!disposed && demoStep === null && steps[idx] !== "key") draw();
     }
   };
   const openSettings = async (id: PermId) => {
@@ -145,11 +156,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   };
   /** Re-read the real state (after System Settings, or when the user comes back to this window). */
   const recheck = async () => {
-    if (disposed || requestingPermission) return;
+    if (disposed || demoStep !== null || requestingPermission) return;
     await refreshStatus();
     // The key form has no permission status. Replacing it on focus would
     // discard the selection and any in-progress input.
-    if (!disposed && steps[idx] !== "key") draw();
+    if (!disposed && demoStep === null && steps[idx] !== "key") draw();
   };
   const onBack = () => { if (!document.hidden) void recheck(); };
 
@@ -254,6 +265,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const foot = make("div", "setup-foot");
     if (host?.supported && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
+    if (demo && !savingKey && !requestingPermission) list.append(btn(t("demo.open"), "ghost", () => {
+      refreshRevision++;
+      demoStep = 0;
+      draw(true);
+    }));
     if (deps.onLocalChat) foot.append(btn(t("setup.localChat"), "ghost", () => {
       if (disposed || steps[idx] !== "ready") return;
       markSetupDone(deps.storage);
@@ -266,6 +282,28 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   function draw(focus = false) {
     if (disposed) return;
+    screen++;
+    if (demo && demoStep !== null) {
+      const { company, sampleRun } = demo;
+      const at = demoStep;
+      const step = sampleRun.steps[at];
+      const agent = company.agents.find(a => a.role === step.agentRole)!;
+      const title = make("h1", "setup-title", company.name);
+      const row = make("div", "setup-row-text");
+      row.append(make("b", undefined, String(at + 1) + " / " + sampleRun.steps.length + " · " + agent.name + " · " + step.name),
+        make("p", undefined, step.output));
+      const foot = make("div", "setup-foot");
+      const move = (index: number | null) => { demoStep = index; draw(true); };
+      foot.append(btn(t("demo.exit"), "ghost setup-foot-start", () => move(null)));
+      if (at > 0) foot.append(btn(t("setup.back"), "ghost", () => move(at - 1)));
+      const last = at + 1 === sampleRun.steps.length;
+      foot.append(btn(t(last ? "demo.replay" : "setup.next"), "primary", () => move(last ? 0 : at + 1)));
+      card.replaceChildren(title, make("p", "setup-sub", t("demo.note")),
+        make("b", undefined, sampleRun.name), make("p", "setup-row-desc", sampleRun.brief), row, foot);
+      title.tabIndex = -1;
+      title.focus?.();
+      return;
+    }
     // A first unreadable report omits permissions. Reconcile a later
     // explicit answer without moving the user or changing the key step.
     if (host && host.supported !== steps.includes("permissions")) {
@@ -297,7 +335,9 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     draw(true);
     globalThis.addEventListener?.("focus", onBack);
     globalThis.document?.addEventListener?.("visibilitychange", onBack);
-    if (deps.contain) release = deps.contain(card, () => { /* the setup is not dismissed with Esc: it ends with a button */ });
+    if (deps.contain) release = deps.contain(card, () => {
+      if (demoStep !== null) { demoStep = null; draw(true); }
+    });
   })();
   return { element: root, ready, dispose: close };
 }

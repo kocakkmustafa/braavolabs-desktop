@@ -1,4 +1,8 @@
 {
+  "demo.open": "Zobacz przykładową firmę",
+  "demo.note": "Demo tylko do odczytu. Wyniki są symulowane. Nic nie zapisujemy ani nie wysyłamy. Bez opłat i zużycia prób.",
+  "demo.exit": "Zamknij demo",
+  "demo.replay": "Powtórz przykład",
   "sessionMenu.title": "Pasek menu lub zasobnik systemowy",
   "sessionMenu.add": "Pokaż ikonę",
   "sessionMenu.remove": "Usuń ikonę",
