@@ -6,21 +6,35 @@ export function supervise(fs, proc, root, id, every, cancel, now = Date.now) {
   const ready = root + "/ready-" + id;
   const stop = root + "/stop-" + id;
   const commit = root + "/commit-" + id;
+  const retired = root + "/desktop-retired";
   const state = root + "/state.json";
   const owns = () => {
     try { return fs.readFileSync(owner, "utf8") === id; } catch { return false; }
   };
   const remove = file => { try { fs.unlinkSync(file); } catch {} };
-  if (!owns() || fs.existsSync(stop)) throw Error("Service start cancelled");
+  try {
+    if (!owns() || fs.existsSync(stop)) throw Error("Service start cancelled");
+    if (fs.existsSync(state) && (!fs.existsSync(retired) ||
+        fs.readFileSync(state, "utf8") !== fs.readFileSync(retired, "utf8"))) throw Error("Another daemon exists");
+  } catch (error) {
+    if (owns()) {
+      remove(stop);
+      remove(owner);
+    }
+    throw error;
+  }
   const deadline = now() + 18000;
   let published = false;
-  let ending = false;
+  let forceAt;
   const timer = every(() => {
-    if (ending) return;
+    if (forceAt !== undefined) {
+      if (now() >= forceAt) proc.exit(1);
+      return;
+    }
     const readyToStop = proc.listenerCount("SIGTERM") > 0;
     if (!owns() || fs.existsSync(stop) ||
         (now() >= deadline && (!published || !fs.existsSync(commit)))) {
-      ending = true;
+      forceAt = now() + 8000;
       if (readyToStop) proc.emit("SIGTERM");
       else proc.exit(1);
       return;
@@ -30,6 +44,7 @@ export function supervise(fs, proc, root, id, every, cancel, now = Date.now) {
         const raw = fs.readFileSync(state, "utf8");
         if (JSON.parse(raw).pid !== proc.pid) return;
         fs.writeFileSync(ready, raw, { flag: "wx", mode: 0o600 });
+        remove(retired);
         published = true;
       } catch { /* Wait for the CLI to finish publishing. */ }
     }
@@ -37,6 +52,17 @@ export function supervise(fs, proc, root, id, every, cancel, now = Date.now) {
   timer.unref();
   proc.once("exit", () => {
     cancel(timer);
+    // Keep a receipt, never delete the CLI discovery file. Its own
+    // runningDaemon check handles a dead PID on a later explicit start.
+    if (owns() && fs.existsSync(state)) {
+      try {
+        const raw = fs.readFileSync(state, "utf8");
+        if (JSON.parse(raw).pid === proc.pid) {
+          remove(retired);
+          fs.writeFileSync(retired, raw, {flag:"wx",mode:0o600});
+        }
+      } catch { /* Unknown ownership stays unavailable. */ }
+    }
     remove(ready);
     remove(stop);
     remove(commit);
