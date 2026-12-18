@@ -38,3 +38,17 @@ it("distinguishes daemon-only history from local export", () => {
   expect(text).not.toContain("export");
   expect(help.join(" ")).toContain("excludes daemon history");
 });
+
+it("connects the public guide to the visible recovery and download controls", () => {
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const guide = read("../../docs/recovery.md");
+  expect(read("../../README.md")).toContain("](docs/recovery.md)");
+  expect(source).toMatch(/composer\.append\(storageNotice, recovery,/);
+  const { help, text } = notice("broken", false);
+  expect(guide).toContain(help[0]);
+  expect(text).toContain("export");
+  expect(guide).toContain(makeT("en")("sessions.export"));
+  expect(guide).toContain(makeT("en")("service.title"));
+  expect(source).toContain('link.download = "braavolabs-transcript.json"');
+  expect(guide).toContain("braavolabs-transcript.json");
+});
