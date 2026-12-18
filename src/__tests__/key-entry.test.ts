@@ -34,7 +34,7 @@ function fixture() {
     remove: vi.fn(async (_provider: string) => {}),
   };
   const { keysSec, close, setupVault, dispose } = runInNewContext(code + "\nconst keysSec = renderKeysSection(deps); ({keysSec: keysSec.element, dispose: keysSec.dispose, setupVault: setupVault(), close: () => setSettings(false)})", { pairing: undefined,
-    mountSetup: (options: { vault: typeof vault }) => options.vault, t: null, tauriInvoke: null, containDialog: null,
+    mountSetup: (options: { vault: typeof vault }) => options.vault, t: null, ownerPairingEnabled: false, tauriInvoke: null, containDialog: null,
     deps: { vault, t: (key: string) => key }, DIRECT_PROVIDERS: ["openai", "anthropic"],
     el: (tag: string, cls: string, text?: string) => new ElementStub(tag, cls, text),
     backdrop: { style: {} }, syncUpdateAnnouncements() {}, settingsOpen: true, releaseSettingsFocus: undefined,
@@ -145,7 +145,7 @@ it.each([["", 0], ["existing", 0], ["", 1]] as const)("opens a local draft prese
   const script = ts.transpileModule("const options = " + setup + '; options.onLocalChat("tiny:v1")',
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   runInNewContext(script, {
-    mountSetup: (options: unknown) => options, tauriInvoke: null, containDialog: null,
+    mountSetup: (options: unknown) => options, ownerPairingEnabled: false, tauriInvoke: null, containDialog: null,
     deps: {}, keysSec: {}, DIRECT_PROVIDERS: [], t: (key: string) => key,
     workspaceDisposed: false, cfg: {}, workspaceOwner: {}, isCurrentSession: () => true,
     ta, Event, localModelInput, applySurface, pickMode, attachTray: { items: () => Array(count) },
@@ -155,4 +155,24 @@ it.each([["", 0], ["existing", 0], ["", 1]] as const)("opens a local draft prese
   expect(localModelInput.value).toBe("tiny:v1");
   expect(ta.value).toBe(value || count ? value : "chat.suggest.c.prompt");
   expect(ta.focus).toHaveBeenCalledOnce();
+});
+
+it.each([[false, true], [true, false], [true, true]])("opens only phone settings when enabled=%s and current=%s", (enabled, current) => {
+  const showPage = vi.fn(), setSettings = vi.fn(), focus = vi.fn();
+  const script = ts.transpileModule("const options = " + setup + "; options.onPairPhone?.()",
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  runInNewContext(script, {
+    mountSetup: (options: unknown) => options, ownerPairingEnabled: enabled, tauriInvoke: null, containDialog: null,
+    deps: {}, keysSec: {}, DIRECT_PROVIDERS: [], t: null, workspaceDisposed: false, stopsRunning: 0,
+    cfg: {}, workspaceOwner: {}, isCurrentSession: () => current, showPage, setSettings, compToggle: { focus },
+  });
+  if (enabled && current) {
+    expect(showPage).toHaveBeenCalledExactlyOnceWith("companion");
+    expect(setSettings).toHaveBeenCalledExactlyOnceWith(true);
+    expect(focus).toHaveBeenCalledOnce();
+  } else {
+    expect(showPage).not.toHaveBeenCalled();
+    expect(setSettings).not.toHaveBeenCalled();
+    expect(focus).not.toHaveBeenCalled();
+  }
 });
