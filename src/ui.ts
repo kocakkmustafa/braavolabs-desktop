@@ -1,4 +1,5 @@
 import { agentInventory } from "./agent-inventory";
+import { mountLocalAwake } from "./local-awake";
 import { mountLocalModels } from "./local-models";
 /**
  * DOM shell for the 3-pane obsidian UI. Deliberately thin: every decision that
@@ -1144,6 +1145,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   localModelInput.placeholder = t("chat.localModel");
   localModelInput.setAttribute("aria-label", t("chat.localModel"));
   localModelInput.style.display = "none";
+  const localAwake = mountLocalAwake(t);
   const localModels = mountLocalModels(t, localModelInput, () =>
     !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) && mode === "local" && !stopsRunning,
     undefined, tauriInvoke ? () => tauriInvoke("model_free_bytes") : undefined);
@@ -1194,6 +1196,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     companyInput.style.display = m === "compare" ? "block" : "none";
     compareControls.element.style.display = m === "compare" ? "" : "none";
     if (m !== "compare") compareControls.invalidate();
+    localAwake?.show(m === "local");
     localModels?.show(m === "local");
     localModelInput.style.display = m === "local" ? "block" : "none";
     directProviderSel.style.display = m === "direct" ? "block" : "none";
@@ -1253,6 +1256,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     const compare = hard ? compareOperation?.hardStop() : undefined;
     companyPanel?.discardReview();
     localModels?.reset();
+    localAwake?.reset();
     chatMotionVersion += 1;
     stopDaemonTurn(true);
     dispatchController?.abort(); dispatchController = null;
@@ -1394,7 +1398,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   }
   bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
 
-  composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
+  composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
   chat.append(chatPresence, scroll, composer);
 
   // Boş sohbet (D5): karşılama + 3 sade öneri. Mesaj gelince kendiliğinden kaybolur.
@@ -2031,6 +2035,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let surface: "chat" | "company" | "code" = "chat";
   const applySurface = (s: "chat" | "company" | "code") => {
     surface = s;
+    if (s !== "chat") localAwake?.reset();
     for (const [button, value] of [[segChatBtn, "chat"], [segCompanyBtn, "company"], [segCodeBtn, "code"]] as const) button.setAttribute("aria-selected", String(value === s));
     segChatBtn.classList.toggle("active", s === "chat");
     segCompanyBtn.classList.toggle("active", s === "company");
@@ -2281,6 +2286,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       return;
     }
     if (workspaceDisposed || version !== daemonLoadVersion) return;
+    localAwake?.reset();
     chatMotionVersion += 1;
     clearCompareOperation();
     dispatching = false;
@@ -2327,6 +2333,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     const s = sessionStore.get(id);
     if (!s) return;
     daemonLoadVersion++;
+    localAwake?.reset();
     chatMotionVersion += 1;
     clearCompareOperation();
     dispatching = false;
@@ -2525,7 +2532,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     }
   };
 
-  const run = async (retry?: { text: string; mode: Mode }, voiceTurn?: { text: string; token: number }) => {
+  const run = async (retry?: { text: string; mode: Mode }, voiceTurn?: { text: string; token: number }, trustedSend = false) => {
     if (workspaceDisposed || dispatching || stopsRunning) return;
     const runMode = retry?.mode ?? mode;
     const text = retry?.text ?? voiceTurn?.text ?? ta.value.trim();
@@ -2572,6 +2579,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     dispatchController?.abort();
     const controller = new AbortController();
     dispatchController = controller;
+    const awakeChoice = trustedSend && surface === "chat" && runMode === "local" && !nextDispatchRemote && !voiceTurn && !retry ? localAwake?.take() : undefined;
     const motionVersion = ++chatMotionVersion;
     const ownsRun = () => !workspaceDisposed && isCurrentSession(cfg, owner) && motionVersion === chatMotionVersion;
     // Voice chat: only the turn that still owns the token may answer or end the strip.
@@ -2679,7 +2687,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           try {
             const model = await resolveOllamaModel(host, localModelInput.value.trim() || undefined, { signal: controller.signal, verifyInstalled: true });
             if (!ownsRun()) return;
-            const res = await ollamaChat(host, model, wire, { signal: controller.signal });
+            const release = awakeChoice && localAwake?.start(awakeChoice, controller.signal);
+            let res;
+            try { res = await ollamaChat(host, model, wire, { signal: controller.signal }); }
+            finally { release?.(); }
             if (!ownsRun()) return;
             removeThinking(thinking);
             showAnswerMotion(res.content);
@@ -2873,6 +2884,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       recordRun("error", msg);
       renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
     } finally {
+      if (awakeChoice) localAwake?.clearPending(awakeChoice);
       // Voice chat: a turn that ended without an answer (error card, cancel) goes back to listening.
       if (voiceLive()) { voiceCurrent = 0; voiceChat?.turnEnded(); }
       for (const row of runThinkingRows) removeThinking(row);
@@ -2886,13 +2898,13 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     }
   };
 
-  sendBtn.addEventListener("click", () => void run());
+  sendBtn.addEventListener("click", e => void run(undefined, undefined, e.isTrusted));
   ta.addEventListener("keydown", (e) => {
     // Design v3: Enter sends, Shift+Enter inserts a newline (Cmd/Ctrl+Enter
     // kept for muscle memory from the previous build).
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      void run();
+      void run(undefined, undefined, e.isTrusted);
     }
   });
   // Thin wiring only — the revoke-then-clear logic + its ordering/gate

@@ -1,4 +1,7 @@
 {
+  "awake.next": "Mantieni lo schermo acceso per il prossimo messaggio locale digitato con la finestra visibile",
+  "awake.active": "Schermo mantenuto acceso.",
+  "awake.failed": "Stato dello schermo non confermato.",
   "computer.refreshPreview": "Impossibile verificare la destinazione. Acquisisci una nuova anteprima e conferma di nuovo.",
   "computer.memoryCheck": "Anteprima e verifiche prima del clic usano solo la memoria. L’anteprima resta in memoria fino alla rimozione, sostituzione o al cambio o termine della chat o della sessione di controllo.",
   "computer.choosePoint": "Seleziona un punto per richiedere un clic. Verifica la destinazione prima di approvare.",

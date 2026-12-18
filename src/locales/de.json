@@ -1,4 +1,7 @@
 {
+  "awake.next": "Bei der nächsten getippten lokalen Nachricht den Bildschirm bei sichtbarem Fenster wach halten",
+  "awake.active": "Bildschirm bleibt an.",
+  "awake.failed": "Wachzustand nicht bestätigt.",
   "computer.refreshPreview": "Ziel nicht bestätigt. Neue Vorschau aufnehmen und erneut bestätigen.",
   "computer.memoryCheck": "Vorschau und Fensterprüfungen vor dem Klick verwenden nur den Arbeitsspeicher. Die Vorschau bleibt bis zum Löschen, Ersetzen, Wechsel oder Ende des Chats oder der Steuerung im Speicher.",
   "computer.choosePoint": "Punkt für einen Klick auswählen. Ziel vor der Freigabe prüfen.",
