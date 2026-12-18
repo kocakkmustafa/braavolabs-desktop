@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "服务器示例任务",
   "setup.jobPlan": "预览计划",
   "setup.jobBudget": "{name} · {usd} USD · 收集资料、起草并总结。消耗配额，可能产生费用。返回不会停止任务。",

@@ -4,7 +4,8 @@ import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
 import { createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
 import { observedSources, runSourceEnabled } from "./run-attribution";
-import { listApprovals } from "./client";
+import { evidenceText, readEvidence } from "./server-evidence";
+import { apiFetch, getRunReceipt, listApprovals } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
 const POLL_MS = 30_000;
@@ -24,6 +25,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const decider = createDecider({ cfg, save });
   let timer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
+  let evidenceRows = new Map<string, HTMLElement>();
 
   const panel = document.createElement("div");
   panel.className = "inbox-panel";
@@ -64,6 +66,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (disposed) return;
     notifier.feed(pending);
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
+    const nextRows = new Map<string, HTMLElement>();
     const showSources = runSourceEnabled();
     for (const b of INBOX_BUCKETS) {
       const sec = document.createElement("section");
@@ -80,6 +83,38 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             detail.textContent = label;
             row.append(detail);
           }
+        }
+        if (b === "done" || b === "stuck") {
+          // Preserve pending reads and their target across polling only for the same attempt.
+          const key = JSON.stringify([r.id, r.state, r.status, r.resultStatus, r.startedAt, r.completedAt]);
+          const previous = evidenceRows.get(key);
+          if (previous) {
+            nextRows.set(key, previous);
+            row.append(previous);
+            sec.append(row);
+            continue;
+          }
+          const evidence = document.createElement("div");
+          nextRows.set(key, evidence);
+          const button = document.createElement("button");
+          button.textContent = t("inbox.evidence");
+          const detail = document.createElement("div");
+          detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+          detail.setAttribute("role", "status");
+          detail.textContent = t(r.resultStatus === "UNVERIFIED" ? "inbox.unverified" : "inbox.unchecked");
+          button.addEventListener("click", async () => {
+            button.disabled = true;
+            detail.textContent = "…";
+            const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
+            const report = await readEvidence(r.id, part => part === "receipt"
+              ? getRunReceipt(cfg, r.id, { save, signal })
+              : apiFetch(`/runs/${encodeURIComponent(r.id)}/evidence`, { cfg, save, signal }), r);
+            if (disposed) return;
+            detail.textContent = evidenceText(report);
+            button.disabled = false;
+          });
+          evidence.append(button, detail);
+          row.append(evidence);
         }
         sec.append(row);
       }
@@ -115,6 +150,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       }
       body.append(sec);
     }
+    evidenceRows = nextRows;
   }
 
   const handle: InboxHandle = {
@@ -127,6 +163,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     },
     dispose() {
       disposed = true;
+      evidenceRows.clear();
       if (timer) clearInterval(timer);
       timer = undefined;
       panel.remove();

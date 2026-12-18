@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Sunucu kanıtını göster",
+  "inbox.unverified": "Doğrulanmadı",
+  "inbox.unchecked": "Makbuz kontrol edilmedi",
   "setup.jobAudit": "Denetim kaydı başarısız.",
   "setup.jobTitle": "Sunucuda örnek görev",
   "setup.jobPlan": "Planı göster",

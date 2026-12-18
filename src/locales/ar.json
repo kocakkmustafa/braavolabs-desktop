@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "مهمة تجريبية على الخادم",
   "setup.jobPlan": "عرض الخطة",
   "setup.jobBudget": "{name} · {usd} USD · جمع المصادر وإعداد مسودة وتلخيصها. تستهلك من الحصة وقد تترتب رسوم. الرجوع لا يوقف المهمة.",

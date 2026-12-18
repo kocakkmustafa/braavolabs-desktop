@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobAudit": "Audit logging failed.",
   "setup.jobTitle": "Sample server task",
   "setup.jobPlan": "Preview plan",

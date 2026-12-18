@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "Beispielaufgabe auf dem Server",
   "setup.jobPlan": "Plan ansehen",
   "setup.jobBudget": "{name} · {usd} USD · Quellen sammeln, Entwurf erstellen und zusammenfassen. Verbraucht Kontingent und kann Kosten verursachen. Zurück stoppt den Auftrag nicht.",
