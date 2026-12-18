@@ -1,4 +1,7 @@
 {
+  "awake.next": "Keep the screen awake for my next typed local message while this window is visible",
+  "awake.active": "Keeping the screen awake.",
+  "awake.failed": "Could not confirm the screen wake lock.",
   "computer.refreshPreview": "The target could not be verified. Capture a new preview and approve again.",
   "computer.memoryCheck": "This preview and the window checks before a click use memory only. The preview stays in memory until deleted, replaced, or the chat or control session changes or ends.",
   "computer.choosePoint": "Select a point in this preview to request one click. Check the target before approving.",

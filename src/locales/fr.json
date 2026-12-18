@@ -1,4 +1,7 @@
 {
+  "awake.next": "Garder l’écran allumé pour mon prochain message local saisi tant que la fenêtre est visible",
+  "awake.active": "Écran maintenu allumé.",
+  "awake.failed": "État de veille non confirmé.",
   "computer.refreshPreview": "Cible non vérifiée. Prenez une nouvelle capture et confirmez à nouveau.",
   "computer.memoryCheck": "Cet aperçu et les contrôles avant le clic utilisent uniquement la mémoire. L’aperçu reste en mémoire jusqu’à sa suppression, son remplacement, un changement ou la fin du chat ou de la session de contrôle.",
   "computer.choosePoint": "Sélectionnez un point pour demander un clic. Vérifiez la cible avant de confirmer.",

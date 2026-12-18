@@ -1,4 +1,7 @@
 {
+  "awake.next": "Jaga layar menyala untuk pesan lokal berikut yang saya ketik selama jendela terlihat",
+  "awake.active": "Layar tetap menyala.",
+  "awake.failed": "Status layar tidak dapat dipastikan.",
   "computer.refreshPreview": "Sasaran tidak dapat diverifikasi. Ambil pratinjau baru dan setujui lagi.",
   "computer.memoryCheck": "Pratinjau dan pemeriksaan jendela sebelum klik hanya menggunakan memori. Pratinjau tetap di memori hingga dihapus, diganti, atau obrolan maupun sesi kontrol berubah atau berakhir.",
   "computer.choosePoint": "Pilih titik untuk meminta satu klik. Periksa sasaran sebelum menyetujui.",

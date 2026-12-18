@@ -32,7 +32,7 @@ function local(name: string) {
 const gates = ["gateAction", "gateForToken"].map(name => source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source)).join("\n");
 const compiled = ts.transpileModule(`${gates}\nlet mode='cascade', dispatching=false, chatMotionVersion=0, workspaceDisposed=false, activeSession=null, nextDispatchRemote=false, daemonTurn=null, activeDaemonConv=null, daemonOnline=true, voiceCurrent=0, voiceChat=null;\n${local("dispatchController")}
 ${local("compareOperation")}\n${local("clearCompareOperation")}\n${local("stopDaemonTurn")}\n${local("stopDispatch")}
-${local("cancelCurrentCompare")}\n${local("record")}\n${local("daemonLoadVersion")}\n${local("loadDaemonConversation")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, loadDaemon:loadDaemonConversation, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+${local("cancelCurrentCompare")}\n${local("record")}\n${local("daemonLoadVersion")}\n${local("loadDaemonConversation")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, typed:()=>run(undefined,undefined,true), retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, loadDaemon:loadDaemonConversation, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -88,7 +88,10 @@ function fixture(mode = "cascade") {
   const attachTray = createTray(), renderSentChips = vi.fn(() => element());
   const voice = { abortDictation: vi.fn(), stopSpeaking: vi.fn() };
   const computerPane = { discardPreview: vi.fn() };
+  const releaseAwake = vi.fn();
+  const localAwake = { take: vi.fn((): symbol | undefined => undefined), start: vi.fn(() => releaseAwake), reset: vi.fn(), clearPending: vi.fn() };
   const ui = runInNewContext(compiled, {
+    localAwake,
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
     stopsRunning: 0, stopEpoch: 0, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() },
@@ -110,7 +113,7 @@ function fixture(mode = "cascade") {
     daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
-  }) as { run(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
+  }) as { run(): Promise<void>; typed(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
   ui.setMode(mode);
   const switchOwner = (boundary: "logout" | "B" | "base" | "dispose" | "same-pair") => {
     if (boundary === "dispose") { ui.dispose(); return; }
@@ -121,7 +124,7 @@ function fixture(mode = "cascade") {
       void persist(cfg);
     }
   };
-  return { ...ui, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
+  return { ...ui, localAwake, releaseAwake, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
 }
 
 describe("actual workspace operation ownership", () => {
@@ -808,4 +811,39 @@ it.each(["new", "local", "daemon"])("only the current %s chat can retire the pre
   reply.resolve({ conversation: { id: "old" }, messages: [] });
   await pending;
   expect(f.computerPane.discardPreview).toHaveBeenCalledOnce();
+});
+
+it.each(["success", "error", "stop"])("limits the awake request to local inference on %s", async outcome => {
+  const f = fixture("local"), response = delayed<any>();
+  const choice = Symbol();
+  f.localAwake.take.mockReturnValueOnce(choice);
+  f.ollamaChat.mockImplementationOnce(() => response.promise);
+  const pending = f.typed();
+  await vi.waitFor(() => expect(f.ollamaChat).toHaveBeenCalledOnce());
+  expect(f.localAwake.start).toHaveBeenCalledWith(choice, expect.any(AbortSignal));
+  expect(f.releaseAwake).not.toHaveBeenCalled();
+  if (outcome === "stop") {
+    f.stop();
+    expect(f.localAwake.reset).toHaveBeenCalledOnce();
+  }
+  if (outcome === "error") response.reject(new Error("synthetic failure"));
+  else response.resolve({ content: "ok" });
+  await pending;
+  expect(f.releaseAwake).toHaveBeenCalledOnce();
+});
+
+it("never starts a wake lock before a local model is available", async () => {
+  const f = fixture("local");
+  f.localAwake.take.mockReturnValueOnce(Symbol());
+  f.resolveOllamaModel.mockRejectedValueOnce(new Error("missing"));
+  await f.typed();
+  expect(f.localAwake.start).not.toHaveBeenCalled();
+  expect(f.localAwake.clearPending).toHaveBeenCalledOnce();
+});
+
+it("never uses the choice for a programmatic dispatch", async () => {
+  const f = fixture("local");
+  await f.run();
+  expect(f.localAwake.take).not.toHaveBeenCalled();
+  expect(f.localAwake.start).not.toHaveBeenCalled();
 });

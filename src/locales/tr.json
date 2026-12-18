@@ -1,4 +1,7 @@
 {
+  "awake.next": "Bu pencere görünürken yazacağım bir sonraki yerel mesaj için ekranı açık tut",
+  "awake.active": "Ekran açık tutuluyor.",
+  "awake.failed": "Ekranın açık tutulduğu doğrulanamadı.",
   "computer.refreshPreview": "Hedef doğrulanamadı. Yeni bir önizleme alın ve tekrar onaylayın.",
   "computer.memoryCheck": "Bu önizleme ve tıklama öncesi pencere kontrolleri yalnızca belleği kullanır. Önizleme silinene, yenilenene ya da sohbet veya denetim oturumu değişene veya bitene kadar bellekte kalır.",
   "computer.choosePoint": "Tek tıklama istemek için önizlemede bir nokta seçin. Onaylamadan önce hedefi kontrol edin.",
