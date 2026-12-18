@@ -44,3 +44,24 @@ it("preloads the desktop bridge and gracefully shuts down only the matching synt
     expect(readdirSync(dir)).toEqual(["desktop-owner"]);
   } finally { rmSync(home,{recursive:true,force:true}); }
 }, 20000);
+
+it.each([true,false])("self-terminates without desktop acknowledgement, handler %s", listener => {
+  const source = readFileSync(new URL("../../src-tauri/src/service-bridge.mjs", import.meta.url), "utf8");
+  const id = "a".repeat(20);
+  const ended: unknown[] = [];
+  const proc = { pid: 25, once() {}, listenerCount: () => Number(listener),
+    exit: (code:number) => ended.push(code), emit: (name:string) => ended.push(name) };
+  const files = new Map([["/desktop-owner",id],["/state.json",'{"pid":25}']]);
+  const fs = { readFileSync: (p:string) => files.get(p), existsSync: (p:string) => files.has(p),
+    writeFileSync: (p:string,v:string) => files.set(p,v) };
+  let tick!: () => void;
+  let clock = 0;
+  const install = new Function(source.replace("export function","function") + "\nreturn supervise;")();
+  install(fs,proc,"",id,(fn:()=>void) => {tick=fn; return {unref(){}};},()=>{},()=>clock);
+  tick();
+  expect(ended).toEqual([]);
+  clock = 18001;
+  tick();
+  tick();
+  expect(ended).toEqual([listener ? "SIGTERM" : 1]);
+});

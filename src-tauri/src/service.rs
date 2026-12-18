@@ -43,6 +43,7 @@ pub(crate) enum Action {
     Start,
     Stop,
 }
+#[derive(PartialEq)]
 struct Runtime {
     node: PathBuf,
     script: PathBuf,
@@ -71,26 +72,32 @@ fn runtime() -> Option<Runtime> {
             roots.each_ref().map(|p| p.join("lib/node_modules")),
         )
     };
-    let node = nodes
-        .into_iter()
-        .find(|p| p.is_file())?
-        .canonicalize()
-        .ok()?;
-    packages.into_iter().find_map(|base| {
-        let dir = base.join("@braavolabs/cli");
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("package.json")).ok()?).ok()?;
-        let script = dir.join("dist/braavo.js");
-        if !(manifest["name"] == "@braavolabs/cli"
-            && manifest["bin"]["braavo"] == "./dist/braavo.js"
-            && script.is_file())
-        {
-            return None;
-        }
-        Some(Runtime {
-            node: node.clone(),
-            script: script.canonicalize().ok()?,
-        })
+    let node = nodes.into_iter().find_map(|path| {
+        let trusted = if cfg!(windows) {
+            path.parent()?
+        } else {
+            path.parent()?.parent()?
+        };
+        contained(trusted, &path)
+    })?;
+    packages.into_iter().find_map(|base| package(&base, &node))
+}
+
+fn contained(root: &Path, file: &Path) -> Option<PathBuf> {
+    let actual = file.canonicalize().ok()?;
+    let prefix = root.canonicalize().ok()?;
+    (actual.is_file() && actual.starts_with(prefix)).then_some(actual)
+}
+fn package(base: &Path, node: &Path) -> Option<Runtime> {
+    let dir = base.join("@braavolabs/cli");
+    let manifest = contained(base, &dir.join("package.json"))?;
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+    if json["name"] != "@braavolabs/cli" || json["bin"]["braavo"] != "./dist/braavo.js" {
+        return None;
+    }
+    Some(Runtime {
+        node: node.to_owned(),
+        script: contained(base, &dir.join("dist/braavo.js"))?,
     })
 }
 
@@ -156,11 +163,63 @@ fn withdraw(dir: &Path, id: &str) -> bool {
 }
 fn release(dir: &Path, id: &str) {
     if owner(dir).ok().flatten().as_deref() == Some(id) {
+        let _ = fs::remove_file(marker(dir, "commit", id));
         let _ = fs::remove_file(marker(dir, "stop", id));
         let _ = fs::remove_file(marker(dir, "ready", id));
         let _ = fs::remove_file(dir.join(OWNER));
     }
 }
+// Inherit an exclusive, empty file as stdin. The kernel drops the
+// reservation even if the detached process crashes while the app is gone.
+fn lock(dir: &Path) -> std::io::Result<fs::File> {
+    let path = dir.join("desktop.lock");
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || m.len() != 0) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: valid live file descriptor, no pointer arguments.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(file)
+}
+
+// Only an explicit stop can discard stale desktop-owned state. No PID
+// operations or deletion of an unrelated CLI instance's discovery file.
+fn recover(dir: &Path, id: &str) -> bool {
+    let Ok(_guard) = lock(dir) else { return false };
+    if owner(dir) != Ok(Some(id.to_owned())) {
+        return false;
+    }
+    let path = dir.join("state.json");
+    if path.try_exists().unwrap_or(true) {
+        let Ok(bytes) = fs::read(marker(dir, "ready", id)) else {
+            return false;
+        };
+        if fs::read(&path).ok() != Some(bytes) || fs::remove_file(path).is_err() {
+            return false;
+        }
+    }
+    release(dir, id);
+    owner(dir) == Ok(None)
+}
+
 fn reserve(dir: &Path) -> Result<String, ()> {
     fs::create_dir_all(dir).map_err(|_| ())?;
     if dir.join("state.json").try_exists().unwrap_or(true) {
@@ -245,6 +304,15 @@ impl Drop for Pending<'_> {
 }
 
 async fn launch(home: &Path, dir: &Path, rt: &Runtime, cancel: &AtomicBool) -> Status {
+    if cancel.load(Ordering::SeqCst) {
+        return Status::Cancelled;
+    }
+    if fs::create_dir_all(dir).is_err() {
+        return Status::Failed;
+    }
+    let Ok(guard) = lock(dir) else {
+        return Status::Failed;
+    };
     let Ok(id) = reserve(dir) else {
         return Status::Failed;
     };
@@ -252,7 +320,7 @@ async fn launch(home: &Path, dir: &Path, rt: &Runtime, cancel: &AtomicBool) -> S
         release(dir, &id);
         return Status::Cancelled;
     }
-    let Ok(mut child) = plan(rt, home, &id).spawn() else {
+    let Ok(mut child) = plan(rt, home, &id).stdin(Stdio::from(guard)).spawn() else {
         release(dir, &id);
         return Status::Failed;
     };
@@ -266,8 +334,10 @@ async fn launch(home: &Path, dir: &Path, rt: &Runtime, cancel: &AtomicBool) -> S
     // Reap while this app is alive. Closing the app never kills an opted-in
     // service. The bridge also releases its lease on independent shutdown.
     std::thread::spawn(move || {
-        if child.wait().is_ok() {
-            release(&folder, &child_id);
+        if child.wait().is_ok() && !folder.join("state.json").exists() {
+            if let Ok(_lock) = lock(&folder) {
+                release(&folder, &child_id);
+            }
         }
     });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -283,6 +353,12 @@ async fn launch(home: &Path, dir: &Path, rt: &Runtime, cancel: &AtomicBool) -> S
             && owner(dir) == Ok(Some(id.clone()))
             && !cancel.load(Ordering::SeqCst)
         {
+            if tokio::time::Instant::now() >= deadline
+                || fs::File::create_new(marker(dir, "commit", &id)).is_err()
+                || cancel.load(Ordering::SeqCst)
+            {
+                return Status::Failed;
+            }
             pending.committed = true;
             return Status::Running;
         }
@@ -292,6 +368,9 @@ async fn launch(home: &Path, dir: &Path, rt: &Runtime, cancel: &AtomicBool) -> S
 }
 
 async fn stop(dir: &Path, id: &str) -> Status {
+    if recover(dir, id) {
+        return Status::Off;
+    }
     if !withdraw(dir, id) {
         return Status::Failed;
     }
@@ -355,6 +434,9 @@ pub(crate) async fn background_service(
         return Ok(Status::Cancelled);
     }
     if let Some(rt) = target {
+        if runtime().as_ref() != Some(&rt) {
+            return Ok(Status::Unavailable);
+        }
         Ok(launch(&home, &dir, &rt, &cancel).await)
     } else {
         Ok(stop(&dir, &prior.ok_or(())?).await)
@@ -453,13 +535,20 @@ mod tests {
                     Status::Failed
                 }
             );
-            assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+            assert_eq!(
+                fs::read_dir(dir)
+                    .unwrap()
+                    .filter(|p| p.as_ref().unwrap().file_name() != "desktop.lock")
+                    .count(),
+                0
+            );
         }
     }
     #[test]
     fn cancellation_before_commit_requests_stop_but_app_exit_after_commit_does_not() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
+        let _guard = lock(dir).unwrap();
         let id = reserve(dir).unwrap();
         drop(Pending {
             dir,
@@ -486,7 +575,13 @@ mod tests {
             let (result, _) = futures_util::future::join(stop(dir, &id), finished).await;
             assert_eq!(result, Status::Off);
         });
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(dir)
+                .unwrap()
+                .filter(|p| p.as_ref().unwrap().file_name() != "desktop.lock")
+                .count(),
+            0
+        );
     }
     #[test]
     fn corrupted_ownership_cannot_target_another_process() {
@@ -496,5 +591,42 @@ mod tests {
         assert!(owner(dir).is_err());
         assert!(!withdraw(dir, "../../untrusted-value"));
         assert_eq!(run(inspect(dir)), Status::Unavailable);
+    }
+
+    #[test]
+    fn crash_recovery_requires_unheld_lock_and_identical_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let guard = lock(dir).unwrap();
+        let id = reserve(dir).unwrap();
+        let ready = marker(dir, "ready", &id);
+        fs::write(&ready, "mine").unwrap();
+        fs::write(dir.join("state.json"), "mine").unwrap();
+        assert!(!recover(dir, &id));
+        drop(guard);
+        fs::write(dir.join("state.json"), "other").unwrap();
+        assert!(!recover(dir, &id));
+        assert_eq!(fs::read(dir.join("state.json")).unwrap(), b"other");
+        fs::write(dir.join("state.json"), "mine").unwrap();
+        assert_eq!(run(stop(dir, &id)), Status::Off);
+        assert!(reserve(dir).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_workspace_is_not_a_global_installation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("global");
+        let project = tmp.path().join("checkout");
+        fs::create_dir_all(root.join("@braavolabs")).unwrap();
+        fs::create_dir_all(project.join("dist")).unwrap();
+        fs::write(
+            project.join("package.json"),
+            r#"{"name":"@braavolabs/cli","bin":{"braavo":"./dist/braavo.js"}}"#,
+        )
+        .unwrap();
+        fs::write(project.join("dist/braavo.js"), "").unwrap();
+        std::os::unix::fs::symlink(&project, root.join("@braavolabs/cli")).unwrap();
+        assert!(package(&root, Path::new("node")).is_none());
     }
 }
