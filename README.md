@@ -3,6 +3,8 @@
 Native desktop app (Tauri v2) for multi-model chat, cascade, and savings —
 the same Braavolabs server that powers the CLI, in a warm-graphite three-pane UI (dark/light/system theme).
 
+[What can I recover?](docs/recovery.md) · Before signing out, changing computers or retrying interrupted work.
+
 Support: [support@yulalab.com](mailto:support@yulalab.com).
 
 > **Server = orchestration.** The Braavolabs server owns multi-model routing,
