@@ -256,6 +256,11 @@ fn unbound_events_remain_ordinary_and_revoked_status_erases_evidence() {
         let (mut s, d, b) = setup();
         run(async {
             review(&s, &d, &b).await;
+            let mut req = event();
+            if !revoked {
+                req.body.as_mut().unwrap()["actionId"] = json!("unbound");
+            }
+            let early = prepare_in(&s, &d, &b, &req).unwrap();
             call(&s, &d, &b, approve()).await.unwrap();
             call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
             if revoked {
@@ -268,9 +273,7 @@ fn unbound_events_remain_ordinary_and_revoked_status_erases_evidence() {
                         .into()
                 });
             }
-            let mut req = event();
             if !revoked {
-                req.body.as_mut().unwrap()["actionId"] = json!("unbound");
                 s.owner_fake = Some(|req| {
                     assert!(req.url().path().ends_with("/events"));
                     assert!(!req.headers().contains_key(HEADER));
@@ -280,6 +283,13 @@ fn unbound_events_remain_ordinary_and_revoked_status_erases_evidence() {
                         .unwrap()
                         .into()
                 });
+                assert_eq!(
+                    perform_prepared(&s, &early, &b, &gov(), &req)
+                        .await
+                        .unwrap()
+                        .status,
+                    202
+                );
                 assert_eq!(
                     perform_request(&s, &d, &b, &gov(), &req)
                         .await

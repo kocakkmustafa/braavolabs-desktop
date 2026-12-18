@@ -366,6 +366,15 @@ pub(super) async fn mirror(
         if req.path != lease.path() || p.method != Method::POST {
             return None;
         }
+        // A plain event never gains an owner header, even across enrollment.
+        if !ending
+            && lease
+                .enrollment
+                .flow()
+                .is_some_and(|f| !f.task_bound(&lease.relay, body))
+        {
+            return None;
+        }
         if p.epoch != lease.epoch
             || p.base != lease.base
             || !p.pairing_id.as_ref().is_some_and(|(id, eligible)| {
@@ -380,12 +389,7 @@ pub(super) async fn mirror(
             return None;
         }
         lease.handle.as_ref()?;
-        // No trusted task producer: leave ordinary relay traffic unchanged.
-        if lease
-            .enrollment
-            .flow()
-            .is_some_and(|f| !f.bound() || !f.task_bound(&lease.relay, body))
-        {
+        if lease.enrollment.flow().is_some_and(|f| !f.bound()) {
             return None;
         }
         Permit {
