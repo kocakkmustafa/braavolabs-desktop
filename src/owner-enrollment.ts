@@ -1,8 +1,25 @@
 import qrcode from "qrcode-generator";
-import type { Translator } from "./i18n";
+import { getLocale, type Locale, type Translator } from "./i18n";
 
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
-type View = { expiresAtMs?: number; qrText?: string; deviceId?: string; keyId?: string; devices?: {deviceId: string; keyId: string}[] };
+type View = { expiresAtMs?: number; qrText?: string; link?: string; deviceId?: string; keyId?: string; devices?: {deviceId: string; keyId: string}[] };
+
+const linkLabels: Record<Locale, [string, string]> = {
+  en: ["Show one-time link", "Review after entering the link"],
+  tr: ["Tek kullanımlık bağlantıyı göster", "Bağlantıyı girdikten sonra incele"],
+  "es-419": ["Mostrar enlace de un solo uso", "Revisar tras ingresar el enlace"],
+  "pt-BR": ["Mostrar link de uso único", "Revisar após inserir o link"],
+  de: ["Einmallink anzeigen", "Nach Linkeingabe prüfen"],
+  fr: ["Afficher le lien à usage unique", "Vérifier après la saisie du lien"],
+  ja: ["ワンタイムリンクを表示", "リンク入力後に確認"],
+  ar: ["عرض رابط للاستخدام مرة واحدة", "مراجعة بعد إدخال الرابط"],
+  it: ["Mostra link monouso", "Verifica dopo aver inserito il link"],
+  ko: ["일회용 링크 표시", "링크 입력 후 검토"],
+  id: ["Tampilkan tautan sekali pakai", "Tinjau setelah memasukkan tautan"],
+  pl: ["Pokaż jednorazowy link", "Sprawdź po wpisaniu linku"],
+  hi: ["एक बार इस्तेमाल होने वाला लिंक दिखाएँ", "लिंक डालने के बाद जाँचें"],
+  "zh-Hans": ["显示一次性链接", "输入链接后审核"],
+};
 
 export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () => string | null) {
   const element = document.createElement("div");
@@ -14,7 +31,10 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
   let ceiling = 0;
   let deadline = 0;
   let busy = false;
+  let conceal: (() => void) | undefined;
   const clear = () => {
+    conceal?.();
+    conceal = undefined;
     for (const field of element.querySelectorAll("input")) field.value = "";
     element.querySelector("img")?.removeAttribute("src");
     element.replaceChildren();
@@ -39,14 +59,15 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
     element.append(field);
     return field;
   };
-  const button = (key: string, action: () => void) => {
+  const labeledButton = (label: string, action: () => void) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "set-btn";
-    btn.textContent = t(key);
+    btn.textContent = label;
     btn.onclick = () => { if (element.contains(btn)) action(); };
     element.append(btn);
   };
+  const button = (key: string, action: () => void) => labeledButton(t(key), action);
   const cancel = () => button("panel.cancel", () => reset());
   const reset = (message?: string) => {
     const old = session;
@@ -138,6 +159,41 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
       element.append(img);
       button("pair.review", () => void submit("review", {}, review));
     }));
+    const [reveal, inspect] = linkLabels[getLocale()];
+    labeledButton(reveal, () => {
+      const owner = session;
+      if (!owner || busy) return;
+      const pending = submit("link", {}, v => {
+        if (typeof v.link !== "string" || !/^braavolabs:\/\/pair\/v1#[a-f0-9]{64}$/.test(v.link) ||
+            !Number.isSafeInteger(v.expiresAtMs) || v.expiresAtMs! > Date.now() + 120000 ||
+            Object.keys(v).length !== 2 || document.hidden) return reset("pair.failed");
+        const code = document.createElement("code");
+        code.dir = "ltr";
+        code.className = "set-sub";
+        code.draggable = false;
+        code.style.userSelect = "none";
+        code.oncopy = event => event.preventDefault();
+        code.oncontextmenu = event => event.preventDefault();
+        code.textContent = v.link;
+        element.append(code);
+        protect(code);
+        labeledButton(inspect, () => void submit("review", {}, review));
+      });
+      // Cover the in-flight issue request too. clear() removes this guard
+      // before installing the one for the visible text.
+      function protect(code?: HTMLElement) {
+        const dismiss = () => { if (owner === session) reset(); };
+        globalThis.addEventListener?.("blur", dismiss);
+        document.addEventListener?.("visibilitychange", dismiss);
+        conceal = () => {
+          if (code) code.textContent = "";
+          globalThis.removeEventListener?.("blur", dismiss);
+          document.removeEventListener?.("visibilitychange", dismiss);
+        };
+      }
+      if (owner === session && busy) protect();
+      void pending;
+    });
     list();
   };
   const start = () => {

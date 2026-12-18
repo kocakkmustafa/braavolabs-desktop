@@ -313,6 +313,7 @@ enum Operation {
         password: String,
     },
     Issue,
+    Link,
     Review,
     Approve {
         fingerprint: String,
@@ -473,7 +474,7 @@ async fn transition<F: std::future::Future<Output = bool>>(
     confirm: impl FnOnce(String) -> F,
 ) -> Option<(Phase, Value)> {
     match (phase, op) {
-        (Phase::Ready, Operation::Issue) => {
+        (Phase::Ready, choice @ (Operation::Issue | Operation::Link)) => {
             let qr: Challenge = client.post("/device-pairing/v1/issue", json!({})).await?;
             let token = qr.qr_text.strip_prefix("BRAAVO-PAIR|1|")?;
             if !hex(token)
@@ -484,10 +485,15 @@ async fn transition<F: std::future::Future<Output = bool>>(
             }
             f.until.fetch_min(qr.expires_at_ms, SeqCst);
             let hash = format!("{:x}", Sha256::digest(qr.qr_text.as_bytes()));
-            Some((
-                Phase::Scanned(hash),
-                json!({"qrText":qr.qr_text,"expiresAtMs":f.until.load(SeqCst)}),
-            ))
+            // Return only the requested representation. Both advance to
+            // the same review and bind the canonical QR digest.
+            let expires = f.until.load(SeqCst);
+            let view = if matches!(choice, Operation::Link) {
+                json!({"link":qr.link,"expiresAtMs":expires})
+            } else {
+                json!({"qrText":qr.qr_text,"expiresAtMs":expires})
+            };
+            Some((Phase::Scanned(hash), view))
         }
         (Phase::Scanned(hash), Operation::Review) => {
             let r: Review = client
