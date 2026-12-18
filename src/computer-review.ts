@@ -1,6 +1,8 @@
 import type { Translator } from "./i18n";
 
-/** Local review of preview outcomes only. No driver, audit or persistence port.
+type Outcome = "shown" | "missing" | "clicked" | "unconfirmed" | "taken" | "returned" | "unchanged";
+
+/** Local review of fixed outcome codes only. No driver, audit or persistence port.
  * Recording requires a new opt-in after each session change. */
 export function createComputerReview(t: Translator) {
   const root = document.createElement("section");
@@ -24,7 +26,7 @@ export function createComputerReview(t: Translator) {
     actions.append(b);
     return b;
   };
-  const rows: Array<"shown" | "missing" | "hidden"> = [];
+  const rows: Array<Outcome | "hidden"> = [];
   let active = false;
   let enabled = false;
   let generation = 0;
@@ -44,7 +46,7 @@ export function createComputerReview(t: Translator) {
     prev.disabled = index <= 0;
     next.disabled = index >= rows.length - 1;
     redact.disabled = !rows.length || rows[index] === "hidden";
-    result.textContent = !enabled ? "" : rows.length
+    result.textContent = !active || !enabled ? "" : rows.length
       ? t("review.step", { n: index + 1, count: rows.length, result: t("review." + rows[index]) })
       : t("review.empty");
   }
@@ -72,9 +74,11 @@ export function createComputerReview(t: Translator) {
     begin() {
       if (!active || !enabled) return;
       const ticket = generation;
-      return (shown: boolean) => {
-        if (!active || !enabled || ticket !== generation) return;
-        rows.push(shown ? "shown" : "missing");
+      let recorded = false;
+      return (outcome: Outcome) => {
+        if (recorded || !active || !enabled || ticket !== generation) return;
+        recorded = true;
+        rows.push(outcome);
         if (rows.length > 20) rows.shift();
         index = rows.length - 1;
         render();

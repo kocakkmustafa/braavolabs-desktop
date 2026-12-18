@@ -96,9 +96,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let previewExpiry: ReturnType<typeof setTimeout> | undefined;
   let deadline = 0;
   let pendingRevision: number | undefined;
+  let pendingClick: ((result: "clicked" | "unconfirmed") => void) | undefined;
   const now = deps.now ?? Date.now;
-  const scope = (s: ComputerStatus) => JSON.stringify([s.generation, s.session?.id, authority(s.session),
-    s.session?.manual ?? false, s.accessibility, s.screenRecording, [...s.allowApps].sort(),
+  const scope = (s: ComputerStatus, control = authority(s.session), manual = s.session?.manual ?? false) =>
+    JSON.stringify([s.generation, s.session?.id, control, manual, s.accessibility, s.screenRecording, [...s.allowApps].sort(),
     s.apps.filter(a => a.blocked && s.allowApps.includes(a.bundleId)).map(a => a.bundleId).sort()]);
   let lastScope = "";
   let target: { sessionId: string; id: string } | undefined;
@@ -111,6 +112,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     pendingPng = undefined;
     forget.textContent = t("computer.deletePreview");
     pendingRevision = undefined;
+    pendingClick?.("unconfirmed");
+    pendingClick = undefined;
     clickTarget = pressed = undefined;
     pendingGate?.abort();
     pendingGate = undefined;
@@ -134,7 +137,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
   forget.addEventListener("click", removeImage);
   // Chat transitions also retire the local review and its opt-in.
-  const discardPreview = () => { removeImage(); review?.reset(); };
+  const discardPreview = () => { review?.reset(); removeImage(); };
   let recheckingId = "";
   const resetSession = () => {
     recheckingId = "";
@@ -260,9 +263,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
     if (s.session && active(s.session)) {
       session.id = s.session.controlId ?? s.session.id;
-      review?.setActive(ready && !s.session.manual);
+      review?.setActive(ready);
       session.readGranted = s.session.readGranted;
       expiry = setTimeout(() => {
+        handoffPending = undefined;
         statusRequest++;
         resetSession();
         renderSession({ ...s, session: null });
@@ -287,14 +291,19 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           handoffPending = transfer;
           button.disabled = true;
           statusRequest++;
-          resetSession();
+          // Retire all action authority immediately. Keep only the hidden
+          // review until the host confirms the same session and scope.
+          clearPreview();
+          session.id = "";
+          session.readGranted = false;
+          review?.suspend();
           let error: string | undefined;
           try {
             await invoke("computer_handoff", { controlId, manual: !manual, ts: Date.now() });
           } catch (e) { error = message(e); }
           if (disposed || handoffPending !== transfer) return;
           handoffPending = undefined;
-          if (await refresh() && error && !disposed && !stopping) say(error, true);
+          if (await readStatus({ controlId, manual, failed: error !== undefined }) && error && !disposed && !stopping) say(error, true);
         };
         if (!manual) takeOver = () => void change();
         button.addEventListener("click", change);
@@ -360,7 +369,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
-  async function refresh(): Promise<boolean> {
+  const refresh = () => readStatus();
+  async function readStatus(transfer?: { controlId: string; manual: boolean; failed: boolean }): Promise<boolean> {
     if (disposed || stopping || stopFailed || handoffPending) return false;
     statusFailed = false;
     const request = ++statusRequest;
@@ -369,11 +379,17 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
       const nextScope = scope(fresh);
-      if (lastScope && lastScope !== nextScope) discardPreview();
+      // Only a local handoff may rotate control without losing history.
+      // Reconstruct the pre-transfer scope from the fresh host response.
+      const sameTransfer = transfer && fresh.session?.controlId && fresh.session.id &&
+        scope(fresh, transfer.controlId, transfer.manual) === lastScope &&
+        (transfer.failed ? nextScope === lastScope :
+          fresh.session.controlId !== transfer.controlId && fresh.session.manual === !transfer.manual);
+      if (!sameTransfer && lastScope && lastScope !== nextScope) discardPreview();
       lastScope = nextScope;
       const revision = clickTarget?.revision ?? pendingRevision;
       if (revision !== undefined && revision !== fresh.session?.actions) expirePreview();
-      if (!active(fresh.session) || authority(fresh.session) !== (recheckingId || session.id) || !fresh.supported) {
+      if (!active(fresh.session) || (!sameTransfer && authority(fresh.session) !== (recheckingId || session.id)) || !fresh.supported) {
         resetSession();
       } else if (previewApp && !canRead(fresh, previewApp)) {
         clearPreview();
@@ -384,6 +400,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
+      if (transfer && sameTransfer) review?.begin()?.(transfer.failed ? "unchanged" : transfer.manual ? "returned" : "taken");
       return true;
     } catch (e) {
       if (disposed || request !== statusRequest) return false;
@@ -440,7 +457,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
     } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
     finally {
-      if (current()) recordOutcome?.(!shot.hidden);
+      if (current()) recordOutcome?.(shot.hidden ? "missing" : "shown");
       if (current() && shot.hidden) {
         pendingPng = undefined;
         clearTimeout(previewExpiry);
@@ -475,6 +492,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       clearPreview();
       armExpiry(until);
       pendingRevision = selected.revision;
+      pendingClick = review?.begin();
       forget.textContent = t("panel.cancel");
       forget.hidden = false;
       previewApp = selected.app.bundleId;
@@ -498,11 +516,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         });
         if (!current()) return;
         if (!out.ok) { say(out.reason, true); return; }
-        await refresh();
-        if (current()) say(t(out.result.ok ? "computer.clicked" : "computer.failed"), !out.result.ok);
+        const applied = await refresh();
+        if (applied && current()) {
+          pendingClick?.(out.result.ok ? "clicked" : "unconfirmed");
+          say(t(out.result.ok ? "computer.clicked" : "computer.failed"), !out.result.ok);
+        }
       } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
       finally {
         if (request === preview) {
+          if (current()) pendingClick?.("unconfirmed");
+          pendingClick = undefined;
           clearTimeout(previewExpiry);
           deadline = 0;
           pendingRevision = undefined;
