@@ -2702,3 +2702,4 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .owner-enrollment :is(.set-sub, input) { flex: 1 0 100%; min-width: 0; }
 .owner-enrollment img { max-width: 100%; image-rendering: pixelated; }
 .owner-enrollment button { white-space: normal; }
+.service-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }

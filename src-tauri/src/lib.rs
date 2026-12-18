@@ -80,6 +80,7 @@ mod daemon;
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
 mod session_menu;
+mod service;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
 mod publish;
 mod hunks;
@@ -5582,6 +5583,7 @@ pub fn run() {
             invalidate_actions,
             set_ui_locale,
             session_menu::session_menu,
+            service::background_service,
             open_release_page,
             settle_action,
             audit_recent,
