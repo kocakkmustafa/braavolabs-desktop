@@ -1,4 +1,7 @@
 {
+  "computer.take": "接管控制",
+  "computer.return": "将控制权交还给智能体",
+  "computer.manual": "你正在控制。会话仍在计时。",
   "review.note": "仅在本次会话期间将最近 20 条结果保留在内存中，不记录图像或应用名称。清空列表不会删除安全日志。",
   "review.start": "开启本地历史",
   "review.prev": "上一项",

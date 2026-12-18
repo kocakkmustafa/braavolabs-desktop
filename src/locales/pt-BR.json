@@ -1,4 +1,7 @@
 {
+  "computer.take": "Assumir o controle",
+  "computer.return": "Devolver o controle ao agente",
+  "computer.manual": "Você está no controle. O tempo continua correndo.",
   "review.note": "Os últimos 20 resultados ficam na memória só nesta sessão, sem imagens ou nomes de apps. Apagar a lista preserva o registro de segurança.",
   "review.start": "Ativar histórico local",
   "review.prev": "Anterior",

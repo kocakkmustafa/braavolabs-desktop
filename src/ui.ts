@@ -1047,7 +1047,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
       t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
-      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
+      gate: (kind, detail, signal, takeOver) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && !signal?.aborted, signal, takeOver),
     });
     activeComputerStop = computerPane.stop;
     companyPane.append(computerPane.element);
@@ -3189,6 +3189,7 @@ async function gateForToken(
   prepared?: Awaited<ReturnType<Governance["request"]>>,
   epoch = stopEpoch,
   stillCurrent: () => boolean = () => true,
+  signal?: AbortSignal, takeOver?: () => void,
 ): Promise<{ ok: true; token: string } | { ok: false; reason: string }> {
   const { gov, t } = deps;
   const stopped = () => stopsRunning > 0 || epoch !== stopEpoch || !stillCurrent();
@@ -3205,7 +3206,7 @@ async function gateForToken(
   if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
   let token = res.token;
   if (res.decision === "require-approval") {
-    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason);
+    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason, signal, takeOver);
     if (stopped() || !outcome.approved) {
       await gov.reject(res.actionId);
       return stopped() ? interrupted() : { ok: false, reason: declineReason(outcome, t) };
@@ -3235,6 +3236,7 @@ function showApprovalModal(
   actionId: string,
   detail: ActionDetail,
   reason: string,
+  signal?: AbortSignal, takeOver?: () => void,
 ): Promise<ApprovalOutcome> {
   const { t, root } = deps;
   return new Promise<ApprovalOutcome>((resolve) => {
@@ -3265,13 +3267,21 @@ function showApprovalModal(
     const btns = el("div", "approve-btns");
     const rejectBtn = el("button", "approve-reject", t("gov.rejectBtn"));
     const approveBtn = el("button", "approve-approve", t("gov.approveBtn"));
+    if (takeOver) {
+      const take = el("button", "approve-reject", t("computer.take"));
+      take.addEventListener("click", takeOver);
+      btns.append(take);
+    }
     btns.append(rejectBtn, approveBtn);
     card.append(btns);
 
     let releaseFocus: (() => void) | undefined;
     const ticker = setInterval(tick, 1000);
     const expiry = setTimeout(() => close({ approved: false, expired: true }), APPROVAL_LIFETIME_MS);
+    const abort = () => close({ approved: false });
+    signal?.addEventListener("abort", abort, { once: true });
     const close = (o: ApprovalOutcome) => {
+      signal?.removeEventListener("abort", abort);
       clearInterval(ticker);
       clearTimeout(expiry);
       releaseFocus?.();

@@ -1,4 +1,7 @@
 {
+  "computer.take": "Ambil kendali",
+  "computer.return": "Kembalikan kendali ke agen",
+  "computer.manual": "Anda memegang kendali. Waktu sesi tetap berjalan.",
   "review.note": "20 hasil terakhir disimpan di memori hanya selama sesi ini tanpa gambar atau nama aplikasi. Menghapus daftar tidak menghapus log keamanan.",
   "review.start": "Mulai riwayat lokal",
   "review.prev": "Sebelumnya",

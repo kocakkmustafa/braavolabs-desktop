@@ -1,4 +1,7 @@
 {
+  "computer.take": "제어권 가져오기",
+  "computer.return": "에이전트에 제어권 반환",
+  "computer.manual": "직접 제어 중입니다. 세션 시간은 계속 흐릅니다.",
   "review.note": "이 세션 동안 최근 결과 20개만 메모리에 보관합니다. 이미지와 앱 이름은 기록하지 않습니다. 목록을 지워도 보안 로그는 유지됩니다.",
   "review.start": "로컬 기록 시작",
   "review.prev": "이전",

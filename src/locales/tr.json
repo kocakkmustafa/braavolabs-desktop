@@ -1,4 +1,7 @@
 {
+  "computer.take": "Kontrolü devral",
+  "computer.return": "Kontrolü ajana geri ver",
+  "computer.manual": "Kontrol sizde. Oturum süresi işlemeye devam ediyor.",
   "review.note": "Son 20 önizleme sonucu yalnızca bu oturumda bellekte tutulur. Görüntü ve uygulama adı kaydedilmez. Listeyi silmek güvenlik günlüğünü etkilemez.",
   "review.start": "Yerel geçmişi başlat",
   "review.prev": "Önceki",
