@@ -108,5 +108,48 @@ it("reports failure to release a late grant after Stop", async () => {
   choose();
   control.start(control.take()!, new AbortController().signal);
   control.reset();
-  await vi.waitFor(() => expect(control.element.children[3].textContent).toContain("Could not confirm"));
+  await vi.waitFor(() => expect(control.element.children[3].textContent).toContain("release of the earlier screen wake request"));
+});
+
+it.each(["revoked", "already released", "denied", "hidden", "withdrawn"])("warns only for the affected reply on %s", async reason => {
+  const { choose, page, control, lock, request } = setup();
+  const status = control.element.children[2];
+  if (reason === "denied") request.mockRejectedValueOnce(new Error("synthetic"));
+  if (reason === "already released") lock.released = true;
+  choose();
+  const finish = control.start(control.take()!, new AbortController().signal)!;
+  expect(status.textContent).toContain("Requesting");
+  await Promise.resolve();
+  if (reason === "revoked") {
+    expect(status.textContent).toContain("Keeping");
+    lock.released = true;
+    lock.dispatchEvent(new Event("release"));
+  }
+  if (reason === "hidden") {
+    page.hidden = true;
+    page.dispatchEvent(new Event("visibilitychange"));
+    page.hidden = false;
+    page.dispatchEvent(new Event("visibilitychange"));
+  }
+  if (reason === "withdrawn") choose(false);
+  expect(status.textContent).toContain("If the device sleeps, this reply may be interrupted");
+  expect(request).toHaveBeenCalledOnce();
+  finish();
+  expect(status.textContent).toBe("");
+});
+
+it("does not let a previous release event override a newer reply", async () => {
+  const { choose, control, request, lock } = setup();
+  choose();
+  const old = control.start(control.take()!, new AbortController().signal)!;
+  await Promise.resolve();
+  old();
+  request.mockResolvedValueOnce(Object.assign(new EventTarget(), { released: false, release: vi.fn(async () => {}) }));
+  choose();
+  const finish = control.start(control.take()!, new AbortController().signal)!;
+  await Promise.resolve();
+  lock.dispatchEvent(new Event("release"));
+  old();
+  expect(control.element.children[2].textContent).toContain("Keeping");
+  finish();
 });

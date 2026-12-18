@@ -1,7 +1,9 @@
 {
+  "awake.pending": "Richiesta di mantenere lo schermo acceso…",
+  "awake.interrupted": "Schermo acceso non confermato. La sospensione può interrompere la risposta. Verifica il risultato.",
   "awake.next": "Mantieni lo schermo acceso per il prossimo messaggio locale digitato con la finestra visibile",
   "awake.active": "Schermo mantenuto acceso.",
-  "awake.failed": "Stato dello schermo non confermato.",
+  "awake.failed": "Impossibile confermare la fine della richiesta precedente di mantenere lo schermo acceso.",
   "computer.refreshPreview": "Impossibile verificare la destinazione. Acquisisci una nuova anteprima e conferma di nuovo.",
   "computer.memoryCheck": "Anteprima e verifiche prima del clic usano solo la memoria. L’anteprima resta in memoria fino alla rimozione, sostituzione o al cambio o termine della chat o della sessione di controllo.",
   "computer.choosePoint": "Seleziona un punto per richiedere un clic. Verifica la destinazione prima di approvare.",

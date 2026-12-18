@@ -1,7 +1,9 @@
 {
+  "awake.pending": "Solicitando mantener la pantalla activa…",
+  "awake.interrupted": "Pantalla activa sin confirmar. Si el dispositivo entra en reposo, la respuesta puede interrumpirse. Revisa el resultado.",
   "awake.next": "Mantener la pantalla activa para mi próximo mensaje local escrito mientras se vea esta ventana",
   "awake.active": "Pantalla activa.",
-  "awake.failed": "No se pudo confirmar el estado de la pantalla.",
+  "awake.failed": "No se pudo confirmar la cancelación de la solicitud anterior de mantener la pantalla activa.",
   "computer.refreshPreview": "No se pudo verificar el destino. Toma otra captura y vuelve a aprobar.",
   "computer.memoryCheck": "La vista previa y las verificaciones antes del clic solo usan la memoria. La vista previa queda en memoria hasta borrarla, reemplazarla o cambiar o finalizar el chat o la sesión de control.",
   "computer.choosePoint": "Selecciona un punto para solicitar un clic. Verifica el destino antes de aprobar.",
