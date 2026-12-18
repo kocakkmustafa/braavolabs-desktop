@@ -1,3 +1,4 @@
+import { mountService } from "./background-service";
 import { mountOwnerEnrollment } from "./owner-enrollment";
 import { agentInventory } from "./agent-inventory";
 import { mountSessionMenu } from "./session-menu";
@@ -1748,6 +1749,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   if (sessionMenu) {
     secAppearance.append(setRow(t("sessionMenu.title"), t("sessionMenu.note"), sessionMenu.button), sessionMenu.status);
   }
+  const service = mountService(t, tauriInvoke, import.meta.env.VITE_BRAAVO_DGR05_SERVICE === "1", () => workspaceDisposed, async () => {
+    if (daemonProbe) await daemonProbe;
+    if (!workspaceDisposed) await connectDaemon();
+  });
+  if (service) {
+    const controls = el("div", "service-controls");
+    controls.append(service.button, service.refresh);
+    secAppearance.append(setRow(t("service.title"), t("service.note"), controls), service.status);
+  }
   const secPrivacy = el("div", "sheet-sec");
   secPrivacy.append(setRow(t("settings.telemetry"), t("settings.telemetrySub")));
 
@@ -1775,6 +1785,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const pagePanels = new Map<SettingsPageId, HTMLElement>();
   let currentPage: SettingsPageId = SETTINGS_PAGE_IDS[0];
   const syncUpdateAnnouncements = () => {
+    if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
   const showPage = (id: SettingsPageId, focus = false) => {
