@@ -1,4 +1,8 @@
 {
+  "demo.open": "데모 회사 보기",
+  "demo.note": "읽기 전용 데모입니다. 결과는 예시이며 저장이나 전송, 요금 부과, 체험 횟수 차감이 없습니다.",
+  "demo.exit": "데모 종료",
+  "demo.replay": "예시 다시 보기",
   "sessionMenu.title": "메뉴 막대 또는 시스템 트레이",
   "sessionMenu.add": "아이콘 표시",
   "sessionMenu.remove": "아이콘 제거",

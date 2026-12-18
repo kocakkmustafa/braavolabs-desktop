@@ -1,4 +1,8 @@
 {
+  "demo.open": "Beispielfirma ansehen",
+  "demo.note": "Schreibgeschützte Demo mit simulierten Ergebnissen. Keine Speicherung, kein Versand, keine Kosten oder verbrauchten Testläufe.",
+  "demo.exit": "Demo verlassen",
+  "demo.replay": "Beispiel wiederholen",
   "sessionMenu.title": "Menüleiste oder Infobereich",
   "sessionMenu.add": "Symbol zeigen",
   "sessionMenu.remove": "Symbol entfernen",

@@ -1,4 +1,8 @@
 {
+  "demo.open": "Explore a demo company",
+  "demo.note": "Read-only demo. These results are simulated. Nothing is saved or sent. No charges or trial runs.",
+  "demo.exit": "Exit demo",
+  "demo.replay": "Replay example",
   "sessionMenu.title": "Menu bar or system tray",
   "sessionMenu.add": "Show icon",
   "sessionMenu.remove": "Remove icon",

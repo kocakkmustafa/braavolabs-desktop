@@ -1,4 +1,8 @@
 {
+  "demo.open": "查看演示公司",
+  "demo.note": "只读演示。结果为模拟内容。不会保存或发送任何信息，不收费，也不消耗试用次数。",
+  "demo.exit": "退出演示",
+  "demo.replay": "重播示例",
   "sessionMenu.title": "菜单栏或系统托盘",
   "sessionMenu.add": "显示图标",
   "sessionMenu.remove": "移除图标",

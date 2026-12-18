@@ -1,4 +1,8 @@
 {
+  "demo.open": "Ver empresa de ejemplo",
+  "demo.note": "Demo de solo lectura con resultados simulados. No se guarda ni envía nada. No hay cargos ni se usan pruebas.",
+  "demo.exit": "Salir de la demo",
+  "demo.replay": "Repetir ejemplo",
   "sessionMenu.title": "Barra de menús o bandeja del sistema",
   "sessionMenu.add": "Mostrar ícono",
   "sessionMenu.remove": "Quitar ícono",

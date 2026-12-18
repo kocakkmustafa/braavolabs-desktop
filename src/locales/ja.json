@@ -1,4 +1,8 @@
 {
+  "demo.open": "デモ企業を見る",
+  "demo.note": "読み取り専用のデモです。結果はシミュレーションです。保存や送信、課金、試用回数の消費はありません。",
+  "demo.exit": "デモを終了",
+  "demo.replay": "もう一度見る",
   "sessionMenu.title": "メニューバーまたはシステムトレイ",
   "sessionMenu.add": "アイコンを表示",
   "sessionMenu.remove": "アイコンを削除",

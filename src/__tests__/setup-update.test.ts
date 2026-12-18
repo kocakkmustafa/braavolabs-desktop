@@ -839,3 +839,97 @@ it("hands setup to the current local composer without dispatching or touching a 
   expect(ctx.pickMode).toHaveBeenCalledExactlyOnceWith("local");
   expect(ctx.ta.focus).toHaveBeenCalledOnce();
 });
+
+describe("offline starter demo", () => {
+  const t = makeT("en");
+  it("keeps the demo off by default", async () => {
+    stubDom();
+    const ui = mountSetup({ t, vault: createMemoryKeyVault(), storage: mem(), providers: ["openai"] });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.key.later")).click();
+    expect(el.hasButton(t("demo.open"))).toBe(false);
+    ui.dispose();
+  });
+
+  it("plays three labeled sample steps locally and discards the cursor on exit", async () => {
+    stubDom();
+    const storage = mem({ "bv.flags.starterDemo": "1" });
+    const vault = createMemoryKeyVault(), add = vi.spyOn(vault, "add");
+    const invoke = vi.fn(async () => null), onClose = vi.fn(), onLocalChat = vi.fn(), fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    let escape!: () => void;
+    const ui = mountSetup({ t, vault, storage, providers: ["openai"], invoke, onClose, onLocalChat,
+      contain: (_, dismiss) => { escape = dismiss; return () => {}; } });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.key.later")).click();
+    const finish = el.button(t("setup.finish")), local = el.button(t("setup.localChat"));
+    invoke.mockClear();
+    el.button(t("demo.open")).click();
+    finish.click();
+    local.click();
+    const old = el.button(t("setup.next"));
+    for (const agent of ["Idea Scout", "Content Writer", "Editor"]) {
+      expect(el.text()).toContain("Demo · Content Studio");
+      expect(el.text()).toContain(t("demo.note"));
+      expect(el.text()).toContain(agent);
+      expect(el.hasButton(t("setup.finish"))).toBe(false);
+      if (agent !== "Editor") el.button(t("setup.next")).click();
+    }
+    el.button(t("demo.replay")).click();
+    old.click();
+    expect(el.text()).toContain("Idea Scout");
+    el.button(t("setup.next")).click();
+    escape();
+    expect(el.text()).not.toContain("Content Writer");
+    el.button(t("demo.open")).click();
+    expect(el.text()).toContain("Idea Scout");
+    el.button(t("demo.exit")).click();
+    expect(el.hasButton(t("setup.finish"))).toBe(true);
+    expect([...storage.m.entries()]).toEqual([["bv.flags.starterDemo", "1"]]);
+    for (const fn of [fetch, invoke, add, onClose, onLocalChat]) expect(fn).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it("waits for an outstanding permission and invalidates late focus probes", async () => {
+    stubDom();
+    const storage = mem({ "bv.flags.starterDemo": "1" });
+    const report = { supported: true, accessibility: false, screenRecording: false, apps: [], allowApps: [], session: null };
+    let grant!: () => void, probe!: (value: typeof report) => void, focus!: () => void;
+    vi.stubGlobal("addEventListener", (name: string, fn: () => void) => { if (name === "focus") focus = fn; });
+    const query = vi.fn(async () => ({ state: "prompt" }));
+    const invoke = vi.fn(async (cmd: string): Promise<unknown> => cmd === "computer_status" ? report : new Promise<void>(done => { grant = done; }));
+    const ui = mountSetup({ t, invoke, vault: createMemoryKeyVault(), storage, providers: ["openai"], nav: { permissions: { query } } });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.allow")).click();
+    el.button(t("setup.skipComputer")).click();
+    el.button(t("setup.key.later")).click();
+    expect(el.hasButton(t("demo.open"))).toBe(false);
+    grant(); await flush();
+    invoke.mockImplementationOnce(() => new Promise(done => { probe = done; }));
+    focus();
+    el.button(t("demo.open")).click();
+    query.mockClear();
+    invoke.mockClear();
+    probe(report);
+    focus(); await flush();
+    expect(query).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(el.text()).toContain(t("demo.note"));
+    ui.dispose();
+  });
+
+  it("rejects invalid, executable or billable examples", async () => {
+    const { readStarterDemo } = await import("../starter-demo");
+    const content = readStarterDemo()!;
+    expect(content.version).toBe("starter-demo.v1");
+    for (const change of [{ readOnly: false }, { simulated: false }, { mode: "live" }, { id: "real" }, { version: "other" }]) {
+      expect(readStarterDemo({ ...content, ...change })).toBeNull();
+    }
+    for (const change of [{ costUsd: 1 }, { trialRunsUsed: 1 }, { steps: [] }, { steps: [{ ...content.sampleRun.steps[0], agentRole: "other" }] }]) {
+      expect(readStarterDemo({ ...content, sampleRun: { ...content.sampleRun, ...change } })).toBeNull();
+    }
+  });
+});

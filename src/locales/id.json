@@ -1,4 +1,8 @@
 {
+  "demo.open": "Lihat perusahaan demo",
+  "demo.note": "Demo hanya baca dengan hasil simulasi. Tidak ada yang disimpan atau dikirim. Tanpa biaya atau penggunaan uji coba.",
+  "demo.exit": "Keluar dari demo",
+  "demo.replay": "Ulangi contoh",
   "sessionMenu.title": "Bilah menu atau baki sistem",
   "sessionMenu.add": "Tampilkan ikon",
   "sessionMenu.remove": "Hapus ikon",
