@@ -156,6 +156,7 @@ import { composeWire, createTray, isAttachmentsEnabled, splitWire, wireExceeds, 
 import { createAttachUi, renderSentChips, type AttachUi } from "./attachments-view";
 import { version as APP_VERSION } from "../package.json";
 import { isSetupDone, isSetupEnabled } from "./setup";
+import { starterSource } from "./starter-demo";
 import { mountSetup } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
@@ -1450,7 +1451,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // BRA-UI-11: first-run setup, behind a default-OFF flag (bv.flags.setup = "1"). Flag off: nothing below is created.
   let setupUi: ReturnType<typeof mountSetup> | null = null;
   if (isSetupEnabled() && !isSetupDone()) {
-    const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog,
+    const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, demos: () => starterSource(cfg), vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog,
       onLocalChat: () => {
         if (workspaceDisposed || !isCurrentSession(cfg, workspaceOwner)) return;
         applySurface("chat");

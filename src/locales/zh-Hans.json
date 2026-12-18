@@ -1,4 +1,9 @@
 {
+  "demo.catalog": "演示目录",
+  "demo.local": "本地示例",
+  "demo.loading": "正在加载演示…",
+  "demo.unavailable": "演示不可用。可以选择本地示例。",
+  "demo.catalogNote": "请选择只读模拟。仅请求目录和所选示例。不收费，也不消耗试用次数。",
   "demo.open": "查看演示公司",
   "demo.note": "只读演示。结果为模拟内容。不会保存或发送任何信息，不收费，也不消耗试用次数。",
   "demo.exit": "退出演示",

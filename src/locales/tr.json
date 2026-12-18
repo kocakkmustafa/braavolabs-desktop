@@ -1,4 +1,9 @@
 {
+  "demo.catalog": "Demo kataloğu",
+  "demo.local": "Yerel örnek",
+  "demo.loading": "Demo yükleniyor…",
+  "demo.unavailable": "Demo kullanılamıyor. Yerel örneği seçebilirsiniz.",
+  "demo.catalogNote": "Salt okunur bir demo seçin. Yalnızca katalog ve seçtiğiniz örnek istenir. Ücret alınmaz, deneme hakkı kullanılmaz.",
   "demo.open": "Demo şirketini incele",
   "demo.note": "Salt okunur demo. Sonuçlar örnektir. Hiçbir şey kaydedilmez veya gönderilmez. Ücret alınmaz, deneme hakkı kullanılmaz.",
   "demo.exit": "Demodan çık",

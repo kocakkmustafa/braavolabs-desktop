@@ -1,8 +1,14 @@
+import { apiFetch, captureSession, isCurrentSession } from "./client";
+import type { Config } from "./config";
+import { createHostFetch } from "./host-api";
+import { withinRequestBudget } from "./request-budget";
 import { z } from "zod";
 
 // Offline snapshot of #643 content-studio. No tenant, template ID, prompts,
 // executable actions, remote fallback or path to the company creator.
-const text = z.string().trim().min(1).max(500);
+const text = z.string().trim().min(1).max(500).refine(value =>
+  !/[\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+  && !Array.from(value).some(c => c !== "\n" && /\p{Cc}/u.test(c)));
 const role = z.string().regex(/^[a-z_]{1,60}$/);
 const schema = z.object({
   version: z.literal("starter-demo.v1"), mode: z.literal("demo"),
@@ -46,4 +52,43 @@ export function readStarterDemo(value: unknown = example) {
   const roles = new Set(company.agents.map(agent => agent.role));
   if (roles.size !== company.agents.length || sampleRun.steps.some(step => !roles.has(step.agentRole))) return null;
   return result.data;
+}
+
+const entry = z.object({
+  id: z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  name: text.refine(value => value.length <= 60 && !value.includes("\n")),
+  demoAvailable: z.boolean(),
+});
+const catalog = z.object({ templates: z.array(entry).max(50) });
+export type DemoChoice = z.infer<typeof entry>;
+
+
+// Only the configured host transport may read this public catalog. No bearer,
+// browser fallback, writable route, automatic retry or request body.
+export function starterSource(cfg: Config, transport = createHostFetch(cfg.apiUrl)) {
+  if (!transport) return undefined;
+  const owner = captureSession(cfg);
+  const read = (path: string, signal: AbortSignal) => withinRequestBudget(async bounded => {
+    if (!isCurrentSession(cfg, owner)) throw Error();
+    return apiFetch(path, { cfg, auth: false, signal: bounded, fetchImpl: transport });
+  }, { signal, timeoutMs: 10_000 });
+  let advertised: DemoChoice[] = [];
+  return {
+    async list(signal: AbortSignal) {
+      advertised = [];
+      const { templates } = catalog.parse(await read("/starters", signal));
+      if (new Set(templates.map(row => row.id)).size !== templates.length ||
+          new Set(templates.map(row => row.name.toLowerCase())).size !== templates.length) throw Error();
+      advertised = templates.filter(row => row.demoAvailable);
+      return advertised.map(row => ({ ...row }));
+    },
+    async preview(choice: DemoChoice, signal: AbortSignal) {
+      const match = advertised.find(row => row.id === choice.id && row.name === choice.name);
+      if (!match) throw Error();
+      const raw = await read(`/starters/${match.id}/demo`, signal);
+      const demo = readStarterDemo(raw ?? null);
+      if (!demo || demo.company.name !== `Demo · ${match.name}`) throw Error();
+      return demo;
+    },
+  };
 }

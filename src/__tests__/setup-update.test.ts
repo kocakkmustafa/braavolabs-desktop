@@ -933,3 +933,107 @@ describe("offline starter demo", () => {
     }
   });
 });
+
+describe("starter demo catalog", () => {
+  const t = makeT("en");
+  const studio = { id: "content-studio", name: "Content Studio", demoAvailable: true };
+  const market = { id: "market-research", name: "Market Research Agent", demoAvailable: true };
+  const list = { templates: [studio, market, { id: "disabled", name: "Unavailable", demoAvailable: false }] };
+  async function fixture(reply: (path: string) => Promise<unknown>) {
+    stubDom();
+    const { starterSource } = await import("../starter-demo");
+    const { createHostFetch } = await import("../host-api");
+    const cfg = { apiUrl: "https://example.invalid/api/v1", token: "private-test", refreshToken: "private-test" };
+    const requests: Array<Record<string, unknown>> = [];
+    const transport = createHostFetch(cfg.apiUrl, { invoke: async (command, args) => {
+      if (command === "api_cancel") return;
+      expect(command).toBe("api_request");
+      const req = args!.req as Record<string, unknown>;
+      requests.push(req);
+      const body = await reply(String(req.path));
+      return { status: body === null ? 404 : 200, headers: {}, body: JSON.stringify(body) };
+    } });
+    const storage = mem({ "bv.flags.starterDemo": "1" });
+    const onLocalChat = vi.fn();
+    const ui = mountSetup({ t, storage, providers: ["openai"], vault: createMemoryKeyVault(), demos: () => starterSource(cfg, transport), onLocalChat });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    el.button(t("setup.key.later")).click();
+    expect(requests).toHaveLength(0);
+    el.button(t("demo.open")).click();
+    await flush();
+    return { ui, el, requests, storage, cfg, onLocalChat };
+  }
+
+  it("reads only the selected public example, then replays it without network or writes", async () => {
+    const { readStarterDemo } = await import("../starter-demo");
+    const sample = readStarterDemo()!;
+    sample.company.name = "Demo · Market Research Agent";
+    sample.sampleRun.brief = "Compare two fictional requests for a new workshop.";
+    const { el, requests, storage, ui, onLocalChat } = await fixture(async path => path === "/starters" ? list : sample);
+    expect(el.hasButton(t("demo.catalog") + " · Unavailable")).toBe(false);
+    el.button(t("demo.catalog") + " · " + market.name).click(); await flush();
+    expect(el.text()).toContain(sample.sampleRun.brief);
+    expect(el.text()).toContain(t("demo.catalogNote"));
+    expect(el.text()).not.toContain(t("demo.local"));
+    el.button(t("setup.next")).click();
+    el.button(t("setup.next")).click();
+    el.button(t("demo.replay")).click();
+    el.button(t("demo.open")).click();
+    expect(el.hasButton(t("demo.catalog") + " · " + studio.name)).toBe(true);
+    el.button(t("demo.exit")).click();
+    expect(requests.map(req => req.path)).toEqual(["/starters", "/starters/market-research/demo"]);
+    for (const req of requests) expect(req).toMatchObject({ method: "GET", auth: false, body: undefined });
+    expect(onLocalChat).not.toHaveBeenCalled();
+    expect(isSetupDone(storage)).toBe(false);
+    ui.dispose();
+  });
+
+  it.each(["missing", "unsafe", "duplicate", "disabled", "bidi", "multiline"])("offers an explicitly local example for %s catalog", async reason => {
+    const rows = reason === "unsafe" ? [{ ...studio, id: "../clone" }] : reason === "duplicate" ? [market, market]
+      : reason === "multiline" ? [{ ...studio, name: "fake\u2028title" }] : reason === "bidi" ? [{ ...studio, name: "fake\u202e" }] : [list.templates[2]];
+    const { el, requests, ui } = await fixture(async () => reason === "missing" ? null : { templates: rows });
+    expect(el.text()).toContain(t("demo.unavailable"));
+    el.button(t("demo.local")).click();
+    expect(el.text()).toContain(t("demo.local"));
+    expect(el.text()).toContain("Idea Scout");
+    expect(requests).toHaveLength(1);
+    ui.dispose();
+  });
+
+  it.each(["missing", "mismatch", "paid", "owner"])("never substitutes or clones on %s preview", async reason => {
+    const { readStarterDemo } = await import("../starter-demo");
+    const sample = readStarterDemo()!;
+    if (reason === "paid") Object.assign(sample.sampleRun, { costUsd: 1 });
+    const { el, requests, ui, cfg } = await fixture(async path => path === "/starters" ? list : reason === "missing" ? null : sample);
+    if (reason === "owner") cfg.token = "new-session";
+    el.button(t("demo.catalog") + " · " + (reason === "mismatch" ? market.name : studio.name)).click(); await flush();
+    expect(el.text()).toContain(t("demo.unavailable"));
+    expect(el.text()).not.toContain("Idea Scout");
+    expect(requests.map(req => req.path)).toEqual(reason === "owner" ? ["/starters"] :
+      ["/starters", reason === "mismatch" ? "/starters/market-research/demo" : "/starters/content-studio/demo"]);
+    ui.dispose();
+  });
+
+  it("never lets remote names impersonate the local example or exit button", async () => {
+    const { ui, el, requests } = await fixture(async () => ({ templates: [
+      { ...studio, name: t("demo.local") }, { ...market, name: t("demo.exit") },
+    ] }));
+    expect(el.hasButton(t("demo.catalog") + " · " + t("demo.local"))).toBe(true);
+    el.button(t("demo.local")).click();
+    expect(el.text()).toContain("Idea Scout");
+    el.button(t("demo.exit")).click();
+    expect(requests).toHaveLength(1);
+    ui.dispose();
+  });
+
+  it("discards a response after leaving the demo", async () => {
+    let resolve!: (value: unknown) => void;
+    const { ui, el } = await fixture(async () => new Promise(done => { resolve = done; }));
+    el.button(t("demo.exit")).click();
+    resolve(list); await flush();
+    expect(el.hasButton(t("setup.finish"))).toBe(true);
+    expect(el.hasButton(t("demo.catalog") + " · " + market.name)).toBe(false);
+    ui.dispose();
+  });
+});

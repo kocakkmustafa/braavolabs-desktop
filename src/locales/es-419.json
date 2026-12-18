@@ -1,4 +1,9 @@
 {
+  "demo.catalog": "Catálogo de demos",
+  "demo.local": "Ejemplo local",
+  "demo.loading": "Cargando demo…",
+  "demo.unavailable": "Demo no disponible. Puedes elegir el ejemplo local.",
+  "demo.catalogNote": "Elige una simulación de solo lectura. Solo se solicitan el catálogo y el ejemplo elegido. Sin cargos ni pruebas.",
   "demo.open": "Ver empresa de ejemplo",
   "demo.note": "Demo de solo lectura con resultados simulados. No se guarda ni envía nada. No hay cargos ni se usan pruebas.",
   "demo.exit": "Salir de la demo",
