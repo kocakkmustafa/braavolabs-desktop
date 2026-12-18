@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Tarea de ejemplo en el servidor",
+  "setup.jobPlan": "Ver plan",
+  "setup.jobBudget": "{name} · {usd} USD · Recopilar fuentes, redactar y resumir. Consume cuota y puede generar cargos. Volver no detiene la tarea.",
+  "setup.jobStart": "Aprobar e iniciar",
+  "setup.jobRefresh": "Actualizar fuente",
+  "setup.jobUnavailable": "Sin verificar. Revisa la bandeja de entrada.",
+  "setup.jobAudit": "Error de registro de auditoría.",
   "room.title": "Sala del equipo",
   "room.join": "Entrar en la sala",
   "room.leave": "Salir de la sala",

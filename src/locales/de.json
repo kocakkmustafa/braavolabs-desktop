@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Beispielaufgabe auf dem Server",
+  "setup.jobPlan": "Plan ansehen",
+  "setup.jobBudget": "{name} · {usd} USD · Quellen sammeln, Entwurf erstellen und zusammenfassen. Verbraucht Kontingent und kann Kosten verursachen. Zurück stoppt den Auftrag nicht.",
+  "setup.jobStart": "Genehmigen und starten",
+  "setup.jobRefresh": "Quelle aktualisieren",
+  "setup.jobUnavailable": "Nicht bestätigt. Posteingang prüfen.",
+  "setup.jobAudit": "Protokollierung fehlgeschlagen.",
   "room.title": "Teamraum",
   "room.join": "Raum betreten",
   "room.leave": "Raum verlassen",

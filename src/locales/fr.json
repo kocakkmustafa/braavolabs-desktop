@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Exemple de tâche serveur",
+  "setup.jobPlan": "Voir le plan",
+  "setup.jobBudget": "{name} · {usd} USD · Collecter les sources, rédiger et synthétiser. Utilise le quota et peut entraîner des frais. Revenir en arrière ne suspend pas la tâche.",
+  "setup.jobStart": "Approuver et lancer",
+  "setup.jobRefresh": "Actualiser la source",
+  "setup.jobUnavailable": "Vérification impossible. Consultez la boîte de réception.",
+  "setup.jobAudit": "Échec du journal d’audit.",
   "room.title": "Salle d’équipe",
   "room.join": "Rejoindre la salle",
   "room.leave": "Quitter la salle",

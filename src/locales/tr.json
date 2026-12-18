@@ -1,4 +1,11 @@
 {
+  "setup.jobAudit": "Denetim kaydı başarısız.",
+  "setup.jobTitle": "Sunucuda örnek görev",
+  "setup.jobPlan": "Planı göster",
+  "setup.jobBudget": "{name} · Kaynakları topla, taslak hazırla ve özetle. Bütçe {usd} USD. Başlatınca kota kullanılır ve ücret doğabilir. Geri dönmek sunucudaki işi durdurmaz.",
+  "setup.jobStart": "Onayla ve başlat",
+  "setup.jobRefresh": "Kaynağı yenile",
+  "setup.jobUnavailable": "Doğrulanamadı. Tek etkin çalışma alanı ve yapılandırılmış model gerekir. Başlatmayı denediysen gelen kutusunu kontrol et.",
   "room.title": "Ekip odası",
   "room.join": "Odaya katıl",
   "room.leave": "Odadan ayrıl",

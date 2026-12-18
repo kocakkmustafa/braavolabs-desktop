@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "서버 예시 작업",
+  "setup.jobPlan": "계획 미리 보기",
+  "setup.jobBudget": "{name} · {usd} USD · 자료 수집, 초안 작성 및 요약. 할당량을 사용하며 요금이 부과될 수 있습니다. 뒤로 가도 작업은 중단되지 않습니다.",
+  "setup.jobStart": "승인 후 시작",
+  "setup.jobRefresh": "출처 새로 고침",
+  "setup.jobUnavailable": "확인할 수 없습니다. 받은 편지함을 확인하세요.",
+  "setup.jobAudit": "감사 기록 실패",
   "room.title": "팀 회의실",
   "room.join": "입장",
   "room.leave": "퇴장",

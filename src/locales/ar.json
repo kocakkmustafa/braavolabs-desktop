@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "مهمة تجريبية على الخادم",
+  "setup.jobPlan": "عرض الخطة",
+  "setup.jobBudget": "{name} · {usd} USD · جمع المصادر وإعداد مسودة وتلخيصها. تستهلك من الحصة وقد تترتب رسوم. الرجوع لا يوقف المهمة.",
+  "setup.jobStart": "الموافقة والبدء",
+  "setup.jobRefresh": "تحديث المصدر",
+  "setup.jobUnavailable": "تعذر التحقق. راجع صندوق الوارد.",
+  "setup.jobAudit": "فشل تسجيل التدقيق.",
   "room.title": "غرفة الفريق",
   "room.join": "انضم إلى الغرفة",
   "room.leave": "غادر الغرفة",

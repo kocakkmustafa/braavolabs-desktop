@@ -3,6 +3,7 @@
  * `textContent`. Status is glyph + word + colour (colour only touches the glyph). The permission rows come from the
  * host's real answers (see setup.ts); the key value goes only to the existing key vault and is cleared at once.
  */
+import { firstJob, type JobRequest } from "./first-job";
 import { resolveOllamaHost } from "./local";
 import { localModels, supportsLocalInventory } from "./local-models";
 import { runSourceEnabled } from "./run-attribution";
@@ -10,7 +11,7 @@ import { checkModels } from "./model-fit";
 import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
 import {
-  SETTINGS_PANE, computerReady, mapPermissions, markSetupDone, planSteps, readHostStatus, readMic, requestMic, summarize,
+  isSetupEnabled, SETTINGS_PANE, computerReady, mapPermissions, markSetupDone, planSteps, readHostStatus, readMic, requestMic, summarize,
   type HostStatus, type MicReport, type PermId, type PermRow, type StepId, type Storage2, type SummaryTone,
 } from "./setup";
 
@@ -36,6 +37,7 @@ export interface SetupDeps {
   /** Focus containment for the modal (ui.ts `containDialog`). */
   contain?: (card: HTMLElement, dismiss: () => void) => () => void;
   onClose?: () => void;
+  jobRequest?: JobRequest;
   onPairPhone?: () => void;
   onLocalChat?: (model?: string) => void;
   current?: () => boolean;
@@ -79,6 +81,11 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   type Report = Awaited<ReturnType<typeof checkModels>>;
   let scan: { task: AbortController; result?: Report | null } | undefined;
   const cancelModels = () => {
+    job?.cancel();
+    if (showJob) {
+      showJob = false;
+      if (!disposed) draw(true);
+    }
     if (!scan) return;
     scan.task.abort();
     scan = undefined;
@@ -366,6 +373,39 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   }
 
   // ── ready ──
+  let showJob = false;
+  const jobEnabled = () => current() && isSetupEnabled(deps.storage) && runSourceEnabled(deps.storage);
+  const job = deps.jobRequest && firstJob(deps.jobRequest, () => showJob && jobEnabled(), t);
+
+  function jobScreen() {
+    if (!job) return;
+    const title = make("h1", "setup-title", t("setup.jobTitle"));
+    const list = make("div", "setup-list setup-models");
+    const { lines, action, budget, failed, auditFailed } = job.view();
+    const captions = { plan: "setup.jobPlan", start: "setup.jobStart", refresh: "setup.jobRefresh", loading: "demo.loading" };
+    if (budget) lines.push(t("setup.jobBudget", budget));
+    if (failed) lines.push(t("setup.jobUnavailable"));
+    if (auditFailed) lines.push(t("setup.jobAudit"));
+    list.setAttribute("role", "status");
+    for (const line of lines) list.append(make("p", "setup-row-desc", line));
+    const back = btn(t("setup.back"), "ghost", cancelModels);
+    const foot = make("div", "setup-foot");
+    foot.append(back);
+    if (action) {
+      const submit = btn(t(captions[action]), "primary", () => {
+        if (!jobEnabled()) return;
+        void job.advance(action, () => draw(true));
+      }, action === "loading");
+      submit.addEventListener("click", e => {
+        if (!e.isTrusted) e.stopImmediatePropagation();
+      }, true);
+      foot.append(submit);
+    }
+    card.replaceChildren(title, list, foot);
+    title.tabIndex = -1;
+    title.focus?.();
+  }
+
   const readyStep = () => {
     const list = make("div", "setup-list");
     const sum = summarize({ supported: host?.supported ?? null, rows: rows(), keyProvider }, t);
@@ -409,6 +449,14 @@ export function mountSetup(deps: SetupDeps): SetupUi {
         }),
       );
     }
+    if (job && jobEnabled() && !savingKey && !requestingPermission) {
+      list.className += " setup-models";
+      list.append(btn(t("setup.jobTitle"), "ghost", () => {
+        if (!jobEnabled()) return;
+        showJob = true;
+        draw(true);
+      }));
+    }
     if (showSource) list.append(make("p", "setup-row-desc", t("setup.localSource")));
     if (showCheck) {
       list.append(btn(t("models.check") + " · Ollama", "ghost", () => void checkInstalled()));
@@ -427,6 +475,8 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   function draw(focus = false) {
     if (disposed) return;
     screen++;
+    if (showJob && jobEnabled()) return jobScreen();
+    if (showJob) { showJob = false; job?.cancel(); }
     if (scan) return modelScreen(scan.result);
     if (demo && demoStep !== null) {
       if (demoStep === -1) {
@@ -499,7 +549,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     globalThis.addEventListener?.("focus", onBack);
     globalThis.document?.addEventListener?.("visibilitychange", onBack);
     if (deps.contain) release = deps.contain(card, () => {
-      if (scan) cancelModels();
+      if (scan || showJob) cancelModels();
       else if (demoStep !== null) { leaveDemo(); draw(true); }
     });
   })();

@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Contoh tugas server",
+  "setup.jobPlan": "Pratinjau rencana",
+  "setup.jobBudget": "{name} · {usd} USD · Kumpulkan sumber, buat draf dan ringkas. Memakai kuota dan mungkin berbiaya. Kembali tidak menghentikan tugas.",
+  "setup.jobStart": "Setujui dan mulai",
+  "setup.jobRefresh": "Segarkan sumber",
+  "setup.jobUnavailable": "Belum terverifikasi. Periksa kotak masuk.",
+  "setup.jobAudit": "Pencatatan audit gagal.",
   "room.title": "Ruang tim",
   "room.join": "Masuk ruang",
   "room.leave": "Keluar ruang",

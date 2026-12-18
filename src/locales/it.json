@@ -1,4 +1,11 @@
 {
+  "setup.jobTitle": "Attività di esempio sul server",
+  "setup.jobPlan": "Anteprima piano",
+  "setup.jobBudget": "{name} · {usd} USD · Raccogli fonti, crea una bozza e sintetizza. Consuma quota e può comportare costi. Tornare indietro non ferma il lavoro.",
+  "setup.jobStart": "Approva e avvia",
+  "setup.jobRefresh": "Aggiorna fonte",
+  "setup.jobUnavailable": "Verifica fallita. Controlla la posta in arrivo.",
+  "setup.jobAudit": "Registrazione di audit non riuscita.",
   "room.title": "Stanza del team",
   "room.join": "Entra nella stanza",
   "room.leave": "Esci dalla stanza",

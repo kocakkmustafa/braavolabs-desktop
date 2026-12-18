@@ -1,4 +1,11 @@
 {
+  "setup.jobAudit": "Audit logging failed.",
+  "setup.jobTitle": "Sample server task",
+  "setup.jobPlan": "Preview plan",
+  "setup.jobBudget": "{name} · Gather sources, draft and summarize. Budget USD {usd}. Starting uses quota and may incur charges. Going back does not stop a submitted job.",
+  "setup.jobStart": "Approve and start",
+  "setup.jobRefresh": "Refresh source",
+  "setup.jobUnavailable": "Unable to verify. Requires a single active workspace and a configured model. If you tried to start, check your inbox.",
   "room.title": "Team room",
   "room.join": "Join room",
   "room.leave": "Leave room",
