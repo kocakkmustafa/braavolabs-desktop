@@ -406,7 +406,12 @@ fn exposable(name: &str) -> bool {
 
 // ── State ────────────────────────────────────────────────────────────────────
 
+mod owner;
+
 pub struct ApiState {
+    owner: owner::Slot,
+    #[cfg(test)]
+    owner_fake: Option<tests::owner_transport::Responder>,
     pub(super) computer: crate::ComputerState,
     pub(super) browser: crate::BrowserHostState,
     /// The only handle to the network; its inner client is private to `gate`.
@@ -429,6 +434,9 @@ type TestPause = (&'static str, usize, std::sync::mpsc::Sender<()>, std::sync::m
 impl Default for ApiState {
     fn default() -> Self {
         Self {
+            owner: Default::default(),
+            #[cfg(test)]
+            owner_fake: None,
             computer: Default::default(),
             browser: Default::default(),
             client: gate::Sender::new(),
@@ -444,6 +452,7 @@ impl Default for ApiState {
 impl ApiState {
     // Called only while holding the credential epoch for the outgoing owner.
     pub(super) fn retire_controls(&self) {
+        self.owner.clear();
         self.computer.retire();
         self.browser.retire_owner();
     }
@@ -1106,6 +1115,7 @@ mod gate {
         pub(super) body: Option<&'a Value>,
         pub(super) sse: bool,
         pub(super) timeout: Duration,
+        pub(super) pairing: Option<&'a owner::Permit>,
     }
 
     /// A send that carries no credential still goes only where the session is
@@ -1168,7 +1178,36 @@ mod gate {
             map.insert("refreshToken".into(), Value::String(c.value.clone()));
             body = Some(Value::Object(map));
         }
-        let mut rb = state.client.client.request(out.method, out.url).header("Content-Type", "application/json");
+        // Pairing never follows redirects or retries, including HTTP/2 retries.
+        let once;
+        let mut pairing = None;
+        let client = if let Some(permit) = out.pairing {
+            if out.sse || out.method != Method::POST || refresh_in_body.is_some() {
+                return Err(SendError::Stale);
+            }
+            once = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build().map_err(|_| SendError::Refused("Pairing unavailable"))?;
+            let epoch = bearer.ok_or(SendError::Stale)?.epoch();
+            if state.current_epoch() != epoch { return Err(SendError::Stale); }
+            if let Some(raw) = permit.validate(state, epoch, &out.url, out.body).map_err(|_| SendError::Stale)? {
+                let mut h = reqwest::header::HeaderValue::from_str(&raw).map_err(|_| SendError::Stale)?;
+                h.set_sensitive(true);
+                pairing = Some(h);
+            }
+            if state.current_epoch() != epoch { return Err(SendError::Stale); }
+            ensure_locked(dir, &bearer.ok_or(SendError::Stale)?.base).map_err(SendError::Refused)?;
+            if !permit.live(state, epoch) { return Err(SendError::Stale); }
+            &once
+        } else {
+            &state.client.client
+        };
+        let mut rb = client.request(out.method, out.url).header("Content-Type", "application/json");
+        if let Some(h) = pairing {
+            rb = rb.header("X-Braavo-Pairing-Handle", h);
+        }
         if out.sse {
             rb = rb.header("Accept", "text/event-stream");
         } else {
@@ -1179,6 +1218,10 @@ mod gate {
         }
         if let Some(b) = body {
             rb = rb.body(b.to_string());
+        }
+        #[cfg(test)]
+        if let Some(fake) = state.owner_fake {
+            return Ok(fake(rb.build().expect("test request")));
         }
         let network = |e: reqwest::Error| {
             SendError::Network(if e.is_timeout() { "API request timed out" } else { "API request failed" })
@@ -1251,6 +1294,7 @@ pub fn api_cancel(state: State<'_, ApiState>, id: String) {
 }
 
 struct Prepared {
+    pairing_id: Option<std::sync::Arc<()>>,
     dir: std::path::PathBuf,
     base: Url,
     url: Url,
@@ -1266,6 +1310,7 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     // Taken BEFORE the credentials are read: a login or sign-out that lands after
     // this point makes every credential of this request stale.
     let epoch = state.current_epoch();
+    let pairing_id = state.owner.snapshot();
     let method = match req.method.to_ascii_uppercase().as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
@@ -1282,7 +1327,11 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     let base = select_base(state, dir, backend, &req.api_url)?;
     let url = resolve_url(&base, &req.path)?;
     let norm = normalized_api_path(&base, &url);
-    Ok(Prepared { dir: dir.to_path_buf(), base, url, method, norm, epoch })
+    // The raw owner/phone issuance response must never reach a renderer.
+    if norm.split('/').filter(|part| !part.is_empty()).eq(["auth", "pairing-session"]) {
+        return Err("Pairing requires native confirmation".into());
+    }
+    Ok(Prepared { pairing_id, dir: dir.to_path_buf(), base, url, method, norm, epoch })
 }
 
 /// A credential check inside `refresh`: a stale session means "no refresh, no
@@ -1328,7 +1377,7 @@ async fn refresh(
     };
     let started_at = refresh_cred.epoch();
     let url = resolve_url(&p.base, "/auth/refresh").map_err(|e| (0, e))?;
-    let out = Outgoing { method: Method::POST, url, body: None, sse: false, timeout: REQUEST_TIMEOUT };
+    let out = Outgoing { pairing: None, method: Method::POST, url, body: None, sse: false, timeout: REQUEST_TIMEOUT };
     let resp = match refresh_check(gate::send(state, &p.dir, out, None, Some(&refresh_cred)).await)? {
         Ok(r) => r,
         Err(()) => return Ok(None),
@@ -1395,6 +1444,7 @@ async fn send_authed(
         if with_refresh_body { gate::credential_for_send(state, p, backend, Which::Refresh).map_err(String::from)? } else { None };
     let has_refresh = authed && gate::has_refresh(&p.dir, backend)?;
     let out = || Outgoing {
+        pairing: None,
         method: p.method.clone(),
         url: p.url.clone(),
         body: req.body.as_ref(),
@@ -1475,6 +1525,9 @@ async fn perform_prepared(
         }
     }
     let work = async {
+        if let Some(result) = owner::mirror(state, p, backend, req).await {
+            return result;
+        }
         // Values to mask out of the response: what is stored now, and (below) after.
         let before = Masker::snapshot(dir, backend)?;
         // `/auth/logout`: the webview holds no refresh token; the host supplies it,
@@ -1641,6 +1694,7 @@ pub async fn api_stream(
 
 #[cfg(test)]
 mod tests {
+    pub(super) mod owner_transport;
     use super::*;
 
     fn base() -> Url {
@@ -2112,7 +2166,7 @@ mod tests {
         let evil = Fake::start(|_| json(r#"{"token":"x"}"#));
         lock(&dir, "http://127.0.0.1:1/api/v1"); // the lock is elsewhere
         let eb = parse_base(&evil.api()).unwrap();
-        let p = Prepared { dir: dir.clone(), url: resolve_url(&eb, "/runs").unwrap(), base: eb, method: Method::GET, norm: "/runs".into(), epoch: 0 };
+        let p = Prepared { pairing_id: None, dir: dir.clone(), url: resolve_url(&eb, "/runs").unwrap(), base: eb, method: Method::GET, norm: "/runs".into(), epoch: 0 };
         let r = run(refresh(&ApiState::default(), &p, &be, None, &gov()));
         assert!(r.is_err());
         assert!(evil.hits().is_empty(), "refresh token must not leave for an unlocked base");
@@ -2303,7 +2357,7 @@ mod tests {
         let base = parse_base(api).unwrap();
         let url = resolve_url(&base, path).unwrap();
         let norm = normalized_api_path(&base, &url);
-        Prepared { dir: dir.to_path_buf(), base, url, method: Method::GET, norm, epoch: 0 }
+        Prepared { pairing_id: None, dir: dir.to_path_buf(), base, url, method: Method::GET, norm, epoch: 0 }
     }
 
     #[test]
@@ -2365,7 +2419,7 @@ mod tests {
                     s.spawn(move || {
                         let base = parse_base(host).unwrap();
                         let url = resolve_url(&base, "/auth/login").unwrap();
-                        let p = Prepared { dir: dir.clone(), base, url, method: Method::POST, norm: "/auth/login".into(), epoch: state.current_epoch() };
+                        let p = Prepared { pairing_id: None, dir: dir.clone(), base, url, method: Method::POST, norm: "/auth/login".into(), epoch: state.current_epoch() };
                         let mut body = serde_json::json!({"token": format!("token-{name}-value"), "refreshToken": format!("refresh-{name}-value")});
                         barrier.wait();
                         // The slower login of the two is stale by then and is refused.
@@ -2869,7 +2923,7 @@ mod tests {
     // r5 ---------------------------------------------------------------------------
 
     fn outgoing_to(url: Url) -> Outgoing<'static> {
-        Outgoing { method: Method::GET, url, body: None, sse: false, timeout: Duration::from_secs(5) }
+        Outgoing { pairing: None, method: Method::GET, url, body: None, sse: false, timeout: Duration::from_secs(5) }
     }
 
     #[test]
