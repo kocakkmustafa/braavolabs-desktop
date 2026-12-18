@@ -431,7 +431,7 @@ describe("opt-in local preview review", () => {
     const f = await reviewFixture();
     await f.pane.screenshot(app);
     f.click("start");
-    expect(f.text()).toContain("Waiting for a preview");
+    expect(f.text()).toContain("Waiting for an action");
     await f.pane.screenshot(app);
     f.dispatch.mockRejectedValueOnce(Error("private error"));
     await f.pane.screenshot(app);
@@ -555,7 +555,7 @@ describe("opt-in local preview review", () => {
     pending.resolve(image);
     await work;
     expect(f.text()).not.toMatch(/Preview shown|Preview unavailable/);
-    if (boundary === "erase") expect(f.text()).toContain("Waiting for a preview");
+    if (boundary === "erase") expect(f.text()).toContain("Waiting for an action");
     else expect(f.button("start").hidden).toBe(false);
     f.pane.dispose();
   });
@@ -631,9 +631,18 @@ describe("local computer control", () => {
 });
 
 describe("supervised preview step", () => {
-  async function preview(revision = 1) {
-    vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith("computerStep") ? "1" : null });
+  async function preview(revision = 1, history = false) {
+    vi.stubGlobal("localStorage", { getItem: (key: string) => history || key.endsWith("computerStep") ? "1" : null });
     const ctx = await setup();
+    const review = ctx.root.all().find(n => n.className === "cc-review");
+    const text = () => review!.all().map(n => n.textContent).join(" ");
+    const choose = (key: string) => review!.all().find(n => n.textContent === makeT("en")("review." + key))!.handlers.get("click")!();
+    const transfer = () => ctx.root.all().find(n => n.className.includes("cc-handoff"))!.handlers.get("click")!();
+    if (history) {
+      ctx.state.session!.controlId = "one";
+      await ctx.pane.refresh();
+      choose("start");
+    }
     ctx.state.session!.actions = 1;
     ctx.state.session!.remainingSecs = 120;
     const frame = { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision };
@@ -643,11 +652,114 @@ describe("supervised preview step", () => {
       getBoundingClientRect: () => ({ left: 10, top: 20, width: 200, height: 100 }) });
     const handler = ctx.shot.handlers.get("click")! as unknown as (event: Partial<MouseEvent>) => Promise<void>;
     const down = ctx.shot.handlers.get("pointerdown")! as unknown as (event: Partial<PointerEvent>) => void;
-    return { ...ctx, click: (clientX = 60, trusted = true, press = true) => {
+    return { ...ctx, text, choose, transfer, click: (clientX = 60, trusted = true, press = true) => {
       if (press) down({ isTrusted: trusted, isPrimary: true, button: 0 });
       return handler({ isTrusted: trusted, button: 0, clientX, clientY: 45 });
     } };
   }
+
+  it("reviews ordered outcomes across verified handoffs without replay or sensitive payloads", async () => {
+    const f = await preview(1, true);
+    expect(f.text()).toContain("1 / 1 · Preview shown");
+    await f.click();
+    expect(f.text()).toContain("2 / 2 · Click sent");
+    f.choose("redact");
+    await f.transfer();
+    expect(f.text()).toContain("3 / 3 · You took control");
+    expect(f.shot.src).toBeUndefined();
+    f.handoff.mockRejectedValueOnce(Error("synthetic denial"));
+    await f.transfer();
+    expect(f.text()).toContain("4 / 4 · Control unchanged");
+    await f.transfer();
+    expect(f.text()).toContain("5 / 5 · Control returned to the agent");
+    for (const label of ["Control unchanged", "You took control", "Result hidden", "Preview shown"]) {
+      f.choose("prev");
+      expect(f.text()).toContain(label);
+      expect(f.text()).not.toMatch(/synthetic|com.example|Click sent|data:image|Notes|paused/i);
+    }
+    f.choose("next");
+    expect(f.text()).toContain("2 / 5 · Result hidden");
+    expect(f.dispatch).toHaveBeenCalledTimes(2);
+    expect(f.handoff).toHaveBeenCalledTimes(3);
+    f.choose("erase");
+    f.choose("start");
+    expect(f.text()).toContain("Waiting for an action");
+    f.pane.dispose();
+  });
+
+  it.each(["erase", "dispose", "chat", "scope", "stop"])("drops a late click after %s", async boundary => {
+    const f = await preview(1, true);
+    const wait = deferred<typeof image>();
+    f.dispatch.mockReturnValueOnce(wait.promise);
+    const action = f.click();
+    await vi.waitFor(() => expect(f.dispatch).toHaveBeenCalledTimes(2));
+    if (boundary === "erase") { f.choose("erase"); f.choose("start"); }
+    if (boundary === "dispose") f.pane.dispose();
+    if (boundary === "chat") f.pane.discardPreview();
+    if (boundary === "stop") await f.pane.stop();
+    if (boundary === "scope") { f.state.allowApps.push("other"); await f.pane.refresh(); }
+    wait.resolve(image);
+    await action;
+    expect(f.text()).not.toMatch(/Preview shown|Click sent|Click not confirmed/);
+    f.pane.dispose();
+  });
+
+  it.each(["cancel", "mismatch", "timeout"])("shows exactly one unconfirmed click on %s", async reason => {
+    vi.useFakeTimers();
+    const f = await preview(1, true);
+    const wait = deferred<typeof approved>();
+    if (reason === "mismatch") f.dispatch.mockRejectedValueOnce("preview changed");
+    else f.gate.mockReturnValueOnce(wait.promise);
+    const action = f.click();
+    if (reason === "cancel") f.root.all().find(n => n.className.includes("cc-delete"))!.handlers.get("click")!();
+    if (reason === "timeout") vi.advanceTimersByTime(60_000);
+    wait.resolve(approved);
+    await action;
+    expect(f.text()).toContain("2 / 2 · Click not confirmed");
+    expect(f.dispatch).toHaveBeenCalledTimes(reason === "mismatch" ? 2 : 1);
+    f.pane.dispose();
+  });
+
+  it.each(["session", "scope", "chat", "dispose", "stop", "expiry"])("does not restore history after handoff crosses %s", async boundary => {
+    vi.useFakeTimers();
+    const f = await preview(1, true);
+    const wait = deferred<void>();
+    f.handoff.mockReturnValueOnce(wait.promise);
+    const action = f.transfer();
+    expect(f.text()).not.toContain("Preview shown");
+    Object.assign(f.state.session!, { controlId: "paused", manual: true });
+    if (boundary === "session") f.state.session!.id = "replacement";
+    if (boundary === "scope") f.state.allowApps.push("other");
+    if (boundary === "chat") f.pane.discardPreview();
+    if (boundary === "dispose") f.pane.dispose();
+    if (boundary === "stop") await f.pane.stop();
+    if (boundary === "expiry") vi.advanceTimersByTime(120_000);
+    wait.resolve();
+    await action;
+    expect(f.text()).not.toMatch(/Preview shown|You took control/);
+    if (boundary === "expiry") expect(f.pane.session.id).toBe("");
+    f.pane.dispose();
+  });
+
+  it("starts a replacement session before an expired handoff settles", async () => {
+    vi.useFakeTimers();
+    const f = await preview(1, true);
+    const wait = deferred<void>();
+    f.handoff.mockReturnValueOnce(wait.promise);
+    const action = f.transfer();
+    vi.advanceTimersByTime(120_000);
+    Object.assign(f.state.session!, { id: "new", controlId: "second", actions: 0 });
+    await f.root.all().find(n => n.textContent === "Start session")!.handlers.get("click")!();
+    expect(f.pane.session.id).toBe("second");
+    f.choose("start");
+    const calls = f.status.mock.calls.length;
+    wait.resolve();
+    await action;
+    expect(f.status).toHaveBeenCalledTimes(calls);
+    expect(f.pane.session.id).toBe("second");
+    expect(f.text()).toContain("Waiting for an action");
+    f.pane.dispose();
+  });
 
   it("never displays a superseded frame", async () => {
     const f = await preview(2);
