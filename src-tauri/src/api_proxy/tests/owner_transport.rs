@@ -320,3 +320,5 @@ fn rejects_relay_identifiers_that_would_change_during_url_encoding() {
         }
     });
 }
+
+mod enrollment;

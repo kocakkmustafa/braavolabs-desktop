@@ -1,0 +1,536 @@
+//! Owner enrollment v1. Only native responses advance the state machine.
+use super::*;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+
+#[cfg(not(test))]
+const BASE: &str = "https://braavolabs.com/api/v1";
+#[cfg(test)]
+const BASE: &str = "https://api.example.invalid/api/v1";
+const STATUS: &str = "/device-pairing/v1/delegation/status";
+
+#[derive(Default)]
+pub(in crate::api_proxy) struct Registration(Mutex<Option<Relay>>);
+struct Relay {
+    ticket: Arc<()>,
+    epoch: u64,
+    id: Option<String>,
+    flow: Option<Arc<Flow>>,
+}
+impl Registration {
+    pub(in crate::api_proxy) fn reset(&self, state: &ApiState) {
+        let mut reg = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = reg.take().and_then(|r| r.flow) {
+            f.cancelled.store(true, SeqCst);
+        }
+        state.owner.clear();
+    }
+    pub(in crate::api_proxy) fn observe(
+        &self,
+        state: &ApiState,
+        p: &Prepared,
+        req: &ApiRequest,
+    ) -> Option<Arc<()>> {
+        if p.method != Method::POST || p.base.as_str().trim_end_matches('/') != BASE {
+            return None;
+        }
+        let epoch = state.epoch_guard();
+        if *epoch != p.epoch {
+            return None;
+        }
+        let body = req.body.as_ref()?;
+        if req.path == "/relay/sessions"
+            && req.auth != Some(false)
+            && body.get("surface")? == "desktop"
+        {
+            let ticket = Arc::new(());
+            let mut reg = self.0.lock().ok()?;
+            if let Some(f) = reg.take().and_then(|r| r.flow) {
+                f.cancelled.store(true, SeqCst);
+            }
+            state.owner.clear();
+            *reg = Some(Relay {
+                ticket: ticket.clone(),
+                epoch: *epoch,
+                id: None,
+                flow: None,
+            });
+            return Some(ticket);
+        }
+        if body.get("type") == Some(&json!("status")) && body.get("state") == Some(&json!("ended"))
+        {
+            let mut reg = self.0.lock().ok()?;
+            if reg
+                .as_ref()
+                .and_then(|r| r.id.as_ref())
+                .is_some_and(|id| req.path == format!("/relay/sessions/{id}/events"))
+            {
+                if let Some(f) = reg.take().and_then(|r| r.flow) {
+                    f.cancelled.store(true, SeqCst);
+                }
+                state.owner.clear();
+            }
+        }
+        None
+    }
+    pub(in crate::api_proxy) fn complete(&self, ticket: Arc<()>, text: &str) {
+        let Ok(mut reg) = self.0.lock() else { return };
+        if let Some(r) = reg.as_mut().filter(|r| Arc::ptr_eq(&ticket, &r.ticket)) {
+            r.id = serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|v| Some(v["sessionId"].as_str()?.to_owned()))
+                .filter(|s| identifier(s));
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(u64::MAX, |d| d.as_millis() as u64)
+}
+fn hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Challenge {
+    qr_text: String,
+    link: String,
+    expires_at_ms: u64,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Review {
+    intent_id: String,
+    device_id: String,
+    key_id: String,
+    fingerprint: String,
+    expires_at_ms: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Approved {
+    decision: String,
+    valid_until: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Denied {
+    decision: String,
+}
+#[derive(Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Device {
+    device_id: String,
+    key_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inventory {
+    devices: Vec<Device>,
+}
+
+enum Phase {
+    New,
+    Ready,
+    Scanned(String),
+    Reviewed(String, Review),
+    Approved(String, Review),
+    Bound(String, Review),
+    Listed(Vec<Device>),
+    Busy,
+}
+pub(in crate::api_proxy) struct Flow {
+    name: String,
+    cancelled: AtomicBool,
+    ceiling: u64,
+    until: AtomicU64,
+    phase: Mutex<Phase>,
+}
+impl Flow {
+    pub(super) fn bound(&self) -> bool {
+        self.phase
+            .lock()
+            .is_ok_and(|p| matches!(*p, Phase::Bound(..)))
+    }
+}
+impl Enrollment for Flow {
+    fn flow(&self) -> Option<&Flow> {
+        Some(self)
+    }
+    fn current(&self) -> bool {
+        !self.cancelled.load(SeqCst) && now() < self.until.load(SeqCst)
+    }
+    // The server must still bind the action to its task before dispatch.
+    fn permits(&self, _: &str, _: &str, _: &Value) -> bool {
+        self.current() && self.bound()
+    }
+}
+struct Client<'a> {
+    state: &'a ApiState,
+    dir: &'a Path,
+    backend: &'a dyn SecretBackend,
+    id: Arc<()>,
+}
+impl Client<'_> {
+    async fn post<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &'static str,
+        body: Value,
+    ) -> Option<T> {
+        let permit = Permit {
+            id: self.id.clone(),
+            issue: false,
+            route: Some(path),
+        };
+        if !permit.current(self.state) {
+            return None;
+        }
+        let base = parse_base(BASE).ok()?;
+        let p = Prepared {
+            dir: self.dir.to_owned(),
+            url: resolve_url(&base, path).ok()?,
+            base,
+            method: Method::POST,
+            norm: path.into(),
+            pairing_id: Some(self.id.clone()),
+            epoch: self.state.current_epoch(),
+        };
+        let mut response = post_once(self.state, &p, self.backend, &body, &permit).await?;
+        drop(body);
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 65536 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !permit.current(self.state) {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+    async fn status(&self, hash: &str, r: &Review) -> Option<u64> {
+        let v: Review = self
+            .post(STATUS, json!({"challengeHash":hash,"intentId":r.intent_id}))
+            .await?;
+        (v.intent_id == r.intent_id
+            && v.device_id == r.device_id
+            && v.key_id == r.key_id
+            && v.fingerprint == r.fingerprint
+            && v.expires_at_ms > now()
+            && v.expires_at_ms <= now().saturating_add(300000))
+        .then_some(v.expires_at_ms)
+    }
+}
+pub(super) async fn recheck(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    id: &Arc<()>,
+) -> bool {
+    let proof = state.owner.0.lock().ok().and_then(|s| {
+        s.as_ref()
+            .filter(|l| Arc::ptr_eq(id, &l.id))
+            .map(|l| l.enrollment.clone())
+    });
+    let Some(proof) = proof else { return false };
+    let Some(flow) = proof.flow() else {
+        return cfg!(test);
+    };
+    let (hash, r) = match flow.phase.lock().as_deref() {
+        Ok(Phase::Bound(hash, r)) => (hash.clone(), r.clone()),
+        _ => return false,
+    };
+    let client = Client {
+        state,
+        dir,
+        backend,
+        id: id.clone(),
+    };
+    let Some(end) = client.status(&hash, &r).await else {
+        return false;
+    };
+    flow.until.fetch_min(end, SeqCst);
+    flow.current() && flow.bound()
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum Operation {
+    Prepare,
+    Open {
+        password: String,
+    },
+    Issue,
+    Review,
+    Approve {
+        fingerprint: String,
+        password: String,
+    },
+    Deny {
+        password: String,
+    },
+    Verify,
+    List,
+    Revoke {
+        index: usize,
+    },
+    Cancel,
+}
+fn close(state: &ApiState, f: &Flow) {
+    f.cancelled.store(true, SeqCst);
+    if let Ok(mut slot) = state.owner.0.lock() {
+        if slot
+            .as_ref()
+            .and_then(|l| l.enrollment.flow())
+            .is_some_and(|other| std::ptr::eq(f, other))
+        {
+            slot.take();
+        }
+    }
+    if let Ok(mut phase) = f.phase.lock() {
+        *phase = Phase::Busy;
+    }
+}
+
+pub(in crate::api_proxy) async fn step<F: std::future::Future<Output = bool>>(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    request: Value,
+    confirm: impl FnOnce(String) -> F,
+) -> Option<Value> {
+    let mut fields = request.as_object()?.clone();
+    drop(request);
+    let name = fields.remove("flow")?.as_str()?.to_owned();
+    let relay = fields.remove("relay")?.as_str()?.to_owned();
+    if !identifier(&name) {
+        return None;
+    }
+    let op: Operation = serde_json::from_value(Value::Object(fields)).ok()?;
+    let epoch = state.current_epoch();
+    let f = {
+        let mut reg = state.relay.0.lock().ok()?;
+        let r = reg
+            .as_mut()
+            .filter(|r| r.epoch == epoch && r.id.as_ref() == Some(&relay))?;
+        if matches!(op, Operation::Prepare) {
+            if let Some(old) = r.flow.take() {
+                close(state, &old);
+            }
+            r.flow = Some(Arc::new(Flow {
+                name,
+                cancelled: AtomicBool::new(false),
+                ceiling: now().checked_add(300000)?,
+                until: AtomicU64::new(now().checked_add(300000)?),
+                phase: Mutex::new(Phase::New),
+            }));
+            return Some(json!({}));
+        }
+        r.flow.as_ref().filter(|f| f.name == name)?.clone()
+    };
+    if matches!(op, Operation::Cancel) {
+        close(state, &f);
+        return Some(json!({}));
+    }
+    let phase = std::mem::replace(&mut *f.phase.lock().ok()?, Phase::Busy);
+    let result = async {
+        if !f.current() {
+            return None;
+        }
+        if let Operation::Open { password } = op {
+            if !matches!(phase, Phase::New) || !(1..=72).contains(&password.len()) {
+                return None;
+            }
+            let mut guard = open(
+                state,
+                dir,
+                backend,
+                Consent {
+                    enabled: true,
+                    trusted_base: parse_base(BASE).ok()?,
+                    epoch,
+                    relay,
+                    prompt: Box::new(move || Some(password)),
+                    enrollment: f.clone(),
+                },
+            )
+            .await?;
+            // Transfer ownership to the absolute timeout and explicit close.
+            guard.0 = Slot::default();
+            return Some((Phase::Ready, json!({"expiresAtMs":f.until.load(SeqCst)})));
+        }
+        let client = Client {
+            state,
+            dir,
+            backend,
+            id: state
+                .owner
+                .0
+                .lock()
+                .ok()?
+                .as_ref()
+                .filter(|l| {
+                    l.enrollment
+                        .flow()
+                        .is_some_and(|other| std::ptr::eq(other, f.as_ref()))
+                })?
+                .id
+                .clone(),
+        };
+        transition(client, &f, phase, op, confirm).await
+    }
+    .await;
+    if let Some((next, view)) = result {
+        if f.current()
+            && state.current_epoch() == epoch
+            && state.owner.0.lock().ok()?.as_ref().is_some_and(|l| {
+                l.live(epoch)
+                    && l.enrollment
+                        .flow()
+                        .is_some_and(|other| std::ptr::eq(other, f.as_ref()))
+            })
+        {
+            if matches!(next, Phase::Busy) {
+                close(state, &f);
+            } else {
+                *f.phase.lock().ok()? = next;
+            }
+            return Some(view);
+        }
+    }
+    close(state, &f);
+    None
+}
+
+async fn transition<F: std::future::Future<Output = bool>>(
+    client: Client<'_>,
+    f: &Flow,
+    phase: Phase,
+    op: Operation,
+    confirm: impl FnOnce(String) -> F,
+) -> Option<(Phase, Value)> {
+    match (phase, op) {
+        (Phase::Ready, Operation::Issue) => {
+            let qr: Challenge = client.post("/device-pairing/v1/issue", json!({})).await?;
+            let token = qr.qr_text.strip_prefix("BRAAVO-PAIR|1|")?;
+            if !hex(token)
+                || qr.link != format!("braavolabs://pair/v1#{token}")
+                || qr.expires_at_ms > now().checked_add(120000)?
+            {
+                return None;
+            }
+            f.until.fetch_min(qr.expires_at_ms, SeqCst);
+            let hash = format!("{:x}", Sha256::digest(qr.qr_text.as_bytes()));
+            Some((
+                Phase::Scanned(hash),
+                json!({"qrText":qr.qr_text,"expiresAtMs":f.until.load(SeqCst)}),
+            ))
+        }
+        (Phase::Scanned(hash), Operation::Review) => {
+            let r: Review = client
+                .post(
+                    "/device-pairing/v1/delegation/review",
+                    json!({"challengeHash":hash}),
+                )
+                .await?;
+            if !hex(&r.intent_id)
+                || !hex(&r.fingerprint)
+                || !identifier(&r.device_id)
+                || !identifier(&r.key_id)
+                || r.expires_at_ms != f.until.load(SeqCst)
+            {
+                return None;
+            }
+            let view = json!({"deviceId":r.device_id,"keyId":r.key_id});
+            Some((Phase::Reviewed(hash, r), view))
+        }
+        (
+            Phase::Reviewed(hash, r),
+            decision @ (Operation::Approve { .. } | Operation::Deny { .. }),
+        ) => {
+            let (action, password) = match decision {
+                Operation::Approve {
+                    fingerprint,
+                    password,
+                } if fingerprint == r.fingerprint => ("APPROVE", password),
+                Operation::Deny { password } => ("DENY", password),
+                _ => return None,
+            };
+            if !(1..=72).contains(&password.len())
+                || !confirm(format!(
+                    "Braavolabs · {action}\nDevice: {}\nKey: {}\nSHA-256: {}",
+                    r.device_id, r.key_id, r.fingerprint
+                ))
+                .await
+            {
+                return None;
+            }
+            let body = json!({"intentId":r.intent_id,"decision":action,"fingerprint":r.fingerprint,"password":password});
+            drop(password);
+            const DECIDE: &str = "/device-pairing/v1/delegation/decide";
+            if action == "DENY" {
+                let v: Denied = client.post(DECIDE, body).await?;
+                return (v.decision == action).then(|| (Phase::Busy, json!({})));
+            }
+            let v: Approved = client.post(DECIDE, body).await?;
+            if v.decision != action
+                || v.valid_until > r.expires_at_ms
+                || v.valid_until > now().checked_add(60000)?
+            {
+                return None;
+            }
+            f.until.fetch_min(v.valid_until, SeqCst);
+            Some((
+                Phase::Approved(hash, r),
+                json!({"expiresAtMs":v.valid_until}),
+            ))
+        }
+        (Phase::Approved(hash, r), Operation::Verify) => {
+            let end = client.status(&hash, &r).await?.min(f.ceiling);
+            if !f.current() {
+                return None;
+            }
+            f.until.store(end, SeqCst);
+            Some((Phase::Bound(hash, r), json!({"expiresAtMs":end})))
+        }
+        (Phase::Ready | Phase::Bound(..), Operation::List) => {
+            let list: Inventory = client.post("/device-pairing/v1/list", json!({})).await?;
+            if !list
+                .devices
+                .iter()
+                .all(|d| identifier(&d.device_id) && identifier(&d.key_id))
+            {
+                return None;
+            }
+            let view = json!({"devices":list.devices});
+            Some((Phase::Listed(list.devices), view))
+        }
+        (Phase::Listed(list), Operation::Revoke { index }) => {
+            let d = list.get(index)?;
+            if !confirm(format!(
+                "Braavolabs · REVOKE\nDevice: {}\nKey: {}",
+                d.device_id, d.key_id
+            ))
+            .await
+            {
+                return None;
+            }
+            let v: Device = client
+                .post(
+                    "/device-pairing/v1/revoke",
+                    json!({"deviceId":d.device_id,"keyId":d.key_id,"confirmed":true}),
+                )
+                .await?;
+            (v == *d).then(|| (Phase::Busy, json!({})))
+        }
+        _ => None,
+    }
+}

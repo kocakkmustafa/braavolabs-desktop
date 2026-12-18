@@ -1,6 +1,7 @@
-//! G16 owner transport. No renderer command or automatic activation.
+//! G16 owner transport. Explicit enrollment only.
 //! Only a trusted native pairing flow can supply the original enrollment.
 use super::*;
+pub(super) mod enroll;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -10,6 +11,9 @@ const ISSUE: &str = "/auth/pairing-session";
 // Implemented by the trusted pairing flow, never by IPC fields. The guard
 // must retire on account, tenant, pair, relay, Stop or workspace changes.
 pub(super) trait Enrollment: Send + Sync {
+    fn flow(&self) -> Option<&enroll::Flow> {
+        None
+    }
     fn current(&self) -> bool;
     // Verify the exact original pair and the server-bound action. A
     // renderer-supplied actionId alone is never sufficient.
@@ -95,6 +99,7 @@ fn issued(status: StatusCode, bytes: &[u8]) -> Option<String> {
 pub(super) struct Permit {
     id: Arc<()>,
     issue: bool,
+    route: Option<&'static str>,
 }
 
 impl Permit {
@@ -147,6 +152,16 @@ impl Permit {
             drop(slot);
             return self.current(state).then_some(None).ok_or(());
         }
+        if let Some(route) = self.route {
+            if lease.enrollment.flow().is_none()
+                || resolve_url(&lease.base, route).as_ref() != Ok(url)
+            {
+                return Err(());
+            }
+            let handle = lease.handle.clone().ok_or(())?;
+            drop(slot);
+            return self.current(state).then_some(Some(handle)).ok_or(());
+        }
         if resolve_url(&lease.base, &lease.path()).as_ref() != Ok(url)
             || map.len() != 4
             || map.get("type").and_then(Value::as_str) != Some("approval-request")
@@ -180,9 +195,7 @@ impl Permit {
     }
 }
 
-// No production issuer until enrollment and revocation are available.
 // Consent is consumed once and has no serialization or logging interface.
-#[allow(dead_code)]
 pub(super) struct Consent {
     pub enabled: bool,
     pub trusted_base: Url,
@@ -192,7 +205,6 @@ pub(super) struct Consent {
     pub enrollment: Arc<dyn Enrollment>,
 }
 
-#[allow(dead_code)]
 pub(super) async fn open(
     state: &ApiState,
     dir: &Path,
@@ -265,6 +277,7 @@ pub(super) async fn open(
         let permit = Permit {
             id: id.clone(),
             issue: true,
+            route: None,
         };
         post_once(state, &p, backend, &body, &permit).await?
     };
@@ -283,6 +296,7 @@ pub(super) async fn open(
     if !(Permit {
         id: id.clone(),
         issue: true,
+        route: None,
     })
     .current(state)
     {
@@ -352,13 +366,21 @@ pub(super) async fn mirror(
             return None;
         }
         lease.handle.as_ref()?;
+        if lease.enrollment.flow().is_some_and(|f| !f.bound()) {
+            return None;
+        }
         Permit {
             id: lease.id.clone(),
             issue: false,
+            route: None,
         }
     };
     let refused = || Err("Owner mirror unavailable".to_owned());
     if req.auth == Some(false) || req.sse == Some(true) {
+        return Some(refused());
+    }
+    if !enroll::recheck(state, &p.dir, backend, &permit.id).await {
+        state.owner.retire(&permit.id);
         return Some(refused());
     }
     let status = post_once(state, p, backend, body, &permit)

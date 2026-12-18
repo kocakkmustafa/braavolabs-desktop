@@ -1,0 +1,230 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::time::{SystemTime, UNIX_EPOCH};
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+thread_local! {
+    static UNTIL:u64=now()+100000;
+    static CHECKS:Cell<u32>=const{Cell::new(0)};
+}
+fn responder(req: reqwest::Request) -> reqwest::Response {
+    let Some(route) = req.url().path().strip_prefix("/api/v1/device-pairing/v1/") else {
+        if req.url().path().ends_with("/events") {
+            CHECKS.with(|n| assert_eq!(n.get(), 2));
+        }
+        return fake(req);
+    };
+    assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
+    assert!(req.headers()[HEADER].is_sensitive());
+    assert_eq!(req.headers()["authorization"], "Bearer synthetic");
+    assert_eq!(req.method(), Method::POST);
+    let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+    let qr = format!("BRAAVO-PAIR|1|{}", "c".repeat(64));
+    let hash = format!("{:x}", Sha256::digest(qr.as_bytes()));
+    let expires = UNTIL.with(|v| *v);
+    let pair = json!({"deviceId":"phone","keyId":"key"});
+    let result = match route {
+        "issue" => {
+            assert_eq!(body, json!({}));
+            json!({"qrText":qr,"link":format!("braavolabs://pair/v1#{}","c".repeat(64)),"expiresAtMs":expires})
+        }
+        "delegation/review" | "delegation/status" => {
+            let mut end = expires;
+            if route.ends_with("status") {
+                CHECKS.with(|n| n.set(n.get() + 1));
+                assert_eq!(
+                    body,
+                    json!({"challengeHash":hash,"intentId":"d".repeat(64)})
+                );
+                end = now() + 200000;
+            } else {
+                assert_eq!(body, json!({"challengeHash":hash}));
+            }
+            json!({"deviceId":"phone","keyId":"key","intentId":"d".repeat(64),"fingerprint":"e".repeat(64),"expiresAtMs":end})
+        }
+        "delegation/decide" => {
+            let decision = &body["decision"];
+            assert_eq!(
+                body,
+                json!({"password":"fresh","fingerprint":"e".repeat(64),"intentId":"d".repeat(64),"decision":decision})
+            );
+            if decision == "DENY" {
+                json!({"decision":"DENY"})
+            } else {
+                assert_eq!(decision, "APPROVE");
+                json!({"decision":"APPROVE","validUntil":now()+50000})
+            }
+        }
+        "list" => {
+            assert_eq!(body, json!({}));
+            json!({"devices":[pair]})
+        }
+        "revoke" => {
+            assert_eq!(
+                body,
+                json!({"deviceId":"phone","keyId":"key","confirmed":true})
+            );
+            pair
+        }
+        _ => panic!(),
+    };
+    tauri::http::Response::builder()
+        .status(200)
+        .body(result.to_string())
+        .unwrap()
+        .into()
+}
+fn setup() -> (ApiState, std::path::PathBuf, MemBackend) {
+    CHECKS.with(|n| n.set(0));
+    let (mut state, dir, be) = fixture();
+    state.owner_fake = Some(responder);
+    let mut reg = request("register", BASE, "POST", "/relay/sessions");
+    reg.body = Some(json!({"surface":"desktop"}));
+    let p = prepare_in(&state, &dir, &be, &reg).unwrap();
+    let ticket = state.relay.observe(&state, &p, &reg).unwrap();
+    state.relay.complete(ticket, r#"{"sessionId":"relay_one"}"#);
+    (state, dir, be)
+}
+fn op(mut v: Value) -> Value {
+    v["relay"] = json!("relay_one");
+    v["flow"] = json!("one");
+    v
+}
+async fn call(s: &ApiState, d: &Path, b: &MemBackend, v: Value) -> Option<Value> {
+    owner::enroll::step(s, d, b, op(v), |_| async { true }).await
+}
+async fn start(s: &ApiState, d: &Path, b: &MemBackend) {
+    call(s, d, b, json!({"op":"prepare"})).await.unwrap();
+    let view = call(s, d, b, json!({"op":"open","password":"fake-password"}))
+        .await
+        .unwrap();
+    assert_eq!(view.as_object().unwrap().len(), 1);
+}
+async fn review(s: &ApiState, d: &Path, b: &MemBackend) {
+    start(s, d, b).await;
+    let qr = call(s, d, b, json!({"op":"issue"})).await.unwrap();
+    assert!(qr["qrText"].as_str().unwrap().starts_with("BRAAVO-PAIR|1|"));
+    assert_eq!(
+        call(s, d, b, json!({"op":"review"})).await.unwrap(),
+        json!({"deviceId":"phone","keyId":"key"})
+    );
+}
+fn approve() -> Value {
+    json!({"op":"approve","password":"fresh","fingerprint":"e".repeat(64)})
+}
+
+#[test]
+fn enrolled_original_rechecked_then_revoked() {
+    let (s, d, b) = setup();
+    run(async {
+        review(&s, &d, &b).await;
+        call(&s, &d, &b, approve()).await.unwrap();
+        call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+        assert_eq!(
+            perform_request(&s, &d, &b, &gov(), &event())
+                .await
+                .unwrap()
+                .status,
+            202
+        );
+        assert_eq!(
+            call(&s, &d, &b, json!({"op":"list"})).await.unwrap()["devices"][0]["deviceId"],
+            "phone"
+        );
+        call(&s, &d, &b, json!({"op":"revoke","index":0}))
+            .await
+            .unwrap();
+        assert!(s.owner.snapshot().is_none());
+    });
+}
+#[test]
+fn bad_fingerprint_explicit_denial_and_cancel_during_prompt() {
+    for i in 0..5 {
+        let (s, d, b) = setup();
+        run(async {
+            review(&s, &d, &b).await;
+            match i {
+                0 => assert!(call(
+                    &s,
+                    &d,
+                    &b,
+                    json!({"op":"approve","password":"fresh","fingerprint":"a".repeat(64)})
+                )
+                .await
+                .is_none()),
+                1 => assert!(call(&s, &d, &b, json!({"op":"deny","password":"fresh"}))
+                    .await
+                    .is_some()),
+                2 => assert!(owner::enroll::step(&s, &d, &b, op(approve()), |_| async {
+                    call(&s, &d, &b, json!({"op":"cancel"})).await.unwrap();
+                    true
+                })
+                .await
+                .is_none()),
+                3 => assert!(owner::enroll::step(&s, &d, &b, op(approve()), |_| async {
+                    s.retire_controls();
+                    true
+                })
+                .await
+                .is_none()),
+                _ => assert!(
+                    owner::enroll::step(&s, &d, &b, op(approve()), |_| async { false })
+                        .await
+                        .is_none()
+                ),
+            }
+            assert!(s.owner.snapshot().is_none());
+        });
+    }
+}
+#[test]
+fn list_cannot_prove_pair_and_generic_proxy_cannot_enroll() {
+    let (s, d, b) = setup();
+    run(async {
+        start(&s, &d, &b).await;
+        call(&s, &d, &b, json!({"op":"list"})).await.unwrap();
+        assert!(call(&s, &d, &b, json!({"op":"verify"})).await.is_none());
+        assert!(s.owner.snapshot().is_none());
+        for path in [
+            "/device-pairing/v1/issue",
+            "//device-pairing/v1/list",
+            "/device-pairing/v1/delegation/decide",
+        ] {
+            assert!(prepare_in(&s, &d, &b, &request("test", BASE, "POST", path)).is_err());
+        }
+    });
+}
+#[test]
+fn changed_pair_before_send_blocks_dispatch() {
+    let (mut s, d, b) = setup();
+    run(async {
+        review(&s, &d, &b).await;
+        call(&s, &d, &b, approve()).await.unwrap();
+        call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+        s.owner_fake = Some(|req| {
+            assert!(req.url().path().ends_with("/status"));
+            tauri::http::Response::builder().status(200).body(json!({"deviceId":"other","keyId":"key","intentId":"d".repeat(64),"fingerprint":"e".repeat(64),"expiresAtMs":now()+10000}).to_string()).unwrap().into()
+        });
+        assert!(perform_request(&s, &d, &b, &gov(), &event()).await.is_err());
+        assert!(s.owner.snapshot().is_none());
+    });
+}
+
+#[test]
+fn expired_challenge_cannot_be_reviewed() {
+    let (mut s, d, b) = setup();
+    run(async {
+        start(&s, &d, &b).await;
+        s.owner_fake = Some(|req| {
+            assert!(req.url().path().ends_with("/issue"));
+            tauri::http::Response::builder().status(200).body(json!({"qrText":format!("BRAAVO-PAIR|1|{}","c".repeat(64)),"link":format!("braavolabs://pair/v1#{}","c".repeat(64)),"expiresAtMs":now()-1}).to_string()).unwrap().into()
+        });
+        assert!(call(&s, &d, &b, json!({"op":"issue"})).await.is_none());
+        assert!(s.owner.snapshot().is_none());
+    });
+}

@@ -410,6 +410,7 @@ mod owner;
 
 pub struct ApiState {
     owner: owner::Slot,
+    relay: owner::enroll::Registration,
     #[cfg(test)]
     owner_fake: Option<tests::owner_transport::Responder>,
     pub(super) computer: crate::ComputerState,
@@ -435,6 +436,7 @@ impl Default for ApiState {
     fn default() -> Self {
         Self {
             owner: Default::default(),
+            relay: Default::default(),
             #[cfg(test)]
             owner_fake: None,
             computer: Default::default(),
@@ -452,7 +454,7 @@ impl Default for ApiState {
 impl ApiState {
     // Called only while holding the credential epoch for the outgoing owner.
     pub(super) fn retire_controls(&self) {
-        self.owner.clear();
+        self.relay.reset(self);
         self.computer.retire();
         self.browser.retire_owner();
     }
@@ -1283,6 +1285,20 @@ pub fn auth_session(app: AppHandle) -> Result<AuthSession, String> {
     gate::session(&dir, backend.as_ref())
 }
 
+#[tauri::command]
+pub async fn owner_pairing(
+    app: tauri::AppHandle, window: tauri::WebviewWindow, state: tauri::State<'_, ApiState>, request: Value,
+) -> Result<Value, String> {
+    if window.label() != crate::MAIN_WINDOW_LABEL || option_env!("BRAAVO_G16_OWNER") != Some("1") {
+        return Err("Unavailable".into());
+    }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    owner::enroll::step(&state, &dir, backend.as_ref(), request, |message| async move {
+        crate::native_confirm(&app, Some(&window), &message).await
+    }).await.ok_or_else(|| "Pairing unavailable".into())
+}
+
 /// Abort an in-flight `api_request` / `api_stream`.
 #[tauri::command]
 pub fn api_cancel(state: State<'_, ApiState>, id: String) {
@@ -1328,7 +1344,8 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     let url = resolve_url(&base, &req.path)?;
     let norm = normalized_api_path(&base, &url);
     // The raw owner/phone issuance response must never reach a renderer.
-    if norm.split('/').filter(|part| !part.is_empty()).eq(["auth", "pairing-session"]) {
+    if norm.split('/').filter(|part| !part.is_empty()).eq(["auth", "pairing-session"])
+        || norm.split('/').find(|part| !part.is_empty()) == Some("device-pairing") {
         return Err("Pairing requires native confirmation".into());
     }
     Ok(Prepared { pairing_id, dir: dir.to_path_buf(), base, url, method, norm, epoch })
@@ -1524,6 +1541,7 @@ async fn perform_prepared(
             state.retire_controls();
         }
     }
+    let registration = state.relay.observe(state, p, req);
     let work = async {
         if let Some(result) = owner::mirror(state, p, backend, req).await {
             return result;
@@ -1547,6 +1565,9 @@ async fn perform_prepared(
             // Every other body, on every path, is scrubbed before it leaves the host.
             raw.sanitized(&secrets)
         };
+        if let Some(ticket) = registration {
+            if status.is_success() { state.relay.complete(ticket, &text); }
+        }
         Ok::<ApiResponse, String>(ApiResponse { status: status.as_u16(), status_text: status_text(status), headers, body: text })
     };
     futures_util::pin_mut!(work);
