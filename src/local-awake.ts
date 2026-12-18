@@ -27,21 +27,32 @@ export function mountLocalAwake(t: Translator, host = resolveOllamaHost()) {
   let selected = false;
   let ticket: symbol | undefined;
   let end: (() => void) | undefined;
-  const hidden = () => { if (document.hidden) reset(); };
+  // Keep the notice scoped to this turn even after the lock itself is gone.
+  // Visibility loss and sentinel release are not evidence of system sleep.
+  let notice: symbol | undefined;
+  const interrupted = () => {
+    const owner = notice;
+    reset();
+    if (owner) {
+      notice = owner;
+      status.textContent = t("awake.interrupted");
+    }
+  };
+  const hidden = () => { if (document.hidden) interrupted(); };
   const release = async (lock: WakeLockSentinel) => {
     try { await lock.release(); }
     catch { warning.textContent = t("awake.failed"); }
   };
   const reset = () => {
     document.removeEventListener("visibilitychange", hidden);
-    ticket = undefined;
+    ticket = notice = undefined;
     selected = box.checked = false;
     end?.();
     status.textContent = "";
   };
   box.addEventListener("click", event => {
     if (!event.isTrusted || element.hidden || document.hidden) { reset(); return; }
-    if (!box.checked) { reset(); return; }
+    if (!box.checked) { interrupted(); return; }
     document.addEventListener("visibilitychange", hidden);
     selected = true;
   });
@@ -49,13 +60,15 @@ export function mountLocalAwake(t: Translator, host = resolveOllamaHost()) {
   function take() {
     if (!selected || !box.checked || element.hidden || document.hidden) return undefined;
     selected = false;
-    ticket = Symbol();
+    ticket = notice = Symbol();
+    status.textContent = "";
     return ticket;
   }
 
   function start(choice: symbol, signal: AbortSignal) {
     if (choice !== ticket || signal.aborted || document.hidden || element.hidden || !box.checked) return;
     ticket = undefined;
+    status.textContent = t("awake.pending");
     let sentinel: WakeLockSentinel | undefined;
     const finish = () => {
       if (end !== finish) return;
@@ -69,7 +82,7 @@ export function mountLocalAwake(t: Translator, host = resolveOllamaHost()) {
     const lost = () => {
       if (end !== finish) return;
       finish();
-      status.textContent = t("awake.failed");
+      status.textContent = t("awake.interrupted");
     };
     end = finish;
     signal.addEventListener("abort", finish, { once: true });
@@ -84,12 +97,24 @@ export function mountLocalAwake(t: Translator, host = resolveOllamaHost()) {
         status.textContent = t("awake.active");
       } catch { lost(); }
     })();
-    return finish;
+    return () => {
+      finish();
+      if (notice === choice) {
+        notice = undefined;
+        status.textContent = "";
+      }
+    };
   }
 
   return {
     element, take, start, reset,
     show(local: boolean) { element.hidden = !local; if (!local) reset(); },
-    clearPending(choice: symbol) { if (choice === ticket) reset(); },
+    clearPending(choice: symbol) {
+      if (choice === ticket) reset();
+      if (choice === notice) {
+        notice = undefined;
+        status.textContent = "";
+      }
+    },
   };
 }

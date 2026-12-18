@@ -1,7 +1,9 @@
 {
+  "awake.pending": "正在请求屏幕常亮…",
+  "awake.interrupted": "无法确认屏幕常亮。设备休眠可能中断回复，请检查结果。",
   "awake.next": "窗口可见时，为下一条手动输入的本地消息保持屏幕常亮",
   "awake.active": "屏幕保持常亮。",
-  "awake.failed": "无法确认屏幕常亮状态。",
+  "awake.failed": "无法确认上一次屏幕常亮请求是否已释放。",
   "computer.refreshPreview": "无法确认目标。请重新截图并再次批准。",
   "computer.memoryCheck": "预览和单击前的窗口检查仅使用内存。 预览会保留在内存中，直到被删除、替换，或聊天或控制会话切换或结束。",
   "computer.choosePoint": "选择一个点以请求单击。批准前请检查目标。",

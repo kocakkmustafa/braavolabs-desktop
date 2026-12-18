@@ -1,7 +1,9 @@
 {
+  "awake.pending": "Solicitando manter a tela ligada…",
+  "awake.interrupted": "Tela ligada sem confirmação. Se o dispositivo entrar em repouso, a resposta pode ser interrompida. Confira o resultado.",
   "awake.next": "Manter a tela ligada para minha próxima mensagem local digitada enquanto a janela estiver visível",
   "awake.active": "Tela mantida ligada.",
-  "awake.failed": "Não foi possível confirmar o estado da tela.",
+  "awake.failed": "Não foi possível confirmar o fim da solicitação anterior de manter a tela ligada.",
   "computer.refreshPreview": "Não foi possível verificar o alvo. Faça outra captura e aprove novamente.",
   "computer.memoryCheck": "A prévia e as verificações antes do clique usam apenas a memória. A prévia fica na memória até ser excluída, substituída ou até a troca ou o fim da conversa ou da sessão de controle.",
   "computer.choosePoint": "Selecione um ponto para solicitar um clique. Confira o alvo antes de aprovar.",

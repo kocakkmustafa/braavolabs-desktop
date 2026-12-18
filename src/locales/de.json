@@ -1,7 +1,9 @@
 {
+  "awake.pending": "Bildschirmaktivität wird angefordert…",
+  "awake.interrupted": "Wachzustand unbestätigt. Im Ruhezustand kann die Antwort abbrechen. Ergebnis prüfen.",
   "awake.next": "Bei der nächsten getippten lokalen Nachricht den Bildschirm bei sichtbarem Fenster wach halten",
   "awake.active": "Bildschirm bleibt an.",
-  "awake.failed": "Wachzustand nicht bestätigt.",
+  "awake.failed": "Das Ende der vorherigen Bildschirmaktivierung konnte nicht bestätigt werden.",
   "computer.refreshPreview": "Ziel nicht bestätigt. Neue Vorschau aufnehmen und erneut bestätigen.",
   "computer.memoryCheck": "Vorschau und Fensterprüfungen vor dem Klick verwenden nur den Arbeitsspeicher. Die Vorschau bleibt bis zum Löschen, Ersetzen, Wechsel oder Ende des Chats oder der Steuerung im Speicher.",
   "computer.choosePoint": "Punkt für einen Klick auswählen. Ziel vor der Freigabe prüfen.",
