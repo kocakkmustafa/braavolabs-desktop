@@ -16,7 +16,7 @@ function local(name: string) {
   };
   visit(workspace); if (!found) throw Error(`Missing actual companion closure ${name}`); return found;
 }
-const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStopper=null;\n${["compBridge", "startingCompanion", "compMirror", "companionEnv", "baseGov", "syncComp", "stopCompanion", "startCompanion"].map(local).join("\n")}\n({start:startCompanion,stop:stopCompanion,dispose:()=>{workspaceDisposed=true;return stopCompanion()},bridge:()=>compBridge,stopper:()=>activeRelayStopper});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStopper=null;\n${["compBridge", "startingCompanion", "compMirror", "companionEnv", "baseGov", "syncComp", "stopActivity", "stopCompanion", "startCompanion"].map(local).join("\n")}\n({start:startCompanion,stop:stopCompanion,dispose:()=>{workspaceDisposed=true;return stopCompanion()},bridge:()=>compBridge,stopper:()=>activeRelayStopper});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 function fixture() {
   const cfg: Config = { apiUrl: "https://synthetic.invalid/api/v1", token: "A-token" };
@@ -32,7 +32,7 @@ function fixture() {
     constructor(_transport: unknown, handlers: any, readonly options: { onContinuityGap(): void }) { this.handlers = handlers; bridges.push(this); }
   }
   // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
-  const sandbox: Record<string, unknown> = { pairing: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
+  const sandbox: Record<string, unknown> = { activityEnabled: false, pairing: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
     activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
