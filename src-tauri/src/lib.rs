@@ -5565,6 +5565,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
             api_proxy::auth_session,
+            api_proxy::owner_pairing,
             api_proxy::api_request,
             api_proxy::api_stream,
             api_proxy::api_cancel,

@@ -1,3 +1,4 @@
+import { mountOwnerEnrollment } from "./owner-enrollment";
 import { agentInventory } from "./agent-inventory";
 import { mountSessionMenu } from "./session-menu";
 import { mountLocalAwake } from "./local-awake";
@@ -1565,7 +1566,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const compStatus = el("div", "set-sub mono", t("settings.companionOff"));
   compStatus.setAttribute("role", "status");
   compToggle.setAttribute("aria-label", t("settings.companionTitle"));
-  const syncComp = () => { compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
+  const pairing = tauriInvoke && import.meta.env.VITE_BRAAVO_G16_OWNER === "1"
+    ? mountOwnerEnrollment(t, tauriInvoke, () => compBridge?.getSessionId() ?? null)
+    : undefined;
+  const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const stopCompanion = async () => {
     deps.gov = baseGov;
@@ -1641,6 +1645,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         onContinuityGap: () => {
           if (!ownsBridge()) return;
           gap = true;
+          pairing?.reset();
           compStatus.textContent = t("settings.companionGap");
         },
       });
@@ -1692,6 +1697,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     compStatus,
     setRow(t("settings.companionPhone"), t("settings.companionPhoneSub")),
   );
+
+  if (pairing) secComp.append(pairing.element);
 
   // GOVERNANCE — the real per-action policy table (gov.policy(), pure) + kill.
   const policyList = el("div", "policy-list");
@@ -1771,6 +1778,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
   const showPage = (id: SettingsPageId, focus = false) => {
+    if (id !== "companion") pairing?.hide();
     currentPage = id;
     syncUpdateAnnouncements();
     for (const pid of SETTINGS_PAGE_IDS) {
@@ -1806,7 +1814,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let releaseSettingsFocus: (() => void) | undefined;
   sheet.setAttribute("aria-label", t("settings.title"));
   const setSettings = (open: boolean) => {
-    if (!open) keysSec.clearSecret();
+    if (!open) { keysSec.clearSecret(); pairing?.hide(); }
     settingsOpen = open;
     syncUpdateAnnouncements();
     backdrop.style.display = open ? "flex" : "none";

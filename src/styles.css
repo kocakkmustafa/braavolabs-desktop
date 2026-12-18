@@ -2691,3 +2691,14 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 /* BRA-ADAY-8: dir=ltr değerleri RTL kartta sağa yaslı kalsın (yalnız ar) */
 :root[dir="rtl"] .pb-line[dir="ltr"],
 :root[dir="rtl"] .changes-dir .changes-file[dir="ltr"] { text-align: right; }
+
+.owner-enrollment:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.owner-enrollment :is(.set-sub, input) { flex: 1 0 100%; min-width: 0; }
+.owner-enrollment img { max-width: 100%; image-rendering: pixelated; }
+.owner-enrollment button { white-space: normal; }

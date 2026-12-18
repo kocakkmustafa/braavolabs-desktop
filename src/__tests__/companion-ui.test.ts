@@ -32,7 +32,7 @@ function fixture() {
     constructor(_transport: unknown, handlers: any, readonly options: { onContinuityGap(): void }) { this.handlers = handlers; bridges.push(this); }
   }
   // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
-  const sandbox: Record<string, unknown> = { cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
+  const sandbox: Record<string, unknown> = { pairing: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
     activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
