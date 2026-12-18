@@ -21,6 +21,11 @@ type Nav = {
   mediaDevices?: { getUserMedia(c: { audio: boolean }): Promise<{ getTracks(): Array<{ stop(): void }> }> };
 };
 
+export function pairingSteps(t: Translate): string {
+  const rtl = globalThis.document?.documentElement?.dir === "rtl";
+  return [t("settings.companionTitle"), t("pair.start"), t("pair.qr")].join(rtl ? " ← " : " → ");
+}
+
 export interface SetupDeps {
   t: Translate;
   invoke?: Invoke;
@@ -31,6 +36,7 @@ export interface SetupDeps {
   /** Focus containment for the modal (ui.ts `containDialog`). */
   contain?: (card: HTMLElement, dismiss: () => void) => () => void;
   onClose?: () => void;
+  onPairPhone?: () => void;
   onLocalChat?: (model?: string) => void;
   current?: () => boolean;
   demos?: () => ReturnType<typeof starterSource>;
@@ -389,7 +395,20 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
     const showCheck = canCheck() && !savingKey && !requestingPermission;
     const showSource = localSource();
-    if (showCheck || showSource) list.className += " setup-models";
+    const pair = deps.onPairPhone;
+    const showPair = pair && !savingKey && !requestingPermission;
+    if (showCheck || showSource || showPair) list.className += " setup-models";
+    if (showPair) {
+      list.append(
+        make("p", "setup-row-desc", pairingSteps(t)),
+        btn(t("setup.finish") + " · " + t("settings.page.companion"), "ghost", () => {
+          if (!current()) return;
+          markSetupDone(deps.storage);
+          close();
+          pair();
+        }),
+      );
+    }
     if (showSource) list.append(make("p", "setup-row-desc", t("setup.localSource")));
     if (showCheck) {
       list.append(btn(t("models.check") + " · Ollama", "ghost", () => void checkInstalled()));

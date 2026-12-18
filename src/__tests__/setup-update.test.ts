@@ -305,6 +305,32 @@ describe("permission rows come from real reports", () => {
 describe("setup flow (flag on)", () => {
   const t = makeT("en");
   const status = (over: Record<string, unknown> = {}) => ({ supported: true, accessibility: false, screenRecording: false, apps: [], allowApps: [], session: null, ...over });
+  const phone = t("setup.finish") + " · " + t("settings.page.companion");
+  it("hands off once to phone settings only from a current ready screen", async () => {
+    stubDom();
+    let active = true;
+    const storage = mem(), onPairPhone = vi.fn(), onClose = vi.fn(), onLocalChat = vi.fn();
+    const ui = mountSetup({ t, vault: createMemoryKeyVault(), storage, providers: ["openai"],
+      onPairPhone, onClose, onLocalChat, current: () => active });
+    await ui.ready;
+    const el = ui.element as unknown as El;
+    expect(el.hasButton(phone)).toBe(false);
+    el.button(t("setup.key.later")).click();
+    expect(el.text()).toContain(t("pair.qr"));
+    const open = el.button(phone);
+    active = false;
+    open.click();
+    expect(isSetupDone(storage)).toBe(false);
+    expect(onPairPhone).not.toHaveBeenCalled();
+    active = true;
+    open.click(); open.click();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onPairPhone).toHaveBeenCalledOnce();
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onPairPhone.mock.invocationCallOrder[0]);
+    expect(onLocalChat).not.toHaveBeenCalled();
+    expect(isSetupDone(storage)).toBe(true);
+  });
+
   it("opens local chat once after skipping a provider key, without vault writes", async () => {
     stubDom();
     const vault = createMemoryKeyVault(), storage = mem();
@@ -314,6 +340,7 @@ describe("setup flow (flag on)", () => {
     const el = ui.element as unknown as El;
     expect(el.text()).toContain("Ollama");
     el.button(t("setup.key.later")).click();
+    expect(el.hasButton(phone)).toBe(false);
     const open = el.button(t("setup.localChat"));
     expect(onLocalChat).not.toHaveBeenCalled();
     open.click(); open.click();

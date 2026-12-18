@@ -162,7 +162,7 @@ import { createAttachUi, renderSentChips, type AttachUi } from "./attachments-vi
 import { version as APP_VERSION } from "../package.json";
 import { isSetupDone, isSetupEnabled } from "./setup";
 import { starterSource } from "./starter-demo";
-import { mountSetup } from "./setup-view";
+import { mountSetup, pairingSteps } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
 import { createBrowserPane } from "./browser-pane";
@@ -1458,9 +1458,16 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   win.append(titlebar, ...(update ? [update.banner] : []), shell);
   root.append(win);
   // BRA-UI-11: first-run setup, behind a default-OFF flag (bv.flags.setup = "1"). Flag off: nothing below is created.
+  const ownerPairingEnabled = !!tauriInvoke && import.meta.env.VITE_BRAAVO_G16_OWNER === "1";
   if (isSetupEnabled() && !isSetupDone()) {
     const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, demos: () => starterSource(cfg), vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog,
       current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
+      onPairPhone: ownerPairingEnabled ? () => {
+        if (workspaceDisposed || stopsRunning || !isCurrentSession(cfg, workspaceOwner)) return;
+        showPage("companion");
+        setSettings(true);
+        compToggle.focus();
+      } : undefined,
       onLocalChat: (model) => {
         if (workspaceDisposed || !isCurrentSession(cfg, workspaceOwner)) return;
         applySurface("chat");
@@ -1577,7 +1584,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const compStatus = el("div", "set-sub mono", t("settings.companionOff"));
   compStatus.setAttribute("role", "status");
   compToggle.setAttribute("aria-label", t("settings.companionTitle"));
-  const pairing = tauriInvoke && import.meta.env.VITE_BRAAVO_G16_OWNER === "1"
+  const pairing = tauriInvoke && ownerPairingEnabled
     ? mountOwnerEnrollment(t, tauriInvoke, () => compBridge?.getSessionId() ?? null)
     : undefined;
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
@@ -1715,7 +1722,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   secComp.append(
     compRow,
     compStatus,
-    setRow(t("settings.companionPhone"), t("settings.companionPhoneSub")),
+    pairing ? setRow(t("pair.start"), pairingSteps(t))
+      : setRow(t("settings.companionPhone"), t("settings.companionPhoneSub")),
   );
 
   if (pairing) secComp.append(pairing.element);
