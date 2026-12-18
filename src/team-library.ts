@@ -132,6 +132,7 @@ const snapshot = z
   })
   .strict();
 const pending = z.object({
+  snapshotSchemaVersion: z.literal(1).optional(),
   id,
   slug,
   name: label,
