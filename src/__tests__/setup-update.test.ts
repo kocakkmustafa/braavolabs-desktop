@@ -1043,10 +1043,10 @@ describe("optional installed model assessment during setup", () => {
   const check = t("models.check") + " · Ollama";
   const draft = (model: string) => t("setup.draft", { model });
   const reply = (data: unknown) => ({ ok: true, json: async () => data });
-  async function start(flag = "1", memory: unknown = 4 * 2 ** 30) {
+  async function start(flag = "1", memory: unknown = 4 * 2 ** 30, source = "0") {
     stubDom();
     let active = true;
-    const storage = mem({ "bv.flags.localModels": flag, "bv.flags.starterDemo": "1" });
+    const storage = mem({ "bv.flags.localModels": flag, "bv.flags.starterDemo": "1", "bv.flags.runCostSource": source });
     const onLocalChat = vi.fn();
     const invoke = vi.fn(async (cmd: string) => cmd === "model_free_bytes" ? memory : null);
     const transport = vi.fn(async (url: string, init: RequestInit) => {
@@ -1065,6 +1065,47 @@ describe("optional installed model assessment during setup", () => {
     return { ui, el, storage, onLocalChat, transport, invoke, expire: () => { active = false; } };
   }
   const settle = async () => { for (let i = 0; i < 6; i++) await flush(); };
+
+  it("keeps the source notice local to ready and model choices without fetching a server run", async () => {
+    const { ui, el, transport, onLocalChat } = await start("1", undefined, "1");
+    expect(el.text()).toContain(t("setup.localSource"));
+    el.button(t("demo.open")).click();
+    expect(el.text()).not.toContain(t("setup.localSource"));
+    el.button(t("demo.exit")).click();
+    expect(transport).not.toHaveBeenCalled();
+    el.button(check).click(); await settle();
+    expect(el.text()).toContain(t("setup.localSource"));
+    expect(el.hasButton(draft("tiny:v1"))).toBe(true);
+    expect(el.text()).not.toContain(t("inbox.cost.tenant"));
+    expect(transport.mock.calls.map(([url]) => url)).toEqual(["tags", "show", "show", "show", "show"]
+      .map(path => "http://localhost:11434/api/" + path));
+    expect(onLocalChat).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it.each(["local", "external", "disabled", "unreadable", "no-chat"])("keeps saved keys separate from %s draft evidence", async kind => {
+    stubDom();
+    const vault = createMemoryKeyVault();
+    await vault.add("openai", "synthetic-value");
+    const storage = mem({ "bv.flags.runCostSource": kind === "disabled" ? "0" : "1" });
+    if (kind === "unreadable") storage.getItem = () => { throw Error("blocked"); };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const host = kind === "external"
+      ? vi.spyOn(await import("../local"), "resolveOllamaHost").mockReturnValue("https://example.invalid")
+      : undefined;
+    try {
+      const ui = mountSetup({ t, vault, storage, providers: ["openai"],
+        onLocalChat: kind === "no-chat" ? undefined : vi.fn() });
+      await ui.ready;
+      const text = (ui.element as unknown as El).text();
+      expect(text.includes(t("setup.localSource"))).toBe(kind === "local");
+      for (const label of ["synthetic-value", "example.invalid", t("inbox.cost.tenant"),
+        t("inbox.cost.default"), t("inbox.cost.fallback")]) expect(text).not.toContain(label);
+      expect(fetch).not.toHaveBeenCalled();
+      ui.dispose();
+    } finally { host?.mockRestore(); }
+  });
 
   it("uses only explicit loopback metadata and opens the chosen local draft after exiting demo", async () => {
     const { el, storage, transport, onLocalChat } = await start();

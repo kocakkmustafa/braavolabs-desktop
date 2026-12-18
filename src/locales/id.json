@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "Obrolan lokal memakai Ollama di komputer ini. Aplikasi tidak mengirim kunci penyedia. Draf tidak memuat informasi pembayar.",
   "setup.estimated": "Memori diperkirakan cukup",
   "setup.draft": "Buat draf tugas lokal dengan {model}",
   "demo.catalog": "Katalog demo",

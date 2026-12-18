@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "Yerel sohbet bu bilgisayardaki Ollama’yı kullanır. Uygulama sağlayıcı anahtarı göndermez. Taslakta ödeyen bilgisi yoktur.",
   "setup.estimated": "Tahminen belleğe sığar",
   "setup.draft": "{model} ile yerel görev taslağı aç",
   "demo.catalog": "Demo kataloğu",

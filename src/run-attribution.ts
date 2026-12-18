@@ -1,5 +1,10 @@
 import type { Translator } from "./i18n";
 
+export function runSourceEnabled(storage?: Pick<Storage, "getItem">): boolean {
+  try { return (storage ?? globalThis.localStorage)?.getItem("bv.flags.runCostSource") === "1"; }
+  catch { return false; }
+}
+
 // Exact reportedModel IDs in platform #625. Never display arbitrary wire strings.
 const models = new Set([
   "claude-opus-5-5",

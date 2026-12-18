@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "로컬 채팅은 이 컴퓨터의 Ollama를 사용합니다. 앱은 제공업체 키를 전송하지 않습니다. 초안에는 결제자 정보가 없습니다.",
   "setup.estimated": "메모리가 충분할 것으로 예상됨",
   "setup.draft": "{model} 모델로 로컬 작업 초안 작성",
   "demo.catalog": "데모 카탈로그",

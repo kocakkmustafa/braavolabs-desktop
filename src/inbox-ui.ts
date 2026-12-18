@@ -3,7 +3,7 @@ import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
 import { createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
-import { observedSources } from "./run-attribution";
+import { observedSources, runSourceEnabled } from "./run-attribution";
 import { listApprovals } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
@@ -64,9 +64,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (disposed) return;
     notifier.feed(pending);
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
-    let showSources = false;
-    try { showSources = globalThis.localStorage?.getItem("bv.flags.runCostSource") === "1"; }
-    catch { /* opt-in only */ }
+    const showSources = runSourceEnabled();
     for (const b of INBOX_BUCKETS) {
       const sec = document.createElement("section");
       const h = document.createElement("h3");

@@ -1,4 +1,5 @@
 {
+  "setup.localSource": "O chat local usa o Ollama neste computador. O aplicativo não envia chaves de provedor. O rascunho não indica quem paga.",
   "setup.estimated": "Memória estimada suficiente",
   "setup.draft": "Criar rascunho de tarefa local com {model}",
   "demo.catalog": "Catálogo de demos",
