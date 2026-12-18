@@ -3,7 +3,7 @@
  * `textContent`. Status is glyph + word + colour (colour only touches the glyph). The permission rows come from the
  * host's real answers (see setup.ts); the key value goes only to the existing key vault and is cleared at once.
  */
-import { readStarterDemo } from "./starter-demo";
+import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
 import {
   SETTINGS_PANE, computerReady, mapPermissions, markSetupDone, planSteps, readHostStatus, readMic, requestMic, summarize,
@@ -28,6 +28,7 @@ export interface SetupDeps {
   contain?: (card: HTMLElement, dismiss: () => void) => () => void;
   onClose?: () => void;
   onLocalChat?: () => void;
+  demos?: () => ReturnType<typeof starterSource>;
 }
 export interface SetupUi { element: HTMLElement; ready: Promise<void>; dispose(): void }
 
@@ -56,10 +57,23 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   let disposed = false;
   let demoStep: number | null = null;
   let screen = 0;
-  const demo = (() => {
+  const localDemo = (() => {
     try { return (deps.storage ?? globalThis.localStorage)?.getItem("bv.flags.starterDemo") === "1" ? readStarterDemo() : null; }
     catch { return null; }
   })();
+  const source = localDemo ? deps.demos?.() : undefined;
+  let demo = localDemo;
+  let choices: DemoChoice[] = [];
+  let loading: AbortController | undefined;
+  let unavailable = false;
+  const leaveDemo = () => {
+    loading?.abort();
+    loading = undefined;
+    choices = [];
+    unavailable = false;
+    demo = localDemo;
+    demoStep = null;
+  };
   let requestingPermission = false;
   let savingKey = false;
   let submittedProvider: string | undefined;
@@ -74,7 +88,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   const close = () => {
     if (disposed) return;
-    disposed = true; release?.(); release = undefined;
+    disposed = true; leaveDemo(); release?.(); release = undefined;
     globalThis.removeEventListener?.("focus", onBack);
     globalThis.document?.removeEventListener?.("visibilitychange", onBack);
     root.remove(); deps.onClose?.();
@@ -237,6 +251,31 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     return [make("h1", "setup-title", t("setup.key.title")), make("p", "setup-sub", t("setup.key.sub")), fields, foot];
   };
 
+  async function browse(choice?: DemoChoice) {
+    if (disposed || loading || !source) return;
+    const task = new AbortController();
+    loading = task;
+    unavailable = false;
+    demoStep = -1;
+    draw(true);
+    try {
+      if (choice) {
+        const result = await source.preview(choice, task.signal);
+        if (loading !== task) return;
+        demo = result;
+        demoStep = 0;
+      } else {
+        const items = await source.list(task.signal);
+        if (loading !== task) return;
+        choices = items;
+        unavailable = !items.length;
+      }
+    } catch { if (loading === task) unavailable = true; }
+    finally {
+      if (loading === task) { loading = undefined; draw(true); }
+    }
+  }
+
   // ── ready ──
   const readyStep = () => {
     const list = make("div", "setup-list");
@@ -267,6 +306,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
     if (demo && !savingKey && !requestingPermission) list.append(btn(t("demo.open"), "ghost", () => {
       refreshRevision++;
+      if (source) { void browse(); return; }
       demoStep = 0;
       draw(true);
     }));
@@ -284,21 +324,39 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     if (disposed) return;
     screen++;
     if (demo && demoStep !== null) {
+      if (demoStep === -1) {
+        const title = make("h1", "setup-title", t("demo.open"));
+        const list = make("div", "setup-list demo-choices");
+        if (loading) list.append(make("p", "setup-sub", t("demo.loading")));
+        else {
+          if (unavailable) list.append(make("p", "setup-err", t("demo.unavailable")));
+          for (const choice of choices) list.append(btn(t("demo.catalog") + " · " + choice.name, "ghost", () => void browse(choice)));
+          list.append(btn(t("demo.local"), "ghost", () => { demo = localDemo; demoStep = 0; draw(true); }));
+        }
+        card.replaceChildren(title, make("p", "setup-sub", t("demo.catalogNote")), list,
+          btn(t("demo.exit"), "ghost", () => { leaveDemo(); draw(true); }));
+        title.tabIndex = -1;
+        title.focus?.();
+        return;
+      }
       const { company, sampleRun } = demo;
       const at = demoStep;
       const step = sampleRun.steps[at];
       const agent = company.agents.find(a => a.role === step.agentRole)!;
-      const title = make("h1", "setup-title", company.name);
-      const row = make("div", "setup-row-text");
+      const title = make("h1", "setup-title", t(demo === localDemo ? "demo.local" : "demo.catalog") + " · " + company.name);
+      const row = make("div", "setup-row-text demo-preview");
       row.append(make("b", undefined, String(at + 1) + " / " + sampleRun.steps.length + " · " + agent.name + " · " + step.name),
         make("p", undefined, step.output));
       const foot = make("div", "setup-foot");
-      const move = (index: number | null) => { demoStep = index; draw(true); };
+      const move = (index: number | null) => { if (index === null) leaveDemo(); else demoStep = index; draw(true); };
       foot.append(btn(t("demo.exit"), "ghost setup-foot-start", () => move(null)));
+      if (choices.length) foot.append(btn(t("demo.open"), "ghost", () => {
+        demo = localDemo; unavailable = false; move(-1);
+      }));
       if (at > 0) foot.append(btn(t("setup.back"), "ghost", () => move(at - 1)));
       const last = at + 1 === sampleRun.steps.length;
       foot.append(btn(t(last ? "demo.replay" : "setup.next"), "primary", () => move(last ? 0 : at + 1)));
-      card.replaceChildren(title, make("p", "setup-sub", t("demo.note")),
+      card.replaceChildren(title, make("p", "setup-sub", t(demo === localDemo ? "demo.note" : "demo.catalogNote")),
         make("b", undefined, sampleRun.name), make("p", "setup-row-desc", sampleRun.brief), row, foot);
       title.tabIndex = -1;
       title.focus?.();
@@ -336,7 +394,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     globalThis.addEventListener?.("focus", onBack);
     globalThis.document?.addEventListener?.("visibilitychange", onBack);
     if (deps.contain) release = deps.contain(card, () => {
-      if (demoStep !== null) { demoStep = null; draw(true); }
+      if (demoStep !== null) { leaveDemo(); draw(true); }
     });
   })();
   return { element: root, ready, dispose: close };

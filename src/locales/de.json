@@ -1,4 +1,9 @@
 {
+  "demo.catalog": "Demokatalog",
+  "demo.local": "Lokales Beispiel",
+  "demo.loading": "Demo wird geladen…",
+  "demo.unavailable": "Demo nicht verfügbar. Sie können das lokale Beispiel wählen.",
+  "demo.catalogNote": "Schreibgeschützte Simulation wählen. Nur Katalog und gewähltes Beispiel werden abgerufen. Keine Kosten oder Testläufe.",
   "demo.open": "Beispielfirma ansehen",
   "demo.note": "Schreibgeschützte Demo mit simulierten Ergebnissen. Keine Speicherung, kein Versand, keine Kosten oder verbrauchten Testläufe.",
   "demo.exit": "Demo verlassen",

@@ -1,4 +1,9 @@
 {
+  "demo.catalog": "Katalog demo",
+  "demo.local": "Contoh lokal",
+  "demo.loading": "Memuat demo…",
+  "demo.unavailable": "Demo tidak tersedia. Anda dapat memilih contoh lokal.",
+  "demo.catalogNote": "Pilih simulasi hanya baca. Hanya katalog dan contoh pilihan yang diminta. Tanpa biaya atau penggunaan uji coba.",
   "demo.open": "Lihat perusahaan demo",
   "demo.note": "Demo hanya baca dengan hasil simulasi. Tidak ada yang disimpan atau dikirim. Tanpa biaya atau penggunaan uji coba.",
   "demo.exit": "Keluar dari demo",

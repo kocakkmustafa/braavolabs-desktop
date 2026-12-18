@@ -1,4 +1,9 @@
 {
+  "demo.catalog": "Demo catalog",
+  "demo.local": "Local example",
+  "demo.loading": "Loading demo…",
+  "demo.unavailable": "Demo unavailable. You can choose the local example.",
+  "demo.catalogNote": "Choose a read-only simulation. Only the catalog and selected example are requested. No charges or trial runs.",
   "demo.open": "Explore a demo company",
   "demo.note": "Read-only demo. These results are simulated. Nothing is saved or sent. No charges or trial runs.",
   "demo.exit": "Exit demo",
