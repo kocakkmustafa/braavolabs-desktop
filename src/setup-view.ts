@@ -3,6 +3,9 @@
  * `textContent`. Status is glyph + word + colour (colour only touches the glyph). The permission rows come from the
  * host's real answers (see setup.ts); the key value goes only to the existing key vault and is cleared at once.
  */
+import { resolveOllamaHost } from "./local";
+import { localModels, supportsLocalInventory } from "./local-models";
+import { checkModels } from "./model-fit";
 import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
 import {
@@ -27,10 +30,11 @@ export interface SetupDeps {
   /** Focus containment for the modal (ui.ts `containDialog`). */
   contain?: (card: HTMLElement, dismiss: () => void) => () => void;
   onClose?: () => void;
-  onLocalChat?: () => void;
+  onLocalChat?: (model?: string) => void;
+  current?: () => boolean;
   demos?: () => ReturnType<typeof starterSource>;
 }
-export interface SetupUi { element: HTMLElement; ready: Promise<void>; dispose(): void }
+export interface SetupUi { element: HTMLElement; ready: Promise<void>; cancelModels(): void; dispose(): void }
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag);
@@ -57,6 +61,22 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   let disposed = false;
   let demoStep: number | null = null;
   let screen = 0;
+  const modelHost = resolveOllamaHost();
+  const canCheck = () => {
+    try {
+      return !!deps.invoke && !!deps.onLocalChat &&
+        supportsLocalInventory(modelHost) &&
+        (deps.storage ?? globalThis.localStorage)?.getItem("bv.flags.localModels") === "1";
+    } catch { return false; }
+  };
+  type Report = Awaited<ReturnType<typeof checkModels>>;
+  let scan: { task: AbortController; result?: Report | null } | undefined;
+  const cancelModels = () => {
+    if (!scan) return;
+    scan.task.abort();
+    scan = undefined;
+    if (!disposed) draw(true);
+  };
   const localDemo = (() => {
     try { return (deps.storage ?? globalThis.localStorage)?.getItem("bv.flags.starterDemo") === "1" ? readStarterDemo() : null; }
     catch { return null; }
@@ -88,14 +108,14 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   const close = () => {
     if (disposed) return;
-    disposed = true; leaveDemo(); release?.(); release = undefined;
+    disposed = true; cancelModels(); leaveDemo(); release?.(); release = undefined;
     globalThis.removeEventListener?.("focus", onBack);
     globalThis.document?.removeEventListener?.("visibilitychange", onBack);
     root.remove(); deps.onClose?.();
   };
 
   const refreshStatus = async () => {
-    if (disposed || demoStep !== null) return;
+    if (disposed || scan || demoStep !== null) return;
     // Focus and visibility changes can trigger overlapping checks.
     const revision = ++refreshRevision;
     let report: HostStatus | null;
@@ -170,7 +190,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   };
   /** Re-read the real state (after System Settings, or when the user comes back to this window). */
   const recheck = async () => {
-    if (disposed || demoStep !== null || requestingPermission) return;
+    if (disposed || scan || demoStep !== null || requestingPermission) return;
     await refreshStatus();
     // The key form has no permission status. Replacing it on focus would
     // discard the selection and any in-progress input.
@@ -276,6 +296,62 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     }
   }
 
+  const current = () => !disposed && (deps.current?.() ?? true);
+  const checkInstalled = async () => {
+    if (!current() || !canCheck() || scan) return;
+    refreshRevision++;
+    const task = new AbortController();
+    scan = { task };
+    const owned = () => scan?.task === task && current() && canCheck();
+    draw(true);
+    try {
+      const { sizes } = await localModels({ host: modelHost, signal: task.signal, current: owned });
+      if (!owned()) return;
+      const result = await checkModels(modelHost, sizes, () => deps.invoke!("model_free_bytes"), task.signal, owned);
+      if (owned()) scan.result = result;
+    } catch {
+      if (owned()) scan.result = null;
+    } finally {
+      if (scan?.task === task) {
+        if (owned()) draw(true);
+        else cancelModels();
+      }
+    }
+  };
+
+  const openLocal = (model?: string) => {
+    if (!current() || steps[idx] !== "ready" || (model && !canCheck())) return;
+    markSetupDone(deps.storage);
+    close();
+    if (model) deps.onLocalChat?.(model);
+    else deps.onLocalChat?.();
+  };
+
+  function modelScreen(result?: Report | null) {
+    const title = make("h1", "setup-title", t("models.manage"));
+    const list = make("div", "setup-list setup-models");
+    const back = btn(t("setup.back"), "ghost", cancelModels);
+    if (result === undefined) list.append(make("p", "setup-sub", t("company.loading")));
+    else if (!result) list.append(make("p", "setup-err", t("chat.localUnreachable", { host: modelHost })));
+    else if (!result.rows.length) list.append(make("p", "setup-sub", t("models.empty")));
+    else {
+      const mib = (bytes?: number) => bytes === undefined ? "?" : Math.ceil(bytes / 2 ** 20);
+      if (result.recommended) list.append(make("b", undefined, t("models.best", { model: result.recommended })));
+      for (const row of result.rows) {
+        const item = make("div", "setup-row-text");
+        const fit = t(row.fit === "estimated" ? "setup.estimated" : "models.fit." + row.fit);
+        item.append(make("b", undefined, row.model), make("span", "setup-row-desc",
+          [fit, t("models.tools." + row.tools), t("models.ram", { need: mib(row.requiredBytes), free: mib(result.freeBytes) })].join(" · ")));
+        if (row.fit === "estimated") item.append(btn(t("setup.draft", { model: row.model }),
+          row.model === result.recommended ? "primary" : "ghost", () => openLocal(row.model)));
+        list.append(item);
+      }
+    }
+    card.replaceChildren(title, make("p", "setup-sub", t("models.advisory")), back, list);
+    title.tabIndex = -1;
+    title.focus?.();
+  }
+
   // ── ready ──
   const readyStep = () => {
     const list = make("div", "setup-list");
@@ -304,18 +380,17 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const foot = make("div", "setup-foot");
     if (host?.supported && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
+    if (canCheck() && !savingKey && !requestingPermission) {
+      list.className += " setup-models";
+      list.append(btn(t("models.check") + " · Ollama", "ghost", () => void checkInstalled()));
+    }
     if (demo && !savingKey && !requestingPermission) list.append(btn(t("demo.open"), "ghost", () => {
       refreshRevision++;
       if (source) { void browse(); return; }
       demoStep = 0;
       draw(true);
     }));
-    if (deps.onLocalChat) foot.append(btn(t("setup.localChat"), "ghost", () => {
-      if (disposed || steps[idx] !== "ready") return;
-      markSetupDone(deps.storage);
-      close();
-      deps.onLocalChat?.();
-    }));
+    if (deps.onLocalChat) foot.append(btn(t("setup.localChat"), "ghost", () => openLocal()));
     foot.append(btn(t("setup.finish"), "primary", () => { markSetupDone(deps.storage); close(); }));
     return [make("h1", "setup-title", t("setup.ready.title")), make("p", "setup-sub", t("setup.ready.sub")), list, foot];
   };
@@ -323,6 +398,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   function draw(focus = false) {
     if (disposed) return;
     screen++;
+    if (scan) return modelScreen(scan.result);
     if (demo && demoStep !== null) {
       if (demoStep === -1) {
         const title = make("h1", "setup-title", t("demo.open"));
@@ -394,8 +470,9 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     globalThis.addEventListener?.("focus", onBack);
     globalThis.document?.addEventListener?.("visibilitychange", onBack);
     if (deps.contain) release = deps.contain(card, () => {
-      if (demoStep !== null) { leaveDemo(); draw(true); }
+      if (scan) cancelModels();
+      else if (demoStep !== null) { leaveDemo(); draw(true); }
     });
   })();
-  return { element: root, ready, dispose: close };
+  return { element: root, ready, cancelModels, dispose: close };
 }

@@ -1254,10 +1254,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void daemon.abort(turn.conversationId).catch(() => daemon.cancelStream(turn.conversationId));
     if (disconnect) { daemonTurn = null; void daemon.cancelStream(turn.conversationId); }
   };
+  let setupUi: ReturnType<typeof mountSetup> | null = null;
   const stopDispatch = (hard = false) => {
     const compare = hard ? compareOperation?.hardStop() : undefined;
     companyPanel?.discardReview();
     localModels?.reset();
+    setupUi?.cancelModels();
     localAwake?.reset();
     chatMotionVersion += 1;
     stopDaemonTurn(true);
@@ -1449,13 +1451,20 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   win.append(titlebar, ...(update ? [update.banner] : []), shell);
   root.append(win);
   // BRA-UI-11: first-run setup, behind a default-OFF flag (bv.flags.setup = "1"). Flag off: nothing below is created.
-  let setupUi: ReturnType<typeof mountSetup> | null = null;
   if (isSetupEnabled() && !isSetupDone()) {
     const setup = setupUi = mountSetup({ t, invoke: tauriInvoke, demos: () => starterSource(cfg), vault: { list: () => deps.vault.list(), add: keysSec.addFromSetup }, providers: DIRECT_PROVIDERS, nav: globalThis.navigator as never, contain: containDialog,
-      onLocalChat: () => {
+      current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
+      onLocalChat: (model) => {
         if (workspaceDisposed || !isCurrentSession(cfg, workspaceOwner)) return;
         applySurface("chat");
         pickMode("local");
+        if (model) {
+          localModelInput.value = model;
+          if (!ta.value && !attachTray?.items().length) {
+            ta.value = t("chat.suggest.c.prompt");
+            ta.dispatchEvent(new Event("input"));
+          }
+        }
         ta.focus();
       },
     });

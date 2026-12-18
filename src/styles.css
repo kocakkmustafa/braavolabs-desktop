@@ -2653,7 +2653,8 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .setup-row { display: flex; align-items: center; gap: var(--space-3); min-height: 60px; padding: var(--space-3); border-radius: var(--r-card); background: var(--surface-card); }
 .demo-choices { max-height: 44vh; overflow-y: auto; }
 .demo-choices .setup-btn { flex-shrink: 0; white-space: normal; overflow-wrap: anywhere; }
-.setup-card:has(.demo-choices), .setup-card:has(.demo-preview) { max-height: 100%; overflow-y: auto; overflow-wrap: anywhere; }
+.setup-models .setup-btn { white-space: normal; overflow-wrap: anywhere; }
+.setup-card:has(.setup-models), .setup-card:has(.demo-choices), .setup-card:has(.demo-preview) { max-height: 100%; overflow-y: auto; overflow-wrap: anywhere; }
 .setup-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .setup-row-text b { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); font-weight: 600; font-size: var(--fs-body); }
 .setup-row-desc { font-size: var(--fs-small); color: var(--text-sub); }

@@ -1,4 +1,6 @@
 {
+  "setup.estimated": "Se estima que cabe en memoria",
+  "setup.draft": "Preparar una tarea local con {model}",
   "demo.catalog": "Catálogo de demos",
   "demo.local": "Ejemplo local",
   "demo.loading": "Cargando demo…",

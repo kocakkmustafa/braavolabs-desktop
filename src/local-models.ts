@@ -6,6 +6,10 @@ import { boundedJson, withinRequestBudget } from "./request-budget";
 type Transport = (url: string, init: RequestInit) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
 type Options = { signal: AbortSignal; host: string; current?: () => boolean; fetchImpl?: Transport };
 
+export function supportsLocalInventory(host: string): boolean {
+  return host === DEFAULT_OLLAMA_HOST || host === "http://127.0.0.1:11434";
+}
+
 export function validLocalTag(name: string): boolean {
   return name.length <= 128 && /^[a-z0-9][a-z0-9_-]*([.][a-z0-9_-]+)*:[a-z0-9][a-z0-9_-]*([.][a-z0-9_-]+)*$/.test(name)
     && !/(^|[-:_.])cloud($|[-:_.])/.test(name);
@@ -14,7 +18,7 @@ export function validLocalTag(name: string): boolean {
 // Only the local Ollama library. Do not accept registry URLs, credentials,
 // redirects, or a remote build override for a disk-changing operation.
 export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string>; sizes: Map<string, unknown> }> {
-  if (o.host !== DEFAULT_OLLAMA_HOST && o.host !== "http://127.0.0.1:11434") throw Error("Unsupported host");
+  if (!supportsLocalInventory(o.host)) throw Error("Unsupported host");
   if (pull !== undefined && !validLocalTag(pull)) throw Error("Invalid model tag");
   return withinRequestBudget(async signal => {
     const request = async (path: string, init: RequestInit = {}) => {
@@ -57,7 +61,7 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
   const host = resolveOllamaHost();
   try { if (localStorage.getItem("bv.flags.localModels") !== "1") return null; }
   catch { return null; }
-  if (host !== DEFAULT_OLLAMA_HOST && host !== "http://127.0.0.1:11434") return null;
+  if (!supportsLocalInventory(host)) return null;
 
   const root = document.createElement("div");
   root.className = "compare-controls";
