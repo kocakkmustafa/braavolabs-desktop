@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "Attività di esempio sul server",
   "setup.jobPlan": "Anteprima piano",
   "setup.jobBudget": "{name} · {usd} USD · Raccogli fonti, crea una bozza e sintetizza. Consuma quota e può comportare costi. Tornare indietro non ferma il lavoro.",

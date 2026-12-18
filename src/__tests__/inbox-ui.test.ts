@@ -143,3 +143,23 @@ describe("optional run cost observations", () => {
       { token: "private" }, { keySource: "private" }].map(fields => ({ ...info, sources: [{ ...source, ...fields }] })),
   ])("hides absent or unsafe attribution %#", async value => expect(await rows(value)).toEqual([]));
 });
+
+const receipt = { id: "rc1", runId: "r1", outcome: "COMPLETED", resultStatus: "UNVERIFIED",
+  contentHash: "a".repeat(64), createdAt: "2026-01-01T00:00:00Z", approvalIds: [], evidence: [] };
+const missing = { status:"unavailable", source:null, value:null, reason:"no calls" };
+const pack = { version:1, receipt, runId:"r1", packHash:"b".repeat(64), truncated:false,
+  code:{ commits:missing, pullRequest:{...missing, reason:"yalnız dry-run: gerçek PR açılmadı"}, tests:missing, diff:missing, ci:missing } };
+it("opens the matching server evidence and distinguishes unverified dry runs", async () => {
+  const host = stubDom();
+  vi.stubGlobal("fetch", async (url:string) => {
+    if (url.endsWith("/runs/r1/receipt")) return res(200, receipt);
+    if (url.endsWith("/runs/r1/evidence")) return res(200, pack);
+    if (url.includes("bucket=done")) return res(200, {runs:[{id:"r1",state:"COMPLETED",resultStatus:"UNVERIFIED"}]});
+    return res(200, []);
+  });
+  mountInbox(host as unknown as HTMLElement, cfg(), t).open();
+  await flush();
+  expect(host.all().some(e => e.textContent === "Unverified")).toBe(true);
+  await host.button("Show server evidence").handlers.get("click")!();
+  expect(host.all().some(e => e.textContent.includes("UNAVAILABLE · yalnız dry-run"))).toBe(true);
+});

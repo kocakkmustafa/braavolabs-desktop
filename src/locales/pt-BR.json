@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "Tarefa de exemplo no servidor",
   "setup.jobPlan": "Ver plano",
   "setup.jobBudget": "{name} · {usd} USD · Coletar fontes, redigir e sintetizar. Consome cota e pode gerar custos. Voltar não interrompe a tarefa.",

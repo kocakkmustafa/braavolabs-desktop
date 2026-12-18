@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "Przykładowe zadanie na serwerze",
   "setup.jobPlan": "Zobacz plan",
   "setup.jobBudget": "{name} · {usd} USD · Zbierz źródła, utwórz szkic i podsumuj. Zużywa limit i może kosztować. Powrót nie zatrzymuje zadania.",

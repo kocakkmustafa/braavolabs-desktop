@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "サーバーのサンプルタスク",
   "setup.jobPlan": "計画を確認",
   "setup.jobBudget": "{name} · {usd} USD · 資料収集、下書き、要約。利用枠を消費し、料金が発生する場合があります。戻っても停止しません。",

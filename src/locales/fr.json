@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "Exemple de tâche serveur",
   "setup.jobPlan": "Voir le plan",
   "setup.jobBudget": "{name} · {usd} USD · Collecter les sources, rédiger et synthétiser. Utilise le quota et peut entraîner des frais. Revenir en arrière ne suspend pas la tâche.",

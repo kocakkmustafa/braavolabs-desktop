@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "Tarea de ejemplo en el servidor",
   "setup.jobPlan": "Ver plan",
   "setup.jobBudget": "{name} · {usd} USD · Recopilar fuentes, redactar y resumir. Consume cuota y puede generar cargos. Volver no detiene la tarea.",

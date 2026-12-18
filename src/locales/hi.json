@@ -1,4 +1,7 @@
 {
+  "inbox.evidence": "Show server evidence",
+  "inbox.unverified": "Unverified",
+  "inbox.unchecked": "Receipt not checked",
   "setup.jobTitle": "सर्वर पर नमूना कार्य",
   "setup.jobPlan": "योजना देखें",
   "setup.jobBudget": "{name} · {usd} USD · स्रोत जुटाएँ, मसौदा बनाएँ और सार लिखें। कोटा लगेगा और शुल्क लग सकता है। वापस जाने से काम नहीं रुकेगा।",
