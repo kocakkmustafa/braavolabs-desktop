@@ -650,6 +650,18 @@ describe("supervised preview step", () => {
     pane.dispose();
   });
 
+  it("requires a new preview and approval after a host content mismatch", async () => {
+    const { pane, gate, dispatch, click, shot, root } = await preview();
+    dispatch.mockRejectedValueOnce("preview changed");
+    await click();
+    expect(root.all().some(n => n.textContent.includes("Capture a new preview and approve again"))).toBe(true);
+    expect(shot.src).toBeUndefined();
+    await click();
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    pane.dispose();
+  });
+
   it.each(["stop", "delete", "reject", "permission"])("blocks delayed or repeated clicks after %s", async reason => {
     const { pane, gate, dispatch, click, state } = await preview();
     const wait = deferred<typeof approved>();

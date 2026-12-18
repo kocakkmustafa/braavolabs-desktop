@@ -24,11 +24,11 @@ export interface ComputerStatus {
 }
 
 /** The host command for an already-gated action: the same fields the gate bound. */
-export function tauriComputerDriver(invoke: Invoke): ComputerDriver {
+export function tauriComputerDriver(invoke: Invoke, supervised = false): ComputerDriver {
   return {
     async dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> {
       const { detail } = computerActionToGate(action, app, sessionId);
-      const input = { op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value };
+      const input = { ...(supervised && action.op === "screenshot" ? { supervised: true } : {}), op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value };
       const out = (await invoke("computer_dispatch", { token, input, ts: Date.now() })) as ComputerResult;
       return { ok: out.ok, pointsWidth: out.pointsWidth, pointsHeight: out.pointsHeight, revision: out.revision, png: out.png, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
     },
@@ -39,7 +39,11 @@ export interface ComputerPaneDeps { t: Translator; invoke: Invoke; gate: (...arg
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
-  const driver = tauriComputerDriver(invoke);
+  const stepEnabled = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerStep") === "1"; }
+    catch { return false; }
+  })();
+  const driver = tauriComputerDriver(invoke, stepEnabled);
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -57,7 +61,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const forget = el("button", "set-btn cc-delete", t("computer.deletePreview"));
   forget.type = "button";
   forget.hidden = true;
-  root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, el("p", "cp-hint", t("computer.retention")), sessionBox, status, forget, shot);
+  root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, el("p", "cp-hint", t(stepEnabled ? "computer.memoryCheck" : "computer.retention")), sessionBox, status, forget, shot);
 
   const review = (() => {
     try {
@@ -76,10 +80,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let stopFailed = false;
   let statusRequest = 0;
   let statusFailed = false;
-  const stepEnabled = (() => {
-    try { return globalThis.localStorage?.getItem("bv.flags.computerStep") === "1"; }
-    catch { return false; }
-  })();
   let clickTarget: { app: TargetApp; width: number; height: number; revision: number } | undefined;
   let pressed: typeof clickTarget;
   let pendingGate: AbortController | undefined;
@@ -399,7 +399,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         return;
       }
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
-    } catch (e) { if (current()) say(message(e), true); }
+    } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
     finally {
       if (current()) recordOutcome?.(!shot.hidden);
       if (current() && shot.hidden) { previewApp = ""; forget.hidden = true; }
@@ -442,7 +442,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         if (!out.ok) { say(out.reason, true); return; }
         await refresh();
         if (current()) say(t(out.result.ok ? "computer.clicked" : "computer.failed"), !out.result.ok);
-      } catch (e) { if (current()) say(message(e), true); }
+      } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
       finally { if (current()) previewApp = ""; }
     });
   }

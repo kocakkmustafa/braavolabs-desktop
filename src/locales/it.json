@@ -1,4 +1,6 @@
 {
+  "computer.refreshPreview": "Impossibile verificare la destinazione. Acquisisci una nuova anteprima e conferma di nuovo.",
+  "computer.memoryCheck": "Anteprima e verifiche prima del clic usano solo la memoria. L’anteprima resta in memoria fino alla rimozione, sostituzione o al cambio o termine della chat o della sessione di controllo.",
   "computer.choosePoint": "Seleziona un punto per richiedere un clic. Verifica la destinazione prima di approvare.",
   "computer.clicked": "Clic inviato. Acquisisci una nuova immagine per continuare.",
   "computer.take": "Prendi il controllo",

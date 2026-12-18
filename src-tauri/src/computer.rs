@@ -110,6 +110,39 @@ pub fn settings_anchor(pane: &str) -> &'static str {
 // ── session ─────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct Preview {
+    pub app: String,
+    pub size: (f64, f64),
+    pub captured: Instant,
+    pub digest: [u8; 32],
+}
+
+#[cfg(any(test, target_os = "macos"))]
+impl Preview {
+    // Window Services may report success with transparent black when it
+    // cannot read the window. Identical unreadable images are never proof.
+    pub fn visible(alpha: &[u8]) -> bool {
+        alpha.iter().any(|&a| a != 0)
+    }
+
+    pub fn fingerprint(png: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(png).into()
+    }
+
+    // Exact equality is conservative: even encoding differences require a
+    // new user selection. Never treat a failed read as an unchanged frame.
+    pub fn verify(&self, fresh: Option<&[u8]>) -> Result<(), String> {
+        if fresh.is_some_and(|bytes| !bytes.is_empty() && Self::fingerprint(bytes) == self.digest) {
+            Ok(())
+        } else {
+            Err("preview changed".into())
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Session {
     pub id: String,
     pub control_id: String,
@@ -120,7 +153,7 @@ pub struct Session {
     /// Id of the window the last screenshot showed; click/scroll are bound to it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
-    pub preview: Option<(String, f64, f64, Instant)>,
+    pub preview: Option<Preview>,
 }
 
 #[derive(Serialize, Clone)]
@@ -142,16 +175,15 @@ impl Session {
     // A supervised click consumes exactly one successful capture, including
     // on failure to focus or validate the window. No implicit retry.
     #[cfg(any(test, target_os = "macos"))]
-    pub fn take_preview(&mut self, app: &str, revision: Option<&str>) -> Result<((f64, f64), Instant), String> {
-        let Some((owner, width, height, captured)) = self.preview.as_ref() else {
+    pub fn take_preview(&mut self, app: &str, revision: Option<&str>) -> Result<Preview, String> {
+        let Some(frame) = self.preview.as_ref() else {
             return Err("capture a fresh preview".into());
         };
-        if captured.elapsed() >= Duration::from_secs(60) || owner != app || revision != Some(self.actions.to_string().as_str()) || self.shot_window.is_none() {
+        if frame.captured.elapsed() >= Duration::from_secs(60) || frame.app != app
+            || revision != Some(self.actions.to_string().as_str()) || self.shot_window.is_none() || !self.read_granted {
             return Err("preview changed".into());
         }
-        let size = ((*width, *height), *captured);
-        self.preview = None;
-        Ok(size)
+        self.preview.take().ok_or_else(|| "preview changed".into())
     }
     /// Remember the window of the last screenshot (None after a failed one).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
@@ -499,6 +531,13 @@ fn computer_stop_between_text_chunks_prevents_further_input() {
     assert!(result.is_err());
 }
 
+#[test]
+fn supervised_frame_rejects_transparent_or_missing_content() {
+    assert!(!Preview::visible(&[0; 256]));
+    assert!(!Preview::visible(&[]));
+    assert!(Preview::visible(&[0, 255, 255, 0]));
+}
+
 // ── macOS host ──────────────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
@@ -531,6 +570,10 @@ pub mod host {
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> u8;
         fn CGRequestScreenCaptureAccess() -> u8;
+        fn CGBitmapContextCreate(data: *mut std::ffi::c_void, width: usize, height: usize, bits: usize,
+            stride: usize, space: core_graphics::sys::CGColorSpaceRef, info: u32) -> core_graphics::sys::CGContextRef;
+        fn CGContextDrawImage(context: core_graphics::sys::CGContextRef, rect: core_graphics::geometry::CGRect, image: core_graphics::sys::CGImageRef);
+        fn CGContextRelease(context: core_graphics::sys::CGContextRef);
     }
 
     pub fn accessibility_granted() -> bool {
@@ -691,6 +734,52 @@ pub mod host {
     /// The target app's topmost normal window; an error (never the whole screen) otherwise.
     pub fn target_window(bundle_id: &str) -> Result<WindowInfo, String> {
         pick_window(&list_windows(), &pids_of(bundle_id)).ok_or_else(|| format!("no visible window of {bundle_id} to capture"))
+    }
+
+    #[link(name = "ImageIO", kind = "framework")]
+    extern "C" {
+        fn CGImageDestinationCreateWithData(data: core_foundation::data::CFMutableDataRef, kind: CFStringRef, count: usize, options: CFDictionaryRef) -> CFTypeRef;
+        fn CGImageDestinationAddImage(dest: CFTypeRef, image: CFTypeRef, options: CFDictionaryRef);
+        fn CGImageDestinationFinalize(dest: CFTypeRef) -> bool;
+    }
+
+    /// The supervised path encodes both frames identically in memory. No
+    /// fallback to a display capture, another window or a temporary file.
+    pub fn supervised_frame(id: u32) -> Option<Vec<u8>> {
+        use core_foundation::data::{CFData, CFDataCreateMutable};
+        use core_graphics::window::{CGWindowListCreateImage, kCGWindowImageBoundsIgnoreFraming, kCGWindowListOptionIncludingWindow};
+        use std::ptr::null;
+        if id == kCGNullWindowID || !screen_granted() { return None; }
+        // Each non-null Create result is owned once under the CF create rule.
+        // The data outlives the encoder and is read only after finalization.
+        unsafe {
+            let image = CGWindowListCreateImage(core_graphics::display::CGRectNull, kCGWindowListOptionIncludingWindow, id, kCGWindowImageBoundsIgnoreFraming);
+            if image.is_null() { return None; }
+            let _owner = CFType::wrap_under_create_rule(image.cast());
+            // Render only alpha into a zeroed sample. Keep the buffer alive
+            // until the context is released; an unsupported draw stays zero.
+            use core_graphics::geometry::{CGRect, CGSize};
+            let mut alpha = [0u8; 16 * 16];
+            const ALPHA_ONLY: u32 = 7;
+            let context = CGBitmapContextCreate(alpha.as_mut_ptr().cast(), 16, 16, 8, 16, std::ptr::null_mut(), ALPHA_ONLY);
+            if context.is_null() { return None; }
+            CGContextDrawImage(context, CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(16.0, 16.0)), image);
+            CGContextRelease(context);
+            if !super::Preview::visible(&alpha) { return None; }
+            let buffer = CFDataCreateMutable(null(), 0);
+            if buffer.is_null() { return None; }
+            let data = CFData::wrap_under_create_rule(buffer);
+            let kind = CFString::new("public.png");
+            let encoder = CGImageDestinationCreateWithData(buffer, kind.as_concrete_TypeRef(), 1, null());
+            if encoder.is_null() { return None; }
+            let encoder = CFType::wrap_under_create_rule(encoder);
+            CGImageDestinationAddImage(encoder.as_CFTypeRef(), image.cast(), null());
+            if !CGImageDestinationFinalize(encoder.as_CFTypeRef()) { return None; }
+            drop(encoder);
+            let bytes = data.bytes();
+            super::png_size(bytes).filter(|&(w, h)| w > 0 && h > 0)?;
+            Some(bytes.to_vec())
+        }
     }
 
     /// A PNG of the target app's window only, through the system `screencapture` tool, and
