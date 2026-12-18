@@ -517,6 +517,7 @@ impl ApiState {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiRequest {
+    library_epoch: Option<String>,
     /// Correlation id for `api_cancel`.
     id: String,
     /// The API base the user selected; honoured only while signed out.
@@ -575,13 +576,13 @@ fn stream_allowed(norm: &str) -> Result<(), String> {
     }
 }
 
-/// One transparent refresh + replay: only for an authenticated 401 that holds a
-/// refresh token, and never for `/auth/*` (a failed login or refresh is final).
 fn library_write(method: &Method, norm: &str) -> bool {
     // Never replay a write authorized from a team library preview.
     *method == Method::POST && norm.starts_with("/marketplace/templates/")
 }
 
+/// One transparent refresh + replay: only for an authenticated 401 that holds a
+/// refresh token, and never for `/auth/*` (a failed login or refresh is final).
 fn should_refresh(status: StatusCode, authed: bool, has_refresh: bool, norm: &str) -> bool {
     status == StatusCode::UNAUTHORIZED && authed && has_refresh && !is_auth_path(norm)
 }
@@ -1304,6 +1305,13 @@ pub async fn owner_pairing(
     }).await.ok_or_else(|| "Pairing unavailable".into())
 }
 
+/// A freshness fence, never a role, bearer or authorization grant.
+#[tauri::command]
+pub fn library_epoch(window: tauri::WebviewWindow, state: State<'_, ApiState>) -> Result<String, String> {
+    if window.label() != crate::MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    Ok(state.current_epoch().to_string())
+}
+
 /// Abort an in-flight `api_request` / `api_stream`.
 #[tauri::command]
 pub fn api_cancel(state: State<'_, ApiState>, id: String) {
@@ -1348,6 +1356,10 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     let base = select_base(state, dir, backend, &req.api_url)?;
     let url = resolve_url(&base, &req.path)?;
     let norm = normalized_api_path(&base, &url);
+    if (req.library_epoch.is_some() || library_write(&method, &norm))
+        && (req.library_epoch.as_deref() != Some(epoch.to_string().as_str()) || req.auth == Some(false)) {
+        return Err("Stale library session".into());
+    }
     // The raw owner/phone issuance response must never reach a renderer.
     if norm.split('/').filter(|part| !part.is_empty()).eq(["auth", "pairing-session"])
         || norm.split('/').find(|part| !part.is_empty()) == Some("device-pairing") {
@@ -1581,6 +1593,12 @@ async fn perform_prepared(
         Either::Right(_) => Err("Request aborted".to_string()),
     };
     state.finish(&id);
+    if req.library_epoch.is_some() {
+        state.checkpoint("library-reply");
+        if state.current_epoch() != p.epoch {
+            return Err("Stale library session".into());
+        }
+    }
     if is_logout {
         // Sign-out owns the local clear: runs after the revoke attempt and also
         // when it failed, timed out or was cancelled (never skipped).
@@ -2049,7 +2067,53 @@ mod tests {
     }
 
     fn request(id: &str, api_url: &str, method: &str, path: &str) -> ApiRequest {
-        ApiRequest { id: id.into(), api_url: api_url.into(), method: method.into(), path: path.into(), body: None, auth: None, sse: None }
+        ApiRequest { library_epoch: None, id: id.into(), api_url: api_url.into(), method: method.into(), path: path.into(), body: None, auth: None, sse: None }
+    }
+
+    #[test]
+    fn library_preview_cannot_cross_a_native_login_or_signout() {
+        let dir = tmpdir();
+        let base = "https://api.example.invalid/api/v1";
+        lock(&dir, base);
+        let be = signed_in_backend("synthetic", "no-refresh");
+        let state = ApiState::default();
+        let mut req = request("library", base, "POST", "/marketplace/templates/team-book/approve");
+        assert!(prepare_in(&state, &dir, &be, &req).is_err());
+        req.library_epoch = Some(state.current_epoch().to_string());
+        assert!(prepare_in(&state, &dir, &be, &req).is_ok());
+        *state.epoch_guard() += 1;
+        assert!(prepare_in(&state, &dir, &be, &req).is_err());
+        req.method = "GET".into();
+        req.path = "/users/me".into();
+        assert!(prepare_in(&state, &dir, &be, &req).is_err());
+        req.library_epoch = None;
+        assert!(prepare_in(&state, &dir, &be, &req).is_ok());
+    }
+
+    #[test]
+    fn library_discards_native_get_and_post_results_after_account_change() {
+        for (method, path) in [("GET", "/marketplace/templates/my-installs"), ("POST", "/marketplace/templates/team-book/approve")] {
+            let dir = tmpdir();
+            let base = "https://api.example.invalid/api/v1";
+            lock(&dir, base);
+            let be = signed_in_backend("synthetic", "no-refresh");
+            let state = ApiState {
+                owner_fake: Some(|_| tauri::http::Response::builder().status(200)
+                    .body(r#"{"success":true}"#.to_owned()).unwrap().into()),
+                ..Default::default()
+            };
+            let mut req = request("library", base, method, path);
+            req.library_epoch = Some(state.current_epoch().to_string());
+            assert_eq!(run(perform_request(&state, &dir, &be, &gov(), &req)).unwrap().status, 200);
+            let (reached, resume) = state.pause_at("library-reply", 0);
+            std::thread::scope(|scope| {
+                let pending = scope.spawn(|| run(perform_request(&state, &dir, &be, &gov(), &req)));
+                reached.recv_timeout(Duration::from_secs(5)).unwrap();
+                *state.epoch_guard() += 1;
+                resume.send(()).unwrap();
+                assert!(matches!(pending.join().unwrap(), Err(message) if message == "Stale library session"));
+            });
+        }
     }
 
     fn signed_in_backend(token: &str, refresh: &str) -> MemBackend {

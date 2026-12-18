@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { invalidateSession } from "../client";
-import { createHostFetch } from "../host-api";
+import { createHostFetch, createLibraryFetch } from "../host-api";
 import { openLibrary, type LibraryInput } from "../team-library";
 const base = "/marketplace/templates";
 const slug = "team-book";
@@ -79,6 +79,7 @@ function fixture(role = "ADMIN") {
     status: 200,
     reviewStatus: 200,
     wait: async () => {},
+    waitPost: async () => {},
     post: { success: true } as unknown,
   };
   const transport = createHostFetch(cfg.apiUrl, {
@@ -93,7 +94,10 @@ function fixture(role = "ADMIN") {
         headers: {},
         statusText: "",
       });
-      if (req.method === "POST") return respond(server.post, server.status);
+      if (req.method === "POST") {
+        await server.waitPost();
+        return respond(server.post, server.status);
+      }
       if (req.path === "/users/me") {
         await server.wait();
         return respond(profile);
@@ -360,4 +364,66 @@ it("cancels during scope revalidation before any write", async () => {
   release();
   await expect(result).rejects.toThrow();
   expect(f.writes()).toEqual([]);
+});
+
+it("drops a late write receipt after another preview", async () => {
+  const f = fixture(),
+    lib = await f.open();
+  const action = await lib.prepare({ op: "rate", slug, rating: 3 });
+  let resolve!: () => void, entered!: () => void;
+  const sent = new Promise<void>((r) => {
+    entered = r;
+  });
+  f.server.waitPost = () =>
+    new Promise<void>((r) => {
+      resolve = r;
+      entered();
+    });
+  const reply = action.confirm();
+  await sent;
+  await lib.prepare({ op: "install", slug });
+  resolve();
+  await expect(reply).rejects.toThrow();
+  expect(f.writes()).toHaveLength(1);
+});
+
+it("captures a native generation once, including on the final write", async () => {
+  const calls: string[] = [];
+  const cfg = { apiUrl: "https://example.invalid/api/v1", token: "signed-in" };
+  const transport = await createLibraryFetch(cfg.apiUrl, {
+    invoke: async (cmd, args) => {
+      calls.push(cmd);
+      if (cmd === "library_epoch") return "41";
+      const req = args!.req as Call & { libraryEpoch: string };
+      expect(req.libraryEpoch).toBe("41");
+      expect(req.auth).toBe(true);
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify(
+          req.method === "POST"
+            ? { success: true }
+            : {
+                id: "u",
+                role: "OWNER",
+                tenant: { id: "a", name: "Team" },
+                emailVerifiedAt: null,
+              },
+        ),
+      };
+    },
+  });
+  const lib = await openLibrary(
+    cfg,
+    new AbortController().signal,
+    () => true,
+    transport,
+  );
+  expect(
+    await (await lib.prepare({ op: "rate", slug, rating: 3 })).confirm(),
+  ).toBe("rated");
+  expect(calls.filter((x) => x === "library_epoch")).toHaveLength(1);
+  expect(
+    await createLibraryFetch(cfg.apiUrl, { invoke: async () => "unknown" }),
+  ).toBeNull();
 });

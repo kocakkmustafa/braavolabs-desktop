@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
-import { createHostFetch } from "./host-api";
+import { createLibraryFetch } from "./host-api";
 import { withinRequestBudget } from "./request-budget";
 
 const root = "/marketplace/templates";
@@ -181,9 +181,11 @@ export async function openLibrary(
   cfg: Config,
   signal: AbortSignal,
   current: () => boolean,
-  transport = createHostFetch(cfg.apiUrl),
+  injected?: Awaited<ReturnType<typeof createLibraryFetch>>,
 ) {
   const owner = captureSession(cfg);
+  const transport =
+    injected === undefined ? await createLibraryFetch(cfg.apiUrl) : injected;
   check(
     transport && owner.token && new URL(owner.apiUrl).protocol === "https:",
   );
@@ -289,11 +291,17 @@ export async function openLibrary(
           live();
           check(spent === revision);
           const path = root + "/" + spec.slug;
+          const write = async (url: string, body: unknown, expected = 200) => {
+            const result = await request(url, body, expected);
+            live();
+            check(spent === revision);
+            return result;
+          };
           switch (spec.op) {
             case "review": {
               check(reviewed);
               success.parse(
-                await request(path + "/approve", {
+                await write(path + "/approve", {
                   id: reviewed.id,
                   updatedAt: reviewed.updatedAt,
                 }),
@@ -303,7 +311,7 @@ export async function openLibrary(
             case "publish": {
               const { op: _, ...fields } = spec;
               const result = published.parse(
-                await request(root + "/publish", {
+                await write(root + "/publish", {
                   ...fields,
                   pricing: "FREE",
                 }),
@@ -321,11 +329,11 @@ export async function openLibrary(
             }
             case "rate": {
               const { rating, review } = spec;
-              success.parse(await request(path + "/rate", { rating, review }));
+              success.parse(await write(path + "/rate", { rating, review }));
               return "rated" as const;
             }
             case "install": {
-              installed.parse(await request(path + "/install", {}, 201));
+              installed.parse(await write(path + "/install", {}, 201));
               return "draft" as const;
             }
           }

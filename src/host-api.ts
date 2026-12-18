@@ -40,7 +40,14 @@ export function relativeTo(apiUrl: string, url: string): string {
   return `${u.pathname.slice(prefix.length)}${u.search}`;
 }
 
-export function createHostFetch(apiUrl: string, core: { invoke: Invoke; Channel?: ChannelCtor } | null = tauriCore() as any) {
+export async function createLibraryFetch(apiUrl: string, core = tauriCore()) {
+  if (!core?.invoke) return null;
+  const epoch: unknown = await core.invoke("library_epoch");
+  if (typeof epoch !== "string" || !/^\d{1,20}$/.test(epoch)) return null;
+  return createHostFetch(apiUrl, { invoke: core.invoke }, epoch);
+}
+
+export function createHostFetch(apiUrl: string, core: { invoke: Invoke; Channel?: ChannelCtor } | null = tauriCore() as any, libraryEpoch?: string) {
   if (!core) return null;
   const { invoke, Channel } = core;
   return async (url: string, init: any = {}): Promise<any> => {
@@ -51,6 +58,7 @@ export function createHostFetch(apiUrl: string, core: { invoke: Invoke; Channel?
     signal?.addEventListener("abort", onAbort, { once: true });
     const sse = init.headers?.Accept === "text/event-stream";
     const req = {
+      ...(libraryEpoch === undefined ? {} : { libraryEpoch }),
       id, apiUrl, method: init.method ?? "GET", path: relativeTo(apiUrl, url),
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
       auth: Boolean(init.headers?.Authorization),
