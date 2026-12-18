@@ -235,7 +235,9 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   assertSession(cfg, owner);
 
   // Transparent single refresh on 401 (never on /auth/* to avoid loops).
-  if (res.status === 401 && authed && owner.refreshToken && !path.startsWith("/auth/")) {
+  // Template writes are confirmed once for a particular tenant and revision.
+  const libraryWrite = opts.method === "POST" && path.startsWith("/marketplace/templates/");
+  if (res.status === 401 && authed && owner.refreshToken && !libraryWrite && !path.startsWith("/auth/")) {
     opts.dispatchSignal?.throwIfAborted();
     let token: string | undefined;
     try {

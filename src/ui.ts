@@ -1,3 +1,4 @@
+import { mountTeamLibrary } from "./team-library-ui";
 import { mountService } from "./background-service";
 import { mountOwnerEnrollment } from "./owner-enrollment";
 import { agentInventory } from "./agent-inventory";
@@ -206,6 +207,7 @@ let activeComputerStop: (() => Promise<boolean>) | null = null;
 let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
+let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
 /** How many "Stop everything" runs are in flight (a counter, not a flag: two presses in a row must not lift the refusal when the first one ends). While above 0 the phone's prompts and approvals are refused (the relay is only closed at the end, the daemon step can take seconds). */
@@ -266,6 +268,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Each callback belongs to one workspace or companion registration.
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
+    activeLibraryAbort?.();
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
     const approvals = settleAllApprovals({ approved: false });
@@ -1516,6 +1519,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     mcpSec,
   );
 
+  const library = tauriInvoke && import.meta.env.VITE_BRAAVO_EKP12_LIBRARY === "1"
+    ? mountTeamLibrary(t, cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner))
+    : undefined;
+  activeLibraryAbort = library?.abort;
+  if (library) secConn.insertBefore(library.root, mcpSec);
   let inventoryEnabled = false;
   try { inventoryEnabled = localStorage.getItem("bv.flags.agentInventory") === "1"; } catch { /* default off */ }
   if (inventoryEnabled && tauriInvoke) {
@@ -1785,6 +1793,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const pagePanels = new Map<SettingsPageId, HTMLElement>();
   let currentPage: SettingsPageId = SETTINGS_PAGE_IDS[0];
   const syncUpdateAnnouncements = () => {
+    if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -3030,6 +3039,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
     workspaceDisposed = true;
+    library?.abort();
+    if (activeLibraryAbort === library?.abort) activeLibraryAbort = undefined;
     retireHistoryWriter(sessionStore);
     releaseWriter?.();
     stopDispatch();
