@@ -20,7 +20,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
-    activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
+    activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
     activeDispatchStopper: opts.dispatch ?? (() => { order.push("fence"); }),
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0, stopEpoch: 0,
