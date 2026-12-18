@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Barre de menus ou zone de notification",
+  "sessionMenu.add": "Afficher l’icône",
+  "sessionMenu.remove": "Retirer l’icône",
+  "sessionMenu.failed": "Menu indisponible.",
+  "sessionMenu.note": "L’icône permet de réduire et de restaurer la fenêtre pour cette session. Fermer quitte l’application. Les tâches en arrière-plan peuvent se suspendre.",
   "awake.pending": "Demande de maintien de l’écran allumé…",
   "awake.interrupted": "Maintien de l’écran non confirmé. La mise en veille peut interrompre la réponse. Vérifiez le résultat.",
   "awake.next": "Garder l’écran allumé pour mon prochain message local saisi tant que la fenêtre est visible",

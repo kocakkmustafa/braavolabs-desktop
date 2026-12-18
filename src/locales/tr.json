@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Menü çubuğu veya sistem tepsisi",
+  "sessionMenu.add": "Simgeyi göster",
+  "sessionMenu.remove": "Simgeyi kaldır",
+  "sessionMenu.failed": "Menü denetimleri kullanılamıyor.",
+  "sessionMenu.note": "Bu oturumda pencereyi simgeden küçültüp geri açabilirsiniz. Kapatınca uygulamadan çıkılır. Arka planda işler duraklayabilir.",
   "awake.pending": "Ekranın açık kalması isteniyor…",
   "awake.interrupted": "Ekranın açık kalacağı doğrulanamadı. Cihaz uyursa yanıt kesilebilir. Sonucu kontrol edin.",
   "awake.next": "Bu pencere görünürken yazacağım bir sonraki yerel mesaj için ekranı açık tut",

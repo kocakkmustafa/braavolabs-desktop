@@ -1,4 +1,9 @@
 {
+  "sessionMenu.title": "Barra de menús o bandeja del sistema",
+  "sessionMenu.add": "Mostrar ícono",
+  "sessionMenu.remove": "Quitar ícono",
+  "sessionMenu.failed": "Menú no disponible.",
+  "sessionMenu.note": "Usa el ícono para minimizar o restaurar la ventana en esta sesión. Cerrar sale de la app. Las tareas en segundo plano pueden pausarse.",
   "awake.pending": "Solicitando mantener la pantalla activa…",
   "awake.interrupted": "Pantalla activa sin confirmar. Si el dispositivo entra en reposo, la respuesta puede interrumpirse. Revisa el resultado.",
   "awake.next": "Mantener la pantalla activa para mi próximo mensaje local escrito mientras se vea esta ventana",

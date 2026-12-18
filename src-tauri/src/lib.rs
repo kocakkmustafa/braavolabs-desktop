@@ -79,6 +79,7 @@ mod daemon;
 // Plan 5.8: governed computer control (screen + mouse + keyboard in allowed apps, macOS).
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
+mod session_menu;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
 mod publish;
 mod hunks;
@@ -5579,6 +5580,7 @@ pub fn run() {
             consume_action,
             invalidate_actions,
             set_ui_locale,
+            session_menu::session_menu,
             open_release_page,
             settle_action,
             audit_recent,
@@ -5631,6 +5633,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the Braavolabs desktop application")
         .run(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let tauri::RunEvent::MenuEvent(ref menu) = event {
+                session_menu::dispatch(app_handle, &menu.id().0);
+            }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // ExitRequested fires when the last window closes / quit is requested.
