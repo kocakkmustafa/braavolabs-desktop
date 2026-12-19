@@ -185,6 +185,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
   let active = false;
   // A stale refresh must never restore an answered or stopped question.
   const consumed = new Set<string>();
+  const uncertain = new Set<string>();
   let loadSeq = 0;
   let subscription: EventSubscription | null = null;
   let refreshTimer: unknown = null;
@@ -317,7 +318,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           const companies = toCompanies(await api.companies());
           if (seq !== loadSeq) return;
           if (!companies.length) {
-            set({ review: null, guidedTask: null, tasks: [], phase: "no-company", error: null, companies, companyId: null, panel: null, selectedAgentId: null });
+            set({ approvals: [], review: null, guidedTask: null, tasks: [], phase: "no-company", error: null, companies, companyId: null, panel: null, selectedAgentId: null });
             return;
           }
           const current = get().companyId;
@@ -327,7 +328,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           if (!panel) throw new DaemonError(0, "unknown", "the daemon sent an unreadable panel");
           const selected = get().selectedAgentId;
           set({
-            ...(companyId !== current ? { review: null, guidedTask: null, tasks: [] } : {}),
+            ...(companyId !== current ? { approvals: [], review: null, guidedTask: null, tasks: [] } : {}),
             phase: "ready", error: null, companies, companyId, panel,
             selectedAgentId: selected && panel.agents.some(a => a.id === selected) ? selected : null,
             // A company with nobody hired yet opens on the wizard.
@@ -362,7 +363,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           set({ createBusy: false, createError: toPanelError(error) });
           return false;
         }
-        set({ review: null, guidedTask: null, tasks: [], createBusy: false, companyId, wizardOpen: true });
+        set({ approvals: [], review: null, guidedTask: null, tasks: [], createBusy: false, companyId, wizardOpen: true });
         const ok = await get().hire(form);
         if (!ok) await get().refresh();
         return ok;
@@ -556,12 +557,16 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
             !s.companyId || s.companyId !== s.panel?.company.id || s.tasksError || !question ||
             !task || task.status !== "RUNNING" || s.workerStops[task.id] || !agent ||
             agent.id !== task.assigneeAgentId || !WORKER_ENGINES.some(engine => engine === agent.engine) ||
-            s.approvalBusy[id] || consumed.has(id)) return;
+            s.approvalBusy[id] || consumed.has(id) || (decision === "allow" && uncertain.has(id))) return;
         const epoch = generation;
-        consumed.add(id);
         set({ approvalBusy: { ...s.approvalBusy, [id]: true }, approvalError: null });
-        try { await api.decideApproval(id, decision); }
+        try {
+          await api.decideApproval(id, decision);
+          consumed.add(id);
+        }
         catch (error) {
+          // Never retry an uncertain allow. A new pending read may still be rejected explicitly.
+          uncertain.add(id);
           if (active && generation === epoch && get().companyId === s.companyId) set({ approvalError: toPanelError(error) });
         } finally {
           set(now => ({ approvalBusy: without(now.approvalBusy, id), approvals: now.approvals.filter(a => a.id !== id) }));

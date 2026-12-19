@@ -555,6 +555,22 @@ describe("CLI employees (plan 3.1)", () => {
     stop();
   });
 
+  it("permits only a fresh explicit reject after an uncertain answer", async () => {
+    const fake = fakeTransport({ ...routes(), [`POST /v1/approvals/${approvalId}`]: ok({}, 503) });
+    const store = createPanelStore(createPanelApi(fake.transport));
+    const { start, stop, decideApproval, refresh } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().approvals).toHaveLength(1));
+    await decideApproval(approvalId, "allow");
+    expect(store.getState().approvalError).toBeTruthy();
+    await decideApproval(approvalId, "reject");
+    await refresh();
+    await decideApproval(approvalId, "allow");
+    await decideApproval(approvalId, "reject");
+    expect(fake.calls.filter(c => c.method === "POST").map(c => c.body)).toEqual([{ decision: "allow" }, { decision: "reject" }]);
+    stop();
+  });
+
   it("loads pending approvals, decides one, hires a worker and loads a task's events", async () => {
     const fake = fakeTransport({
       ...routes(),
