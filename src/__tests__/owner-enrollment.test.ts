@@ -29,6 +29,9 @@ function fixture(issue?: () => Promise<unknown>, local?: () => Promise<unknown>)
     requests.push(req);
     const expiresAtMs = Date.now() + 10000;
     switch (req.op) {
+      case "requestReview":
+        if (req.pipeline === "unknown") throw Error();
+        return {runId:"pr16_run", approvalId:"p16_review"};
       case "local": return local?.();
       case "prepare": case "open": case "approve": case "verify": return {expiresAtMs};
       case "link": case "issue": return issue ? issue() : {qrText: "BRAAVO-PAIR|1|" + "a".repeat(64),expiresAtMs};
@@ -210,4 +213,17 @@ it("requests review once with the verified flow and pipeline only", async () => 
   expect(f.requests.at(-1)).toEqual({ op: "requestReview", pipeline: "pipeline_one",
     flow: f.requests[0].flow, relay: "relay" });
   expect(f.root.children.some(n => n.textContent === "Request phone review")).toBe(false);
+  expect(f.root.children.some(n => n.textContent === "pr16_run / p16_review")).toBe(true);
+});
+
+it("warns on ambiguous delivery without retrying", async () => {
+  const f = fixture();
+  await f.begin();
+  await f.click("pair.review");
+  await f.click("inbox.approve");
+  await f.click("pair.verify");
+  f.root.querySelector("input").value = "unknown";
+  await f.click("Request phone review");
+  expect(f.root.children[0].textContent).toContain("Check the phone inbox");
+  expect(f.requests.filter(r => r.op === "requestReview")).toHaveLength(1);
 });

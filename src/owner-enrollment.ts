@@ -31,6 +31,7 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
   let ceiling = 0;
   let deadline = 0;
   let busy = false;
+  let requesting = false;
   let conceal: (() => void) | undefined;
   const clear = () => {
     conceal?.();
@@ -70,6 +71,10 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
   const button = (key: string, action: () => void) => labeledButton(t(key), action);
   const cancel = () => button("panel.cancel", () => reset());
   const reset = (message?: string) => {
+    if (requesting) message = getLocale() === "tr"
+      ? "İstek doğrulanamadı. Yeniden göndermeden önce telefondaki talepleri kontrol edin."
+      : "Request unconfirmed. Check the phone inbox before sending again.";
+    requesting = false;
     const old = session;
     session = undefined;
     busy = bound = false;
@@ -100,6 +105,7 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
     if (!owner || busy) return;
     if (owner.relay !== current() || (deadline && deadline <= Date.now())) return reset("pair.failed");
     clearTimeout(monitor);
+    requesting = op === "requestReview";
     busy = true;
     bound = false;
     clear();
@@ -117,6 +123,7 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
         clearTimeout(timer);
         timer = setTimeout(() => { if (owner === session) reset("pair.failed"); }, deadline - Date.now());
       }
+      requesting = false;
       busy = false;
       clear();
       show(v);
@@ -142,8 +149,9 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
       button("pair.verify", () => void submit("verify", {}, () => {
         bound = true;
         watch(session!);
-        note(t("pair.bound"));
         const tr = getLocale() === "tr";
+        note(tr ? "Bu oturum için eşleme doğrulandı." : "Pair verified for this session.");
+        note(v.deviceId + " / " + v.keyId);
         const pipeline = input(tr ? "İş akışı kimliği" : "Pipeline ID");
         pipeline.maxLength = 200;
         labeledButton(tr ? "Telefonda inceleme iste" : "Request phone review", () => {
