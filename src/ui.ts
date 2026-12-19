@@ -92,6 +92,7 @@ import {
   resultBorderColor,
   McpGateError,
 } from "./mcp";
+import { scheduleDisclosure } from "./scheduleDisclosure";
 import { type Translator, LOCALES, LOCALE_NAMES, makeT, getLocale, saveLocale, formatUsd, formatNumber, formatTime } from "./i18n";
 import {
   toChangeViews,
@@ -2093,6 +2094,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           [j.schedule, age ? t("company.lastRun", { age }) : ""].filter(Boolean).join(" · "),
         ),
       );
+      if (j.serverDispatch && j.nextRunAt && Date.parse(j.nextRunAt) > now) {
+        meta.append(el("div", "company-sub", scheduleDisclosure(getLocale())));
+      }
       row.append(meta);
       // "unscheduled" is its own word on purpose: an enabled job whose cron
       // never reached the scheduler is a real bug, not the same as paused.

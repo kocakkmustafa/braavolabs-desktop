@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { expect, it } from "vitest";
 import { listScheduledPipelines } from "../client";
-import { toJobViews } from "../company";
+import { companySummary, relativeAge, toJobViews } from "../company";
 import { scheduleDisclosure } from "../scheduleDisclosure";
 
 it("keeps confirmed dispatch separate from computer assignment over HTTP", async () => {
@@ -32,7 +35,21 @@ it("keeps confirmed dispatch separate from computer assignment over HTTP", async
       apiUrl: "http://127.0.0.1:" + address.port + "/api/v1", token: "synthetic",
     }, { fetchImpl: fetch }));
     expect(jobs.map(job => job.serverDispatch)).toEqual([true, false, false, false, false]);
-    expect(scheduleDisclosure("tr")).toContain("bilinmiyor");
+    // Exercise the real Company renderer with only the DOM boundary replaced.
+    const source = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+    const render = source.slice(source.indexOf("const renderCompany ="), source.indexOf("const loadCompany ="));
+    const compiled = ts.transpileModule(render, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const labels: string[] = [];
+    runInNewContext(compiled + "\nrenderCompany([], jobs)", {
+      jobs, companySummary, relativeAge, scheduleDisclosure, getLocale: () => "tr",
+      t: (key: string) => key,
+      cloudBox: { append() {}, replaceChildren() {} },
+      el: (_tag: string, _css: string, text?: string) => {
+        if (text) labels.push(text);
+        return { append() {} };
+      },
+    });
+    expect(labels.filter(label => label.includes("bilinmiyor"))).toEqual([scheduleDisclosure("tr")]);
   } finally {
     server.close();
   }
