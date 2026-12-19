@@ -1,3 +1,4 @@
+import { createLibraryFetch, hostHoldsCredentials } from "./host-api";
 import { z } from "zod";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
@@ -13,6 +14,8 @@ type Translate = (key: string) => string;
 export function openSuggestion(host: HTMLElement, cfg: Config, t: Translate, read: () => string, current: () => boolean) {
   const description = read().trim();
   const owner = captureSession(cfg);
+  const native = hostHoldsCredentials();
+  const pinned = native ? createLibraryFetch(cfg.apiUrl).catch(() => null) : undefined;
   const dialog = document.createElement("dialog");
   dialog.setAttribute("aria-modal", "true");
   dialog.className = "approve-card";
@@ -65,7 +68,9 @@ export function openSuggestion(host: HTMLElement, cfg: Config, t: Translate, rea
     status.textContent = t("company.loading");
     const path = "/companies/" + id + "/agents/compose/";
     try {
-      const result = await apiFetch(path + "draft", { cfg, method: "POST", body: { description } });
+      const fetchImpl = (await pinned) ?? undefined;
+      if (!live() || (native && !fetchImpl)) return finish("instruction.failed");
+      const result = await apiFetch(path + "draft", { cfg, fetchImpl, method: "POST", body: { description } });
       if (!live()) return finish("instruction.failed");
       const draft = schema.parse(result.draft);
       detail.textContent = JSON.stringify({ companyId: id, ...draft }, null, 2);
@@ -87,9 +92,9 @@ export function openSuggestion(host: HTMLElement, cfg: Config, t: Translate, rea
         actions.replaceChildren();
         status.textContent = t("company.loading");
         try {
-          // Never replay a one-shot approval after a 401.
+          // Disable renderer refresh. Native transport stays bound to the draft account.
           const saved = await apiFetch(path + "confirm", {
-            cfg: { apiUrl: cfg.apiUrl, token: cfg.token }, method: "POST", body: { confirmed: true, draft },
+            fetchImpl, cfg: { apiUrl: cfg.apiUrl, token: cfg.token }, method: "POST", body: { confirmed: true, draft },
           });
           if (!live()) return finish("instruction.unknown");
           const agent = saved.agent;

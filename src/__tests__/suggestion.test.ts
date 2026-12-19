@@ -95,3 +95,24 @@ it("does not claim success for unreviewed tools", async () => {
   await click("instruction.save");
   expect(status.textContent).toBe("instruction.unknown");
 });
+
+it("pins native draft and approval to the same host epoch", async () => {
+  let epoch = "7";
+  const writes: string[] = [];
+  const invoke = vi.fn(async (cmd: string, args?: { req: { libraryEpoch: string, path: string } }) => {
+    if (cmd === "library_epoch") return epoch;
+    if (args?.req.libraryEpoch !== epoch) throw new Error("stale");
+    if (args.req.path.endsWith("/confirm")) writes.push(args.req.path);
+    return { status: 200, headers: {}, body: JSON.stringify({ draft }) };
+  });
+  vi.stubGlobal("__TAURI__", { core: { invoke } });
+  const { click, review, status, calls } = setup();
+  await click("instruction.preview");
+  review();
+  epoch = "8";
+  await click("instruction.save");
+  expect(invoke.mock.calls.at(-1)?.[1]?.req.libraryEpoch).toBe("7");
+  expect(status.textContent).toBe("instruction.unknown");
+  expect(writes).toEqual([]);
+  expect(calls).toEqual([]);
+});
