@@ -198,3 +198,16 @@ it("drops an issue reply after losing focus", async () => {
   expect(f.root.querySelector("code")).toBeUndefined();
   expect(f.requests.at(-1)?.op).toBe("cancel");
 });
+
+it("requests review once with the verified flow and pipeline only", async () => {
+  const f = fixture();
+  await f.begin();
+  await f.click("pair.review");
+  await f.click("inbox.approve");
+  await f.click("pair.verify");
+  f.root.querySelector("input").value = "pipeline_one";
+  await f.click("Request phone review");
+  expect(f.requests.at(-1)).toEqual({ op: "requestReview", pipeline: "pipeline_one",
+    flow: f.requests[0].flow, relay: "relay" });
+  expect(f.root.children.some(n => n.textContent === "Request phone review")).toBe(false);
+});

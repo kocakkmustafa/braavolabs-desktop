@@ -12,7 +12,27 @@ thread_local! {
     static UNTIL:u64=now()+100000;
     static CHECKS:Cell<u32>=const{Cell::new(0)};
 }
+const REQUEST: &str = "f734562b-362c-41fb-84da-0123456789ab";
 fn responder(req: reqwest::Request) -> reqwest::Response {
+    if req.url().path() == "/api/v1/pipelines/pipe_1/paired-review" {
+        CHECKS.with(|n| assert_eq!(n.get(), 2));
+        assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
+        assert_eq!(req.headers()["authorization"], "Bearer synthetic");
+        assert_eq!(req.method(), Method::POST);
+        let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        let hash = format!(
+            "{:x}",
+            Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes())
+        );
+        assert_eq!(
+            body,
+            json!({"pairedStep":{"requestId":REQUEST,"surface":"desktop",
+            "relaySessionId":"relay_one","deviceId":"phone","keyId":"key","challengeHash":hash}})
+        );
+        return tauri::http::Response::builder().status(201).body(json!({
+            "reviewOnly":true,"runId":format!("pr16_{REQUEST}"),"approvalId":format!("p16_{REQUEST}")
+        }).to_string()).unwrap().into();
+    }
     let Some(route) = req.url().path().strip_prefix("/api/v1/device-pairing/v1/") else {
         if req.url().path().ends_with("/events") {
             CHECKS.with(|n| assert_eq!(n.get(), 2));
@@ -92,7 +112,7 @@ fn setup() -> (ApiState, std::path::PathBuf, MemBackend) {
 }
 fn op(mut v: Value) -> Value {
     v["relay"] = json!("relay_one");
-    v["flow"] = json!("one");
+    v["flow"] = json!(REQUEST);
     v
 }
 async fn call(s: &ApiState, d: &Path, b: &MemBackend, v: Value) -> Option<Value> {
@@ -369,4 +389,36 @@ fn mismatched_link_retires_the_flow_before_display() {
         assert!(call(&s, &d, &b, json!({"op":"link"})).await.is_none());
         assert!(s.owner.snapshot().is_none());
     });
+}
+
+#[test]
+fn verified_review_only_once_after_consent() {
+    for mode in ["send", "cancel", "path", "stop"] {
+        let (s, d, b) = setup();
+        run(async {
+            review(&s, &d, &b).await;
+            call(&s, &d, &b, approve()).await.unwrap();
+            call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+            let request =
+                json!({"op":"requestReview","pipeline":if mode=="path" {"../bad"} else {"pipe_1"}});
+            let result = owner::enroll::step(&s, &d, &b, op(request.clone()), |message| {
+                assert!(message.contains("pipe_1") && message.contains("No execution"));
+                if mode == "stop" {
+                    s.relay.reset(&s);
+                }
+                std::future::ready(mode != "cancel")
+            })
+            .await;
+            if mode == "send" {
+                assert_eq!(
+                    result.unwrap(),
+                    json!({"runId":format!("pr16_{REQUEST}"),"approvalId":format!("p16_{REQUEST}")})
+                );
+            } else {
+                assert!(result.is_none());
+            }
+            assert!(call(&s, &d, &b, request).await.is_none());
+            CHECKS.with(|n| assert_eq!(n.get(), if mode == "send" { 3 } else { 1 }));
+        });
+    }
 }

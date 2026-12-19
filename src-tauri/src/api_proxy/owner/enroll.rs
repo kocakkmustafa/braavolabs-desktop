@@ -153,6 +153,7 @@ enum Phase {
 pub(in crate::api_proxy) struct Flow {
     name: String,
     cancelled: AtomicBool,
+    attempted: AtomicBool,
     ceiling: u64,
     until: AtomicU64,
     phase: Mutex<Phase>,
@@ -220,15 +221,11 @@ struct Client<'a> {
     id: Arc<()>,
 }
 impl Client<'_> {
-    async fn post<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &'static str,
-        body: Value,
-    ) -> Option<T> {
+    async fn post<T: serde::de::DeserializeOwned>(&self, path: &str, body: Value) -> Option<T> {
         let permit = Permit {
             id: self.id.clone(),
             issue: false,
-            route: Some(path),
+            route: Some(path.into()),
         };
         if !permit.current(self.state) {
             return None;
@@ -245,7 +242,13 @@ impl Client<'_> {
         };
         let mut response = post_once(self.state, &p, self.backend, &body, &permit).await?;
         drop(body);
-        if response.status() != StatusCode::OK {
+        if response.status()
+            != if path.ends_with("/paired-review") {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            }
+        {
             return None;
         }
         let mut bytes = Vec::new();
@@ -323,6 +326,9 @@ enum Operation {
         password: String,
     },
     Verify,
+    RequestReview {
+        pipeline: String,
+    },
     List,
     Revoke {
         index: usize,
@@ -374,6 +380,7 @@ pub(in crate::api_proxy) async fn step<F: std::future::Future<Output = bool>>(
             r.flow = Some(Arc::new(Flow {
                 name,
                 cancelled: AtomicBool::new(false),
+                attempted: AtomicBool::new(false),
                 ceiling,
                 until: AtomicU64::new(ceiling),
                 phase: Mutex::new(Phase::New),
@@ -434,7 +441,7 @@ pub(in crate::api_proxy) async fn step<F: std::future::Future<Output = bool>>(
                 .id
                 .clone(),
         };
-        transition(client, &f, phase, op, confirm).await
+        transition(client, &f, phase, op, &relay, confirm).await
     }
     .await;
     if let Some((next, view)) = result {
@@ -466,11 +473,30 @@ pub(in crate::api_proxy) async fn step<F: std::future::Future<Output = bool>>(
     None
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewReceipt {
+    run_id: String,
+    approval_id: String,
+    review_only: bool,
+}
+
+fn uuid4(id: &str) -> bool {
+    id.len() == 36
+        && id.as_bytes()[14] == b'4'
+        && matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
 async fn transition<F: std::future::Future<Output = bool>>(
     client: Client<'_>,
     f: &Flow,
     phase: Phase,
     op: Operation,
+    relay: &str,
     confirm: impl FnOnce(String) -> F,
 ) -> Option<(Phase, Value)> {
     match (phase, op) {
@@ -561,6 +587,30 @@ async fn transition<F: std::future::Future<Output = bool>>(
             }
             f.until.store(end, SeqCst);
             Some((Phase::Bound(hash, r), json!({"expiresAtMs":end})))
+        }
+        (Phase::Bound(hash, r), Operation::RequestReview { pipeline }) => {
+            // One attempt per verified enrollment, including ambiguous outcomes.
+            // The renderer can choose a pipeline, never a target or task binding.
+            if !identifier(&pipeline) || pipeline.contains(':') || !uuid4(&f.name)
+                || f.attempted.swap(true, SeqCst)
+                || !confirm(format!("Braavolabs · Request phone review only\nPipeline: {pipeline}\nDevice: {}\nKey: {}\nSHA-256: {}\nUses one run quota unit. No execution.", r.device_id, r.key_id, r.fingerprint)).await {
+                return None;
+            }
+            f.until.fetch_min(client.status(&hash, &r).await?, SeqCst);
+            let receipt: ReviewReceipt = client.post(&format!("/pipelines/{pipeline}/paired-review"),
+                json!({"pairedStep":{"surface":"desktop","relaySessionId":relay,"requestId":f.name,
+                    "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash}})).await?;
+            if !receipt.review_only
+                || !uuid4(receipt.run_id.strip_prefix("pr16_")?)
+                || !uuid4(receipt.approval_id.strip_prefix("p16_")?)
+            {
+                return None;
+            }
+            f.until.fetch_min(client.status(&hash, &r).await?, SeqCst);
+            Some((
+                Phase::Bound(hash, r),
+                json!({"runId":receipt.run_id,"approvalId":receipt.approval_id}),
+            ))
         }
         (Phase::Ready | Phase::Bound(..), Operation::List) => {
             let list: Inventory = client.post("/device-pairing/v1/list", json!({})).await?;
