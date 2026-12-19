@@ -1,4 +1,7 @@
 {
+  "receipt.id": "Identyfikator zatwierdzenia",
+  "receipt.download": "Pobierz potwierdzenie mojej decyzji",
+  "receipt.failed": "Potwierdzenie niedostępne",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",

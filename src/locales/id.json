@@ -1,4 +1,7 @@
 {
+  "receipt.id": "ID persetujuan",
+  "receipt.download": "Unduh bukti keputusan saya",
+  "receipt.failed": "Bukti tidak tersedia",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",

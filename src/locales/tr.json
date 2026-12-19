@@ -1,4 +1,7 @@
 {
+  "receipt.id": "Onay kimliği",
+  "receipt.download": "Karar makbuzumu indir",
+  "receipt.failed": "Makbuza erişilemiyor",
   "inbox.evidence": "Sunucu kanıtını göster",
   "inbox.unverified": "Doğrulanmadı",
   "inbox.unchecked": "Makbuz kontrol edilmedi",

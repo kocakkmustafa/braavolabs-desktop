@@ -1,4 +1,7 @@
 {
+  "receipt.id": "承認 ID",
+  "receipt.download": "自分の判断の控えをダウンロード",
+  "receipt.failed": "控えを取得できません",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",
