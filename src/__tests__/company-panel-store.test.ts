@@ -523,19 +523,65 @@ describe("skills (plan 5.3)", () => {
 });
 
 describe("CLI employees (plan 3.1)", () => {
+  const approvalId = "ap_12345678-1234-4123-8123-123456789abc";
+  const routes = () => ({
+    ...baseRoutes(),
+    "GET /v1/companies/co_1/panel": ok({ ...RAW_PANEL, agents: [agent({ engine: "gemini" })] }),
+    "GET /v1/companies/co_1/tasks": ok({ tasks: [{ id: "tk_1", status: "RUNNING", assignee_agent_id: "ag_1" }] }),
+    "GET /v1/companies/co_1/approvals?status=pending": ok({ approvals: [
+      { id: approvalId, company_id: "co_1", task_id: "tk_1", agent_id: "ag_1", title: "npm test", tool: "execute", status: "pending" },
+      { id: approvalId.replace("1234", "4321"), company_id: "other", task_id: "tk_1", agent_id: "ag_1", status: "pending" },
+    ] }),
+    [`POST /v1/approvals/${approvalId}`]: ok({}),
+  });
+
+  it.each(["reject", "offline", "session", "stop", "agent"])("guards a managed approval against replay and stale context (%s)", async scenario => {
+    const fake = fakeTransport({ ...routes(), "PATCH /v1/tasks/tk_1": ok({}) });
+    const store = createPanelStore(createPanelApi(fake.transport), {
+      initial: { workerControls: true }, canReview: () => scenario !== "session",
+    });
+    const { start, stop, stopWorker, decideApproval } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().approvals.map(a => a.id)).toEqual([approvalId]));
+    if (scenario === "offline") {
+      fake.subs[0].end({ status: 503, body: null });
+      await vi.waitFor(() => expect(store.getState().live).toBe(false));
+    }
+    if (scenario === "agent") store.setState({ tasks: [{ ...store.getState().tasks[0], assigneeAgentId: "other" }] });
+    if (scenario === "stop") await stopWorker(store.getState().tasks[0]);
+    if (scenario === "reject") await decideApproval(approvalId, "reject");
+    await decideApproval(approvalId, "allow");
+    expect(fake.calls.filter(c => c.method === "POST").map(c => c.body)).toEqual(scenario === "reject" ? [{ decision: "reject" }] : []);
+    stop();
+  });
+
+  it("permits only a fresh explicit reject after an uncertain answer", async () => {
+    const fake = fakeTransport({ ...routes(), [`POST /v1/approvals/${approvalId}`]: ok({}, 503) });
+    const store = createPanelStore(createPanelApi(fake.transport));
+    const { start, stop, decideApproval, refresh } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().approvals).toHaveLength(1));
+    await decideApproval(approvalId, "allow");
+    expect(store.getState().approvalError).toBeTruthy();
+    await decideApproval(approvalId, "reject");
+    await refresh();
+    await decideApproval(approvalId, "allow");
+    await decideApproval(approvalId, "reject");
+    expect(fake.calls.filter(c => c.method === "POST").map(c => c.body)).toEqual([{ decision: "allow" }, { decision: "reject" }]);
+    stop();
+  });
+
   it("loads pending approvals, decides one, hires a worker and loads a task's events", async () => {
     const fake = fakeTransport({
-      ...baseRoutes(),
-      "GET /v1/companies/co_1/approvals?status=pending": ok({ approvals: [{ id: "ap_1", agent_id: "ag_1", title: "npm test", tool: "execute", paths: [], status: "pending" }] }),
-      "POST /v1/approvals/ap_1": ok({ approval: { status: "allowed" } }),
+      ...routes(),
       "POST /v1/companies/co_1/workers": ok({ agent: { id: "ag_9" } }, 201),
       "GET /v1/tasks/tk_1/events": ok({ events: [{ seq: 1, kind: "tool_call", data: { tool: "read", title: "Read", paths: [] } }] }),
     });
     const store = createPanelStore(createPanelApi(fake.transport));
     store.getState().start();
-    await vi.waitFor(() => expect(store.getState().approvals.map(a => a.id)).toEqual(["ap_1"]));
-    await store.getState().decideApproval("ap_1", "allow");
-    expect(fake.calls.find(c => c.method === "POST" && c.path === "/v1/approvals/ap_1")?.body).toEqual({ decision: "allow" });
+    await vi.waitFor(() => expect(store.getState().approvals.map(a => a.id)).toEqual([approvalId]));
+    await store.getState().decideApproval(approvalId, "allow");
+    expect(fake.calls.find(c => c.method === "POST" && c.path === `/v1/approvals/${approvalId}`)?.body).toEqual({ decision: "allow" });
     expect(await store.getState().hireWorker({ engine: "gemini", workdir: "/w", approvalPolicy: "edits" })).toBe(true);
     expect(fake.calls.find(c => c.path === "/v1/companies/co_1/workers")?.body).toEqual({ engine: "gemini", workdir: "/w", approvalPolicy: "edits" });
     await store.getState().loadTaskEvents("tk_1");

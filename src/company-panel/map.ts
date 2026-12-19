@@ -94,8 +94,13 @@ export const APPROVAL_POLICIES = ["ask", "edits", "readonly"] as const;
 
 export interface ApprovalView { id: string; agentId: string | null; taskId: string | null; title: string; tool: string; paths: string[]; createdAt: string | null }
 
-export function toApprovals(raw: unknown): ApprovalView[] {
-  return list(obj(raw).approvals).map(obj).filter(a => str(a.id) && (a.status === undefined || a.status === "pending")).map(a => ({
+export function toApprovals(raw: unknown, companyId?: string): ApprovalView[] {
+  const rows = list(obj(raw).approvals).map(obj);
+  return rows.filter(a => companyId === undefined
+    ? str(a.id) && (a.status === undefined || a.status === "pending")
+    : a.company_id === companyId && a.status === "pending" && str(a.task_id) && str(a.agent_id) &&
+      /^ap_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(str(a.id)) &&
+      rows.filter(row => row.id === a.id).length === 1).map(a => ({
     id: str(a.id), agentId: strOrNull(a.agent_id), taskId: strOrNull(a.task_id), title: str(a.title) || str(a.tool),
     tool: str(a.tool) || "other", paths: list(a.paths).map(str).filter(Boolean), createdAt: strOrNull(a.created_at),
   }));
