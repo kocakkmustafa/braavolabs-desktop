@@ -1,3 +1,4 @@
+import { chatPanel } from "./run-chat-ui";
 /** Minimal jobs inbox panel (BRA-P0-04i). Mounted only when the flag is on. No visual polish. */
 import type { Config } from "./config";
 import type { Translator } from "./i18n";
@@ -37,14 +38,16 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const head = document.createElement("div");
   const title = document.createElement("h2");
   title.textContent = t("inbox.title");
+  const chatHost = document.createElement("div");
+  const chat = chatPanel(chatHost, cfg, save);
   const closeBtn = document.createElement("button");
   closeBtn.textContent = t("inbox.close");
-  closeBtn.addEventListener("click", () => { panel.style.display = "none"; });
+  closeBtn.addEventListener("click", () => { chat.close(); panel.style.display = "none"; });
   head.append(title, closeBtn);
   const msg = document.createElement("div");
   msg.setAttribute("role", "status");
   const body = document.createElement("div");
-  panel.append(head, msg, body);
+  panel.append(head, msg, chatHost, body);
   host.append(panel);
 
   const notifier = createNotifier(a => {
@@ -76,6 +79,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       for (const r of buckets[b]) {
         const row = document.createElement("div");
         row.textContent = r.pipeline?.name ?? r.id;
+        row.append(chat.trigger(r.id));
         if (showSources) {
           for (const label of observedSources(r.costAttribution, t)) {
             const detail = document.createElement("small");
@@ -163,6 +167,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     },
     dispose() {
       disposed = true;
+      chat.close();
       evidenceRows.clear();
       if (timer) clearInterval(timer);
       timer = undefined;
