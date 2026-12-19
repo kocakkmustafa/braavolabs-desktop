@@ -1,3 +1,4 @@
+import { mountProfiles } from "./connector-profiles";
 import { watchActivity } from "./notification-activity";
 import { mountRoom } from "./team-room-ui";
 import { mountTeamLibrary } from "./team-library-ui";
@@ -212,6 +213,7 @@ let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
 let activeRoomAbort: (() => void) | undefined;
+let activeProfileAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
@@ -274,6 +276,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
     activeRoomAbort?.();
+    activeProfileAbort?.();
     activeLibraryAbort?.();
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
@@ -1553,6 +1556,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     mcpSec,
   );
 
+  const profiles = tauriInvoke && cfg.token
+    ? mountProfiles(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner), getLocale() === "tr")
+    : undefined;
+  activeProfileAbort = profiles?.abort;
+  if (profiles) secConn.insertBefore(profiles.root, mcpSec);
   const library = tauriInvoke && import.meta.env.VITE_BRAAVO_EKP12_LIBRARY === "1"
     ? mountTeamLibrary(t, cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner))
     : undefined;
@@ -1843,6 +1851,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let currentPage: SettingsPageId = SETTINGS_PAGE_IDS[0];
   const syncUpdateAnnouncements = () => {
     if (!settingsOpen || currentPage !== "connectors") teamRoom?.abort();
+    if (!settingsOpen || currentPage !== "connectors") profiles?.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
@@ -3089,6 +3098,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
     workspaceDisposed = true;
+    profiles?.abort();
+    if (activeProfileAbort === profiles?.abort) activeProfileAbort = undefined;
     library?.abort();
     teamRoom?.abort();
     if (activeRoomAbort === teamRoom?.abort) activeRoomAbort = undefined;
