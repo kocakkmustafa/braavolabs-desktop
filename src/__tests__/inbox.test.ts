@@ -143,9 +143,15 @@ describe("flag + local governance scope", () => {
     for (const k of ["computer.read", "computer.interact", "file.write"]) expect(isLocalGovernanceKind(k)).toBe(true);
     for (const k of ["server.dispatch", "mcp.tool", "approval", "spend"]) expect(isLocalGovernanceKind(k)).toBe(false);
   });
-  it("flag off: ui.ts mounts the inbox only inside the flag check; governance untouched", () => {
+  it("flag off: authenticated chat picker bypasses approvals and polling, governance untouched", () => {
     const ui = readFileSync(join(process.cwd(), "src", "ui.ts"), "utf8");
-    expect(ui).toMatch(/if \(isInboxEnabled\(\)\) \{\s*const inbox = mountInbox/);
+    expect(ui).toContain("const chatOnly = !isInboxEnabled();");
+    expect(ui).toContain("if (!chatOnly || cfg.token)");
+    expect(ui).toContain("mountInbox(root, cfg, t, deps.persist, chatOnly)");
+    const panel = readFileSync(join(process.cwd(), "src", "inbox-ui.ts"), "utf8");
+    expect(panel).toContain("if (chatOnly) return void pickRun();");
+    expect(panel.indexOf("return void pickRun()")).toBeLessThan(panel.indexOf("void refresh();"));
+    expect(panel.indexOf("return void pickRun()")).toBeLessThan(panel.indexOf("setInterval(()"));
     expect(ui.match(/mountInbox\(/g)).toHaveLength(1);
     const inboxSrc = readFileSync(join(process.cwd(), "src", "inbox.ts"), "utf8");
     expect(/from "\.\/governance"/.test(inboxSrc)).toBe(false); // platform approvals never enter the local gate
