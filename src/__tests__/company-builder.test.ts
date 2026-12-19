@@ -35,7 +35,7 @@ function setup(...responses: unknown[]) {
   const calls: [string, string, unknown][] = [];
   const reload = vi.fn();
   const view = mountBuilder(host as unknown as HTMLElement, key => key, {
-    cfg: { apiUrl: "https://example.test" },
+    cfg: { apiUrl: "https://example.test", token: "fixture", refreshToken: "fixture" },
     fetchImpl: async (url, init) => {
       calls.push([init.method, new URL(url).pathname, init.body && JSON.parse(init.body)]);
       const value = await responses.shift();
@@ -125,4 +125,53 @@ it("does not report creation after refusal", async () => {
   await f.get("builder.confirm").click();
   expect(f.reload).not.toHaveBeenCalled();
   expect(f.get("builder.retry")).toBeDefined();
+});
+
+it("does not refresh or replay a refused confirmation", async () => {
+  const f = setup(preview(), preview(), new Response("{}", { status: 401 }));
+  await f.get("builder.preview").click();
+  await f.get("builder.confirm").click();
+  expect(f.calls).toHaveLength(3);
+  expect(f.reload).not.toHaveBeenCalled();
+});
+
+it("pins all native requests to the preview account and reports omitted tools", async () => {
+  const ready = preview();
+  const responses = [ready, ready, { ...ready, status: "created", companyId: "id", droppedTools: ["read"] }];
+  const invoke = vi.fn(async (cmd, args) => {
+    if (cmd === "library_epoch") return "12";
+    expect(cmd).toBe("api_request");
+    expect(args.req.libraryEpoch).toBe("12");
+    return { status: 200, headers: {}, body: JSON.stringify(responses.shift()) };
+  });
+  vi.stubGlobal("__TAURI__", { core: { invoke } });
+  const f = setup();
+  await f.get("builder.preview").click();
+  await f.get("builder.confirm").click();
+  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(f.get("builder.created · builder.dropped · read")).toBeDefined();
+});
+
+it("retains the description when the step role has no agent", async () => {
+  const ready = preview();
+  ready.companySpec.agents = [];
+  const f = setup(ready);
+  await f.get("builder.preview").click();
+  expect(f.get("builder.confirm")).toBeUndefined();
+  expect(f.host.children.find(x => x.tag === "textarea")?.value).toBe("Prepare a daily brief");
+});
+
+it.each([true, false])("checks and displays only a future scheduled preview (future=%s)", async future => {
+  const ready = preview();
+  const at = new Date(future ? "2099-01-01T12:00:00Z" : "2000-01-01T12:00:00Z");
+  const pattern = "0 12 * * *";
+  const nextFireLocal = at.toISOString().slice(0, 19).replace("T", " ");
+  Object.assign(ready.companySpec.pipelines[0], {
+    trigger: "SCHEDULED", schedule: pattern,
+    schedulePreview: { pattern, timeZone: "UTC", nextFireAt: at.toISOString(), nextFireLocal },
+  });
+  const f = setup(ready);
+  await f.get("builder.preview").click();
+  expect(Boolean(f.get("builder.confirm"))).toBe(future);
+  expect(f.host.children.some(x => x.textContent.includes(nextFireLocal))).toBe(future);
 });

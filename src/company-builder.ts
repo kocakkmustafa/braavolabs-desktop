@@ -71,7 +71,9 @@ function checked(draft: Draft, expected?: string): Draft {
       if (label(spec.name) && typeof spec.description === "string" &&
           Array.isArray(spec.agents) && spec.agents.every(a =>
             label(a.name) && label(a.role) && label(a.systemPrompt) && Array.isArray(a.tools) && a.tools.every(label)) &&
-          Array.isArray(spec.pipelines) && spec.pipelines.length > 0 && spec.pipelines.every(validPipeline)) return draft;
+          Array.isArray(spec.pipelines) && spec.pipelines.length > 0 && spec.pipelines.every(pipeline =>
+            validPipeline(pipeline) && pipeline.steps.every(step =>
+              spec.agents.some(agent => agent.role === step.agentRole)))) return draft;
     }
   }
   throw new Error("Invalid company preview");
@@ -98,12 +100,16 @@ export function advanceBuilder(transport: Transport, signal: AbortSignal, curren
           JSON.stringify(latest.companySpec) !== JSON.stringify(draft.companySpec)) {
         throw new Error("Preview changed");
       }
-      const result = await apiFetch(path + "/confirm", { ...options, method: "POST" });
+      // Confirmation belongs to one preview. Never refresh and replay the POST.
+      const { apiUrl, token } = transport.cfg;
+      const result = await apiFetch(path + "/confirm", { ...options, cfg: { apiUrl, token }, method: "POST" });
       if (result.sessionId !== draft.sessionId || result.status !== "created" || !label(result.companyId) ||
           JSON.stringify(result.companySpec) !== JSON.stringify(draft.companySpec)) {
         throw new Error("Creation not verified");
       }
-      return null;
+      const dropped: unknown = result.droppedTools ?? [];
+      if (!Array.isArray(dropped) || !dropped.every(label)) throw new Error("Invalid tool receipt");
+      return { status: "created" as const, dropped };
     }
     const value = text.trim();
     if (value.length < (draft ? 1 : 10)) throw new Error("Missing input");

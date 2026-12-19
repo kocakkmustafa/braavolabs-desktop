@@ -1,3 +1,4 @@
+import { createLibraryFetch, hostHoldsCredentials } from "./host-api";
 import { advanceBuilder, type Draft, type Transport } from "./company-builder";
 import { getLocale, type Translator } from "./i18n";
 import { scheduleDisclosure } from "./scheduleDisclosure";
@@ -5,10 +6,12 @@ import { scheduleDisclosure } from "./scheduleDisclosure";
 export function mountBuilder(host: HTMLElement, t: Translator, transport: Transport,
   active: () => boolean, reload: () => void) {
   let operation: AbortController | undefined;
+  let pinned: ReturnType<typeof createLibraryFetch> | undefined;
   let revision = 0;
   function reset(notice = "") {
     operation?.abort();
     operation = undefined;
+    pinned = undefined;
     render(undefined, false, notice);
   }
 
@@ -30,9 +33,13 @@ export function mountBuilder(host: HTMLElement, t: Translator, transport: Transp
       });
       return btn;
     }
-    if (notice) add("div", "company-name", notice).setAttribute("role", "status");
+    const noticeLine = add("div", "company-name", notice);
+    noticeLine.setAttribute("role", "status");
     if (!open) {
-      button(t("builder.start"), () => render());
+      button(t("builder.start"), () => {
+        if (hostHoldsCredentials()) pinned = createLibraryFetch(transport.cfg.apiUrl).catch(() => null);
+        render();
+      });
       return;
     }
 
@@ -75,16 +82,25 @@ export function mountBuilder(host: HTMLElement, t: Translator, transport: Transp
       submit.textContent = t("company.loading");
       let result;
       try {
-        result = await advanceBuilder(transport, controller.signal, current, input?.value ?? "", draft);
+        const fetchImpl = pinned ? await pinned : transport.fetchImpl;
+        if (fetchImpl === null) throw new Error("Missing native session");
+        result = await advanceBuilder({ ...transport, fetchImpl }, controller.signal, current, input?.value ?? "", draft);
       } catch {
-        if (current()) reset(t("builder.retry"));
+        if (!current()) return;
+        if (!draft && input) {
+          operation = undefined;
+          input.disabled = submit.disabled = false;
+          submit.textContent = t("builder.preview");
+          noticeLine.textContent = t("builder.retry");
+          input.focus();
+        } else reset(t("builder.retry"));
         return;
       }
       if (!current()) return;
       operation = undefined;
-      if (result) render(result);
+      if (result.status !== "created") render(result);
       else {
-        reset(t("builder.created"));
+        reset(t("builder.created") + (result.dropped.length ? " · " + t("builder.dropped") + " · " + result.dropped.join(", ") : ""));
         reload();
       }
     });
