@@ -1,3 +1,4 @@
+import { mountProfiles } from "./connector-profiles";
 import { watchActivity } from "./notification-activity";
 import { mountRoom } from "./team-room-ui";
 import { mountWebhooks } from "./webhooks";
@@ -213,6 +214,7 @@ let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
 let activeRoomAbort: (() => void) | undefined;
+let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
@@ -276,6 +278,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
     activeRoomAbort?.();
+    activeProfileAbort?.();
     activeWebhookAbort?.();
     activeLibraryAbort?.();
     const stopDaemon = activeDaemonStopper;
@@ -1556,6 +1559,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     mcpSec,
   );
 
+  const profiles = tauriInvoke && cfg.token
+    ? mountProfiles(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner), getLocale() === "tr")
+    : undefined;
+  activeProfileAbort = profiles?.abort;
+  if (profiles) secConn.insertBefore(profiles.root, mcpSec);
   const hooks = mountWebhooks(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner));
   activeWebhookAbort = hooks.abort;
   secConn.insertBefore(hooks.root, mcpSec);
@@ -1849,6 +1857,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let currentPage: SettingsPageId = SETTINGS_PAGE_IDS[0];
   const syncUpdateAnnouncements = () => {
     if (!settingsOpen || currentPage !== "connectors") teamRoom?.abort();
+    if (!settingsOpen || currentPage !== "connectors") profiles?.abort();
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
@@ -3096,6 +3105,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
     workspaceDisposed = true;
+    profiles?.abort();
+    if (activeProfileAbort === profiles?.abort) activeProfileAbort = undefined;
     hooks.abort();
     if (activeWebhookAbort === hooks.abort) activeWebhookAbort = undefined;
     library?.abort();
