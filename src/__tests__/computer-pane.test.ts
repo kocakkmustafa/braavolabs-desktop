@@ -935,6 +935,16 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(f.dispatch).not.toHaveBeenCalled();
     f.pane.dispose();
   });
+  it("does not inherit a rotated control when mounting a new pane", async () => {
+    const f = await fixture();
+    f.state.session!.controlId = "returned";
+    await f.pane.refresh();
+    f.select();
+    f.wait.resolve();
+    expect(await f.start("returned")).toBe("denied");
+    expect(f.verifyLocal).not.toHaveBeenCalled();
+    f.pane.dispose();
+  });
   it("cannot infer an acknowledged return from refreshed status", async () => {
     const f = await fixture();
     await f.transfer();

@@ -100,6 +100,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let pendingClick: ((result: "clicked" | "unconfirmed") => void) | undefined;
   const now = deps.now ?? Date.now;
   const turns = createHandoff(now);
+  let acknowledged: { sessionId: string; control: string } | undefined;
   const suspended = new Set<string>();
   let sessionUntil = 0;
   const scope = (s: ComputerStatus, control = authority(s.session), manual = s.session?.manual ?? false) =>
@@ -397,8 +398,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           fresh.session.controlId !== transfer.controlId && fresh.session.manual === !transfer.manual);
       // Never infer native confirmation from status after a lost return reply.
       if (fresh.session?.manual) suspended.add(fresh.session.id);
-      if (sameTransfer && transfer?.manual && !transfer.failed && fresh.session?.manual === false)
+      if (sameTransfer && transfer?.manual && !transfer.failed && fresh.session?.manual === false && fresh.session.controlId) {
+        acknowledged = { sessionId: fresh.session.id, control: fresh.session.controlId };
         suspended.delete(fresh.session.id);
+      }
       if (!sameTransfer && lastScope && lastScope !== nextScope) discardPreview();
       lastScope = nextScope;
       const revision = clickTarget?.revision ?? pendingRevision;
@@ -583,6 +586,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const current = () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
       !stopFailed && !deps.stopping?.() && !savingApps && !handoffPending && !!state &&
       session.id === control && state.session?.controlId === control && state.session.manual === false &&
+      // Native starts with controlId === id. A remounted pane cannot attest a rotation.
+      (state.session.id === control || (acknowledged?.sessionId === state.session.id && acknowledged.control === control)) &&
       !suspended.has(state.session.id) && target?.sessionId === control && target.id === bundle &&
       now() < sessionUntil && canRead(state, bundle);
     return turns.supervise(control, bundle, sessionUntil - now(), current, host);
