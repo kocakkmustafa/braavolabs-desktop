@@ -1,3 +1,4 @@
+import { inspectTeamFile } from "./team-file";
 import { z } from "zod";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
@@ -263,6 +264,29 @@ export async function openLibrary(
     manage,
     verified,
     tenant: actor.tenant.name,
+    async exportFile(sourceCompanyId: string) {
+      const ticket = ++revision;
+      check(manage);
+      const source = available.find(row => row.id === sourceCompanyId);
+      check(source);
+      await assertActor();
+      same(source, (await sources()).find(row => row.id === sourceCompanyId));
+      check(ticket === revision);
+      const result = await request(root + "/file/export", { sourceCompanyId });
+      await assertActor();
+      check(ticket === revision);
+      return inspectTeamFile(z.object({ file: z.string() }).strict().parse(result).file);
+    },
+    async importFile(file: string) {
+      const ticket = ++revision;
+      check(manage);
+      inspectTeamFile(file);
+      await assertActor();
+      check(ticket === revision);
+      const result = await request(root + "/file/import", { file, confirm: true }, 201);
+      check(ticket === revision);
+      return installed.extend({ status: z.literal("DRAFT") }).parse(result);
+    },
     async history() {
       check(manage);
       await assertActor();

@@ -1,3 +1,4 @@
+import { serverSchedule } from "./scheduleDisclosure";
 import { getLocale } from "./i18n";
 /**
  * Company surface — pure view mappers (design v3 "Company" mode).
@@ -28,6 +29,7 @@ export interface CompanyView {
 }
 
 export interface JobView {
+  serverDispatch?: boolean;
   id: string;
   name: string;
   companyId: string | null;
@@ -105,6 +107,7 @@ export function toJobViews(raw: unknown): JobView[] {
       name: str(j.name) || id,
       companyId: str(j.companyId) || null,
       schedule: str(j.schedule),
+      serverDispatch: serverSchedule(j),
       enabled,
       nextRunAt,
       lastRunAt: str(j.lastRunAt) || null,

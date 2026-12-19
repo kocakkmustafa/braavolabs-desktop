@@ -1,8 +1,11 @@
-import type { Translator } from "./i18n";
+import { inspectTeamFile, teamFileLimit } from "./team-file";
+import { getLocale, type Translator } from "./i18n";
 import type { Config } from "./config";
 import { openLibrary, type LibraryInput } from "./team-library";
 
-type Library = Awaited<ReturnType<typeof openLibrary>>;
+type FullLibrary = Awaited<ReturnType<typeof openLibrary>>;
+type Files = "exportFile" | "importFile";
+type Library = Omit<FullLibrary, Files> & Partial<Pick<FullLibrary, Files>>;
 
 // One foreground interaction at a time. Removing a view invalidates its
 // callbacks, including detached controls and late host responses.
@@ -10,7 +13,7 @@ export function mountTeamLibrary(
   t: Translator,
   cfg: Config,
   current: () => boolean,
-  open = openLibrary,
+  open: (...args: Parameters<typeof openLibrary>) => Promise<Library> = openLibrary,
 ) {
   const root = document.createElement("section");
   root.className = "team-library";
@@ -23,6 +26,11 @@ export function mountTeamLibrary(
   cancel.textContent = t("panel.cancel");
   root.append(status, body, cancel);
   let controller: AbortController | undefined;
+  let importing = false;
+  const unknownResult = () => importing
+    ? (getLocale() === "tr" ? "Yeniden denemeden önce şirket taslaklarını kontrol edin." :
+      "Check company drafts before retrying.")
+    : t("library.unknown");
   let writing = false;
   let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -30,11 +38,11 @@ export function mountTeamLibrary(
     for (const f of body.querySelectorAll("input")) f.value = "";
     body.replaceChildren();
   }
-  function button(key: string, action: () => void) {
+  function button(key: string, action: () => void, label?: string) {
     const b = document.createElement("button");
     b.className = "set-btn";
     b.type = "button";
-    b.textContent = t(key);
+    b.textContent = label ?? t(key);
     b.addEventListener("click", (e) => {
       if (!e.isTrusted || busy || !body.contains(b)) return;
       if (!current()) {
@@ -50,14 +58,14 @@ export function mountTeamLibrary(
     controller = undefined;
     pending?.abort();
     clearTimeout(timer);
-    writing = busy = false;
+    importing = writing = busy = false;
     clear();
     cancel.hidden = true;
     status.textContent = message;
     button("library.title", start);
   }
   function abort() {
-    reset(writing ? t("library.unknown") : "");
+    reset(writing ? unknownResult() : "");
   }
   cancel.addEventListener("click", (e) => {
     if (e.isTrusted) abort();
@@ -105,7 +113,7 @@ export function mountTeamLibrary(
       render(result);
     } catch {
       if (owner === controller)
-        reset(t(writing ? "library.unknown" : "library.failed"));
+        reset(writing ? unknownResult() : t("library.failed"));
     }
   }
   function prepare(lib: Library, spec: LibraryInput) {
@@ -161,6 +169,60 @@ export function mountTeamLibrary(
       );
     });
   }
+  function files(lib: Library) {
+    const { exportFile, importFile } = lib;
+    if (!exportFile || !importFile) return;
+    const tr = getLocale() === "tr";
+    button("library.publish", () => {
+      void run(lib.companies, (rows) => {
+        if (!rows.length) return reset(t("library.failed"));
+        note(lib.tenant);
+        const source = select("panel.company", rows.map(c => [c.id, c.name + " · " + c.id]));
+        button("publish.confirm", () => {
+          const id = source.value;
+          void run(() => exportFile(id), (file) => {
+            const url = URL.createObjectURL(new Blob([file], { type: "application/json" }));
+            try {
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = "braavo-team.json";
+              link.click();
+            } finally {
+              setTimeout(() => URL.revokeObjectURL(url), 30000);
+            }
+            reset();
+          });
+        });
+      });
+    }, tr ? "Ekip dosyasını dışa aktar" : "Export team file");
+    button("library.install", () => {
+      clear();
+      note(lib.tenant);
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = ".json";
+      picker.setAttribute("aria-label", tr ? "Ekip dosyası" : "Team file");
+      body.append(picker);
+      button("library.review", () => {
+        const file = picker.files?.[0];
+        if (!file || file.size > teamFileLimit) return reset(t("library.failed"));
+        void run(async () => inspectTeamFile(new TextDecoder("utf8", {
+          fatal: true, ignoreBOM: true,
+        }).decode(await file.arrayBuffer())), (bytes) => {
+          note(lib.tenant);
+          note(tr ? "Dosya sunucuya gönderilecek. Zamanlamalar kapalı kalır." :
+            "This file will be sent to the server. Schedules stay disabled.");
+          const preview = document.createElement("pre");
+          preview.textContent = JSON.stringify(JSON.parse(bytes).snapshot, null, 2);
+          body.append(preview);
+          button("publish.confirm", () => {
+            importing = writing = true;
+            void run(() => importFile(bytes), () => reset(t("library.draft")));
+          });
+        });
+      }, tr ? "Önizle" : "Preview");
+    }, tr ? "Ekip dosyasını içe aktar" : "Import team file");
+  }
   function home(lib: Library) {
     note(lib.tenant);
     if (!lib.manage) note(t("library.role"));
@@ -187,6 +249,7 @@ export function mountTeamLibrary(
           }),
       );
       button("library.publish", () => publish(lib));
+      files(lib);
     }
     if (!lib.manage && !lib.verified) return;
     const slug = input("library.slug", 62);

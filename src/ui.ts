@@ -1,3 +1,4 @@
+import { mountProfiles } from "./connector-profiles";
 import { watchActivity } from "./notification-activity";
 import { mountRoom } from "./team-room-ui";
 import { mountWebhooks } from "./webhooks";
@@ -44,6 +45,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
+import { chatLabels } from "./run-chat";
 import { resolvePanelTransport } from "./company-panel/api";
 import type { CompanyPanelHandle } from "./company-panel/mount";
 import {
@@ -92,7 +94,9 @@ import {
   resultBorderColor,
   McpGateError,
 } from "./mcp";
+import { scheduleDisclosure } from "./scheduleDisclosure";
 import { type Translator, LOCALES, LOCALE_NAMES, makeT, getLocale, saveLocale, formatUsd, formatNumber, formatTime } from "./i18n";
+import { fallbackPanel } from "./fallback-preferences";
 import {
   toChangeViews,
   changeSummary,
@@ -213,6 +217,7 @@ let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
 let activeRoomAbort: (() => void) | undefined;
+let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
@@ -276,6 +281,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
     activeRoomAbort?.();
+    activeProfileAbort?.();
     activeWebhookAbort?.();
     activeLibraryAbort?.();
     const stopDaemon = activeDaemonStopper;
@@ -855,6 +861,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // Configuration moved out of the rail and into Settings (design v3): the
   // rail is for what you're working on, Settings for how the app is wired.
   const keysSec = renderKeysSection(deps);
+  keysSec.element.append(fallbackPanel({ cfg, save: deps.persist },
+    () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner)));
   const laneBSec = renderLaneBSection(deps, () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner));
   const mcpSec = renderMcpSection(deps);
 
@@ -1556,6 +1564,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     mcpSec,
   );
 
+  const profiles = tauriInvoke && cfg.token
+    ? mountProfiles(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner), getLocale() === "tr")
+    : undefined;
+  activeProfileAbort = profiles?.abort;
+  if (profiles) secConn.insertBefore(profiles.root, mcpSec);
   const hooks = mountWebhooks(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner));
   activeWebhookAbort = hooks.abort;
   secConn.insertBefore(hooks.root, mcpSec);
@@ -1849,6 +1862,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let currentPage: SettingsPageId = SETTINGS_PAGE_IDS[0];
   const syncUpdateAnnouncements = () => {
     if (!settingsOpen || currentPage !== "connectors") teamRoom?.abort();
+    if (!settingsOpen || currentPage !== "connectors") profiles?.abort();
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
@@ -1902,10 +1916,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // Şirket sayfasındaki "Ayarlar'ı aç" bağlantısı (bütçe/bağlayıcı/kural sekmeleri Ayarlar'da).
   const onOpenSettings = () => setSettings(true);
   globalThis.addEventListener?.("bv:open-settings", onOpenSettings);
-  // BRA-P0-04i: jobs inbox, behind a default-OFF flag (bv.flags.jobsInbox = "1").
-  if (isInboxEnabled()) {
-    const inbox = mountInbox(root, cfg, t, deps.persist);
-    const inboxBtn = el("button", "tb-settings", t("inbox.title"));
+  // The optional approval inbox includes chat. Otherwise expose only the
+  // authenticated on-demand run picker, without polling or notifications.
+  const chatOnly = !isInboxEnabled();
+  if (!chatOnly || cfg.token) {
+    const inbox = mountInbox(root, cfg, t, deps.persist, chatOnly);
+    const inboxBtn = el("button", "tb-settings", chatOnly ? chatLabels(getLocale()).open : t("inbox.title"));
     inboxBtn.addEventListener("click", () => inbox.open());
     titlebar.insertBefore(inboxBtn, nowWrap);
   }
@@ -2093,6 +2109,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           [j.schedule, age ? t("company.lastRun", { age }) : ""].filter(Boolean).join(" · "),
         ),
       );
+      if (j.serverDispatch && j.nextRunAt && Date.parse(j.nextRunAt) > now) {
+        meta.append(el("div", "company-sub", scheduleDisclosure(getLocale())));
+      }
       row.append(meta);
       // "unscheduled" is its own word on purpose: an enabled job whose cron
       // never reached the scheduler is a real bug, not the same as paused.
@@ -3096,6 +3115,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
     workspaceDisposed = true;
+    profiles?.abort();
+    if (activeProfileAbort === profiles?.abort) activeProfileAbort = undefined;
     hooks.abort();
     if (activeWebhookAbort === hooks.abort) activeWebhookAbort = undefined;
     library?.abort();
