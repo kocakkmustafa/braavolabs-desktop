@@ -98,3 +98,21 @@ test("connector UI clears the password and requires a fresh trusted approval", a
   await vi.waitFor(() => expect(root.text).toContain("triggered"));
   expect(calls.filter(([path]) => path.endsWith("/control"))).toHaveLength(1);
 });
+
+test("native account change rejects registration before dispatch", async () => {
+  let epoch = "1";
+  const invoke = vi.fn(async (cmd, args) => {
+    if (cmd === "library_epoch") return epoch;
+    if (args.req.libraryEpoch !== epoch) throw new Error("stale");
+    const data = args.req.path === "/users/me" ? { role: "OWNER" }
+      : [{ id: "one", enabled: true, platform: "ZAPIER" }];
+    return { status: 200, headers: {}, body: JSON.stringify(data) };
+  });
+  vi.stubGlobal("__TAURI__", { core: { invoke } });
+  const api = webhookSession(cfg);
+  expect(await api.connections()).toHaveLength(1);
+  epoch = "2";
+  await expect(api.bind("one", url)).rejects.toThrow("Webhook request failed");
+  expect(JSON.stringify(invoke.mock.calls)).not.toContain(url);
+  expect(invoke.mock.calls.at(-1)?.[1].req.libraryEpoch).toBe("1");
+});

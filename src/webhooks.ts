@@ -1,3 +1,4 @@
+import { createLibraryFetch, hostHoldsCredentials } from "./host-api";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 
@@ -6,11 +7,16 @@ const opaque = (id: unknown): id is string =>
 
 export function webhookSession(cfg: Config, signal?: AbortSignal) {
   const owner = captureSession(cfg);
+  // Pin the host account across discovery, confirmation and dispatch.
+  const native = hostHoldsCredentials();
+  const pinned = native ? createLibraryFetch(cfg.apiUrl).catch(() => null) : undefined;
   const base = "/external-connections";
   async function request(path: string, method = "GET", body?: unknown) {
     if (!isCurrentSession(cfg, owner) || signal?.aborted) throw new Error("Session changed");
     try {
-      return await apiFetch(path, { cfg, signal, method, body });
+      const transport = await pinned;
+      if ((native && !transport) || !isCurrentSession(cfg, owner)) throw new Error();
+      return await apiFetch(path, { cfg, signal, method, body, fetchImpl: transport ?? undefined });
     } catch {
       // Neither server errors nor transport exceptions are safe to render.
       throw new Error("Webhook request failed. Check state before retrying.");
