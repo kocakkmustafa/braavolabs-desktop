@@ -29,7 +29,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const labels = chatLabels(getLocale());
   const heading = chatOnly ? labels.open : t("inbox.title");
   let picker: AbortController | undefined;
-  const decider = createDecider({ cfg, save });
+  const decider = chatOnly ? null : createDecider({ cfg, save });
   let timer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
   let evidenceRows = new Map<string, HTMLElement>();
@@ -56,7 +56,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   panel.append(head, msg, chatHost, body);
   host.append(panel);
 
-  const notifier = createNotifier(a => {
+  const notifier = chatOnly ? null : createNotifier(a => {
     try {
       const N = (globalThis as { Notification?: any }).Notification;
       if (N?.permission === "granted") new N(t("inbox.pending"), { body: a.description ?? a.id });
@@ -64,6 +64,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   });
 
   async function refresh(): Promise<void> {
+    if (!decider || !notifier) return;
     if (disposed) return;
     let pending: PlatformApproval[] = [];
     let buckets;
