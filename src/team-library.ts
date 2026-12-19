@@ -76,10 +76,13 @@ const tool = z.union([
     })
     .strict(),
 ]);
+const portableRole = label
+  .max(64)
+  .regex(/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.-]*$/u);
 const step = z
   .object({
     name: label,
-    agentRole: label,
+    agentRole: portableRole,
     order: z.number(),
     config: z
       .object({
@@ -102,7 +105,7 @@ const snapshot = z
           .object({
             handle: text(256),
             name: label,
-            role: label,
+            role: portableRole,
             systemPrompt: z.literal("[redacted]"),
             model: text(128),
             maxTokens: z.number().int().positive(),
@@ -130,7 +133,28 @@ const snapshot = z
       .max(100),
     memorySeeds: z.array(z.never()).max(0),
   })
-  .strict();
+  .strict()
+  .refine(({ agents, pipelines }) => {
+    const handles = new Set(agents.map((agent) => agent.handle));
+    if (handles.size !== agents.length) return false;
+    return pipelines.every(({ pipelineType, managerAgentHandle, steps }) => {
+      if (
+        managerAgentHandle
+          ? !handles.has(managerAgentHandle)
+          : pipelineType === "HIERARCHICAL"
+      )
+        return false;
+      // Match the executor's role prefix and name fallback.
+      return steps.every(({ agentRole }) => {
+        const target = agentRole.toLowerCase();
+        return agents.some(
+          ({ role, name }) =>
+            role.toLowerCase().startsWith(target) ||
+            target.includes(name.toLowerCase()),
+        );
+      });
+    });
+  });
 const pending = z.object({
   snapshotSchemaVersion: z.literal(1).optional(),
   id,
