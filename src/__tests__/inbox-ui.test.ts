@@ -170,6 +170,7 @@ it("retains an in-flight evidence view across polling and drops it on a new atte
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   vi.stubGlobal("fetch", async (url:string) => {
+    if (url.endsWith("/runs/r1")) { await pending; return res(200, { id: "r1" }); }
     if (url.endsWith("/runs/r1/receipt")) { await pending; return res(200, receipt); }
     if (url.endsWith("/runs/r1/evidence")) return res(200, pack);
     if (url.includes("bucket=done")) return res(200, {runs:[{id:"r1",state:"COMPLETED",resultStatus:"UNVERIFIED",startedAt:String(attempt)}]});
@@ -177,13 +178,52 @@ it("retains an in-flight evidence view across polling and drops it on a new atte
   });
   mountInbox(host as unknown as HTMLElement, cfg(), t).open();
   await vi.advanceTimersByTimeAsync(29000);
+  const spend = host.button(t("inbox.runSpend"));
+  const read = spend.handlers.get("click")!();
   const click = host.button("Show server evidence").handlers.get("click")!();
   await vi.advanceTimersByTimeAsync(1500);
   release();
+  await read;
+  expect(host.button(t("inbox.runSpend"))).toBe(spend);
+  expect(spend.parent!.children[1].textContent).toBe(t("receipt.failed"));
   await click;
   const visible = () => host.all().some(e => e.textContent.includes("yalnız dry-run"));
   expect(visible()).toBe(true);
   attempt++;
   await vi.advanceTimersByTimeAsync(30000);
   expect(visible()).toBe(false);
+  expect(host.button(t("inbox.runSpend"))).not.toBe(spend);
+});
+
+it.each([true, false])("checks authorized run detail on demand (picker %s)", async picker => {
+  const host = stubDom();
+  const config = cfg();
+  const models = [{ model: "m", microUsd: "17" }];
+  const agent = { agentId: "a", calls: 1, microUsd: "17", models };
+  const settled = { version: "job-agent-cost.v1", runId: "r", status: "matched",
+    totalMicroUsd: "17", calls: 1, agents: [agent], models };
+  const usage = { version: "run-receipts.v1", operation: "replace", runId: "r", session: null,
+    status: "partial", pending: 1, cancelled: 0, revision: 3, settled };
+  let receiptUsage: unknown;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/runs/r")) return res(200, { id: "r", costUsd: 44, receiptUsage });
+    if (url.includes("/runs?")) return res(200, { runs: [{ id: "r" }] });
+    return res(200, []);
+  }));
+  mountInbox(host as any, config, t, undefined, picker).open();
+  await flush();
+  const button = host.button(t("inbox.runSpend"));
+  const read = async (data: unknown) => {
+    receiptUsage = data;
+    await button.handlers.get("click")!();
+    return button.parent!.children[1].textContent;
+  };
+  for (const data of [usage, { ...usage, settled: { ...settled, tokens: null } }]) {
+    expect(await read(data)).toBe("USD 0.000017\n• a  USD 0.000017\n    ↳ m  USD 0.000017");
+  }
+  for (const bad of [undefined, { ...usage, revision: 2, pending: 0 },
+    { ...usage, settled: { ...settled, agents: [agent, agent] } }]) expect(await read(bad)).toBe(t("receipt.failed"));
+  const pending = read(usage);
+  config.token = "another";
+  expect(await pending).toBe("");
 });

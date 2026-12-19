@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "Yalnız kesinleşen çağrılar · Ajan → Model",
   "receipt.id": "Onay kimliği",
   "receipt.download": "Karar makbuzumu indir",
   "receipt.failed": "Makbuza erişilemiyor",

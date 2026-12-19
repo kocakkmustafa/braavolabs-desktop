@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "確定済みの呼び出しのみ · エージェント → モデル",
   "receipt.id": "承認 ID",
   "receipt.download": "自分の判断の控えをダウンロード",
   "receipt.failed": "控えを取得できません",

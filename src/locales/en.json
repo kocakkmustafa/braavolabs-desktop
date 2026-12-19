@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "Settled calls only · Agent → Model",
   "receipt.id": "Approval ID",
   "receipt.download": "Download my decision receipt",
   "receipt.failed": "Receipt unavailable",
