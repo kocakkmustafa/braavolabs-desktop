@@ -1,3 +1,4 @@
+import { runSpend } from "./runSpend";
 import { chatLabels } from "./run-chat";
 import { getLocale } from "./i18n";
 import { chatPanel } from "./run-chat-ui";
@@ -63,6 +64,35 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     } catch { /* notification is best-effort */ }
   });
 
+  // Fetch only on request, including in the default (picker-only) inbox.
+  const readers = new Map<string, ReturnType<typeof runSpend>>();
+  function spendControl(id: string) {
+    const control = document.createElement("div");
+    const button = document.createElement("button");
+    button.textContent = t("inbox.runSpend");
+    const detail = document.createElement("div");
+    detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr";
+    detail.setAttribute("role", "status");
+    button.addEventListener("click", async () => {
+      detail.textContent = "";
+      if (disposed || !isCurrentSession(cfg, owner) || !cfg.token || !id || id === "." || id === "..") return;
+      button.disabled = true;
+      const read = readers.get(id) ?? runSpend(id);
+      readers.set(id, read);
+      let text: string | null = null;
+      try {
+        const data = await apiFetch(`/runs/${encodeURIComponent(id)}`, {
+          cfg, save, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+        });
+        if (!disposed && isCurrentSession(cfg, owner)) text = read(data);
+      } catch { /* No fallback to estimated run or step costs. */ }
+      if (!disposed && isCurrentSession(cfg, owner)) detail.textContent = text ?? t("receipt.failed");
+      button.disabled = false;
+    });
+    control.append(button, detail);
+    return control;
+  }
+
   async function refresh(): Promise<void> {
     if (!decider || !notifier) return;
     if (disposed) return;
@@ -86,7 +116,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       for (const r of buckets[b]) {
         const row = document.createElement("div");
         row.textContent = r.pipeline?.name ?? r.id;
-        row.append(chat.trigger(r.id));
+        row.append(chat.trigger(r.id), spendControl(r.id));
         if (showSources) {
           for (const label of observedSources(r.costAttribution, t)) {
             const detail = document.createElement("small");
@@ -179,7 +209,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       for (const run of page.items) {
         const row = document.createElement("div");
         row.textContent = [run.pipeline?.name, run.id].filter(Boolean).join(" · ");
-        row.append(chat.trigger(run.id));
+        row.append(chat.trigger(run.id), spendControl(run.id));
         body.append(row);
       }
       if (page.nextCursor) {

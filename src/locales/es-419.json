@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "Solo llamadas liquidadas · Agente → Modelo",
   "receipt.id": "ID de aprobación",
   "receipt.download": "Descargar mi comprobante de decisión",
   "receipt.failed": "Comprobante no disponible",

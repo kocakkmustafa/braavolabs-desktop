@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "Nur abgerechnete Aufrufe · Agent → Modell",
   "receipt.id": "Genehmigungs-ID",
   "receipt.download": "Meinen Entscheidungsbeleg herunterladen",
   "receipt.failed": "Beleg nicht verfügbar",
