@@ -1,3 +1,4 @@
+import { renderSlack } from "./slack-oauth";
 import { z } from "zod";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
@@ -32,6 +33,7 @@ export function profileSession(cfg: Config, signal: AbortSignal) {
     }
   }
   return {
+    request,
     async list() {
       const me = await request("/users/me");
       if (!["ADMIN", "OWNER"].includes(me?.role)) throw new Error("Administrator required");
@@ -77,6 +79,9 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
     const controller = new AbortController();
     active = controller;
     const session = profileSession(cfg, controller.signal);
+    const slack = document.createElement("div");
+    panel.before(slack);
+    controller.signal.addEventListener("abort", () => slack.remove(), { once: true });
     const current = () => live() && active === controller && root.open;
     function button(label: string, action: () => void) {
       const b = document.createElement("button");
@@ -153,6 +158,9 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
       } finally {
         if (current()) panel.disabled = false;
       }
+    }
+    if (cfg.apiUrl === "https://braavolabs.com/api/v1" && hostHoldsCredentials()) {
+      void renderSlack(slack, session.request, current, tr);
     }
     void load();
   };
