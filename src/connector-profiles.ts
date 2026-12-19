@@ -10,6 +10,7 @@ const installed = z.object({
   connector: z.object({ slug }),
   profile,
   isEnabled: z.boolean(),
+  accountRevision: z.string().min(1),
   revokedAt: z.string().nullable(),
   scopes: z.array(z.string()),
   cachedToolsManifest: z.array(z.object({ name: z.string() })),
@@ -48,7 +49,7 @@ export function profileSession(cfg: Config, signal: AbortSignal) {
     async change(entry: Entry, action: Action) {
       const row = installed.parse(entry);
       const result = await request("/marketplace/profiles/" + row.connector.slug + "/" + action,
-        { profile: row.profile, installationId: row.id });
+        { profile: row.profile, installationId: row.id, accountRevision: row.accountRevision });
       if (result?.success !== true) throw new Error("Check profile");
     },
   };
@@ -118,7 +119,7 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
             const names = document.createElement("p");
             names.style.overflowWrap = "anywhere";
             const prefix = row.profile === "default" ? "mcp_" : "mcp_p_" + row.id + "_";
-            names.textContent = row.cachedToolsManifest.filter(t => !row.scopes.length || row.scopes.includes(t.name))
+            names.textContent = row.cachedToolsManifest.filter(t => !row.scopes.length || row.scopes.includes("*") || row.scopes.includes(t.name))
               .map(t => prefix + row.connector.slug + "_" + t.name).join(", ");
             controls.append(names);
           }

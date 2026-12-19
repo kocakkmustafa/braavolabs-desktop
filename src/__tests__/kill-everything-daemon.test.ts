@@ -20,7 +20,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
-    activeWebhookAbort: vi.fn(), activeRoomAbort: vi.fn(), activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
+    activeProfileAbort: vi.fn(), activeWebhookAbort: vi.fn(), activeRoomAbort: vi.fn(), activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
     activeDispatchStopper: opts.dispatch ?? (() => { order.push("fence"); }),
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0, stopEpoch: 0,
@@ -40,6 +40,7 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
   it("rejects approvals, fences the native dialog, tells the phone, stops the daemon, tells the phone the result, THEN tears the relay down", async () => {
     const { order, ctx, result } = run(async () => ({ kind: "stopped", runs: 3, approvals: 1 }));
     expect(ctx.activeWebhookAbort).toHaveBeenCalledOnce();
+    expect(ctx.activeProfileAbort).toHaveBeenCalledOnce();
     expect(ctx.activeRoomAbort).toHaveBeenCalledOnce();
     expect(ctx.activeBrowserReset).toHaveBeenCalledOnce();
     expect(ctx.stopsRunning).toBe(1);                                         // set before the first await: the phone is refused from the first moment
