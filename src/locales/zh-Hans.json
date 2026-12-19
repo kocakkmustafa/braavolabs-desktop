@@ -1,4 +1,7 @@
 {
+  "receipt.id": "审批 ID",
+  "receipt.download": "下载我的决策回执",
+  "receipt.failed": "无法获取回执",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",

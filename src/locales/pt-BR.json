@@ -1,4 +1,7 @@
 {
+  "receipt.id": "ID da aprovação",
+  "receipt.download": "Baixar o comprovante da minha decisão",
+  "receipt.failed": "Comprovante indisponível",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",

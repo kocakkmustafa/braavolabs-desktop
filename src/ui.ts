@@ -1,5 +1,6 @@
 import { mountProfiles } from "./connector-profiles";
 import { watchActivity } from "./notification-activity";
+import { mountAuditDownload } from "./audit-download";
 import { mountRoom } from "./team-room-ui";
 import { mountWebhooks } from "./webhooks";
 import { mountTeamLibrary } from "./team-library-ui";
@@ -216,6 +217,7 @@ let activeComputerStop: (() => Promise<boolean>) | null = null;
 let activeBrowserReset: (() => void) | null = null;
 let activeRelayStopper: (() => Promise<void>) | null = null;
 /** BRA-231 PR-3: the live render's daemon Stop and the live companion's phone-audit line, for the kill switch. */
+let activeReceiptAbort: (() => void) | undefined;
 let activeRoomAbort: (() => void) | undefined;
 let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
@@ -280,6 +282,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Each callback belongs to one workspace or companion registration.
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
+    activeReceiptAbort?.();
     activeRoomAbort?.();
     activeProfileAbort?.();
     activeWebhookAbort?.();
@@ -2186,6 +2189,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
 
   // --- governance activity view (policy visibility + audit ledger) ---
   let activeTab: "detail" | "activity" | "changes" = "detail";
+  const receipt = tauriInvoke && import.meta.env.VITE_BRAAVO_EKP04_DOWNLOAD === "1"
+    ? mountAuditDownload(t, cfg, () => activeTab === "activity" && !workspaceDisposed &&
+        !stopsRunning && isCurrentSession(cfg, workspaceOwner))
+    : undefined;
+  activeReceiptAbort = receipt?.abort;
   const refreshActivity = async () => {
     activityBody.innerHTML = "";
     // Policy visibility — which kinds auto-run vs ask; a constant, not host-trusted.
@@ -2206,6 +2214,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     // Audit ledger — newest first, secret-free by construction.
     const aud = el("div", "audit-sec");
     aud.append(el("div", "insp-h", t("gov.auditTitle")));
+    if (receipt) aud.append(receipt.root);
     const entries = await deps.gov.recent(30);
     if (!entries.length) {
       aud.append(el("div", "inspector-empty", t("gov.auditEmpty")));
@@ -2215,6 +2224,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     activityBody.append(aud);
   };
   const showTab = (tab: "detail" | "activity" | "changes") => {
+    if (tab !== "activity") receipt?.abort();
     activeTab = tab;
     inspTabDetail.setAttribute("aria-pressed", String(tab === "detail"));
     inspTabActivity.setAttribute("aria-pressed", String(tab === "activity"));
@@ -3120,6 +3130,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     hooks.abort();
     if (activeWebhookAbort === hooks.abort) activeWebhookAbort = undefined;
     library?.abort();
+    receipt?.abort();
+    if (activeReceiptAbort === receipt?.abort) activeReceiptAbort = undefined;
     teamRoom?.abort();
     if (activeRoomAbort === teamRoom?.abort) activeRoomAbort = undefined;
     if (activeLibraryAbort === library?.abort) activeLibraryAbort = undefined;

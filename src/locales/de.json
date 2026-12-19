@@ -1,4 +1,7 @@
 {
+  "receipt.id": "Genehmigungs-ID",
+  "receipt.download": "Meinen Entscheidungsbeleg herunterladen",
+  "receipt.failed": "Beleg nicht verfügbar",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",

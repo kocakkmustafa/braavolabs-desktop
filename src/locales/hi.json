@@ -1,4 +1,7 @@
 {
+  "receipt.id": "अनुमोदन आईडी",
+  "receipt.download": "मेरे निर्णय की रसीद डाउनलोड करें",
+  "receipt.failed": "रसीद उपलब्ध नहीं है",
   "inbox.evidence": "Show server evidence",
   "inbox.unverified": "Unverified",
   "inbox.unchecked": "Receipt not checked",
