@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { createDecider } from "../inbox";
+
+const review = {
+  approvalId: "a", runId: "job", connectionId: "conn", userId: "owner",
+  targetId: "wf", action: "PAUSE", revision: "a".repeat(64),
+};
+const row = { id: "a", runId: "job", type: "EXTERNAL_CONTROL", status: "PENDING",
+  description: "PAUSE N8N · conn · wf · job", controlReview: review };
+function setup(current = row, swap = false) {
+  const cfg = { apiUrl: "http://127.0.0.1:18183/api/v1", token: "test", refreshToken: "test" };
+  const posts: unknown[] = [];
+  const d = createDecider({ cfg, isOnline: () => true, fetchImpl: async (url: string, init: any) => {
+    if (init.method === "POST") {
+      expect(url.endsWith("/approvals/a/decide")).toBe(true);
+      posts.push(JSON.parse(init.body));
+      return Response.json({ ok: true });
+    }
+    if (swap) cfg.token = "changed";
+    return Response.json([current]);
+  } });
+  return { d, posts };
+}
+
+describe("n8n inbox", () => {
+  it("echoes the reviewed scope once through the authenticated decision", async () => {
+    const { d, posts } = setup();
+    await Promise.all([d.decide(row, "APPROVED"), d.decide(row, "APPROVED")]);
+    expect(await d.decide(row, "APPROVED")).toMatchObject({ ok: false });
+    expect(posts).toEqual([{ decision: "APPROVED", controlReview: review }]);
+  });
+  it.each(Object.keys(review))("refuses a changed %s", async key => {
+    const { d, posts } = setup({ ...row, controlReview: { ...review, [key]: "other" } });
+    expect(await d.decide(row, "APPROVED")).toMatchObject({ ok: false });
+    expect(posts).toEqual([]);
+  });
+  it("refuses old cards, misleading text, or a session switch", async () => {
+    const { d, posts } = setup(row, true);
+    for (const seen of [row, { ...row, controlReview: undefined }, { ...row, description: "Resume" }]) {
+      expect(await d.decide(seen, "APPROVED")).toMatchObject({ ok: false });
+    }
+    expect(posts).toEqual([]);
+  });
+});

@@ -19,7 +19,8 @@
  *  (d) Behind a flag, default OFF.
  */
 
-import { ApiError, decideApproval, listApprovals, listRuns } from "./client";
+import { n8nReview } from "./external-automation";
+import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { INBOX_BUCKETS, type InboxBucket, type JobRunRow } from "./jobTypes";
 
@@ -59,6 +60,7 @@ export interface PlatformApproval {
   description?: string | null;
   amountUsd?: number | string | null;
   metadata?: { toolName?: string } | null;
+  controlReview?: unknown;
   details?: unknown;
   artifact?: unknown;
   expiresAt?: string | null;
@@ -81,6 +83,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
     description: a.description ?? null,
     amountUsd: a.amountUsd === undefined || a.amountUsd === null ? null : Number(a.amountUsd),
     toolName: a.metadata?.toolName ?? null,
+    controlReview: a.controlReview ?? null,
     details: a.details ?? null,
     artifact: a.artifact ?? null,
   });
@@ -152,15 +155,21 @@ export function createDecider(d: DecideDeps) {
     if (!online()) return { ok: false, reason: "offline" }; // (c) fail-closed, no request
     const signal = AbortSignal.timeout(d.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     try {
+      const external = decision === "APPROVED" && seen.type === "EXTERNAL_CONTROL";
+      const controlReview = external ? n8nReview(seen) : null;
+      if (external && !controlReview) return { ok: false, reason: "changed" };
+      const session = external ? captureSession(d.cfg) : null;
+      const fingerprint = approvalFingerprint(seen);
       if (decision === "APPROVED") {
         const now = await fetchPending(seen.id, d, signal);
         if (!now || !isOpenNow(now, d.now?.() ?? Date.now())) return { ok: false, reason: "gone" };
-        if (approvalFingerprint(now) !== approvalFingerprint(seen)) return { ok: false, reason: "changed" };
+        if (approvalFingerprint(now) !== fingerprint || approvalFingerprint(seen) !== fingerprint ||
+            (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
       }
       await decideApproval(
         d.cfg,
         seen.id,
-        { decision, ...(note ? { note } : {}) },
+        { decision, ...(controlReview ? { controlReview } : {}), ...(note ? { note } : {}) },
         { fetchImpl: d.fetchImpl, save: d.save, signal },
       );
       settled.add(seen.id);
