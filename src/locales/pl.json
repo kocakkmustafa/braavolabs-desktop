@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "Tylko rozliczone wywołania · Agent → Model",
   "receipt.id": "Identyfikator zatwierdzenia",
   "receipt.download": "Pobierz potwierdzenie mojej decyzji",
   "receipt.failed": "Potwierdzenie niedostępne",

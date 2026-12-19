@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "정산된 호출만 · 에이전트 → 모델",
   "receipt.id": "승인 ID",
   "receipt.download": "내 결정 확인서 다운로드",
   "receipt.failed": "확인서를 가져올 수 없습니다",

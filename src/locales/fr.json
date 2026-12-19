@@ -1,4 +1,5 @@
 {
+  "inbox.runSpend": "Appels réglés uniquement · Agent → Modèle",
   "receipt.id": "Identifiant d’approbation",
   "receipt.download": "Télécharger le reçu de ma décision",
   "receipt.failed": "Reçu indisponible",
