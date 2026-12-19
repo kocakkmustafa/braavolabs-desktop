@@ -18,3 +18,15 @@ export function n8nReview(row: PlatformApproval) {
       row.description !== `${r.action} N8N · ${r.connectionId} · ${r.targetId} · ${r.runId}`) return null;
   return r;
 }
+
+// Preserve the existing opaque webhook trigger path. Ambiguous legacy
+// approvals cannot be treated as n8n reviews.
+export function isWebhookTrigger(row: PlatformApproval) {
+  if (row.controlReview !== undefined) return false;
+  return z.object({
+    dataTransferStructured: z.object({
+      kind: z.literal("external_control"), action: z.literal("TRIGGER"),
+      connectionId: id, targetId: z.string().regex(/^wh_[a-f0-9]{16}_[a-f0-9]{16}$/),
+    }),
+  }).safeParse(row.details).success;
+}

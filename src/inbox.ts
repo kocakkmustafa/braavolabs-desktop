@@ -19,7 +19,7 @@
  *  (d) Behind a flag, default OFF.
  */
 
-import { n8nReview } from "./external-automation";
+import { isWebhookTrigger, n8nReview } from "./external-automation";
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { INBOX_BUCKETS, type InboxBucket, type JobRunRow } from "./jobTypes";
@@ -157,7 +157,7 @@ export function createDecider(d: DecideDeps) {
     try {
       const external = decision === "APPROVED" && seen.type === "EXTERNAL_CONTROL";
       const controlReview = external ? n8nReview(seen) : null;
-      if (external && !controlReview) return { ok: false, reason: "changed" };
+      if (external && !controlReview && !isWebhookTrigger(seen)) return { ok: false, reason: "changed" };
       const session = external ? captureSession(d.cfg) : null;
       const fingerprint = approvalFingerprint(seen);
       if (decision === "APPROVED") {

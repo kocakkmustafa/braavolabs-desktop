@@ -42,3 +42,16 @@ describe("n8n inbox", () => {
     expect(posts).toEqual([]);
   });
 });
+it("keeps the existing structured webhook trigger decision", async () => {
+  const webhook = { ...row, description: "Trigger", controlReview: undefined,
+    details: { dataTransferStructured: { kind: "external_control", action: "TRIGGER",
+      connectionId: "conn", targetId: "wh_0123456789abcdef_0123456789abcdef" } } };
+  const posts: unknown[] = [];
+  const d = createDecider({ cfg: { apiUrl: "http://127.0.0.1", token: "t", refreshToken: "r" },
+    isOnline: () => true, fetchImpl: async (_url: string, init: any) => {
+      if (init.method === "POST") posts.push(JSON.parse(init.body));
+      return Response.json([webhook]);
+    } });
+  await d.decide(webhook, "APPROVED");
+  expect(posts).toEqual([{ decision: "APPROVED" }]);
+});
