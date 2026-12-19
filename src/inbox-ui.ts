@@ -1,12 +1,14 @@
+import { chatLabels } from "./run-chat";
+import { getLocale } from "./i18n";
 import { chatPanel } from "./run-chat-ui";
-/** Minimal jobs inbox panel (BRA-P0-04i). Mounted only when the flag is on. No visual polish. */
+/** Minimal jobs inbox panel (BRA-P0-04i). With the inbox disabled only the on-demand chat picker is used. */
 import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
 import { createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
 import { observedSources, runSourceEnabled } from "./run-attribution";
 import { evidenceText, readEvidence } from "./server-evidence";
-import { apiFetch, getRunReceipt, listApprovals } from "./client";
+import { apiFetch, getRunReceipt, listApprovals, listRuns, captureSession, isCurrentSession } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
 const POLL_MS = 30_000;
@@ -21,8 +23,12 @@ export function disposeActiveInbox(): void {
   a?.dispose();
 }
 
-export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?: (c: Config) => void | Promise<void>): InboxHandle {
+export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?: (c: Config) => void | Promise<void>, chatOnly = false): InboxHandle {
   disposeActiveInbox(); // single instance: a re-render must not leave the old poller running
+  const owner = captureSession(cfg);
+  const labels = chatLabels(getLocale());
+  const heading = chatOnly ? labels.open : t("inbox.title");
+  let picker: AbortController | undefined;
   const decider = createDecider({ cfg, save });
   let timer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
@@ -31,18 +37,18 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const panel = document.createElement("div");
   panel.className = "inbox-panel";
   panel.setAttribute("role", "dialog");
-  panel.setAttribute("aria-label", t("inbox.title"));
+  panel.setAttribute("aria-label", heading);
   panel.style.cssText = "display:none;position:fixed;inset:10% 15%;overflow:auto;background:#111;color:#eee;padding:16px;z-index:50";
 
   // Persistent nodes: header (with Close) and message line live outside the re-drawn body.
   const head = document.createElement("div");
   const title = document.createElement("h2");
-  title.textContent = t("inbox.title");
+  title.textContent = heading;
   const chatHost = document.createElement("div");
   const chat = chatPanel(chatHost, cfg, save);
   const closeBtn = document.createElement("button");
   closeBtn.textContent = t("inbox.close");
-  closeBtn.addEventListener("click", () => { chat.close(); panel.style.display = "none"; });
+  closeBtn.addEventListener("click", () => { picker?.abort(); chat.close(); panel.style.display = "none"; });
   head.append(title, closeBtn);
   const msg = document.createElement("div");
   msg.setAttribute("role", "status");
@@ -157,16 +163,48 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     evidenceRows = nextRows;
   }
 
+  async function pickRun(cursor?: string) {
+    if (disposed || !cfg.token || !isCurrentSession(cfg, owner)) return;
+    picker?.abort();
+    const controller = picker = new AbortController();
+    body.replaceChildren();
+    msg.textContent = "…";
+    try {
+      const page = await listRuns(cfg, { cursor, limit: 25 }, {
+        save, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]),
+      });
+      if (controller.signal.aborted || !isCurrentSession(cfg, owner)) return;
+      msg.textContent = page.items.length ? "" : labels.empty;
+      for (const run of page.items) {
+        const row = document.createElement("div");
+        row.textContent = [run.pipeline?.name, run.id].filter(Boolean).join(" · ");
+        row.append(chat.trigger(run.id));
+        body.append(row);
+      }
+      if (page.nextCursor) {
+        const next = document.createElement("button");
+        next.textContent = labels.next;
+        next.addEventListener("click", () => void pickRun(page.nextCursor ?? undefined));
+        body.append(next);
+      }
+    } catch {
+      if (!controller.signal.aborted) msg.textContent = labels.failed;
+    }
+  }
+
   const handle: InboxHandle = {
     open() {
       if (disposed) return;
+      if (chatOnly && panel.style.display === "block") return;
       panel.style.display = "block";
+      if (chatOnly) return void pickRun();
       msg.textContent = "";
       void refresh();
       timer ??= setInterval(() => { if (panel.style.display !== "none") void refresh(); }, POLL_MS);
     },
     dispose() {
       disposed = true;
+      picker?.abort();
       chat.close();
       evidenceRows.clear();
       if (timer) clearInterval(timer);

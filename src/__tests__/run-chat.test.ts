@@ -40,7 +40,7 @@ it("uses authenticated run chat HTTP, preserves a stale draft and only replaces 
     expect(editor.conflict?.content).toBe("concurrent");
     await editor.act("save");
     expect(calls).toHaveLength(3);
-    await editor.act("replace");
+    await editor.act("replace", editor.conflict);
     const path = "/api/v1/runs/job/chat";
     expect(calls).toEqual([
       ["GET", path, "Bearer test", ""],
@@ -64,9 +64,30 @@ it("blocks blind retries when refresh fails and follows cursors to recover", asy
   editor.draft = "keep";
   await editor.act("save");
   expect(editor.status).not.toContain("private");
-  await editor.act("replace");
+  await editor.act("replace", editor.conflict);
   expect(request).toHaveBeenCalledTimes(3);
   await editor.act("reload");
   expect(editor.conflict?.revision).toBe(4);
   expect(editor.draft).toBe("keep");
+});
+
+it("binds replacement to the latest revision actually shown", async () => {
+  const row = { id: "mine", role: "USER", mine: true, revision: 1, content: "before" };
+  const request = vi.fn().mockResolvedValueOnce({ messages: [row] });
+  for (const revision of [2, 3]) {
+    request.mockRejectedValueOnce({ status: 409 }).mockResolvedValueOnce({ messages: [{ ...row, revision }] });
+  }
+  const editor = new ChatEditor(runChat("job", request), chatLabels("en"));
+  await editor.act("page");
+  editor.select(editor.rows[0]);
+  editor.draft = "keep";
+  await editor.act("save");
+  const seen = editor.conflict;
+  await editor.act("replace", seen);
+  await editor.act("replace", seen);
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(editor.conflict?.revision).toBe(3);
+  expect(editor.draft).toBe("keep");
+  editor.select();
+  expect(editor.rows[0].revision).toBe(3);
 });

@@ -9,6 +9,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
   let active: AbortController | undefined;
   function close() {
     active?.abort();
+    host.nextElementSibling?.removeAttribute("hidden");
     active = undefined;
     host.replaceChildren();
   }
@@ -21,10 +22,11 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
   }
   function open(id: string) {
     if (active || !cfg.token || !isCurrentSession(cfg, owner)) return;
+    host.nextElementSibling?.setAttribute("hidden", "");
     const controller = active = new AbortController();
     const editor = new ChatEditor(desktopRunChat(id, cfg, controller, owner, save), labels);
-    async function act(action: Parameters<ChatEditor["act"]>[0]) {
-      const pending = editor.act(action);
+    async function act(action: Parameters<ChatEditor["act"]>[0], shown?: ChatEditor["conflict"]) {
+      const pending = editor.act(action, shown);
       render();
       await pending;
       render();
@@ -54,7 +56,8 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
         input.addEventListener("input", () => { editor.draft = input.value; });
         host.append(input, button(labels.cancel, () => { editor.select(); render(); }, editor.busy));
         const action = editor.conflict === null ? "reload" : editor.conflict ? "replace" : "save";
-        host.append(button(labels[action], () => act(action), editor.busy));
+        const shown = editor.conflict;
+        host.append(button(labels[action], () => act(action, shown), editor.busy));
       } else if (!editor.busy) {
         if (!editor.rows.length) line(labels.empty);
         for (const row of editor.rows) host.append(button("v" + row.revision + " · " + row.content, () => { editor.select(row); render(); }));
