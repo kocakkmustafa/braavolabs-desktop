@@ -27,6 +27,30 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
     if !release_url_ok(url) {
         return Err("this link cannot be opened".into());
     }
+    launch(url)
+}
+
+fn slack_url(ticket: &str) -> Result<String, String> {
+    if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err("Invalid Slack ticket".into());
+    }
+    Ok(format!("https://braavolabs.com/api/v1/slack/launch?ticket={ticket}"))
+}
+
+#[tauri::command]
+pub fn open_slack_consent(ticket: String) -> Result<(), String> {
+    launch(&slack_url(&ticket)?)
+}
+
+#[test]
+fn slack_destination_is_fixed() {
+    let ticket = "a".repeat(64);
+    assert_eq!(slack_url(&ticket).unwrap(), format!("https://braavolabs.com/api/v1/slack/launch?ticket={ticket}"));
+    assert!(slack_url(&format!("{}&", &ticket[..63])).is_err());
+    assert!(slack_url("https://example.org").is_err());
+}
+
+fn launch(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("/usr/bin/open");

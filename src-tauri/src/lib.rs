@@ -5586,6 +5586,7 @@ pub fn run() {
             session_menu::session_menu,
             service::background_service,
             open_release_page,
+            external::open_slack_consent,
             settle_action,
             audit_recent,
             governed_command,
