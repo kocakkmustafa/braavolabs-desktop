@@ -4,6 +4,7 @@
  * pick the apps an agent may use, and shows the running session (actions left, time left,
  * Stop). The test button takes one governed screenshot of an allowed app.
  */
+import { createHandoff, type Supervisor, type Ticket, type Target } from "./computer-handoff";
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
@@ -98,6 +99,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let pendingRevision: number | undefined;
   let pendingClick: ((result: "clicked" | "unconfirmed") => void) | undefined;
   const now = deps.now ?? Date.now;
+  const turns = createHandoff(now);
+  const suspended = new Set<string>();
+  let sessionUntil = 0;
   const scope = (s: ComputerStatus, control = authority(s.session), manual = s.session?.manual ?? false) =>
     JSON.stringify([s.generation, s.session?.id, control, manual, s.accessibility, s.screenRecording, [...s.allowApps].sort(),
     s.apps.filter(a => a.blocked && s.allowApps.includes(a.bundleId)).map(a => a.bundleId).sort()]);
@@ -137,9 +141,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
   forget.addEventListener("click", removeImage);
   // Chat transitions also retire the local review and its opt-in.
-  const discardPreview = () => { review?.reset(); removeImage(); };
+  const discardPreview = () => { turns.cancel(); review?.reset(); removeImage(); };
   let recheckingId = "";
   const resetSession = () => {
+    turns.cancel();
     recheckingId = "";
     review?.setActive(false);
     clearTimeout(expiry);
@@ -265,6 +270,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       session.id = s.session.controlId ?? s.session.id;
       review?.setActive(ready);
       session.readGranted = s.session.readGranted;
+      sessionUntil = now() + s.session.remainingSecs * 1000;
       expiry = setTimeout(() => {
         handoffPending = undefined;
         statusRequest++;
@@ -283,12 +289,15 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const manual = !!s.session.manual;
       if (handoffEnabled && s.session.controlId) {
         const controlId = s.session.controlId;
+        const originalId = s.session.id;
         const button = el("button", "set-btn cc-handoff", t(manual ? "computer.return" : "computer.take"));
         const change = async () => {
           if (disposed || stopping || deps.stopping?.() || handoffPending || state !== s
             || !sessionBox.contains(button) || session.id !== controlId) return;
           const transfer = Symbol();
+          suspended.add(originalId);
           handoffPending = transfer;
+          turns.cancel();
           button.disabled = true;
           statusRequest++;
           // Retire all action authority immediately. Keep only the hidden
@@ -338,6 +347,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const current = () => !disposed && state === s && session.id === authority(s.session) && sessionBox.contains(pick);
       pick.addEventListener("change", () => {
         if (!current()) return;
+        turns.cancel();
         clearPreview();
         target = { sessionId: session.id, id: pick.value };
         test.disabled = !pick.value || !canRead(s, pick.value);
@@ -385,6 +395,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         scope(fresh, transfer.controlId, transfer.manual) === lastScope &&
         (transfer.failed ? nextScope === lastScope :
           fresh.session.controlId !== transfer.controlId && fresh.session.manual === !transfer.manual);
+      // Never infer native confirmation from status after a lost return reply.
+      if (fresh.session?.manual) suspended.add(fresh.session.id);
+      if (sameTransfer && transfer?.manual && !transfer.failed && fresh.session?.manual === false)
+        suspended.delete(fresh.session.id);
       if (!sameTransfer && lastScope && lastScope !== nextScope) discardPreview();
       lastScope = nextScope;
       const revision = clickTarget?.revision ?? pendingRevision;
@@ -541,6 +555,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // retire pixels and read authority immediately. Preserve summaries only
   // if the host confirms the same session before the original expiry.
   const onFocus = () => {
+    turns.cancel();
     if (disposed || stopping || savingApps || (shot.hidden && previewApp)) return;
     if (review && (session.id || recheckingId)) {
       recheckingId ||= session.id;
@@ -562,5 +577,15 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     statusRequest++;
     resetSession();
   }
-  return { element: root, refresh, screenshot, discardPreview, session, stop, dispose };
+  // No default caller. A fresh supervisor is required after every handoff.
+  function supervise<T extends Ticket, C extends Target>(bundle: string, host: Supervisor<T, C>) {
+    const control = session.id;
+    const current = () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
+      !stopFailed && !deps.stopping?.() && !savingApps && !handoffPending && !!state &&
+      session.id === control && state.session?.controlId === control && state.session.manual === false &&
+      !suspended.has(state.session.id) && target?.sessionId === control && target.id === bundle &&
+      now() < sessionUntil && canRead(state, bundle);
+    return turns.supervise(control, bundle, sessionUntil - now(), current, host);
+  }
+  return { element: root, supervise, refresh, screenshot, discardPreview, session, stop, dispose };
 }

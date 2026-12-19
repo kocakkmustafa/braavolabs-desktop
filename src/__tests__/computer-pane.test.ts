@@ -875,3 +875,101 @@ describe("supervised preview step", () => {
     pane.dispose();
   });
 });
+
+describe("one supervised computer turn (synthetic only)", () => {
+  async function fixture() {
+    vi.useFakeTimers();
+    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    const f = await setup();
+    Object.assign(f.state.session!, { controlId: "one", manual: false, remainingSecs: 120 });
+    await f.pane.refresh();
+    const transfer = () => f.root.all().find(n => n.className.includes("cc-handoff"))!.handlers.get("click")!();
+    const parent = new AbortController();
+    const active = new AbortController();
+    const proof = { confirmed: true as const, approvalId: "a", actionHash: "hash", connectionId: "link" };
+    const apply = vi.fn(() => ({ ...proof, applied: true }));
+    const verifyLocal = vi.fn(async (): Promise<typeof proof | null> => proof);
+    const wait = deferred<void>();
+    const ready = deferred<void>();
+    const start = (control = "one") => {
+      const target = { computerSessionId: control, bundleId: app.bundleId, connectionId: "link" };
+      const ticket = { approvalId: "a", original: { actionHash: "hash" }, step: {
+        ...target, assignment: { connectionId: "link" }, capturedAtMs: Date.now(), expiresAtMs: Date.now() + 60000,
+      } };
+      return f.pane.supervise(app.bundleId, {
+        signal: parent.signal, apply, verifyLocal,
+        async run(driver) {
+          const confirmation = await driver.verifyLocal(ticket, target, active.signal);
+          ready.resolve();
+          await wait.promise;
+          // Deliberately try a late callback even after cancellation or missing proof.
+          const receipt = await driver.dispatch(ticket, new AbortController().signal);
+          if (!confirmation) throw Error("missing proof");
+          await expect(driver.dispatch(ticket, driver.signal)).rejects.toThrow();
+          return { applied: Number(receipt.applied) };
+        },
+      });
+    };
+    const select = (value = app.bundleId) => {
+      const picker = f.root.all().find(n => n.tag === "select")!;
+      picker.value = value;
+      picker.handlers.get("change")!();
+    };
+    return { ...f, select, start, ready, wait, parent, active, transfer, apply, verifyLocal };
+  }
+  it("requires fresh authority after takeover and native return", async () => {
+    const f = await fixture();
+    const pending = f.start();
+    await f.ready.promise;
+    await f.transfer();
+    expect(await f.start()).toBe("denied");
+    await f.transfer();
+    f.wait.resolve();
+    expect(await pending).toBe("denied");
+    expect(await f.start()).toBe("denied");
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(await f.start("returned")).toBe("denied");
+    f.select();
+    expect(await f.start("returned")).toBe("applied");
+    expect(f.apply).toHaveBeenCalledOnce();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    f.pane.dispose();
+  });
+  it("cannot infer an acknowledged return from refreshed status", async () => {
+    const f = await fixture();
+    await f.transfer();
+    f.handoff.mockImplementationOnce(async () => {
+      Object.assign(f.state.session!, { manual: false, controlId: "returned" });
+      throw Error("reply lost");
+    });
+    await f.transfer();
+    await f.pane.refresh();
+    f.select();
+    f.wait.resolve();
+    expect(await f.start("returned")).toBe("denied");
+    expect(f.apply).not.toHaveBeenCalled();
+    f.pane.dispose();
+  });
+  it.each(["picker", "expiry", "stop", "cancel", "approval", "session", "missing", "wrong", "stall", "chat", "dispose"])("blocks dispatch after %s", async cause => {
+    const f = await fixture();
+    if (cause === "missing") f.verifyLocal.mockResolvedValueOnce(null);
+    if (cause === "wrong") f.verifyLocal.mockResolvedValueOnce({ confirmed: true, approvalId: "b", actionHash: "hash", connectionId: "link" });
+    if (cause === "expiry") { f.state.session!.remainingSecs = 2; await f.pane.refresh(); }
+    const pending = f.start();
+    await f.ready.promise;
+    if (cause === "picker") { f.select(""); f.select(); }
+    if (cause === "expiry") await vi.advanceTimersByTimeAsync(2000);
+    if (cause === "stop") await f.pane.stop();
+    if (cause === "cancel") f.parent.abort();
+    if (cause === "approval") f.active.abort();
+    if (cause === "session") { f.state.session!.id = "other"; await f.pane.refresh(); }
+    if (cause === "stall") await vi.advanceTimersByTimeAsync(60000);
+    if (cause === "chat") f.pane.discardPreview();
+    if (cause === "dispose") f.pane.dispose();
+    f.wait.resolve();
+    expect(await pending).toBe(cause === "stall" ? "stalled" : "denied");
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    f.pane.dispose();
+  });
+});

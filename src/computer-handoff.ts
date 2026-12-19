@@ -1,0 +1,163 @@
+// Internal seam for one platform #720 turn. Never expose to IPC or a model.
+// #720 owns channel authentication, phone decision and committed spend. Only
+// its post-spend callback may invoke dispatch. No production driver installed.
+export interface Ticket {
+  approvalId: string;
+  original: { actionHash: string };
+  step: {
+    computerSessionId: string;
+    bundleId: string;
+    capturedAtMs: number;
+    expiresAtMs: number;
+    assignment?: { connectionId: string };
+  };
+}
+export type Target = {
+  computerSessionId: string;
+  bundleId: string;
+  connectionId: string;
+};
+type Proof = {
+  confirmed: true;
+  approvalId: string;
+  actionHash: string;
+  connectionId: string;
+};
+type Receipt = { applied: boolean; approvalId: string; actionHash: string };
+
+export interface Turn<T extends Ticket, C extends Target> {
+  signal: AbortSignal;
+  verifyLocal(ticket: T, target: C, active: AbortSignal): Promise<Proof | null>;
+  dispatch(ticket: T, delivery: AbortSignal): Promise<Receipt>;
+}
+
+export interface Supervisor<T extends Ticket, C extends Target> {
+  signal: AbortSignal;
+  run(turn: Turn<T, C>): Promise<{ applied: number }>;
+  verifyLocal: Turn<T, C>["verifyLocal"];
+  // Must atomically recheck native control, frame, target and cancellation
+  // at the effect boundary. A renderer status read alone cannot authorize input.
+  apply(ticket: T, delivery: AbortSignal): Receipt;
+}
+
+export function createHandoff(now: () => number) {
+  let owner: AbortController | undefined;
+  const cancel = () => owner?.abort();
+
+  async function supervise<T extends Ticket, C extends Target>(
+    control: string,
+    bundle: string,
+    remainingMs: number,
+    current: () => boolean,
+    host: Supervisor<T, C>,
+  ) {
+    if (owner || host.signal.aborted || !current() || !(remainingMs > 0))
+      return "denied";
+    const local = new AbortController();
+    owner = local;
+    const signal = AbortSignal.any([local.signal, host.signal]);
+    const start = now();
+    const budget = Math.min(60000, remainingMs);
+    let stalled = false;
+    const timeout = setTimeout(() => {
+      stalled = true;
+      local.abort();
+    }, budget);
+    let verifying = false;
+    let verified: T | undefined;
+    let approval: AbortSignal | undefined;
+    let snapshot = "";
+    let attempted = false;
+    let applied = false;
+    const valid = (t: T, active: AbortSignal) => {
+      const time = now();
+      return (
+        !signal.aborted &&
+        !active.aborted &&
+        current() &&
+        time >= start &&
+        time < start + budget &&
+        t.step.computerSessionId === control &&
+        t.step.bundleId === bundle &&
+        t.step.capturedAtMs >= start &&
+        t.step.capturedAtMs <= time &&
+        time < t.step.expiresAtMs
+      );
+    };
+    const aborted = new Promise<void>((resolve) =>
+      signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    try {
+      const result = await Promise.race([
+        aborted,
+        host.run({
+          signal,
+          async verifyLocal(ticket, target, active) {
+            if (
+              verifying ||
+              !valid(ticket, active) ||
+              target.computerSessionId !== control ||
+              target.bundleId !== bundle ||
+              !target.connectionId ||
+              target.connectionId !== ticket.step.assignment?.connectionId
+            )
+              return null;
+            verifying = true;
+            snapshot = JSON.stringify(ticket);
+            const proof = await host.verifyLocal(
+              ticket,
+              target,
+              AbortSignal.any([signal, active]),
+            );
+            if (
+              !valid(ticket, active) ||
+              snapshot !== JSON.stringify(ticket) ||
+              proof?.confirmed !== true ||
+              !proof.approvalId ||
+              !proof.actionHash ||
+              proof.approvalId !== ticket.approvalId ||
+              proof.actionHash !== ticket.original.actionHash ||
+              proof.connectionId !== ticket.step.assignment?.connectionId
+            )
+              return null;
+            approval = active;
+            verified = ticket;
+            return proof;
+          },
+          async dispatch(ticket, delivery) {
+            if (
+              attempted ||
+              !approval ||
+              approval.aborted ||
+              ticket !== verified ||
+              !valid(ticket, delivery) ||
+              snapshot !== JSON.stringify(ticket)
+            )
+              throw new Error("Retired supervised turn");
+            attempted = true;
+            const receipt = host.apply(
+              ticket,
+              AbortSignal.any([signal, delivery]),
+            );
+            applied =
+              valid(ticket, delivery) &&
+              receipt.applied === true &&
+              receipt.approvalId === ticket.approvalId &&
+              receipt.actionHash === ticket.original.actionHash;
+            return receipt;
+          },
+        }),
+      ]);
+      if (result?.applied === 1 && applied && !signal.aborted && current())
+        return "applied";
+    } catch {
+      /* Never replay an ambiguous effect. */
+    } finally {
+      clearTimeout(timeout);
+      local.abort();
+      owner = undefined;
+    }
+    return attempted ? "unconfirmed" : stalled ? "stalled" : "denied";
+  }
+  return { cancel, supervise };
+}
