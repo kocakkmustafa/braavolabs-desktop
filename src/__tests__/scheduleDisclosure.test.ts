@@ -46,7 +46,7 @@ it("keeps confirmed dispatch separate from computer assignment over HTTP", async
       cloudBox: { append() {}, replaceChildren() {} },
       el: (_tag: string, _css: string, text?: string) => {
         if (text) labels.push(text);
-        return { append() {} };
+        return { append() {}, setAttribute() {}, addEventListener() {} };
       },
     });
     expect(labels.filter(label => label.includes("bilinmiyor"))).toEqual([scheduleDisclosure("tr")]);

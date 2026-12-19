@@ -1,3 +1,4 @@
+import { chatUsage } from "../sessionUsage";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -25,7 +26,7 @@ function fixture(locale: typeof LOCALES[number] = "en", persist = true) {
   const el = (tag: string, cls = "", text = "") => { const n = new Node(tag, cls); n.textContent = text; nodes.push(n); return n; };
   const reload = vi.fn(), invalidate = vi.fn().mockResolvedValue(undefined), stop = vi.fn();
   const ui = runInNewContext(`${code};({${names.join(",")}})`, {
-    el, resolveTheme: () => theme, THEMES, LOCALES, LOCALE_NAMES, getLocale, saveLocale,
+    el, chatUsage, resolveTheme: () => theme, THEMES, LOCALES, LOCALE_NAMES, getLocale, saveLocale,
     activeDispatchStopper: stop, location: { reload }, formatNumber, formatUsd,
   }) as Record<string, (...args: any[]) => Node>;
   return { ui, nodes, theme, root, invalidate, reload, stop, deps: { t: makeT(locale), gov: { invalidate } } };
