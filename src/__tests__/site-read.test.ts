@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { BrowserAction } from "../browser";
-import { siteReader } from "../site-read";
+import { listTrustedSites, siteReader } from "../site-read";
 
 const scope = {
   decisionId: "d",
@@ -162,4 +162,64 @@ it("aborts all readers immediately even when durable revoke fails, allows retry"
   expect(await siteReader(claim, s).read(dom)).toBeNull();
   expect(s.checkAndRead).toHaveBeenCalledTimes(1);
   expect(await owner.revoke()).toBe(true);
+});
+
+it("lists only active decisions and removes locally revoked sites even on stale refresh", async () => {
+  const s = setup();
+  const {
+    tenantId,
+    userId,
+    companyId,
+    agentId,
+    runId,
+    planVersion,
+    role,
+    authorizationRevision,
+    policyRevision,
+  } = scope;
+  const actor = {
+    tenantId,
+    userId,
+    companyId,
+    agentId,
+    runId,
+    planVersion,
+    role,
+    authorizationRevision,
+    policyRevision,
+  };
+  const grant = { ...scope, decisionId: "list" };
+  const snapshot = async () => ({
+    principals: [actor],
+    grants: [grant, { ...scope, decisionId: "expired", expiresAt: 1 }],
+  });
+  const sites = await listTrustedSites({ snapshot }, s);
+  expect(sites).toEqual([
+    {
+      origin: scope.origin,
+      what: "dom",
+      expiresAt: scope.expiresAt,
+      revocationPending: false,
+      revoke: expect.any(Function),
+    },
+  ]);
+  s.revoke.mockResolvedValueOnce(false);
+  expect(await sites?.[0].revoke()).toBe(false);
+  const retry = await listTrustedSites({ snapshot }, s);
+  expect(retry?.[0].revocationPending).toBe(true);
+  expect(await siteReader(grant, s).read(dom)).toBeNull();
+  expect(s.current).not.toHaveBeenCalled();
+  expect(await retry?.[0].revoke()).toBe(true);
+  expect(await listTrustedSites({ snapshot }, s)).toEqual([]);
+  for (const data of [
+    { principals: [actor, actor], grants: [scope] },
+    { principals: [actor], grants: [scope, scope] },
+    { principals: [actor], grants: [{ ...scope, userId: "foreign" }] },
+    { principals: [actor], grants: [{ ...scope, policyRevision: "old" }] },
+  ]) {
+    expect(
+      await listTrustedSites({ snapshot: async () => data }, s),
+    ).toBeNull();
+  }
+  expect(s.checkAndRead).not.toHaveBeenCalled();
 });

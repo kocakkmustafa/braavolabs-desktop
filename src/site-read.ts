@@ -57,10 +57,15 @@ export interface SiteReadHost {
 }
 
 // Share cancellation across readers and retain failed revocations through expiry.
+const confirmed = new WeakSet<AbortController>();
 const decisions = new Map<
   string,
   { stop: AbortController; expiresAt: number }
 >();
+function decisionKey(scope: Binding) {
+  return JSON.stringify([scope.tenantId, scope.userId, scope.decisionId]);
+}
+
 function cancellation(scope: Binding) {
   const now = Date.now();
   for (const [key, entry] of decisions) {
@@ -69,7 +74,7 @@ function cancellation(scope: Binding) {
       entry.stop.abort();
     }
   }
-  const key = JSON.stringify([scope.tenantId, scope.userId, scope.decisionId]);
+  const key = decisionKey(scope);
   const entry = decisions.get(key);
   if (entry) {
     if (scope.expiresAt !== entry.expiresAt)
@@ -144,10 +149,69 @@ export function siteReader(claimed: unknown, host: SiteReadHost) {
       stop.abort();
       const { tenantId, userId, decisionId } = scope;
       try {
-        return (await host.revoke({ tenantId, userId, decisionId })) === true;
+        if ((await host.revoke({ tenantId, userId, decisionId })) !== true)
+          return false;
+        confirmed.add(stop);
+        return true;
       } catch {
         return false;
       }
     },
   };
+}
+
+const context = binding.pick({
+  tenantId: true,
+  userId: true,
+  companyId: true,
+  agentId: true,
+  runId: true,
+  planVersion: true,
+  role: true,
+  authorizationRevision: true,
+  policyRevision: true,
+});
+const inventory = z.strictObject({
+  principals: z.tuple([context]),
+  grants: z.array(binding),
+});
+
+// Display only. The trusted source must return an atomic, authenticated
+// snapshot of currently valid decisions. Re-fetch after identity/policy changes.
+// Keep distinct decisions visible so each can be revoked independently.
+export async function listTrustedSites(
+  source: { snapshot(): Promise<unknown> },
+  host: SiteReadHost,
+) {
+  try {
+    const {
+      principals: [actor],
+      grants,
+    } = inventory.parse(await source.snapshot());
+    const keys = Object.keys(actor) as (keyof typeof actor)[];
+    const seen = new Set<string>();
+    const sites = [];
+    for (const grant of grants) {
+      if (
+        keys.some((key) => grant[key] !== actor[key]) ||
+        seen.has(grant.decisionId)
+      )
+        return null;
+      seen.add(grant.decisionId);
+      if (grant.expiresAt <= Date.now()) continue;
+      const stop = cancellation(grant);
+      if (confirmed.has(stop)) continue;
+      const { origin, what, expiresAt } = grant;
+      sites.push({
+        origin,
+        what,
+        expiresAt,
+        revocationPending: stop.signal.aborted,
+        revoke: siteReader(grant, host).revoke,
+      });
+    }
+    return sites;
+  } catch {
+    return null;
+  }
 }
