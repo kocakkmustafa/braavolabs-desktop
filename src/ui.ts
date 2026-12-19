@@ -97,7 +97,7 @@ import {
   resultBorderColor,
   McpGateError,
 } from "./mcp";
-import { scheduleDisclosure } from "./scheduleDisclosure";
+import { inspectSchedule, locationLabel, SCHEDULE_LOCATION, scheduleDisclosure } from "./scheduleDisclosure";
 import { type Translator, LOCALES, LOCALE_NAMES, makeT, getLocale, saveLocale, formatUsd, formatNumber, formatTime } from "./i18n";
 import { fallbackPanel } from "./fallback-preferences";
 import {
@@ -2044,6 +2044,13 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
 
   // --- company surface ---
   let companyBusy = false;
+  let clearLocation = () => {};
+  const invalidateLocation = () => clearLocation();
+  const locationEvents = ["offline", "online", "blur", "pagehide"];
+  if (SCHEDULE_LOCATION) {
+    for (const event of locationEvents) window.addEventListener(event, invalidateLocation);
+    document.addEventListener("visibilitychange", invalidateLocation);
+  }
   const renderCompany = (companies: CompanyView[], jobs: JobView[], error?: string) => {
     cloudBox.replaceChildren();
 
@@ -2133,6 +2140,29 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       );
       if (j.serverDispatch && j.nextRunAt && Date.parse(j.nextRunAt) > now) {
         meta.append(el("div", "company-sub", scheduleDisclosure(getLocale())));
+        if (j.companyId && SCHEDULE_LOCATION && companies.some(c => c.id === j.companyId && c.status === "ACTIVE")) {
+          const check = el("button", "company-sub", getLocale() === "tr" ? "Çalışma yerini kontrol et" : "Check run location");
+          const label = el("div", "company-sub", locationLabel(getLocale(), null, false));
+          meta.append(check, label);
+          check.addEventListener("click", async () => {
+            clearLocation();
+            const { token, apiUrl } = cfg;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const reset = () => {
+              clearTimeout(timer);
+              clearLocation = () => {};
+              label.textContent = locationLabel(getLocale(), null, false);
+            };
+            clearLocation = reset;
+            const current = () => clearLocation === reset && !!token && token === cfg.token &&
+              apiUrl === cfg.apiUrl && surface === "company" && label.isConnected && !document.hidden;
+            const value = navigator.onLine === false ? null :
+              await inspectSchedule(j, path => apiFetch(path, { cfg, save: deps.persist }), current);
+            if (!current()) return;
+            label.textContent = locationLabel(getLocale(), value, navigator.onLine === false);
+            if (value) timer = setTimeout(reset, Math.max(0, value.until - Date.now()));
+          });
+        }
       }
       row.append(meta);
       // "unscheduled" is its own word on purpose: an enabled job whose cron
@@ -2157,6 +2187,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   };
 
   const loadCompany = async () => {
+    clearLocation();
     cloudBox.replaceChildren(el("div", "company-empty", t("company.loading")));
     try {
       const [rawCompanies, rawJobs] = await Promise.all([
@@ -2175,7 +2206,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // --- surface switch ---
   let surface: "chat" | "company" | "code" = "chat";
   const applySurface = (s: "chat" | "company" | "code") => {
-    if (surface === "company" && s !== surface) builder.reset();
+    if (surface === "company" && s !== surface) { clearLocation(); builder.reset(); }
     surface = s;
     if (s !== "chat") localAwake?.reset();
     for (const [button, value] of [[segChatBtn, "chat"], [segCompanyBtn, "company"], [segCodeBtn, "code"]] as const) button.setAttribute("aria-selected", String(value === s));
@@ -3186,6 +3217,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
     clearTimeout(backTimer);
+    clearLocation();
+    for (const event of locationEvents) window.removeEventListener(event, invalidateLocation);
+    document.removeEventListener("visibilitychange", invalidateLocation);
     window.removeEventListener("click", onNowOutside);
     clearTimeout(searchTimer);
     if (compBridge || startingCompanion) void stopCompanion();

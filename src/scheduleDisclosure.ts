@@ -1,3 +1,4 @@
+import { computerLocation } from "./computerLocation";
 // The schedule endpoint describes dispatch capability, never an observed run.
 export function serverSchedule(row: unknown): boolean {
   if (!row || typeof row !== "object") return false;
@@ -30,5 +31,55 @@ const copy: Record<string, string> = {
 };
 
 export function scheduleDisclosure(locale: string): string {
-  return copy[locale] ?? copy.en;
+  const next = locale === "tr" ? "Sonraki zamanlama · " : "Next scheduled start · ";
+  return (SCHEDULE_LOCATION ? next : "") + (copy[locale] ?? copy.en);
+}
+
+// Separate opt-in until the trusted executor is deployed.
+export const SCHEDULE_LOCATION = false;
+type Job = { id: string; companyId: string | null };
+type Observation = { host: "computer" | "server"; runId: string; suffix?: string; until: number };
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function matches(row: unknown, job: Job): row is Record<string, unknown> {
+  return object(row) && row.status === "RUNNING" && row.trigger === "scheduled" &&
+    row.pipelineId === job.id && object(row.pipeline) && row.pipeline.id === job.id &&
+    object(row.pipeline.company) && row.pipeline.company.id === job.companyId;
+}
+
+// The inbox is discovery only. Never project a previous run onto a future tick.
+export async function inspectSchedule(job: Job, read: (path: string) => Promise<unknown>,
+  current: () => boolean, now = Date.now): Promise<Observation | null> {
+  if (!job.id || !job.companyId || !current()) return null;
+  try {
+    const page = await read("/runs?bucket=working&limit=100&companyId=" + encodeURIComponent(job.companyId));
+    if (!current() || !object(page) || !Array.isArray(page.runs) || page.nextCursor !== null) return null;
+    const rows = page.runs.filter(row => matches(row, job));
+    const id = rows[0]?.id;
+    if (rows.length !== 1 || typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
+    const start = now();
+    const run = await read("/runs/" + id);
+    if (!current() || !matches(run, job) || run.id !== id || !Array.isArray(run.steps) ||
+        !run.steps.some(step => object(step) && step.status === "RUNNING")) return null;
+    const elapsed = now() - start;
+    if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+    if (run.executionHost === "server" && run.executionAssignment == null && elapsed < 15000)
+      return { host: "server", runId: id, until: start + 15000 };
+    if (run.steps.some(step => !object(step) || typeof step.id !== "string")) return null;
+    const location = computerLocation(run);
+    return location && elapsed < location.ttlMs
+      ? { host: "computer", runId: id, suffix: location.computer, until: start + location.ttlMs }
+      : null;
+  } catch { return null; }
+}
+
+export function locationLabel(locale: string, result: Observation | null, offline: boolean) {
+  const tr = locale === "tr";
+  if (offline) return tr ? "Bu cihaz çevrimdışı · Çalışma yeri bilinmiyor" : "This device is offline · Run location unknown";
+  if (!result || result.until <= Date.now()) return tr ? "Çalışma yeri bilinmiyor" : "Run location unknown";
+  const host = result.host === "server" ? (tr ? "Sunucu" : "Server")
+    : (tr ? "Bilgisayar " : "Computer ") + result.suffix;
+  return (tr ? "Son kontrolde " : "Last checked ") + "…" + result.runId.slice(-6) + " · " + host;
 }
