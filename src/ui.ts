@@ -1,3 +1,4 @@
+import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
 import { mountBuilder } from "./company-builder-ui";
 import { mountProfiles } from "./connector-profiles";
 import { watchActivity } from "./notification-activity";
@@ -2047,7 +2048,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let clearLocation = () => {};
   const invalidateLocation = () => clearLocation();
   const locationEvents = ["offline", "online", "blur", "pagehide"];
-  if (SCHEDULE_LOCATION) {
+  {
     for (const event of locationEvents) window.addEventListener(event, invalidateLocation);
     document.addEventListener("visibilitychange", invalidateLocation);
   }
@@ -2122,6 +2123,41 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     }
 
     cloudBox.append(el("div", "rail-section-label", t("company.jobs")));
+    const tr = getLocale() === "tr";
+    const anchor = el("input", "company-input") as HTMLInputElement;
+    anchor.placeholder = tr ? "Çalıştırma kimliği" : "Run ID";
+    anchor.setAttribute("aria-label", anchor.placeholder);
+    const lookup = el("button", "set-btn", tr ? "Oturum kullanımını kontrol et" : "Check session usage");
+    const output = el("div", "company-sub");
+    output.setAttribute("aria-live", "polite");
+    cloudBox.append(anchor, lookup, output);
+    anchor.addEventListener("input", () => { clearLocation(); output.replaceChildren(); });
+    lookup.addEventListener("click", async () => {
+      clearLocation();
+      const id = anchor.value.trim();
+      const owner = captureSession(cfg);
+      const unknown = sessionLines(sessionUsage(id, null), getLocale())[0];
+      output.textContent = unknown;
+      if (!usageId(id) || !owner.token || document.hidden || navigator.onLine === false) return;
+      const controller = new AbortController();
+      const reset = () => {
+        clearInterval(timer);
+        controller.abort();
+        output.textContent = unknown;
+        clearLocation = () => {};
+      };
+      clearLocation = reset;
+      const expires = Date.now() + 15000;
+      const current = () => isCurrentSession(cfg, owner) && surface === "company" &&
+        output.isConnected && !document.hidden && navigator.onLine !== false && Date.now() < expires;
+      const timer = setInterval(() => { if (!current()) reset(); }, 250);
+      try {
+        const result = await apiFetch("/runs/" + id, { cfg, save: deps.persist, signal: controller.signal, raw: true });
+        if (clearLocation !== reset || !current() || result.status !== 200) return;
+        const lines = sessionLines(sessionUsage(id, result.body), getLocale());
+        output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
+      } catch { if (clearLocation === reset) reset(); }
+    });
     if (jobs.length === 0) {
       cloudBox.append(el("div", "company-empty", t("company.noJobs")));
     }
@@ -2681,7 +2717,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       removeThinking(thinking);
       if (result.text) showCard(result.text);
       renderSourceInspector(inspectorBody, t("chat.daemonSource", { provider: choice.provider }), choice.model, t);
-      if (result.usage) inspectorBody.append(kv(t("chat.daemonTokens"), t("chat.daemonUsage", { input: result.usage.inputTokens, output: result.usage.outputTokens })));
+      inspectorBody.append(el("div", "company-sub", chatUsage(getLocale(), result.usage)));
       if (result.error) {
         fail(daemonErrorText(result.error));
         await deps.gov.settle("local.dispatch", "error", detail);
@@ -4114,6 +4150,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
     kv(t("inspector.confidence"), formatNumber(v.confidence, { maximumFractionDigits: 2 })),
     kv(t("inspector.escalated"), v.escalated === null ? t("common.unknown") : t(v.escalated ? "common.yes" : "common.no"), v.escalated === true),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
+    el("div", "company-sub", chatUsage(getLocale())),
     kv(t("inspector.stoppedReason"), v.stoppedReason || "—"),
   );
   if (v.attempts.length) {
@@ -4138,6 +4175,7 @@ function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator
     kv(t("chat.perModel"), formatNumber(v.perModel.length)),
     kv(t("chat.failed"), formatNumber(v.failed.length), v.failed.length > 0),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
+    el("div", "company-sub", chatUsage(getLocale())),
     kv(t("chat.synthesis"), v.status !== "COMPLETED" ? v.status : t(v.synthesisParsed ? "chat.parsed" : "chat.raw"), v.status !== "COMPLETED" || !v.synthesisParsed),
   );
 }

@@ -1,3 +1,4 @@
+import { chatUsage } from "../sessionUsage";
 import { settleWithin } from "../hard-stop";
 import { formatUsd } from "../i18n";
 import { readFileSync } from "node:fs";
@@ -111,7 +112,7 @@ function fixture(mode = "cascade") {
     isDirectProvider: () => true, resolveDirectModel: () => "synthetic-model", directChat,
     OllamaUnreachableError: class extends Error {}, DirectApiError: class extends Error {},
     daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
-    attachTray, composeWire, wireExceeds, renderSentChips, getLocale: () => "en",
+    attachTray, composeWire, wireExceeds, renderSentChips, chatUsage, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
   }) as { run(): Promise<void>; typed(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
   ui.setMode(mode);
