@@ -44,6 +44,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
+import { chatLabels } from "./run-chat";
 import { resolvePanelTransport } from "./company-panel/api";
 import type { CompanyPanelHandle } from "./company-panel/mount";
 import {
@@ -1902,10 +1903,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // Şirket sayfasındaki "Ayarlar'ı aç" bağlantısı (bütçe/bağlayıcı/kural sekmeleri Ayarlar'da).
   const onOpenSettings = () => setSettings(true);
   globalThis.addEventListener?.("bv:open-settings", onOpenSettings);
-  // BRA-P0-04i: jobs inbox, behind a default-OFF flag (bv.flags.jobsInbox = "1").
-  if (isInboxEnabled()) {
-    const inbox = mountInbox(root, cfg, t, deps.persist);
-    const inboxBtn = el("button", "tb-settings", t("inbox.title"));
+  // The optional approval inbox includes chat. Otherwise expose only the
+  // authenticated on-demand run picker, without polling or notifications.
+  const chatOnly = !isInboxEnabled();
+  if (!chatOnly || cfg.token) {
+    const inbox = mountInbox(root, cfg, t, deps.persist, chatOnly);
+    const inboxBtn = el("button", "tb-settings", chatOnly ? chatLabels(getLocale()).open : t("inbox.title"));
     inboxBtn.addEventListener("click", () => inbox.open());
     titlebar.insertBefore(inboxBtn, nowWrap);
   }
