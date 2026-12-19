@@ -65,6 +65,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   });
 
   // Fetch only on request, including in the default (picker-only) inbox.
+  let spendRows = new Map<string, HTMLElement>();
   const readers = new Map<string, ReturnType<typeof runSpend>>();
   function spendControl(id: string) {
     const control = document.createElement("div");
@@ -104,8 +105,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       buckets = await loadBuckets(cfg, { save, signal });
     } catch { if (!disposed) msg.textContent = t("inbox.offline"); return; }
     if (disposed) return;
+    if (!isCurrentSession(cfg, owner)) return disposeActiveInbox();
     notifier.feed(pending);
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
+    const nextSpend = new Map<string, HTMLElement>();
     const nextRows = new Map<string, HTMLElement>();
     const showSources = runSourceEnabled();
     for (const b of INBOX_BUCKETS) {
@@ -116,7 +119,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       for (const r of buckets[b]) {
         const row = document.createElement("div");
         row.textContent = r.pipeline?.name ?? r.id;
-        row.append(chat.trigger(r.id), spendControl(r.id));
+        const key = JSON.stringify([r.id, r.state, r.status, r.resultStatus, r.startedAt, r.completedAt]);
+        const spend = spendRows.get(key) ?? spendControl(r.id);
+        nextSpend.set(key, spend);
+        row.append(chat.trigger(r.id), spend);
         if (showSources) {
           for (const label of observedSources(r.costAttribution, t)) {
             const detail = document.createElement("small");
@@ -127,7 +133,6 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         }
         if (b === "done" || b === "stuck") {
           // Preserve pending reads and their target across polling only for the same attempt.
-          const key = JSON.stringify([r.id, r.state, r.status, r.resultStatus, r.startedAt, r.completedAt]);
           const previous = evidenceRows.get(key);
           if (previous) {
             nextRows.set(key, previous);
@@ -191,6 +196,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       }
       body.append(sec);
     }
+    spendRows = nextSpend;
     evidenceRows = nextRows;
   }
 
@@ -237,6 +243,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       disposed = true;
       picker?.abort();
       chat.close();
+      spendRows.clear();
+      readers.clear();
       evidenceRows.clear();
       if (timer) clearInterval(timer);
       timer = undefined;
