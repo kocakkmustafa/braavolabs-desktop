@@ -1,6 +1,7 @@
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
 import { mountBuilder } from "./company-builder-ui";
 import { mountProfiles } from "./connector-profiles";
+import { permissionPreview } from "./permission-preview";
 import { watchActivity } from "./notification-activity";
 import { mountAuditDownload } from "./audit-download";
 import { mountRoom } from "./team-room-ui";
@@ -1585,6 +1586,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   secConn.append(
     setRow(t("settings.hosts"), t("settings.hostsSub")),
     mcpSec,
+    permissionPreview(getLocale() === "tr"),
   );
 
   const profiles = tauriInvoke && cfg.token
