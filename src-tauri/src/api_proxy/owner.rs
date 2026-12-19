@@ -113,7 +113,7 @@ fn issued(status: StatusCode, bytes: &[u8]) -> Option<String> {
 pub(super) struct Permit {
     id: Arc<()>,
     issue: bool,
-    route: Option<&'static str>,
+    route: Option<String>,
 }
 
 impl Permit {
@@ -166,7 +166,7 @@ impl Permit {
             drop(slot);
             return self.current(state).then_some(None).ok_or(());
         }
-        if let Some(route) = self.route {
+        if let Some(route) = &self.route {
             if lease.enrollment.flow().is_none()
                 || resolve_url(&lease.base, route).as_ref() != Ok(url)
             {
