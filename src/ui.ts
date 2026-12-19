@@ -21,6 +21,7 @@ import { mountLocalModels } from "./local-models";
 import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
+import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
 import type { Config } from "./config";
 import type { ModelSelection } from "./compare-selection";
@@ -1435,17 +1436,30 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const emptyMark = valarIcon(48);
   emptyMark.classList.add("ce-mark");
   const emptyGrid = el("div", "ce-grid");
+  const promote = el("button", "set-btn", t("instruction.open")) as HTMLButtonElement;
+  promote.type = "button";
+  promote.hidden = true;
+  let suggestionRevision = 0;
+  ta.addEventListener("input", () => { suggestionRevision++; });
+  promote.onclick = () => {
+    const revision = suggestionRevision;
+    const epoch = stopEpoch;
+    openSuggestion(emptyState, cfg, t, () => ta.value, () =>
+      revision === suggestionRevision && epoch === stopEpoch && !workspaceDisposed && !stopsRunning &&
+      surface === "chat" && emptyState.classList.contains("show") && isCurrentSession(cfg, workspaceOwner));
+  };
   for (const k of ["a", "b", "c"] as const) {
     const card = el("button", "ce-card") as HTMLButtonElement;
     card.type = "button";
     card.append(el("span", "ce-t", t(`chat.suggest.${k}.title`)), el("span", "ce-d", t(`chat.suggest.${k}.body`)));
-    card.addEventListener("click", () => { ta.value = t(`chat.suggest.${k}.prompt`); ta.dispatchEvent(new Event("input")); ta.focus(); });
+    card.addEventListener("click", () => { promote.hidden = !cfg.token; ta.value = t(`chat.suggest.${k}.prompt`); ta.dispatchEvent(new Event("input")); ta.focus(); });
     emptyGrid.append(card);
   }
-  emptyState.append(emptyMark, el("h2", undefined, t("chat.emptyTitle")), el("p", undefined, t("chat.emptyBody")), emptyGrid);
+  emptyState.append(emptyMark, el("h2", undefined, t("chat.emptyTitle")), el("p", undefined, t("chat.emptyBody")), emptyGrid, promote);
   chat.insertBefore(emptyState, composer);
   const syncEmpty = () => {
     const empty = scroll.childElementCount === 0 && surface === "chat";
+    if (!empty) promote.hidden = true;
     emptyState.classList.toggle("show", empty);
     scroll.classList.toggle("is-empty", empty);
   };
