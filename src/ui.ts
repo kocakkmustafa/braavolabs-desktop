@@ -93,6 +93,7 @@ import {
   McpGateError,
 } from "./mcp";
 import { type Translator, LOCALES, LOCALE_NAMES, makeT, getLocale, saveLocale, formatUsd, formatNumber, formatTime } from "./i18n";
+import { fallbackPanel } from "./fallback-preferences";
 import {
   toChangeViews,
   changeSummary,
@@ -855,6 +856,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // Configuration moved out of the rail and into Settings (design v3): the
   // rail is for what you're working on, Settings for how the app is wired.
   const keysSec = renderKeysSection(deps);
+  keysSec.element.append(fallbackPanel({ cfg, save: deps.persist },
+    () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner)));
   const laneBSec = renderLaneBSection(deps, () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner));
   const mcpSec = renderMcpSection(deps);
 
