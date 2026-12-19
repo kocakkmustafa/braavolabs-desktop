@@ -37,9 +37,50 @@ fn slack_url(ticket: &str) -> Result<String, String> {
     Ok(format!("https://braavolabs.com/api/v1/slack/launch?ticket={ticket}"))
 }
 
+// The browser returns a short-lived random proof, never a grant or code.
+// A forwarded launch ticket cannot prove consent on the originating desktop.
+async fn browser_proof(listener: tokio::net::TcpListener) -> Result<String, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::{timeout, Duration};
+    let failed = || "Slack consent interrupted".to_string();
+    timeout(Duration::from_secs(300), async {
+        loop {
+            let (mut socket, _) = listener.accept().await.map_err(|_| failed())?;
+            let mut line = String::new();
+            let reader = BufReader::with_capacity(256, &mut socket);
+            use tokio::io::AsyncReadExt;
+            if !matches!(timeout(Duration::from_secs(2), reader.take(256).read_line(&mut line)).await, Ok(Ok(_))) {
+                continue;
+            }
+            let Some(value) = line.strip_prefix("GET /slack/").and_then(|s| s.strip_suffix(" HTTP/1.1\r\n")) else { continue };
+            if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+                continue;
+            }
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to Braavolabs to check your Slack connection.").await;
+            return Ok(value.to_owned());
+        }
+    }).await.map_err(|_| failed())?
+}
+
 #[tauri::command]
-pub fn open_slack_consent(ticket: String) -> Result<(), String> {
-    launch(&slack_url(&ticket)?)
+pub async fn open_slack_consent(ticket: String) -> Result<String, String> {
+    let url = slack_url(&ticket)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|_| "Slack unavailable")?;
+    let port = listener.local_addr().map_err(|_| "Slack unavailable")?.port();
+    launch(&format!("{url}&port={port}"))?;
+    browser_proof(listener).await
+}
+
+#[test]
+fn slack_proof_returns_only_the_nonce() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let proof = "c".repeat(64);
+    client.write_all(format!("GET /slack/{proof} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+    assert_eq!(browser_proof(listener).await.unwrap(), proof);
+    });
 }
 
 #[test]

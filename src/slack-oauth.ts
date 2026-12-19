@@ -8,19 +8,14 @@ const installation = z.object({
 });
 
 export async function connectSlack(request: Request, current: () => boolean,
-  launch: (ticket: string) => Promise<void>, wait = () => new Promise(resolve => setTimeout(resolve, 2000))) {
+  launch: (ticket: string) => Promise<unknown>) {
   if (!current()) return;
   const { ticket, handle } = z.object({ ticket: key, handle: key }).parse(await request("/slack/start", {}));
   if (!current()) return;
-  await launch(ticket);
-  const deadline = Date.now() + 300000;
-  while (current() && Date.now() < deadline) {
-    await wait();
-    if (!current() || Date.now() >= deadline) return;
-    const { status } = z.object({ status: z.enum(["waiting", "denied", "connected"]) })
-      .parse(await request("/slack/finish", { handle }));
-    if (status !== "waiting") return status;
-  }
+  const proof = key.parse(await launch(ticket));
+  if (!current()) return;
+  return z.object({ status: z.enum(["denied", "connected"]) })
+    .parse(await request("/slack/finish", { handle, proof })).status;
 }
 
 export async function renderSlack(root: HTMLElement, request: Request, current: () => boolean, tr: boolean) {
