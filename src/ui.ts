@@ -1,3 +1,4 @@
+import { mountBuilder } from "./company-builder-ui";
 import { mountProfiles } from "./connector-profiles";
 import { watchActivity } from "./notification-activity";
 import { mountAuditDownload } from "./audit-download";
@@ -1047,8 +1048,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (e.key === "Enter" && !e.isComposing) void loadChanges();
   });
 
-  // Company surface (design v3 "Company"): read-only cloud state + the two
-  // lifecycle actions the API actually exposes. Every value comes from the
+  // Cloud company builder, status and lifecycle controls. Every value comes from the
   // server via the pure mappers in company.ts — nothing is invented here.
   const companyPane = el("div", "company-pane");
   companyPane.style.display = "none";
@@ -1059,7 +1059,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const companyPanelHost = el("div", "company-panel-host");
   const cloudBox = el("div", "company-cloud");
   if (panelTransport) companyPane.append(companyPanelHost, el("div", "rail-section-label cp-cloud-label", t("panel.cloudSection")));
-  companyPane.append(cloudBox);
+  const builderHost = el("section", "company-panel-host");
+  companyPane.append(builderHost, cloudBox);
+  const builder = mountBuilder(builderHost, t, { cfg, save: deps.persist },
+    () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
+    () => { void loadCompany(); });
   // Plan 5.1: the Braavo browser (own Chromium profile, governed CDP); Tauri only.
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
   let browserPane: ReturnType<typeof createBrowserPane> | undefined;
@@ -1284,6 +1288,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const stopDispatch = (hard = false) => {
     const compare = hard ? compareOperation?.hardStop() : undefined;
     companyPanel?.discardReview();
+    builder.reset();
     localModels?.reset();
     setupUi?.cancelModels();
     localAwake?.reset();
@@ -2170,6 +2175,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // --- surface switch ---
   let surface: "chat" | "company" | "code" = "chat";
   const applySurface = (s: "chat" | "company" | "code") => {
+    if (surface === "company" && s !== surface) builder.reset();
     surface = s;
     if (s !== "chat") localAwake?.reset();
     for (const [button, value] of [[segChatBtn, "chat"], [segCompanyBtn, "company"], [segCodeBtn, "code"]] as const) button.setAttribute("aria-selected", String(value === s));
@@ -3168,6 +3174,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     attachUi?.dispose();
     attachTray?.take();
     globalThis.removeEventListener?.("bv:open-settings", onOpenSettings);
+    builder.reset();
     companyPanel?.unmount();
     companyPanel = null;
     clearCompareOperation();
