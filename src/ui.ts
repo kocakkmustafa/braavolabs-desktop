@@ -2215,13 +2215,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     const aud = el("div", "audit-sec");
     aud.append(el("div", "insp-h", t("gov.auditTitle")));
     if (receipt) aud.append(receipt.root);
+    // Keep the download attached while the local ledger refreshes.
+    activityBody.append(aud);
     const entries = await deps.gov.recent(30);
     if (!entries.length) {
       aud.append(el("div", "inspector-empty", t("gov.auditEmpty")));
     } else {
       for (const e of [...entries].reverse()) aud.append(renderAuditRow(e, deps.t));
     }
-    activityBody.append(aud);
   };
   const showTab = (tab: "detail" | "activity" | "changes") => {
     if (tab !== "activity") receipt?.abort();
