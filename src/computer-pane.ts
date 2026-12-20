@@ -36,7 +36,10 @@ export function tauriComputerDriver(invoke: Invoke, supervised = false): Compute
   };
 }
 
-export interface ComputerPaneDeps { t: Translator; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
+/** A handover that has not settled after this long is reported as stuck. */
+export const HANDOFF_STALL_MS = 10000;
+export type StallKind = "take" | "return" | "agent" | "driver";
+export interface ComputerPaneDeps { t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -59,10 +62,19 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const appsBox = el("div", "cc-apps");
   const sessionBox = el("div", "cc-session");
   const shot = el("img", "cc-shot") as HTMLImageElement; shot.hidden = true; shot.alt = t("computer.shotAlt");
+  const alertBox = el("p", "cp-error cc-stall"); alertBox.setAttribute("role", "alert"); alertBox.hidden = true;
+  let stallKind: StallKind | null = null;
+  const raise = (kind: StallKind | null) => {
+    if (stallKind === kind) return;
+    stallKind = kind;
+    alertBox.hidden = kind === null;
+    alertBox.textContent = kind ? t(`computer.stall.${kind}`) : "";
+    try { deps.onStall?.(kind); } catch { /* a host callback must not break the pane */ }
+  };
   const forget = el("button", "set-btn cc-delete", t("computer.deletePreview"));
   forget.type = "button";
   forget.hidden = true;
-  root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, el("p", "cp-hint", t(stepEnabled ? "computer.memoryCheck" : "computer.retention")), sessionBox, status, forget, shot);
+  root.append(el("div", "rail-section-label", t("computer.title")), el("p", "cp-hint", t("computer.note")), perms, appsBox, el("p", "cp-hint", t(stepEnabled ? "computer.memoryCheck" : "computer.retention")), sessionBox, alertBox, status, forget, shot);
 
   const review = (() => {
     try {
@@ -234,6 +246,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (disposed) return Promise.resolve(false);
     stopping = true;
     handoffPending = undefined;
+    raise(null);
     statusRequest++;
     resetSession();
     sessionBox.replaceChildren();
@@ -308,10 +321,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           session.readGranted = false;
           review?.suspend();
           let error: string | undefined;
+          const stuck = setTimeout(() => { if (!disposed && handoffPending === transfer) raise(manual ? "return" : "take"); }, HANDOFF_STALL_MS);
           try {
             await invoke("computer_handoff", { controlId, manual: !manual, ts: Date.now() });
           } catch (e) { error = message(e); }
+          clearTimeout(stuck);
           if (disposed || handoffPending !== transfer) return;
+          if (stallKind === "take" || stallKind === "return") raise(null);
           handoffPending = undefined;
           if (await readStatus({ controlId, manual, failed: error !== undefined }) && error && !disposed && !stopping) say(error, true);
         };
@@ -389,6 +405,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
       if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
+      if (stallKind === "driver") raise(null);
       const nextScope = scope(fresh);
       // Only a local handoff may rotate control without losing history.
       // Reconstruct the pre-transfer scope from the fresh host response.
@@ -424,6 +441,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       statusFailed = true;
       resetSession();
       say(message(e), true);
+      raise("driver");
       return false;
     }
   }
@@ -590,7 +608,11 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       (state.session.id === control || (acknowledged?.sessionId === state.session.id && acknowledged.control === control)) &&
       !suspended.has(state.session.id) && target?.sessionId === control && target.id === bundle &&
       now() < sessionUntil && canRead(state, bundle);
-    return turns.supervise(control, bundle, sessionUntil - now(), current, host);
+    return turns.supervise(control, bundle, sessionUntil - now(), current, host).then(result => {
+      if (!disposed && result === "stalled") raise("agent");
+      else if (!disposed && result === "applied" && stallKind === "agent") raise(null);
+      return result;
+    });
   }
   return { element: root, supervise, refresh, screenshot, discardPreview, session, stop, dispose };
 }

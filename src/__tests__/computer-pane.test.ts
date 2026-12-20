@@ -561,6 +561,47 @@ describe("opt-in local preview review", () => {
   });
 });
 
+describe("stuck-state alert", () => {
+  const alert = (root: NodeStub) => root.all().find(n => n.className.includes("cc-stall"))!;
+  it("alerts when a takeover does not settle, then clears when it does", async () => {
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith("computerHandoff") ? "1" : null });
+    const { state, pane, root, handoff } = await setup();
+    state.session!.controlId = "one";
+    await pane.refresh();
+    vi.useFakeTimers();
+    const wait = deferred<void>();
+    handoff.mockReturnValueOnce(wait.promise);
+    const pending = root.all().find(n => n.className.includes("cc-handoff"))!.handlers.get("click")!();
+    expect(alert(root).hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(alert(root).hidden).toBe(false);
+    expect(alert(root).textContent).toContain("Handing control to you is taking too long");
+    wait.resolve();
+    await pending;
+    expect(alert(root).hidden).toBe(true);
+    pane.dispose();
+  });
+  it("alerts for the local driver connection and clears on recovery", async () => {
+    const { pane, root, status, state } = await setup();
+    status.mockRejectedValueOnce(new Error("driver gone"));
+    await pane.refresh();
+    expect(alert(root).hidden).toBe(false);
+    expect(alert(root).textContent).toContain("local computer driver");
+    await pane.refresh();
+    expect(state.session).not.toBeNull();
+    expect(alert(root).hidden).toBe(true);
+    pane.dispose();
+  });
+  it("Stop clears a stall alert", async () => {
+    const { pane, root, status } = await setup();
+    status.mockRejectedValueOnce(new Error("driver gone"));
+    await pane.refresh();
+    await pane.stop();
+    expect(alert(root).hidden).toBe(true);
+    pane.dispose();
+  });
+});
+
 describe("local computer control", () => {
   it.each(["stop", "allowlist"])("refreshes when %s completes before a delayed return", async operation => {
     vi.stubGlobal("localStorage", { getItem: () => "1" });

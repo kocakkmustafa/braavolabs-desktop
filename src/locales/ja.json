@@ -961,5 +961,9 @@
   "knowledge.nonePicked": "ドキュメントが選択されませんでした。",
   "knowledge.queryNeeded": "先に質問を入力してください。",
   "knowledge.noAnswer": "選択したドキュメントに回答が見つかりませんでした。",
-  "knowledge.privacy": "選んだファイルはこの端末に残ります。質問のたびに、問い合わせた本文のみが送信されます。"
+  "knowledge.privacy": "選んだファイルはこの端末に残ります。質問のたびに、問い合わせた本文のみが送信されます。",
+  "computer.stall.take": "Handing control to you is taking too long. The agent is paused. Wait, or press Stop to end the session.",
+  "computer.stall.return": "Returning control to the agent is taking too long. The agent stays paused. Wait, or press Stop to end the session.",
+  "computer.stall.agent": "The agent stopped responding. Nothing more will run. Press Stop, or take control yourself.",
+  "computer.stall.driver": "The local computer driver is not responding. Nothing will run. Check that Braavolabs is open and permitted, then try again."
 }

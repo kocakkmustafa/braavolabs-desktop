@@ -961,5 +961,9 @@
   "knowledge.nonePicked": "Hiçbir belge seçilmedi.",
   "knowledge.queryNeeded": "Önce bir soru yaz.",
   "knowledge.noAnswer": "Seçilen belgelerde yanıt bulunamadı.",
-  "knowledge.privacy": "Seçilen dosyalar bu cihazda kalır. Her soruyla yalnız sorduğun metin gönderilir."
+  "knowledge.privacy": "Seçilen dosyalar bu cihazda kalır. Her soruyla yalnız sorduğun metin gönderilir.",
+  "computer.stall.take": "Kontrolü size devretmek çok uzun sürüyor. Ajan duraklatıldı. Bekleyin ya da oturumu bitirmek için Durdur'a basın.",
+  "computer.stall.return": "Kontrolü ajana geri vermek çok uzun sürüyor. Ajan duraklı kalıyor. Bekleyin ya da oturumu bitirmek için Durdur'a basın.",
+  "computer.stall.agent": "Ajan yanıt vermeyi bıraktı. Başka işlem çalışmayacak. Durdur'a basın ya da kontrolü kendiniz alın.",
+  "computer.stall.driver": "Yerel bilgisayar sürücüsü yanıt vermiyor. Hiçbir işlem çalışmayacak. Braavolabs'ın açık ve izinli olduğunu denetleyip yeniden deneyin."
 }

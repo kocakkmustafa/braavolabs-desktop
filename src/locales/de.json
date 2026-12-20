@@ -961,5 +961,9 @@
   "knowledge.nonePicked": "Kein Dokument ausgewählt.",
   "knowledge.queryNeeded": "Zuerst eine Frage eingeben.",
   "knowledge.noAnswer": "In den gewählten Dokumenten wurde keine Antwort gefunden.",
-  "knowledge.privacy": "Gewählte Dateien bleiben auf diesem Gerät. Mit jeder Frage wird nur der abgefragte Text gesendet."
+  "knowledge.privacy": "Gewählte Dateien bleiben auf diesem Gerät. Mit jeder Frage wird nur der abgefragte Text gesendet.",
+  "computer.stall.take": "Handing control to you is taking too long. The agent is paused. Wait, or press Stop to end the session.",
+  "computer.stall.return": "Returning control to the agent is taking too long. The agent stays paused. Wait, or press Stop to end the session.",
+  "computer.stall.agent": "The agent stopped responding. Nothing more will run. Press Stop, or take control yourself.",
+  "computer.stall.driver": "The local computer driver is not responding. Nothing will run. Check that Braavolabs is open and permitted, then try again."
 }
