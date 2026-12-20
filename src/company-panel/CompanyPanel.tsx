@@ -19,7 +19,7 @@ import { managedWorker, type PanelError, type PanelState, type PanelStore } from
 interface Env { t: Translator; locale: string; store: PanelStore }
 /** Stable fallbacks: a selector must not return a fresh array per call (zustand v5). */
 const NONE: never[] = [];
-const EnvContext = createContext<Env | null>(null);
+export const EnvContext = createContext<Env | null>(null);
 const useEnv = (): Env => {
   const env = useContext(EnvContext);
   if (!env) throw new Error("CompanyPanel env missing");
@@ -570,7 +570,7 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
 }
 
 /** Plan 3.1: what a CLI employee did — plan, tool calls, diffs, approvals — in order. */
-function TaskEvents({ events }: { events: TaskEventView[] }) {
+export function TaskEvents({ events }: { events: TaskEventView[] }) {
   const { t } = useEnv();
   const [diff, setDiff] = useState<number | null>(null);
   return (
@@ -591,7 +591,7 @@ function TaskEvents({ events }: { events: TaskEventView[] }) {
                 {diff === e.seq && <pre className="cp-md-pre mono cp-diff">{e.newText}</pre>}
               </li>
             );
-            case "permission": return <li key={e.seq} className={`cp-ev ${e.decision === "allow" ? "" : "cp-error"}`}><span className="cp-ev-k">{e.decision === "allow" ? "✓" : "✗"}</span><span className="mono">{e.tool}</span> · {e.title} <span className="cp-dim">({t(`panel.eventsBy.${e.by === "user" || e.by === "timeout" ? e.by : "policy"}`)})</span></li>;
+            case "permission": return <li key={e.seq} className={`cp-ev ${e.decision === "allow" ? "" : "cp-error"}`}><span className="cp-ev-k">{e.decision === "allow" ? "✓" : "✗"}</span><span className="mono">{e.tool}</span> · {e.title} <span className="cp-dim">({t(`panel.eventsBy.${e.by === "user" || e.by === "timeout" || e.by === "stop" ? e.by : "policy"}`)})</span>{e.source && <span className="cp-dim" data-testid="cp-ev-source"> · {t("panel.eventsSourceLabel")} · {e.source.kind === "phone" ? <>{t("panel.eventsSource.phone")} (<bdi className="mono" dir="ltr">{e.source.session}</bdi>)</> : t(`panel.eventsSource.${e.source.kind}`)}</span>}{e.approvalId && <span className="cp-dim" data-testid="cp-ev-approval"> · {t("panel.eventsApproval")} <bdi className="mono" dir="ltr">{e.approvalId}</bdi></span>}</li>;
             case "message": return null;
           }
         })}

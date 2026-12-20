@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { makeT } from "../i18n";
 import { createPanelApi, type PanelTransport } from "../company-panel/api";
-import { CompanyPanel, errorText } from "../company-panel/CompanyPanel";
-import { toPanel, toTasks } from "../company-panel/map";
+import { CompanyPanel, EnvContext, TaskEvents, errorText } from "../company-panel/CompanyPanel";
+import { toPanel, toTaskEvents, toTasks } from "../company-panel/map";
 import { createPanelStore, type PanelData } from "../company-panel/store";
 import { RAW_PANEL } from "./company-panel-fixture";
 
@@ -174,4 +174,54 @@ it.each(["claude-code", "codex", "gemini"])("exposes %s controls only when opted
   expect(render("en", enabled)).toContain("Review plan");
   expect(render("en", { ...enabled, workerRuns: { tk_1: "ag_1" }, taskBusy: { tk_1: true } })).toContain(">Stop</button>");
   expect(render("en", { ...enabled, tasks: [{ ...tasks[0], status: "RUNNING" }] })).toContain(">Stop</button>");
+});
+
+
+describe("task events: managed decision source and approval id", () => {
+  const html = (locale: "en" | "tr", data: unknown[]) => {
+    const store = createPanelStore(createPanelApi(idle), {});
+    const events = toTaskEvents({ events: data.map((d, i) => ({ seq: i + 1, kind: "permission", data: d })) });
+    return renderToStaticMarkup(<EnvContext.Provider value={{ t: makeT(locale), locale, store }}><TaskEvents events={events} /></EnvContext.Provider>);
+  };
+  it("shows source and approval id next to the decision", () => {
+    const h = html("en", [{ tool: "execute", title: "ls", decision: "allow", by: "user", source: "phone:cj1abcde", approvalId: "ap_9" }]);
+    expect(h).toContain("Reported source");
+    expect(h).toContain("paired phone");
+    expect(h).toContain("(<bdi class=\"mono\" dir=\"ltr\">cj1abcde</bdi>)");
+    expect(h).toMatch(/approval <bdi[^>]*>ap_9<\/bdi>/);
+    expect(html("en", [{ tool: "e", title: "x", decision: "allow", by: "user", source: "local" }])).toContain("this computer");
+    expect(html("tr", [{ tool: "e", title: "x", decision: "reject", by: "timeout", source: "timeout" }])).toContain("Bildirilen kaynak");
+  });
+  it("shows no source line for an older daemon and never a verified label for an unknown source", () => {
+    const old = html("en", [{ tool: "e", title: "x", decision: "allow", by: "user" }]);
+    expect(old).not.toContain("Reported source");
+    expect(old).not.toContain("cp-ev-approval");
+    const bad = html("en", [{ tool: "e", title: "x", decision: "allow", by: "user", source: "platform-signed", approvalId: "<img>" }]);
+    expect(bad).toContain("not verified");
+    expect(bad).not.toContain("this computer");
+    expect(bad).not.toContain("<img>");
+    expect(bad).not.toContain("cp-ev-approval");
+  });
+  it("labels every source and the stop decision, and never shows a contradicting source as verified", () => {
+    const one = (d: Record<string, unknown>) => html("en", [{ tool: "e", title: "x", ...d }]);
+    expect(one({ decision: "reject", by: "policy", source: "policy" })).toContain("rule");
+    expect(one({ decision: "reject", by: "stop", source: "stop" })).toContain("Stop");
+    expect(one({ decision: "reject", by: "stop", source: "stop" })).not.toContain("by rule");
+    expect(one({ decision: "reject", by: "user", source: "unverified" })).toContain("not verified");
+    // contradictions: timeout that allowed, timeout by with a local source, a person by with a timeout source
+    for (const d of [
+      { decision: "allow", by: "timeout", source: "timeout" },
+      { decision: "reject", by: "timeout", source: "local" },
+      { decision: "reject", by: "user", source: "timeout" },
+      { decision: "allow", by: "user", source: "policy" },
+    ]) {
+      const h = one(d);
+      expect(h).toContain("not verified");
+      expect(h).not.toContain("this computer");
+    }
+    // approval id without a source still shows
+    const only = one({ decision: "allow", by: "user", approvalId: "ap_3" });
+    expect(only).toMatch(/approval <bdi[^>]*>ap_3<\/bdi>/);
+    expect(only).not.toContain("Reported source");
+  });
 });
