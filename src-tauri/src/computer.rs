@@ -613,7 +613,7 @@ fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
     let chars: Vec<char> = text.chars().collect();
     for chunk in chars.chunks(16) {
         current()?; // Keep each key-down/up pair together.
@@ -794,7 +794,7 @@ pub mod host {
     }
 
     /// Process ids of the running app with this bundle id.
-    fn pids_of(bundle_id: &str) -> Vec<i32> {
+    pub(crate) fn pids_of(bundle_id: &str) -> Vec<i32> {
         use objc2_app_kit::NSWorkspace;
         NSWorkspace::sharedWorkspace()
             .runningApplications()
@@ -809,7 +809,7 @@ pub mod host {
     }
 
     /// On-screen windows, front to back, in points.
-    fn list_windows() -> Vec<WindowInfo> {
+    pub(crate) fn list_windows() -> Vec<WindowInfo> {
         let opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
         let Some(arr) = copy_window_info(opts, kCGNullWindowID) else { return Vec::new() };
         let mut out = Vec::new();
@@ -902,7 +902,7 @@ pub mod host {
     }
 
     /// Bounds of the active displays, in points.
-    fn screens() -> Vec<ScreenRect> {
+    pub(crate) fn screens() -> Vec<ScreenRect> {
         CGDisplay::active_displays()
             .unwrap_or_default()
             .into_iter()

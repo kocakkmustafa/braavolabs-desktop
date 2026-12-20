@@ -72,7 +72,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 # input events (CGEvent; "highsierra" adds the scroll-wheel event), and the Accessibility
 # focus check (AXUIElement through core-foundation). Same versions tao/tauri already lock.
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
-core-graphics = { version = "0.25", features = ["highsierra"] }
+core-graphics = { version = "0.25", features = ["highsierra", "elcapitan"] }
 core-foundation = "0.10"
 
 [profile.release]

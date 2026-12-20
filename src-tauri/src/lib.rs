@@ -79,6 +79,7 @@ mod daemon;
 // Plan 5.8: governed computer control (screen + mouse + keyboard in allowed apps, macOS).
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
+mod computer_focus;
 mod session_menu;
 mod service;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
@@ -5259,6 +5260,10 @@ struct ComputerInput {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[serde(default)]
     supervised: bool,
+    /// BIL-07: act without taking the user's focus (see computer_focus.rs). Default off.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[serde(default)]
+    background: bool,
     op: String,
     app: String,
     session_id: String,
@@ -5407,7 +5412,7 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
-fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
             // Check after queueing and again after bringing the target forward.
             // Do not hold the session mutex while calling the OS or blocking Stop.
@@ -5427,7 +5432,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                 Ok(())
             };
             current()?;
-            if !host::bring_forward(&target) {
+            // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
+            let deliver = computer_focus::Deliver::begin(&target, &session_id, background, &op_owned, value.as_deref())?;
+            if !background && !host::bring_forward(&target) {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
             let shot_window = state.in_session(&session_id, |s| s.shot_window)?;
@@ -5453,11 +5460,11 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                 }
                 "click" | "double_click" | "right_click" => {
                     let (local_x, local_y) = point()?;
-                    let locate = || host::window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
+                    let locate = || deliver.window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
                     let (px, py) = locate()?;
                     // Hover can move the target or open an overlay. Repeat the
                     // full window, coverage and display check before each down.
-                    host::click(px, py, &op_owned, || {
+                    deliver.click(px, py, &op_owned, || {
                         current()?;
                         if let Some((_, frame)) = &preview {
                             if locate()? != (px, py) { return Err("preview changed".into()); }
@@ -5471,28 +5478,28 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "type" => {
-                    if host::focused_is_secure() {
+                    if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
-                    host::type_text(value.as_deref().unwrap_or(""), current)?;
+                    deliver.type_text(value.as_deref().unwrap_or(""), current)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
                     let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
                     current()?;
-                    host::key(flags, code)?;
+                    deliver.key(flags, code)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
                     let (px, py) = point()?;
-                    let (px, py) = host::window_point(&target, shot_window, None, px, py)?;
+                    let (px, py) = deliver.window_point(&target, shot_window, None, px, py)?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))
                         .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
                         .ok_or("scroll needs dx,dy")?;
                     current()?;
-                    host::scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }
@@ -5580,11 +5587,12 @@ async fn computer_dispatch(
     #[cfg(target_os = "macos")]
     {
         let supervised = input.supervised;
+        let background = input.background;
         let target = input.app.clone();
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, op_owned, x, y, value))
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, op_owned, x, y, value))
         .await
         .map_err(|e| e.to_string())?;
         let result = state.finish_action(&input.session_id, kind == "computer.read", result);
@@ -5724,7 +5732,7 @@ async fn computer_effect_apply(
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
         // A click needs the one unspent supervised preview; its revision rides in `value`.
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let typed = input.op == "type";
