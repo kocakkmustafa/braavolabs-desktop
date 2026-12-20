@@ -1,0 +1,181 @@
+// BRA-475 BIL-03. OFF. Native SiteReadHost for site-read.ts: binds the server's
+// scoped permission to one pinned local document and applies revocation at once.
+// The ports are injected: the authenticated server transport (no HTTP route is
+// mounted yet), the native pinned-document reader and, optionally, a durable
+// revocation store. No renderer IPC, no token. A decision id must never be
+// reused by the server: a local revocation is kept for good.
+import type { SiteReadHost } from "./site-read";
+
+type Target = Parameters<SiteReadHost["checkAndRead"]>[0];
+type Actor = Parameters<SiteReadHost["revoke"]>[0];
+
+/** Authenticated server side. Identity comes from the session, never from args. */
+export interface SiteTrustTransport {
+  /** Server checkPermission for this exact binding and action hash, per read. */
+  check(target: Target, signal: AbortSignal): Promise<boolean>;
+  /** Server revokePermission for the caller's own decision. */
+  revoke(actor: Actor): Promise<boolean>;
+}
+
+/**
+ * Native top document only. Must resolve the single active principal itself,
+ * re-verify documentId and HTTPS origin at read, exclude child frames and honor
+ * the signal. The host also races the signal, but cannot stop a native read.
+ */
+export interface PinnedDocument {
+  current(signal: AbortSignal): Promise<unknown>;
+  read(target: Target, signal: AbortSignal): Promise<string | null>;
+}
+
+/** Synchronous so a revocation is visible before any await. A durable native store plugs in here. */
+export interface RevocationStore {
+  has(key: string): boolean;
+  add(key: string): void;
+}
+
+export interface SiteReadAudit {
+  at: number;
+  tenantId: string;
+  userId: string;
+  decisionId: string;
+  documentId?: string;
+  origin?: string;
+  what?: Target["what"];
+  outcome:
+    | "read"
+    | "revoked-local"
+    | "expired"
+    | "server-denied"
+    | "failed"
+    | "revoked"
+    | "revoke-failed";
+}
+
+const key = (a: Actor) => JSON.stringify([a.tenantId, a.userId, a.decisionId]);
+
+export function createSiteReadHost(deps: {
+  transport: SiteTrustTransport;
+  document: PinnedDocument;
+  /** Required in production: an unaudited host would read silently. Never receives page content. */
+  audit?: (entry: SiteReadAudit) => void | Promise<void>;
+  /** Default is process memory only; revocations are lost on restart. */
+  revocations?: RevocationStore;
+  now?: () => number;
+}): SiteReadHost {
+  const now = deps.now ?? Date.now;
+  const memory = new Set<string>();
+  const store: RevocationStore = deps.revocations ?? {
+    has: (k) => memory.has(k),
+    add: (k) => void memory.add(k),
+  };
+  const inflight = new Map<string, Set<AbortController>>();
+  const note = (
+    actor: Actor,
+    rest: Omit<SiteReadAudit, "at" | "tenantId" | "userId" | "decisionId">,
+  ) => {
+    try {
+      const entry = {
+        at: now(),
+        tenantId: actor.tenantId,
+        userId: actor.userId,
+        decisionId: actor.decisionId,
+        ...rest,
+      };
+      Promise.resolve(deps.audit?.(entry)).catch(() => {});
+    } catch {
+      // An audit sink failure must not become a read or a crash.
+    }
+  };
+
+  return {
+    current: (signal) => deps.document.current(signal),
+
+    async checkAndRead(target, signal) {
+      const k = key(target);
+      const log = (outcome: SiteReadAudit["outcome"]) =>
+        note(target, {
+          documentId: target.documentId,
+          origin: target.origin,
+          what: target.what,
+          outcome,
+        });
+      const stopped = () => store.has(k) || own.signal.aborted;
+      const gone = (): "revoked-local" | "expired" | null =>
+        store.has(k)
+          ? "revoked-local"
+          : target.expiresAt <= now()
+            ? "expired"
+            : null;
+      const own = new AbortController();
+      const early = gone();
+      if (early || signal.aborted) {
+        log(early ?? "failed");
+        return null;
+      }
+      const forward = () => own.abort();
+      signal.addEventListener("abort", forward);
+      const set = inflight.get(k) ?? new Set<AbortController>();
+      inflight.set(k, set);
+      set.add(own);
+      // Resolves null as soon as this read is aborted, even if a port ignores the signal.
+      let wake!: () => void;
+      const aborted = new Promise<null>((resolve) => {
+        wake = () => resolve(null);
+        own.signal.addEventListener("abort", wake);
+      });
+      const run = async (): Promise<string | null> => {
+        if ((await deps.transport.check(target, own.signal)) !== true) {
+          log("server-denied");
+          return null;
+        }
+        // Revoked or expired while the server check was in flight: never touch the page.
+        const mid = stopped() ? "revoked-local" : gone();
+        if (mid) {
+          log(mid);
+          return null;
+        }
+        const value = await deps.document.read(target, own.signal);
+        const after = stopped() ? "revoked-local" : gone();
+        if (after || typeof value !== "string") {
+          log(after ?? "failed");
+          return null;
+        }
+        log("read");
+        return value;
+      };
+      try {
+        return await Promise.race([
+          run().catch(
+            () => {
+              log(stopped() ? "revoked-local" : "failed");
+              return null;
+            },
+          ),
+          aborted,
+        ]);
+      } finally {
+        signal.removeEventListener("abort", forward);
+        own.signal.removeEventListener("abort", wake);
+        set.delete(own);
+        if (set.size === 0) inflight.delete(k);
+      }
+    },
+
+    async revoke(actor) {
+      const k = key(actor);
+      // Immediate and local: record, cancel in-flight reads, then the server.
+      // A server failure leaves the local revocation in place.
+      store.add(k);
+      note(actor, { outcome: "revoked-local" });
+      for (const c of inflight.get(k) ?? []) c.abort();
+      let ok = false;
+      try {
+        ok = (await deps.transport.revoke(actor)) === true;
+      } catch {
+        ok = false;
+      }
+      note(actor, { outcome: ok ? "revoked" : "revoke-failed" });
+      return ok;
+    },
+  };
+}
