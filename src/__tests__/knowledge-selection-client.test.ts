@@ -134,12 +134,10 @@ it('a query that misses frees the server slot and ends the selection', async () 
 it('a rate limit keeps the selection; it is not a revocation', async () => {
   const { h, server } = host([handle('a.md')])
   const [s] = await h.selectDocuments()
-  const orig = server.fetchImpl.getMockImplementation()!
   server.fetchImpl.mockImplementationOnce(async () => ({ status: 429, ok: false, statusText: '', json: async () => ({}) }))
   expect(await h.answer(s.documentId, 'q')).toBeNull()
   expect(h.size()).toBe(1)
   expect(await h.answer(s.documentId, 'q')).toEqual({ answer: 'ok:q' })
-  void orig
 })
 
 it('an over-long or empty query sends nothing and keeps the selection', async () => {
