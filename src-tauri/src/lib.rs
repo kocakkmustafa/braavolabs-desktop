@@ -5433,7 +5433,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
             };
             current()?;
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
-            let deliver = computer_focus::Deliver::begin(&target, &session_id, background, &op_owned, value.as_deref())?;
+            let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
+            let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
             if !background && !host::bring_forward(&target) {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }

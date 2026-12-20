@@ -24,35 +24,44 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// Sessions whose background control was stopped because the target took focus.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static TRIPPED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn is_tripped(session: &str) -> bool {
     TRIPPED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(session))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn trip(session: &str) {
     TRIPPED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(session.to_string());
 }
 
 /// A focus takeover: the target is frontmost now and was not before the event.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn takeover(before: Option<&str>, after: Option<&str>, target: &str) -> bool {
     after == Some(target) && before != Some(target)
 }
 
 /// Combos that would change the user's focus (app, window, space, launcher) when delivered to
 /// another app: refused in background mode. Case-insensitive; order of modifiers is free.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn background_key_refused(combo: &str) -> Option<&'static str> {
-    let lower = combo.to_ascii_lowercase();
-    let parts: Vec<&str> = lower.split('+').collect();
-    let has = |m: &str| parts.contains(&m);
-    let key = parts.last().copied().unwrap_or("");
-    if has("cmd") && matches!(key, "tab" | "`" | "h" | "m" | "space" | "q") {
+    // Decided on the parsed combination (modifier flags + key code), never on the text, so the
+    // order of the parts and letter case cannot slip past it.
+    let Some((flags, code)) = crate::computer::parse_combo(&combo.to_ascii_lowercase()) else { return Some("unknown key combination") };
+    let (cmd, ctrl, alt) = (flags & 0x0010_0000 != 0, flags & 0x0004_0000 != 0, flags & 0x0008_0000 != 0);
+    // key codes: tab 48, ` 50, h 4, m 46, space 49, q 12, f 3, arrows 123..126, digits 1-9
+    if cmd && matches!(code, 48 | 50 | 4 | 46 | 49 | 12) {
         return Some("this key combination switches, hides or quits apps and is refused in background mode");
     }
-    if has("ctrl") && matches!(key, "left" | "right" | "up" | "down") {
+    if ctrl && (matches!(code, 123..=126) || matches!(code, 18..=23 | 25 | 26 | 28)) {
         return Some("this key combination changes spaces or mission control and is refused in background mode");
     }
-    if has("alt") && key == "space" {
+    if ctrl && cmd && code == 3 {
+        return Some("full screen moves the app to its own space and is refused in background mode");
+    }
+    if alt && code == 49 {
         return Some("this key combination opens a launcher and is refused in background mode");
     }
     None
@@ -104,6 +113,8 @@ mod mac {
         pid: i32,
         target: String,
         session: String,
+        /// Frontmost app when the action began (the user's app); never refreshed.
+        baseline: Option<String>,
     }
 
     impl Deliver {
@@ -121,8 +132,10 @@ mod mac {
                     return Err(reason.into());
                 }
             }
-            let pid = *host::pids_of(target).first().ok_or_else(|| format!("{target} is not running; background mode never launches or raises an app"))?;
-            Ok(Deliver::Pid(Background { pid, target: target.to_string(), session: session.to_string() }))
+            // The process that owns the target's visible window gets the events; no window = refused.
+            let win = computer::pick_window(&host::list_windows(), &host::pids_of(target)).ok_or_else(|| format!("{target} has no visible window; background mode never launches or raises an app"))?;
+            let baseline = host::frontmost().map(|f| f.0);
+            Ok(Deliver::Pid(Background { pid: win.owner_pid, target: target.to_string(), session: session.to_string(), baseline }))
         }
 
         pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
@@ -153,6 +166,7 @@ mod mac {
                 current()?;
                 for t in [down, up] {
                     let e = CGEvent::new_mouse_event(source()?, t, p, button).map_err(|_| "mouse event")?;
+                    e.set_flags(CGEventFlags::empty());
                     e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n);
                     bg.post(&e)?;
                 }
@@ -164,8 +178,12 @@ mod mac {
             let Deliver::Pid(bg) = self else { return host::type_text(text, current) };
             // Same chunking and Stop checks as the foreground path.
             computer::type_chunks(text, current, |s| {
+                if self.focused_is_secure() {
+                    return Err("typing into a password field is refused".into());
+                }
                 for down in [true, false] {
                     let e = CGEvent::new_keyboard_event(source()?, 0, down).map_err(|_| "key event")?;
+                    e.set_flags(CGEventFlags::empty());
                     e.set_string(s);
                     bg.post(&e)?;
                 }
@@ -187,6 +205,7 @@ mod mac {
         pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
             let Deliver::Pid(bg) = self else { return host::scroll(x, y, dx, dy) };
             let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, -dy, -dx, 0).map_err(|_| "scroll event")?;
+            e.set_flags(CGEventFlags::empty());
             e.set_location(CGPoint::new(x, y));
             bg.post(&e)
         }
@@ -219,13 +238,16 @@ mod mac {
     }
 
     impl Background {
-        /// Guarded post: frontmost before, event to the pid, frontmost after.
+        /// Guarded post: event to the pid, then (after the app had time to react) the frontmost
+        /// app is compared with the one the action began with.
         fn post(&self, e: &CGEvent) -> Result<(), String> {
-            let before = host::frontmost().map(|f| f.0);
+            if is_tripped(&self.session) {
+                return Err("background control stopped: the app took focus".into());
+            }
             e.post_to_pid(self.pid);
-            std::thread::sleep(Duration::from_millis(30));
-            let after = host::frontmost().map(|f| f.0);
-            if takeover(before.as_deref(), after.as_deref(), &self.target) {
+            std::thread::sleep(Duration::from_millis(120));
+            let now = host::frontmost().map(|f| f.0);
+            if takeover(self.baseline.as_deref(), now.as_deref(), &self.target) {
                 trip(&self.session);
                 return Err(format!("{} took focus during a background action; background control stopped for this session", self.target));
             }
@@ -262,7 +284,7 @@ mod tests {
 
     #[test]
     fn focus_moving_keys_are_refused_in_background() {
-        for k in ["cmd+tab", "cmd+shift+tab", "CMD+`", "cmd+h", "cmd+m", "cmd+space", "cmd+q", "ctrl+left", "ctrl+up", "alt+space"] {
+        for k in ["cmd+tab", "cmd+shift+tab", "tab+cmd", "q+cmd", "left+ctrl", "ctrl+1", "ctrl+cmd+f", "CMD+`", "cmd+h", "cmd+m", "cmd+space", "cmd+q", "ctrl+left", "ctrl+up", "alt+space"] {
             assert!(background_key_refused(k).is_some(), "{k}");
         }
         for k in ["cmd+s", "return", "cmd+shift+z", "tab", "left", "alt+left", "cmd+a"] {
