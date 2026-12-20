@@ -106,11 +106,46 @@ export function toApprovals(raw: unknown, companyId?: string): ApprovalView[] {
   }));
 }
 
+/** Who settled a managed permission (CLI daemon, ENT-11). `phone` carries the paired session label. */
+export type DecisionSourceView = { kind: "policy" | "local" | "timeout" | "stop" | "unverified" } | { kind: "phone"; session: string };
+
+/**
+ * Daemon `source` → display value. Display only: this never grants anything and is no proof of a platform-signed
+ * authority. An absent value (older daemon) stays null; anything unrecognised shows as unverified, never guessed.
+ */
+export function toDecisionSource(v: unknown): DecisionSourceView | null {
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string") return { kind: "unverified" };
+  if (v === "policy" || v === "local" || v === "timeout" || v === "stop" || v === "unverified") return { kind: v };
+  const m = /^phone:([A-Za-z0-9_-]{1,8})$/.exec(v);
+  return m ? { kind: "phone", session: m[1] } : { kind: "unverified" };
+}
+
+/**
+ * A source that contradicts the event's own `by`/`decision` (timeout or stop that allowed, a person's `by` with a
+ * rule/timeout/stop source, `by` naming timeout/stop with another source) cannot be the one that settled it: show it unverified.
+ */
+export function consistentSource(src: DecisionSourceView | null, decision: "allow" | "reject", by: string): DecisionSourceView | null {
+  if (!src || src.kind === "unverified") return src;
+  const k = src.kind;
+  const bad =
+    ((k === "timeout" || k === "stop") && (decision === "allow" || by !== k)) ||
+    ((by === "timeout" || by === "stop") && k !== by) ||
+    (by === "user" && k === "policy") ||
+    (by === "policy" && (k === "local" || k === "phone") && decision === "allow");
+  return bad ? { kind: "unverified" } : src;
+}
+
+/** Approval id as the daemon writes it; anything outside the id charset is dropped rather than shown. */
+export function toApprovalId(v: unknown): string | null {
+  return typeof v === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(v) ? v : null;
+}
+
 export type TaskEventView =
   | { seq: number; kind: "tool_call"; tool: string; title: string; paths: string[] }
   | { seq: number; kind: "tool_update"; status: string; text: string | null }
   | { seq: number; kind: "diff"; path: string; added: number; removed: number; isNew: boolean; newText: string }
-  | { seq: number; kind: "permission"; tool: string; title: string; decision: "allow" | "reject"; by: string }
+  | { seq: number; kind: "permission"; tool: string; title: string; decision: "allow" | "reject"; by: string; source: DecisionSourceView | null; approvalId: string | null }
   | { seq: number; kind: "plan"; entries: Array<{ content: string; done: boolean }> }
   | { seq: number; kind: "message"; text: string };
 
@@ -128,7 +163,7 @@ export function toTaskEvents(raw: unknown): TaskEventView[] {
         out.push({ seq, kind: "diff", path: str(d.path), added: newLines, removed: oldLines, isNew: d.oldText === null || d.oldText === undefined, newText: str(d.newText) });
         break;
       }
-      case "permission": out.push({ seq, kind: "permission", tool: str(d.tool), title: str(d.title), decision: d.decision === "allow" ? "allow" : "reject", by: str(d.by) }); break;
+      case "permission": out.push({ seq, kind: "permission", tool: str(d.tool), title: str(d.title), decision: d.decision === "allow" ? "allow" : "reject", by: str(d.by), source: consistentSource(toDecisionSource(d.source), d.decision === "allow" ? "allow" : "reject", str(d.by)), approvalId: toApprovalId(d.approvalId) }); break;
       case "plan": out.push({ seq, kind: "plan", entries: list(d.entries).map(obj).map(x => ({ content: str(x.content), done: x.status === "completed" })) }); break;
       case "message": out.push({ seq, kind: "message", text: str(d.text) }); break;
     }
