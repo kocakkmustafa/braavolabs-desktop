@@ -79,6 +79,8 @@ mod daemon;
 // Plan 5.8: governed computer control (screen + mouse + keyboard in allowed apps, macOS).
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
+// BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
+mod trial;
 mod session_menu;
 mod service;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
