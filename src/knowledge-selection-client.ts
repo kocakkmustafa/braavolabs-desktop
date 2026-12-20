@@ -5,13 +5,13 @@
 // (SOH-11 b, knowledge-selection-host): POST /memory/knowledge/selections/grants
 // {companyId, content} -> {grant}; POST /memory/knowledge/selections
 // {companyId, grant, content} -> {documentId}; POST
-// /knowledge/selections/:id/answer {companyId, query, content}; DELETE
-// /knowledge/selections/:id. The actor comes only from our session bearer.
+// /memory/knowledge/selections/:id/answer {companyId, query, content}; DELETE
+// /memory/knowledge/selections/:id. The actor comes only from our session bearer.
 //
 // OFF by default and not wired into the UI. While OFF no picker opens and no
 // request leaves. Any failure (reader null, server 404, session change)
 // revokes the reader for good; nothing is retried or revived.
-import { apiFetch, captureSession, isCurrentSession, type SessionSnapshot, type RequestOpts } from './client'
+import { ApiError, apiFetch, captureSession, isCurrentSession, type SessionSnapshot, type RequestOpts } from './client'
 import type { Config } from './config'
 import { pickKnowledgeDocuments, MAX_PICKED_DOCUMENTS, type KnowledgeReader, type ShowPicker } from './knowledge-picker'
 
@@ -54,11 +54,15 @@ export function createKnowledgeSelectionHost(o: Opts) {
   const cleanups = new Set<Promise<unknown>>()
   // Revokes every reader and asks the server to drop its selections (no
   // content is sent; under another session the id is simply a 404).
+  const track = (id: string) => {
+    const c: Promise<unknown> = cleanup(id).finally(() => cleanups.delete(c))
+    cleanups.add(c)
+    return c
+  }
   function revokeAll() {
     for (const [id, r] of picked) {
       r.revoke()
-      const c = cleanup(id).finally(() => cleanups.delete(c))
-      cleanups.add(c)
+      void track(id)
     }
     picked.clear()
   }
@@ -97,12 +101,12 @@ export function createKnowledgeSelectionHost(o: Opts) {
         out.push({ documentId: id })
       } catch {
         reader.revoke()
-        if (documentId) await cleanup(documentId)
+        if (documentId) await track(documentId)
       } finally {
         if (reserved) pending--
       }
     }
-    return out
+    return out.filter(x => picked.has(x.documentId))
   }
 
   /** Answers from one picked document. Null on any refusal; never revives. */
@@ -114,12 +118,14 @@ export function createKnowledgeSelectionHost(o: Opts) {
       const content = await reader.read()
       if (content === null) { await revoke(documentId); return null }
       return await call(`/memory/knowledge/selections/${documentId}/answer`, 'POST', { companyId: o.companyId, query, content })
-    } catch {
+    } catch (e) {
+      // A rate limit is neither a miss nor a revocation: keep the selection.
+      if (e instanceof ApiError && e.status === 429) return null
       // A 404 is a miss and a revocation alike (the server cannot tell them
       // apart for us); any failure ends this selection locally and asks the
       // server to free its slot too, so no orphan holds the per-user cap.
       drop(documentId)
-      await cleanup(documentId)
+      await track(documentId)
       return null
     }
   }
@@ -127,7 +133,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
   async function revoke(documentId: string) {
     const known = picked.has(documentId)
     drop(documentId)
-    if (known && UUID.test(documentId)) await cleanup(documentId)
+    if (known && UUID.test(documentId)) await track(documentId)
   }
 
   /** Logout, company switch or flag off: revoke every reader and selection. */
