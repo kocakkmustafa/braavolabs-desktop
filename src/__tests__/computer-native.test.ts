@@ -105,7 +105,7 @@ describe("native supervisor adapter (OFF, fake host)", () => {
     f.invoke.mockRejectedValueOnce(new Error("lost"));
     expect((await f.sup.apply(ticket(), new AbortController().signal)).applied).toBe(false);
     expect((await f.sup.apply(ticket(), new AbortController().signal)).applied).toBe(false);
-    expect(names(f.calls).filter(n => n === "computer_effect_apply")).toHaveLength(0);
+    expect(f.invoke.mock.calls.filter(([n]) => n === "computer_effect_apply")).toHaveLength(1);
   });
 });
 
@@ -140,5 +140,73 @@ describe("handoff awaits an asynchronous native apply", () => {
       },
     });
     expect(status).toBe("unconfirmed");
+  });
+});
+
+describe("handoff retires and holds native authority", () => {
+  const drive = (f: ReturnType<typeof setup>, h: ReturnType<typeof createHandoff>, current: () => boolean, run: Parameters<typeof h.supervise>[4]["run"]) =>
+    h.supervise("ctl", target.bundleId, 60_000, current, { ...f.sup, run });
+
+  it("releases the native permit when the turn ends without an effect", async () => {
+    const f = setup();
+    const t = ticket();
+    let live = true;
+    const status = await drive(f, createHandoff(() => now), () => live, async (turn) => {
+      await turn.verifyLocal(t, target, new AbortController().signal);
+      live = false; // focus changed after arming
+      return { applied: 0 };
+    });
+    expect(status).toBe("denied");
+    await Promise.resolve();
+    expect(names(f.calls)).toEqual(["computer_effect_arm", "computer_effect_disarm"]);
+  });
+
+  it("releases on cancel()", async () => {
+    const f = setup();
+    const h = createHandoff(() => now);
+    const t = ticket();
+    const status = await drive(f, h, () => true, async (turn) => {
+      await turn.verifyLocal(t, target, new AbortController().signal);
+      h.cancel();
+      await new Promise(() => undefined);
+      return { applied: 0 };
+    });
+    expect(status).toBe("denied");
+    await Promise.resolve();
+    expect(names(f.calls)).toContain("computer_effect_disarm");
+    expect(names(f.calls)).not.toContain("computer_effect_apply");
+  });
+
+  it("keeps ownership until an in-flight native apply settles", async () => {
+    const f = setup();
+    let finish: (v: unknown) => void = () => undefined;
+    f.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "computer_effect_apply") return new Promise((r) => { finish = r; });
+      return undefined;
+    });
+    const h = createHandoff(() => now);
+    const t = ticket();
+    const first = drive(f, h, () => true, async (turn) => {
+      await turn.verifyLocal(t, target, new AbortController().signal);
+      void turn.dispatch(t, new AbortController().signal);
+      h.cancel();
+      return { applied: 0 };
+    });
+    expect(await first).toBe("unconfirmed");
+    let ran = 0;
+    await drive(f, h, () => true, async () => { ran++; return { applied: 0 }; });
+    expect(ran).toBe(0);
+    finish({ approvalId: "ap1", actionHash: "h1", applied: true, outcome: "applied" });
+    await new Promise((r) => setTimeout(r, 0));
+    await drive(f, h, () => true, async () => { ran++; return { applied: 0 }; });
+    expect(ran).toBe(1);
+  });
+
+  it("does not apply a permit armed for a different approval", async () => {
+    const f = setup();
+    await f.sup.verifyLocal(ticket(), target, new AbortController().signal);
+    const other = { ...ticket(), approvalId: "ap2" };
+    expect((await f.sup.apply(other, new AbortController().signal)).applied).toBe(false);
+    expect(names(f.calls)).not.toContain("computer_effect_apply");
   });
 });

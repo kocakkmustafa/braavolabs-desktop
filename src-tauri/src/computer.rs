@@ -286,6 +286,8 @@ impl EffectLedger {
         if self.permit.as_ref().is_some_and(|p| p.expires > now) {
             return Err("another effect is pending");
         }
+        // An expired, never-taken permit is retired for good, not silently overwritten.
+        self.retire();
         self.permit = Some(permit);
         Ok(())
     }
@@ -1008,6 +1010,19 @@ mod tests {
         assert_eq!(l.arm(other).unwrap_err(), "another effect is pending");
         l.retire();
         assert!(l.take("c1", "com.apple.Notes", "click", Some(4), Some(5), Some("r1")).is_err());
+        assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
+    }
+
+    #[test]
+    fn expired_untaken_permit_cannot_be_rearmed_after_a_newer_one() {
+        let mut l = EffectLedger::default();
+        let mut p = permit(1);
+        l.arm(p.clone()).unwrap();
+        p.expires = Instant::now() - Duration::from_millis(1);
+        l.permit = Some(p);
+        let mut next = permit(30);
+        next.approval_id = "a2".into();
+        l.arm(next).unwrap();
         assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
     }
 

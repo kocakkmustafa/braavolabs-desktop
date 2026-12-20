@@ -46,10 +46,10 @@ export function createNativeSupervisor<T extends Ticket, C extends Target>(deps:
       ...(ttlMs === undefined ? {} : { ttlMs }),
     },
   });
-  let armed = false;
+  let armed: { approvalId: string; actionHash: string } | undefined;
   const disarm = () => {
     if (!armed) return;
-    armed = false;
+    armed = undefined;
     void invoke("computer_effect_disarm").catch(() => undefined);
   };
   // Focus, Stop, expiry or handoff retire the turn: retire the native permit with it.
@@ -67,22 +67,23 @@ export function createNativeSupervisor<T extends Ticket, C extends Target>(deps:
         proof.approvalId !== ticket.approvalId || proof.actionHash !== ticket.original.actionHash ||
         proof.connectionId !== ticket.step.assignment?.connectionId
       ) return null;
-      const ttl = Math.min(60_000, ticket.step.expiresAtMs - now());
-      if (!(ttl > 0)) return null;
+      const ttl = Math.floor(Math.min(60_000, ticket.step.expiresAtMs - now()));
+      if (!(ttl >= 1)) return null;
       try {
-        await invoke("computer_effect_arm", request(ticket, effect, Math.floor(ttl)));
-        armed = true;
+        await invoke("computer_effect_arm", request(ticket, effect, ttl));
+        armed = { approvalId: ticket.approvalId, actionHash: ticket.original.actionHash };
       } catch {
         return null;
       }
       if (active.aborted || signal.aborted) { disarm(); return null; }
       return proof;
     },
+    release: disarm,
     async apply(ticket, delivery): Promise<Receipt> {
       const effect = deps.effectFor(ticket);
       const none: Receipt = { applied: false, approvalId: ticket.approvalId, actionHash: ticket.original.actionHash };
-      if (!effect || !armed || delivery.aborted || signal.aborted) return none;
-      armed = false; // spent by this attempt, whatever happens
+      if (!effect || !armed || armed.approvalId !== ticket.approvalId || armed.actionHash !== ticket.original.actionHash || delivery.aborted || signal.aborted) return none;
+      armed = undefined; // spent by this attempt, whatever happens
       let out: Settlement;
       try {
         out = (await invoke("computer_effect_apply", { ...request(ticket, effect), ts: now() })) as Settlement;

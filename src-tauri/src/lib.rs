@@ -5151,6 +5151,7 @@ impl ComputerState {
         }
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = computer::Session::new(format!("cs_{nanos:x}_{}", slot.generation));
+        slot.effects.retire();
         let view = session.view();
         slot.session = Some(session);
         Ok(view)
@@ -5635,13 +5636,18 @@ impl ComputerState {
         if let Some(reason) = computer::deny_reason(Some(&input.app), Some(&input.op), input.value.as_deref()) {
             return Err(reason.into());
         }
-        let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
-        slot.session.as_ref()
-            .filter(|s| !s.manual && s.control_id == input.control_id && s.exhausted().is_none())
-            .ok_or("computer control changed or expired")?;
-        // Verify only after the control check, and never hold a lock-free window between them.
+        let live = |slot: &ComputerSlot| slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == input.control_id && s.exhausted().is_none());
+        if !live(&*self.0.lock().map_err(|_| "computer state poisoned")?) {
+            return Err("computer control changed or expired".into());
+        }
+        // Verification may be slow: never hold the session lock over it (Stop must stay prompt).
+        // Control is checked again under the lock before the permit is armed.
         if !verify(input) {
             return Err("spend proof was not accepted".into());
+        }
+        let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
+        if !live(&slot) {
+            return Err("computer control changed or expired".into());
         }
         let ttl = input.ttl_ms.clamp(1, computer::PERMIT_MAX_SECS * 1000);
         slot.effects.arm(computer::EffectPermit {
@@ -5719,9 +5725,14 @@ async fn computer_effect_apply(
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
         // A click needs the one unspent supervised preview; its revision rides in `value`.
         let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, op, x, y, value)).await.map_err(|e| e.to_string())?;
+        // Typing may stop half way, and Stop may land right after the event: neither is
+        // "failed". Report them as uncertain so the phone never invites a second identical effect.
+        let typed = input.op == "type";
+        let native_ok = result.is_ok();
         let result = state.finish_action(&input.control_id, false, result);
         return match result {
             Ok(_) => { let s = settle("applied"); audit(&s, ""); Ok(s) }
+            Err(e) if typed || native_ok => { let s = settle("uncertain"); audit(&s, &e); Ok(s) }
             Err(e) => { let s = settle("failed"); audit(&s, &e); Err(e) }
         };
     }
