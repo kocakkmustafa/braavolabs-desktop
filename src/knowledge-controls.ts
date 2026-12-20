@@ -60,6 +60,7 @@ export function createKnowledgeControls(o: Opts) {
       const row = el('div', 'knowledge-doc')
       const name = el('span'); name.textContent = t('knowledge.doc', { n: labels.get(id)! })
       const stop = el('button'); stop.type = 'button'; stop.textContent = t('knowledge.remove')
+      stop.disabled = busy
       stop.addEventListener('click', () => { void host?.revoke(id).then(render) })
       row.append(name, stop)
       list.append(row)
@@ -72,7 +73,7 @@ export function createKnowledgeControls(o: Opts) {
     version++
     const old = host
     host = null; hostCompany = ''; busy = false
-    labels.clear(); answers.replaceChildren()
+    labels.clear(); counter = 0; answers.replaceChildren()
     void old?.dispose()
     status.textContent = ''
     render()
@@ -119,7 +120,7 @@ export function createKnowledgeControls(o: Opts) {
         if (!parsed) continue
         found++
         const card = el('blockquote', 'knowledge-answer')
-        const text = el('p'); text.textContent = parsed.text
+        const text = el('p'); text.dir = 'auto'; text.textContent = parsed.text
         const cite = el('footer'); cite.textContent = `${t('knowledge.doc', { n: labels.get(id) ?? 0 })} · ${t('knowledge.line', { n: parsed.line })}`
         card.append(text, cite)
         answers.append(card)

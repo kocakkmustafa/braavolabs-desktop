@@ -75,8 +75,9 @@ describe('knowledge controls (EK1-02 desktop)', () => {
     const { c, root, server, showPicker } = mount({ answer: (id: string) => ({ text: '<b>x</b> found', citation: { documentId: id, line: 7 } }) })
     c.show(true)
     expect(root.style.display).toBe('')
-    root.button('Pick documents').click(); await flush()
-    expect(showPicker).toHaveBeenCalledOnce()
+    root.button('Pick documents').click()
+    expect(showPicker).toHaveBeenCalledOnce() // synchronously inside the click (user gesture)
+    await flush()
     expect(server.log.map(r => r.method + ' ' + r.path.replace(/[0-9a-f-]{36}/, ':id'))).toEqual([
       'POST /knowledge/selections/grants', 'POST /knowledge/selections'])
     expect(root.byClass('knowledge-docs').children).toHaveLength(1)

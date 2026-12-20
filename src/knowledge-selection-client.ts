@@ -88,6 +88,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
   /** Opens the native picker and grants only the files the user picked. */
   async function selectDocuments(): Promise<{ documentId: string }[]> {
     if (disposed || !enabled()) return []
+    // A new sign-in is a new user action: the old session's readers end, then a fresh owner is captured.
+    if (owner && !isCurrentSession(o.cfg, owner)) { revokeAll(); owner = null }
     owner ??= captureSession(o.cfg)
     if (!alive()) { revokeAll(); return [] }
     const readers = await pickKnowledgeDocuments(o.showPicker)
@@ -131,6 +133,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
     try {
       const content = await reader.read()
       if (content === null) { await revoke(documentId); return null }
+      // Removed or revoked while the read was in flight: the text must not leave.
+      if (picked.get(documentId) !== reader || reader.signal.aborted) return null
       return await call(`/memory/knowledge/selections/${documentId}/answer`, 'POST', { companyId: o.companyId, query, content })
     } catch (e) {
       // A rate limit is neither a miss nor a revocation: keep the selection.

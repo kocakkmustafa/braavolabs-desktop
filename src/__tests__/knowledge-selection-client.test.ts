@@ -221,3 +221,13 @@ it('picker integration: directory and cancelled picks grant nothing', async () =
   expect(await h.selectDocuments()).toEqual([])
   expect(server.fetchImpl).not.toHaveBeenCalled()
 })
+
+it('a document removed while its read is in flight sends no answer request', async () => {
+  const a = handle('a.md', 'alpha')
+  const { h, server } = host([a])
+  const [s] = await h.selectDocuments()
+  a.getFile.mockImplementationOnce(async () => { void h.revoke(s.documentId); return new File(['alpha'], 'a.md') })
+  const before = server.log.filter(r => r.path.endsWith('/answer')).length
+  expect(await h.answer(s.documentId, 'q')).toBeNull()
+  expect(server.log.filter(r => r.path.endsWith('/answer')).length).toBe(before)
+})
