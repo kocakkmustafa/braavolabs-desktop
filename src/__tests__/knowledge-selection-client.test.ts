@@ -14,20 +14,23 @@ function fakeServer() {
   let n = 0
   const reply = (status: number, json?: unknown) => ({ status, ok: status < 400, statusText: '', json: async () => json ?? {} })
   const fetchImpl = vi.fn(async (url: string, init: any) => {
-    const path = new URL(url).pathname.replace('/api/v1', '')
+    const full = new URL(url).pathname
+    if (!full.startsWith('/api/v1/memory/knowledge/selections')) return reply(404)
+    const path = full.slice('/api/v1/memory'.length)
     const body = init.body ? JSON.parse(init.body) : undefined
     log.push({ method: init.method, path, body, auth: init.headers.Authorization ?? null })
     if (init.headers.Authorization !== 'Bearer tok') return reply(401)
     if (path === '/knowledge/selections/grants') {
       if (!body || typeof body.content !== 'string' || Object.keys(body).sort().join() !== 'companyId,content') return reply(404)
+      if (Buffer.byteLength(body.content) > 65536) return reply(404)
       const g = `g${++n}`.padEnd(43, 'x')
-      grants.set(g, sha(body.content))
+      grants.set(g, '1')
       return reply(201, { grant: g })
     }
     if (path === '/knowledge/selections') {
-      const digest = grants.get(body.grant)
-      grants.delete(body.grant)
-      if (!digest || digest !== sha(body.content)) return reply(404)
+      const ok = grants.delete(body.grant)
+      if (!ok || typeof body.content !== 'string') return reply(404)
+      const digest = sha(body.content) // the digest is pinned at select, as on the platform
       const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
       selections.set(id, digest)
       return reply(201, { documentId: id })
@@ -118,18 +121,63 @@ it('a refused grant or select revokes the reader and leaves no selection', async
   expect(a.getFile).toHaveBeenCalledTimes(1) // first read only; reader revoked after
 })
 
-it('file edited between grant and select is refused by the pinned digest', async () => {
+it('a query that misses frees the server slot and ends the selection', async () => {
   const a = handle('a.md', 'alpha')
+  const { h, server } = host([a])
+  const [s] = await h.selectDocuments()
+  a.text = 'changed'
+  expect(await h.answer(s.documentId, 'q')).toBeNull()
+  expect(server.selections.size).toBe(0)
+  expect(server.log.at(-1)!.method).toBe('DELETE')
+})
+
+it('an over-long or empty query sends nothing and keeps the selection', async () => {
+  const { h, server } = host([handle('a.md')])
+  const [s] = await h.selectDocuments()
+  const before = server.log.length
+  expect(await h.answer(s.documentId, 'x'.repeat(257))).toBeNull()
+  expect(await h.answer(s.documentId, '  ')).toBeNull()
+  expect(server.log.length).toBe(before)
+  expect(h.size()).toBe(1)
+})
+
+it('dispose during an in-flight pick leaves no reader and no server selection', async () => {
+  const a = handle('a.md'), b = handle('b.md', 'beta')
   const server = fakeServer()
+  let h: ReturnType<typeof createKnowledgeSelectionHost>
+  let disposing: Promise<void> | undefined
   const wrapped = async (u: string, i: any) => {
     const r = await server.fetchImpl(u, i)
-    if (u.endsWith('/grants')) a.text = 'edited'
+    if (u.endsWith('/grants') && !disposing) disposing = h.dispose()
     return r
   }
-  const h = createKnowledgeSelectionHost({ cfg: cfg(), companyId: 'c1', showPicker: async () => [a], enabled: () => true, fetchImpl: wrapped as any, save: () => {} })
-  expect(await h.selectDocuments()).toEqual([])
-  expect(server.selections.size).toBe(0)
+  h = createKnowledgeSelectionHost({ cfg: cfg(), companyId: 'c1', showPicker: async () => [a, b], enabled: () => true, fetchImpl: wrapped as any, save: () => {} })
+  await h.selectDocuments()
+  await disposing
   expect(h.size()).toBe(0)
+  expect(server.selections.size).toBe(0)
+  expect(await h.selectDocuments()).toEqual([])
+})
+
+it('flag off then on again does not revive an old selection', async () => {
+  let on = true
+  const server = fakeServer()
+  const h = createKnowledgeSelectionHost({ cfg: cfg(), companyId: 'c1', showPicker: async () => [handle('a.md')], enabled: () => on, fetchImpl: server.fetchImpl as any, save: () => {} })
+  const [s] = await h.selectDocuments()
+  on = false
+  expect(await h.answer(s.documentId, 'q')).toBeNull()
+  on = true
+  expect(await h.answer(s.documentId, 'q')).toBeNull()
+})
+
+it('concurrent picks never exceed the cap', async () => {
+  const mk = () => Array.from({ length: 4 }, (_, i) => handle(`n${i}.md`, `t${i}`))
+  const server = fakeServer()
+  const hs = [mk(), mk()]
+  let k = 0
+  const h = createKnowledgeSelectionHost({ cfg: cfg(), companyId: 'c1', showPicker: async () => hs[k++], enabled: () => true, fetchImpl: server.fetchImpl as any, save: () => {} })
+  await Promise.all([h.selectDocuments(), h.selectDocuments()])
+  expect(h.size()).toBeLessThanOrEqual(4)
 })
 
 it('a session change revokes everything and stops requests', async () => {
