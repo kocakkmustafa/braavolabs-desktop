@@ -39,8 +39,9 @@ export interface Supervisor<T extends Ticket, C extends Target> {
   // Must atomically recheck native control, frame, target and cancellation
   // at the effect boundary. A renderer status read alone cannot authorize input.
   apply(ticket: T, delivery: AbortSignal): Receipt | Promise<Receipt>;
-  // Called once when the turn ends for any reason (applied, cancelled, stalled, refused),
-  // so a host can retire anything it armed. Must not throw.
+  // Called once when a started turn ends (applied, cancelled, stalled, unverified), so a host
+  // can retire anything it armed. It may run while an apply is still in flight and must never
+  // interrupt that effect. Must not throw.
   release?(): void;
 }
 
@@ -168,8 +169,12 @@ export function createHandoff(now: () => number) {
       }
       // An effect that is still running keeps ownership until it settles, so
       // a new turn can never overlap an input that is already on its way.
-      if (inflight) void inflight.then(() => { if (owner === local) owner = undefined; });
-      else owner = undefined;
+      if (inflight) {
+        // Bounded: a host call that never returns must not lock every later turn.
+        const free = () => { if (owner === local) owner = undefined; };
+        const grace = setTimeout(free, 15000);
+        void inflight.then(() => { clearTimeout(grace); free(); });
+      } else owner = undefined;
     }
     return attempted ? "unconfirmed" : stalled ? "stalled" : "denied";
   }

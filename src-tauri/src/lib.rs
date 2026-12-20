@@ -5681,9 +5681,9 @@ fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerSt
 }
 
 #[tauri::command]
-fn computer_effect_disarm(window: tauri::WebviewWindow, state: State<'_, ComputerState>) -> Result<(), String> {
+fn computer_effect_disarm(window: tauri::WebviewWindow, state: State<'_, ComputerState>, approval_id: String, action_hash: String) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    state.0.lock().map_err(|_| "computer state poisoned")?.effects.retire();
+    state.0.lock().map_err(|_| "computer state poisoned")?.effects.retire_matching(&approval_id, &action_hash);
     Ok(())
 }
 
@@ -5724,7 +5724,7 @@ async fn computer_effect_apply(
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
         // A click needs the one unspent supervised preview; its revision rides in `value`.
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, op, x, y, value)).await.map_err(|e| e.to_string())?;
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let typed = input.op == "type";

@@ -46,11 +46,14 @@ export function createNativeSupervisor<T extends Ticket, C extends Target>(deps:
       ...(ttlMs === undefined ? {} : { ttlMs }),
     },
   });
+  let released = false;
   let armed: { approvalId: string; actionHash: string } | undefined;
   const disarm = () => {
-    if (!armed) return;
+    const id = armed;
+    if (!id) return;
     armed = undefined;
-    void invoke("computer_effect_disarm").catch(() => undefined);
+    // Targeted: only this turn's permit, never one a later turn armed.
+    void invoke("computer_effect_disarm", { approvalId: id.approvalId, actionHash: id.actionHash }).catch(() => undefined);
   };
   // Focus, Stop, expiry or handoff retire the turn: retire the native permit with it.
   signal.addEventListener("abort", disarm, { once: true });
@@ -75,10 +78,10 @@ export function createNativeSupervisor<T extends Ticket, C extends Target>(deps:
       } catch {
         return null;
       }
-      if (active.aborted || signal.aborted) { disarm(); return null; }
+      if (released || active.aborted || signal.aborted) { disarm(); return null; }
       return proof;
     },
-    release: disarm,
+    release() { released = true; disarm(); },
     async apply(ticket, delivery): Promise<Receipt> {
       const effect = deps.effectFor(ticket);
       const none: Receipt = { applied: false, approvalId: ticket.approvalId, actionHash: ticket.original.actionHash };

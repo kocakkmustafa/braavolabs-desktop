@@ -280,14 +280,15 @@ impl EffectLedger {
         if permit.expires <= now || permit.expires > now + Duration::from_secs(PERMIT_MAX_SECS) {
             return Err("permit window is invalid");
         }
-        if self.settled.contains(&permit.approval_id) {
-            return Err("approval already settled");
-        }
         if self.permit.as_ref().is_some_and(|p| p.expires > now) {
             return Err("another effect is pending");
         }
-        // An expired, never-taken permit is retired for good, not silently overwritten.
+        // An expired, never-taken permit is retired for good, not silently overwritten, and
+        // only then is the new id checked, so the same id cannot be re-armed after expiry.
         self.retire();
+        if self.settled.contains(&permit.approval_id) {
+            return Err("approval already settled");
+        }
         self.permit = Some(permit);
         Ok(())
     }
@@ -312,6 +313,14 @@ impl EffectLedger {
     pub fn retire(&mut self) {
         if let Some(p) = self.permit.take() {
             self.mark(&p.approval_id);
+        }
+    }
+
+    /// Retire the pending permit only if it is the one named. A late disarm from an ended turn
+    /// must never remove a permit a later turn armed.
+    pub fn retire_matching(&mut self, approval_id: &str, action_hash: &str) {
+        if self.permit.as_ref().is_some_and(|p| p.approval_id == approval_id && p.action_hash == action_hash) {
+            self.retire();
         }
     }
 
@@ -1023,6 +1032,28 @@ mod tests {
         let mut next = permit(30);
         next.approval_id = "a2".into();
         l.arm(next).unwrap();
+        assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
+    }
+
+    #[test]
+    fn a_late_disarm_only_retires_the_named_permit() {
+        let mut l = EffectLedger::default();
+        l.arm(permit(30)).unwrap();
+        l.retire_matching("a2", "h1");
+        l.retire_matching("a1", "other");
+        assert!(l.permit.is_some());
+        l.retire_matching("a1", "h1");
+        assert!(l.permit.is_none());
+        assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
+    }
+
+    #[test]
+    fn an_expired_untaken_id_cannot_be_rearmed_at_once() {
+        let mut l = EffectLedger::default();
+        let mut p = permit(1);
+        l.arm(p.clone()).unwrap();
+        p.expires = Instant::now() - Duration::from_millis(1);
+        l.permit = Some(p);
         assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
     }
 

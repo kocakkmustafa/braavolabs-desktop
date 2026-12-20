@@ -210,3 +210,32 @@ describe("handoff retires and holds native authority", () => {
     expect(names(f.calls)).not.toContain("computer_effect_apply");
   });
 });
+
+describe("ttl and targeted disarm", () => {
+  it.each([[now + 0.5, null], [now + 1500.7, 1500]])("expiry %s gives ttl %s", async (expires, ttl) => {
+    const f = setup();
+    const got = await f.sup.verifyLocal(ticket({ expiresAtMs: expires }), target, new AbortController().signal);
+    expect(got === null).toBe(ttl === null);
+    const arm = f.calls.find(([n]) => n === "computer_effect_arm")?.[1] as { input: { ttlMs: number } } | undefined;
+    expect(arm?.input.ttlMs).toBe(ttl ?? undefined);
+  });
+  it("disarms only the named approval, and never after a late arm for an ended turn leaks", async () => {
+    const f = setup();
+    await f.sup.verifyLocal(ticket(), target, new AbortController().signal);
+    f.sup.release?.();
+    await Promise.resolve();
+    expect(f.calls.find(([n]) => n === "computer_effect_disarm")?.[1]).toEqual({ approvalId: "ap1", actionHash: "h1" });
+  });
+  it("an arm that lands after release is disarmed and refused", async () => {
+    const f = setup();
+    let land: () => void = () => undefined;
+    f.invoke.mockImplementationOnce(async () => new Promise<void>((r) => { land = r; }));
+    const pending = f.sup.verifyLocal(ticket(), target, new AbortController().signal);
+    await Promise.resolve(); await Promise.resolve();
+    f.sup.release?.();
+    land();
+    expect(await pending).toBeNull();
+    await Promise.resolve();
+    expect(names(f.calls)).toContain("computer_effect_disarm");
+  });
+});
