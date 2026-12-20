@@ -949,5 +949,17 @@
   "update.eng.failedHint": "حاول مرة أخرى بعد قليل.",
   "update.eng.sigFailed": "توقيع التحديث غير مطابق",
   "update.eng.sigFailedHint": "لم يتم التثبيت.",
-  "about.engine": "ينزّل Braavolabs التحديث عندما تختار ذلك فقط، ويتحقق من توقيعه قبل التثبيت. تكتمل عملية التثبيت بإعادة التشغيل."
+  "about.engine": "ينزّل Braavolabs التحديث عندما تختار ذلك فقط، ويتحقق من توقيعه قبل التثبيت. تكتمل عملية التثبيت بإعادة التشغيل.",
+  "knowledge.pick": "اختر مستندات",
+  "knowledge.query": "اسأل مستنداتك",
+  "knowledge.ask": "اسأل",
+  "knowledge.remove": "التوقف عن الاستخدام",
+  "knowledge.doc": "المستند {n}",
+  "knowledge.line": "السطر {n}",
+  "knowledge.unavailable": "لا تستطيع هذه النافذة فتح أداة اختيار الملفات، لذا المستندات غير متاحة هنا.",
+  "knowledge.companyNeeded": "أدخل معرّف الشركة أولًا.",
+  "knowledge.nonePicked": "لم يُختر أي مستند.",
+  "knowledge.queryNeeded": "اكتب سؤالًا أولًا.",
+  "knowledge.noAnswer": "لم يُعثر على إجابة في المستندات المختارة.",
+  "knowledge.privacy": "تبقى الملفات المختارة على هذا الجهاز. يُرسل فقط النص الذي تسأل عنه مع كل سؤال."
 }

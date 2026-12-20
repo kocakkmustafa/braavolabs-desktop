@@ -974,5 +974,17 @@
   "update.eng.failedHint": "잠시 후 다시 시도하세요.",
   "update.eng.sigFailed": "업데이트 서명이 일치하지 않습니다",
   "update.eng.sigFailedHint": "설치되지 않았습니다.",
-  "about.engine": "Braavolabs는 사용자가 선택할 때만 업데이트를 내려받고, 설치 전에 서명을 확인합니다. 다시 시작하면 설치가 끝납니다."
+  "about.engine": "Braavolabs는 사용자가 선택할 때만 업데이트를 내려받고, 설치 전에 서명을 확인합니다. 다시 시작하면 설치가 끝납니다.",
+  "knowledge.pick": "문서 선택",
+  "knowledge.query": "내 문서에 질문",
+  "knowledge.ask": "질문",
+  "knowledge.remove": "사용 중지",
+  "knowledge.doc": "문서 {n}",
+  "knowledge.line": "{n}행",
+  "knowledge.unavailable": "이 창에서는 파일 선택기를 열 수 없어 문서를 사용할 수 없습니다.",
+  "knowledge.companyNeeded": "먼저 회사 ID를 입력하세요.",
+  "knowledge.nonePicked": "선택된 문서가 없습니다.",
+  "knowledge.queryNeeded": "먼저 질문을 입력하세요.",
+  "knowledge.noAnswer": "선택한 문서에서 답을 찾지 못했습니다.",
+  "knowledge.privacy": "선택한 파일은 이 기기에 남습니다. 질문할 때마다 질문 대상 텍스트만 전송됩니다."
 }

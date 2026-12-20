@@ -974,5 +974,17 @@
   "update.eng.failedHint": "Spróbuj ponownie za chwilę.",
   "update.eng.sigFailed": "Podpis aktualizacji się nie zgadza",
   "update.eng.sigFailedHint": "Nie została zainstalowana.",
-  "about.engine": "Braavolabs pobiera aktualizację tylko wtedy, gdy zdecydujesz, i przed instalacją sprawdza jej podpis. Ponowne uruchomienie kończy instalację."
+  "about.engine": "Braavolabs pobiera aktualizację tylko wtedy, gdy zdecydujesz, i przed instalacją sprawdza jej podpis. Ponowne uruchomienie kończy instalację.",
+  "knowledge.pick": "Wybierz dokumenty",
+  "knowledge.query": "Zapytaj swoje dokumenty",
+  "knowledge.ask": "Zapytaj",
+  "knowledge.remove": "Przestań używać",
+  "knowledge.doc": "Dokument {n}",
+  "knowledge.line": "Wiersz {n}",
+  "knowledge.unavailable": "To okno nie może otworzyć wyboru plików, więc dokumenty są tu niedostępne.",
+  "knowledge.companyNeeded": "Najpierw wpisz ID firmy.",
+  "knowledge.nonePicked": "Nie wybrano żadnego dokumentu.",
+  "knowledge.queryNeeded": "Najpierw wpisz pytanie.",
+  "knowledge.noAnswer": "Nie znaleziono odpowiedzi w wybranych dokumentach.",
+  "knowledge.privacy": "Wybrane pliki zostają na tym urządzeniu. Z każdym pytaniem wysyłany jest tylko tekst, o który pytasz."
 }

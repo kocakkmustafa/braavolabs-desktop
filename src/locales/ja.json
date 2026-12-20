@@ -949,5 +949,17 @@
   "update.eng.failedHint": "しばらくしてからもう一度お試しください。",
   "update.eng.sigFailed": "アップデートの署名が一致しません",
   "update.eng.sigFailedHint": "インストールされていません。",
-  "about.engine": "Braavolabs はお客様が選んだときだけアップデートをダウンロードし、インストール前に署名を確認します。再起動するとインストールが完了します。"
+  "about.engine": "Braavolabs はお客様が選んだときだけアップデートをダウンロードし、インストール前に署名を確認します。再起動するとインストールが完了します。",
+  "knowledge.pick": "ドキュメントを選ぶ",
+  "knowledge.query": "ドキュメントに質問",
+  "knowledge.ask": "質問する",
+  "knowledge.remove": "使用を停止",
+  "knowledge.doc": "ドキュメント {n}",
+  "knowledge.line": "{n} 行目",
+  "knowledge.unavailable": "このウィンドウではファイル選択を開けないため、ここではドキュメントを使えません。",
+  "knowledge.companyNeeded": "先に会社IDを入力してください。",
+  "knowledge.nonePicked": "ドキュメントが選択されませんでした。",
+  "knowledge.queryNeeded": "先に質問を入力してください。",
+  "knowledge.noAnswer": "選択したドキュメントに回答が見つかりませんでした。",
+  "knowledge.privacy": "選んだファイルはこの端末に残ります。質問のたびに、問い合わせた本文のみが送信されます。"
 }

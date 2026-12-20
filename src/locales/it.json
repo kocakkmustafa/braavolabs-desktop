@@ -974,5 +974,17 @@
   "update.eng.failedHint": "Riprova tra poco.",
   "update.eng.sigFailed": "La firma dell'aggiornamento non corrisponde",
   "update.eng.sigFailedHint": "Non è stata installata.",
-  "about.engine": "Braavolabs scarica un aggiornamento solo quando lo scegli e ne verifica la firma prima di installarlo. Il riavvio completa l'installazione."
+  "about.engine": "Braavolabs scarica un aggiornamento solo quando lo scegli e ne verifica la firma prima di installarlo. Il riavvio completa l'installazione.",
+  "knowledge.pick": "Scegli documenti",
+  "knowledge.query": "Chiedi ai tuoi documenti",
+  "knowledge.ask": "Chiedi",
+  "knowledge.remove": "Smetti di usare",
+  "knowledge.doc": "Documento {n}",
+  "knowledge.line": "Riga {n}",
+  "knowledge.unavailable": "Questa finestra non può aprire un selettore di file, quindi i documenti non sono disponibili qui.",
+  "knowledge.companyNeeded": "Inserisci prima un ID azienda.",
+  "knowledge.nonePicked": "Nessun documento selezionato.",
+  "knowledge.queryNeeded": "Scrivi prima una domanda.",
+  "knowledge.noAnswer": "Nessuna risposta trovata nei documenti scelti.",
+  "knowledge.privacy": "I file scelti restano su questo dispositivo. Con ogni domanda viene inviato solo il testo interrogato."
 }
