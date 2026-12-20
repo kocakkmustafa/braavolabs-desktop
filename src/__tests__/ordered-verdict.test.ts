@@ -151,6 +151,18 @@ describe("EK2-03 desktop ordered verdict", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("refuses when the sign-in changes between the two reads", async () => {
+    const config = cfg();
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      if (++calls === 1) config.token = "rotated";
+      return new Response(JSON.stringify(verdict), { headers });
+    });
+    await expect(
+      readOrderedVerdict(config, scope, { fetchImpl }),
+    ).rejects.toThrow();
+  });
+
   it("only ever tightens the local decision", () => {
     expect(governOrderedTool("auto-allow", {}, verdict)).toBe(
       "require-approval",

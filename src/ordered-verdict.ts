@@ -6,7 +6,7 @@
 // result can only tighten the local governance decision. Never a grant.
 // OFF: no renderer surface calls this yet.
 import { z } from "zod";
-import { apiFetch } from "./client";
+import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import type { Decision } from "./governance";
 import { createHostFetch } from "./host-api";
@@ -78,6 +78,8 @@ export function governOrderedTool(
 // A fresh, private, exactly-shaped body. Anything else becomes a 502.
 function freshFetch(base: FetchLike): FetchLike {
   return async (url, init) => {
+    // Only the verdict read is filtered: a sign-in refresh keeps its own response.
+    if (!url.includes("/marketplace/tool-authority/ordered?")) return base(url, init);
     const response = await base(url, { ...init, cache: "no-store" });
     const header = (name: string) => response?.headers?.get?.(name) ?? null;
     const cache = header("cache-control")
@@ -158,8 +160,11 @@ export async function readOrderedVerdict(
     }
     return row;
   };
+  // Both reads belong to one sign-in: a logout, refresh or account switch in between refuses.
+  const owner = captureSession(cfg);
   const first = await read();
   const last = await read();
+  if (!isCurrentSession(cfg, owner)) unavailable();
   if (
     last.authorizationRevision !== first.authorizationRevision ||
     last.policyRevision !== first.policyRevision ||
