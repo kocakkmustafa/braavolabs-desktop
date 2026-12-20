@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   budgetLevel, buildHireRequest, displayNote, flattenTree, keysAddCommand, parseBudget, parseUrls, toAgent, toCompanies, toConversationRefs, toHireResult,
-  toPanel, toPanelEvent, toTask, toTasks, TEMPLATE_IDS, toApprovals, toTaskEvents, toDecisionSource, toApprovalId,
+  toPanel, toPanelEvent, toTask, toTasks, TEMPLATE_IDS, toApprovals, toTaskEvents, toDecisionSource, toApprovalId, consistentSource,
 } from "../company-panel/map";
 import { parseInline, parseMarkdown } from "../company-panel/markdown";
 import { agent, RAW_PANEL } from "./company-panel-fixture";
@@ -205,5 +205,26 @@ describe("managed decision source (ENT-11, display only)", () => {
       { seq: 1, kind: "permission", tool: "execute", title: "ls", decision: "allow", by: "user", source: { kind: "phone", session: "cj1abcde" }, approvalId: "ap_9" },
       { seq: 2, kind: "permission", tool: "execute", title: "rm", decision: "reject", by: "policy", source: { kind: "unverified" }, approvalId: null },
     ]);
+  });
+
+  it("downgrades a source that contradicts the event's own by/decision", () => {
+    const local = { kind: "local" } as const;
+    const phone = { kind: "phone", session: "cj1abcde" } as const;
+    expect(consistentSource(local, "allow", "user")).toEqual(local);
+    expect(consistentSource(phone, "allow", "user")).toEqual(phone);
+    // a person's allow with no allow option is recorded as a policy reject but keeps its person source
+    expect(consistentSource(local, "reject", "policy")).toEqual(local);
+    expect(consistentSource({ kind: "timeout" }, "reject", "timeout")).toEqual({ kind: "timeout" });
+    expect(consistentSource({ kind: "stop" }, "reject", "stop")).toEqual({ kind: "stop" });
+    expect(consistentSource({ kind: "policy" }, "reject", "policy")).toEqual({ kind: "policy" });
+    expect(consistentSource({ kind: "policy" }, "allow", "policy")).toEqual({ kind: "policy" });
+    expect(consistentSource(local, "allow", "policy")).toEqual({ kind: "unverified" });
+    expect(consistentSource({ kind: "timeout" }, "allow", "timeout")).toEqual({ kind: "unverified" });
+    expect(consistentSource({ kind: "timeout" }, "reject", "user")).toEqual({ kind: "unverified" });
+    expect(consistentSource({ kind: "stop" }, "reject", "timeout")).toEqual({ kind: "unverified" });
+    expect(consistentSource(local, "reject", "timeout")).toEqual({ kind: "unverified" });
+    expect(consistentSource(local, "reject", "stop")).toEqual({ kind: "unverified" });
+    expect(consistentSource({ kind: "policy" }, "reject", "user")).toEqual({ kind: "unverified" });
+    expect(consistentSource(null, "allow", "user")).toBeNull();
   });
 });

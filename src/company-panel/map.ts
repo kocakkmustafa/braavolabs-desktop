@@ -121,6 +121,21 @@ export function toDecisionSource(v: unknown): DecisionSourceView | null {
   return m ? { kind: "phone", session: m[1] } : { kind: "unverified" };
 }
 
+/**
+ * A source that contradicts the event's own `by`/`decision` (timeout or stop that allowed, a person's `by` with a
+ * rule/timeout/stop source, `by` naming timeout/stop with another source) cannot be the one that settled it: show it unverified.
+ */
+export function consistentSource(src: DecisionSourceView | null, decision: "allow" | "reject", by: string): DecisionSourceView | null {
+  if (!src || src.kind === "unverified") return src;
+  const k = src.kind;
+  const bad =
+    ((k === "timeout" || k === "stop") && (decision === "allow" || by !== k)) ||
+    ((by === "timeout" || by === "stop") && k !== by) ||
+    (by === "user" && k === "policy") ||
+    (by === "policy" && (k === "local" || k === "phone") && decision === "allow");
+  return bad ? { kind: "unverified" } : src;
+}
+
 /** Approval id as the daemon writes it; anything outside the id charset is dropped rather than shown. */
 export function toApprovalId(v: unknown): string | null {
   return typeof v === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(v) ? v : null;
@@ -148,7 +163,7 @@ export function toTaskEvents(raw: unknown): TaskEventView[] {
         out.push({ seq, kind: "diff", path: str(d.path), added: newLines, removed: oldLines, isNew: d.oldText === null || d.oldText === undefined, newText: str(d.newText) });
         break;
       }
-      case "permission": out.push({ seq, kind: "permission", tool: str(d.tool), title: str(d.title), decision: d.decision === "allow" ? "allow" : "reject", by: str(d.by), source: toDecisionSource(d.source), approvalId: toApprovalId(d.approvalId) }); break;
+      case "permission": out.push({ seq, kind: "permission", tool: str(d.tool), title: str(d.title), decision: d.decision === "allow" ? "allow" : "reject", by: str(d.by), source: consistentSource(toDecisionSource(d.source), d.decision === "allow" ? "allow" : "reject", str(d.by)), approvalId: toApprovalId(d.approvalId) }); break;
       case "plan": out.push({ seq, kind: "plan", entries: list(d.entries).map(obj).map(x => ({ content: str(x.content), done: x.status === "completed" })) }); break;
       case "message": out.push({ seq, kind: "message", text: str(d.text) }); break;
     }
