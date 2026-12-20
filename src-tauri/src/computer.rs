@@ -1032,6 +1032,7 @@ mod tests {
         let mut next = permit(30);
         next.approval_id = "a2".into();
         l.arm(next).unwrap();
+        l.retire();
         assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
     }
 
