@@ -949,5 +949,17 @@
   "update.eng.failedHint": "Try again in a moment.",
   "update.eng.sigFailed": "The update's signature did not match",
   "update.eng.sigFailedHint": "It was not installed.",
-  "about.engine": "Braavolabs downloads an update only when you choose, and checks its signature before installing. Restarting finishes the install."
+  "about.engine": "Braavolabs downloads an update only when you choose, and checks its signature before installing. Restarting finishes the install.",
+  "knowledge.pick": "Pick documents",
+  "knowledge.query": "Ask your documents",
+  "knowledge.ask": "Ask",
+  "knowledge.remove": "Stop using",
+  "knowledge.doc": "Document {n}",
+  "knowledge.line": "Line {n}",
+  "knowledge.unavailable": "This window cannot open a file picker, so documents are unavailable here.",
+  "knowledge.companyNeeded": "Enter a company ID first.",
+  "knowledge.nonePicked": "No document was selected.",
+  "knowledge.queryNeeded": "Type a question first.",
+  "knowledge.noAnswer": "No answer found in the picked documents.",
+  "knowledge.privacy": "Picked files stay on this device. Only the text you ask about is sent, with each question."
 }

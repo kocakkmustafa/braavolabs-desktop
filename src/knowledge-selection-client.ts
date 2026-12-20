@@ -16,7 +16,21 @@ import type { Config } from './config'
 import { pickKnowledgeDocuments, MAX_PICKED_DOCUMENTS, type KnowledgeReader, type ShowPicker } from './knowledge-picker'
 
 export const KNOWLEDGE_SELECTION_ENABLED = false
+/** Build-time opt-in for local verification only; the shipped default stays OFF. */
+export const knowledgeSelectionEnabled = () =>
+  KNOWLEDGE_SELECTION_ENABLED || import.meta.env.VITE_BRAAVO_KNOWLEDGE_SELECTION === '1'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export type CitedAnswer = { text: string; documentId: string; line: number }
+
+/** The platform answer is exactly {text, citation:{documentId,line}} for the asked document; anything else is a miss. */
+export function parseCitedAnswer(raw: unknown, documentId: string): CitedAnswer | null {
+  const r = raw as { text?: unknown; citation?: { documentId?: unknown; line?: unknown } } | null
+  if (!r || typeof r.text !== 'string' || !r.text.trim() || r.text.length > 65536) return null
+  const c = r.citation
+  if (!c || c.documentId !== documentId || typeof c.line !== 'number' || !Number.isInteger(c.line) || c.line < 1) return null
+  return { text: r.text, documentId, line: c.line }
+}
 
 type Opts = {
   cfg: Config
@@ -143,5 +157,5 @@ export function createKnowledgeSelectionHost(o: Opts) {
     await Promise.all([...cleanups])
   }
 
-  return { selectDocuments, answer, revoke, dispose, size: () => picked.size }
+  return { selectDocuments, answer, revoke, dispose, size: () => picked.size, ids: () => [...picked.keys()] }
 }

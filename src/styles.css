@@ -1819,17 +1819,22 @@ textarea {
 .compare-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .compare-controls .composer-hint, .compare-models { flex-basis: 100%; }
 .compare-models { display: flex; flex-wrap: wrap; gap: 8px; }
+.knowledge-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.knowledge-controls .composer-hint, .knowledge-docs, .knowledge-answers { flex-basis: 100%; }
+.knowledge-doc { display: flex; align-items: center; gap: 8px; }
+.knowledge-answer { margin: 4px 0; padding: 6px 10px; border-inline-start: 3px solid currentColor; white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-answer footer { opacity: .7; font-size: .85em; }
 .compare-model { display: flex; align-items: center; gap: 8px; max-width: 100%; }
 .compare-model label { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .compare-model .company-input { width: auto; }
-.compare-controls > button {
+.compare-controls > button, .knowledge-controls > button, .knowledge-doc > button {
   background: var(--surface-card);
   border-radius: var(--r-ctl);
   padding: 6px 12px;
   cursor: pointer;
 }
-.compare-controls > button:disabled { opacity: 0.6; cursor: wait; }
-.compare-controls .company-input { max-width: 100%; }
+.compare-controls > button:disabled, .knowledge-controls > button:disabled, .knowledge-doc > button:disabled { opacity: 0.6; cursor: wait; }
+.compare-controls .company-input, .knowledge-controls .company-input { max-width: 100%; }
 
 /* ── UI-01 desktop kabuk (Ilık Grafit): 260 px kenar çubuğu, "Şu an", yazma kutusu ──
    Çerçevesiz: ayrım ton + boşluk. Tek istisna: etkin sekme alt çizgisi. */

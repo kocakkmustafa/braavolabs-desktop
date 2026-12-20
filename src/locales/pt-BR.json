@@ -949,5 +949,17 @@
   "update.eng.failedHint": "Tente de novo em instantes.",
   "update.eng.sigFailed": "A assinatura da atualização não confere",
   "update.eng.sigFailedHint": "Não foi instalada.",
-  "about.engine": "O Braavolabs só baixa uma atualização quando você escolhe e verifica a assinatura antes de instalar. Reiniciar conclui a instalação."
+  "about.engine": "O Braavolabs só baixa uma atualização quando você escolhe e verifica a assinatura antes de instalar. Reiniciar conclui a instalação.",
+  "knowledge.pick": "Escolher documentos",
+  "knowledge.query": "Pergunte aos seus documentos",
+  "knowledge.ask": "Perguntar",
+  "knowledge.remove": "Parar de usar",
+  "knowledge.doc": "Documento {n}",
+  "knowledge.line": "Linha {n}",
+  "knowledge.unavailable": "Esta janela não consegue abrir um seletor de arquivos, então os documentos não estão disponíveis aqui.",
+  "knowledge.companyNeeded": "Informe primeiro o ID da empresa.",
+  "knowledge.nonePicked": "Nenhum documento foi selecionado.",
+  "knowledge.queryNeeded": "Digite primeiro uma pergunta.",
+  "knowledge.noAnswer": "Nenhuma resposta encontrada nos documentos escolhidos.",
+  "knowledge.privacy": "Os arquivos escolhidos ficam neste dispositivo. Só o texto consultado é enviado com cada pergunta."
 }

@@ -29,6 +29,7 @@ import { resolveTheme, THEMES } from "./theme";
 import type { Config } from "./config";
 import type { ModelSelection } from "./compare-selection";
 import { createCompareControls } from "./compare-controls";
+import { createKnowledgeControls } from "./knowledge-controls";
 import { saveApiUrl } from "./store";
 import {
   ApiError,
@@ -1170,8 +1171,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   companyInput.style.display = "none"; // only for compare mode
   const compareControls = createCompareControls(cfg, t, () => companyInput.value.trim(), () => !workspaceDisposed);
   compareControls.element.style.display = "none";
+  const knowledgeControls = createKnowledgeControls({ cfg, t, company: () => companyInput.value.trim(), mounted: () => !workspaceDisposed });
   companyInput.addEventListener("input", compareControls.invalidate);
   companyInput.addEventListener("change", compareControls.invalidate);
+  companyInput.addEventListener("input", knowledgeControls.invalidate);
+  companyInput.addEventListener("change", knowledgeControls.invalidate);
 
   // Local (Ollama): optional model override.
   const localModelInput = el("input", "company-input") as HTMLInputElement;
@@ -1230,6 +1234,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     companyInput.style.display = m === "compare" ? "block" : "none";
     compareControls.element.style.display = m === "compare" ? "" : "none";
     if (m !== "compare") compareControls.invalidate();
+    knowledgeControls.show(m === "compare");
     localAwake?.show(m === "local");
     localModels?.show(m === "local");
     localModelInput.style.display = m === "local" ? "block" : "none";
@@ -1435,7 +1440,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   }
   bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
 
-  composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
+  composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, knowledgeControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
   chat.append(chatPresence, scroll, composer);
 
   // Boş sohbet (D5): karşılama + 3 sade öneri. Mesaj gelince kendiliğinden kaybolur.
@@ -3215,6 +3220,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
     workspaceDisposed = true;
+    knowledgeControls.invalidate();
     profiles?.abort();
     if (activeProfileAbort === profiles?.abort) activeProfileAbort = undefined;
     hooks.abort();
