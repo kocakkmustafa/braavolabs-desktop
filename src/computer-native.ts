@@ -1,0 +1,97 @@
+// Native effect adapter for one platform #720 supervised turn (BIL-02). OFF unless the caller
+// supplies a spend verifier; the desktop installs none yet, so nothing here reaches the host in
+// production. Never expose to a model or to IPC. The renderer never decides an effect: it arms
+// a one-use native permit after the signed spend verified, then asks native to apply it. Native
+// repeats control, window, frame, focus and allow-list checks and returns the settlement that is
+// matched against the phone approval.
+import type { Proof, Receipt, Supervisor, Target, Ticket } from "./computer-handoff";
+
+export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+export interface NativeEffect {
+  op: "click" | "type" | "key" | "scroll";
+  x?: number;
+  y?: number;
+  /** Click: the preview revision. Type/key/scroll: the exact text, combo or dx,dy. */
+  value?: string;
+}
+
+export interface NativeSupervisorDeps<T extends Ticket, C extends Target> {
+  invoke: Invoke;
+  now: () => number;
+  /** Signed one-use spend and phone decision, verified by the trusted verifier. Null = refuse. */
+  verifySpend(ticket: T, target: C, signal: AbortSignal): Promise<Proof | null>;
+  /** The exact effect this ticket approved. Null = unsupported, refused. */
+  effectFor(ticket: T): NativeEffect | null;
+  /** Native control id the pane holds for this turn. */
+  controlId: string;
+  signal: AbortSignal;
+}
+
+type Settlement = { approvalId?: unknown; actionHash?: unknown; applied?: unknown; outcome?: unknown };
+
+export function createNativeSupervisor<T extends Ticket, C extends Target>(deps: NativeSupervisorDeps<T, C>): Omit<Supervisor<T, C>, "run"> {
+  // The #720 caller supplies run(); this adapter owns only verification and the effect.
+  const { invoke, now, controlId, signal } = deps;
+  const request = (ticket: T, effect: NativeEffect, ttlMs?: number) => ({
+    input: {
+      approvalId: ticket.approvalId,
+      actionHash: ticket.original.actionHash,
+      controlId,
+      app: ticket.step.bundleId,
+      op: effect.op,
+      x: effect.x,
+      y: effect.y,
+      value: effect.value,
+      ...(ttlMs === undefined ? {} : { ttlMs }),
+    },
+  });
+  let armed = false;
+  const disarm = () => {
+    if (!armed) return;
+    armed = false;
+    void invoke("computer_effect_disarm").catch(() => undefined);
+  };
+  // Focus, Stop, expiry or handoff retire the turn: retire the native permit with it.
+  signal.addEventListener("abort", disarm, { once: true });
+
+  return {
+    signal,
+    async verifyLocal(ticket, target, active) {
+      const effect = deps.effectFor(ticket);
+      if (!effect || active.aborted || signal.aborted) return null;
+      if ([effect.x, effect.y].some((n) => n !== undefined && !Number.isSafeInteger(n))) return null;
+      const proof = await deps.verifySpend(ticket, target, active);
+      if (
+        proof?.confirmed !== true || active.aborted || signal.aborted ||
+        proof.approvalId !== ticket.approvalId || proof.actionHash !== ticket.original.actionHash ||
+        proof.connectionId !== ticket.step.assignment?.connectionId
+      ) return null;
+      const ttl = Math.min(60_000, ticket.step.expiresAtMs - now());
+      if (!(ttl > 0)) return null;
+      try {
+        await invoke("computer_effect_arm", request(ticket, effect, Math.floor(ttl)));
+        armed = true;
+      } catch {
+        return null;
+      }
+      if (active.aborted || signal.aborted) { disarm(); return null; }
+      return proof;
+    },
+    async apply(ticket, delivery): Promise<Receipt> {
+      const effect = deps.effectFor(ticket);
+      const none: Receipt = { applied: false, approvalId: ticket.approvalId, actionHash: ticket.original.actionHash };
+      if (!effect || !armed || delivery.aborted || signal.aborted) return none;
+      armed = false; // spent by this attempt, whatever happens
+      let out: Settlement;
+      try {
+        out = (await invoke("computer_effect_apply", { ...request(ticket, effect), ts: now() })) as Settlement;
+      } catch {
+        return none;
+      }
+      // Settlement must name this exact approval and action; anything else is not a receipt.
+      const matches = out?.approvalId === ticket.approvalId && out.actionHash === ticket.original.actionHash;
+      return { ...none, applied: matches && out.applied === true && out.outcome === "applied" && !delivery.aborted };
+    },
+  };
+}

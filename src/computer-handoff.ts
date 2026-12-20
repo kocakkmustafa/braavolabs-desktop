@@ -1,6 +1,7 @@
 // Internal seam for one platform #720 turn. Never expose to IPC or a model.
 // #720 owns channel authentication, phone decision and committed spend. Only
-// its post-spend callback may invoke dispatch. No production driver installed.
+// its post-spend callback may invoke dispatch. The native driver is wired in
+// computer-native.ts behind a flag and a trusted spend verifier (none installed).
 export interface Ticket {
   approvalId: string;
   original: { actionHash: string };
@@ -17,13 +18,13 @@ export type Target = {
   bundleId: string;
   connectionId: string;
 };
-type Proof = {
+export type Proof = {
   confirmed: true;
   approvalId: string;
   actionHash: string;
   connectionId: string;
 };
-type Receipt = { applied: boolean; approvalId: string; actionHash: string };
+export type Receipt = { applied: boolean; approvalId: string; actionHash: string };
 
 export interface Turn<T extends Ticket, C extends Target> {
   signal: AbortSignal;
@@ -37,7 +38,7 @@ export interface Supervisor<T extends Ticket, C extends Target> {
   verifyLocal: Turn<T, C>["verifyLocal"];
   // Must atomically recheck native control, frame, target and cancellation
   // at the effect boundary. A renderer status read alone cannot authorize input.
-  apply(ticket: T, delivery: AbortSignal): Receipt;
+  apply(ticket: T, delivery: AbortSignal): Receipt | Promise<Receipt>;
 }
 
 export function createHandoff(now: () => number) {
@@ -135,7 +136,7 @@ export function createHandoff(now: () => number) {
             )
               throw new Error("Retired supervised turn");
             attempted = true;
-            const receipt = host.apply(
+            const receipt = await host.apply(
               ticket,
               AbortSignal.any([signal, delivery]),
             );
