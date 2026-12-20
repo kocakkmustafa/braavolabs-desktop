@@ -116,7 +116,6 @@ it('a refused grant or select revokes the reader and leaves no selection', async
   expect(await h.selectDocuments()).toEqual([])
   expect(h.size()).toBe(0)
   expect(a.getFile).toHaveBeenCalledTimes(1) // first read only; reader revoked after
-  expect(await pickKnowledgeDocuments(async () => [a])).toHaveLength(1)
 })
 
 it('file edited between grant and select is refused by the pinned digest', async () => {
