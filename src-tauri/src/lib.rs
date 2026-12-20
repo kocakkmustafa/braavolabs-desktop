@@ -70,6 +70,9 @@ mod pty;
 // (`is_safe_http_url`) the host mirrors from governance.ts. The `#[tauri::command]`
 // wiring (token spend + connection registry + audit) lives below. See browser.rs.
 mod browser;
+// BIL-09: unwired until the server consent route lands; see site_session.rs
+#[allow(dead_code)]
+mod site_session;
 
 // Plan 1.3: loopback client for the local `braavo daemon` (chat engine). The
 // daemon refuses webview fetches (Origin header), so chat calls go through these

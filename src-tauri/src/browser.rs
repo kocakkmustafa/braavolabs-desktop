@@ -343,6 +343,12 @@ pub struct CdpConnection {
 struct Guard {
     policy: BrowserPolicy,
     cache: std::sync::Arc<ResolveCache>,
+    /// BIL-09: when bound, requests and the page address must also stay inside the consented site.
+    session: Option<crate::site_session::SiteSessionGrant>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(u64::MAX)
 }
 
 /// Bound on remembered interception failures per connection.
@@ -363,11 +369,27 @@ impl CdpConnection {
     /// from the one the browser connects to (see `policy_block_reason_resolved`).
     pub async fn connect_guarded_with(ws_url: &str, policy: BrowserPolicy, resolver: SharedResolver) -> Result<Self, String> {
         let mut conn = Self::connect(ws_url).await?;
-        conn.guard = Some(Guard { policy, cache: std::sync::Arc::new(ResolveCache::new(resolver, RESOLVE_CACHE_TTL)) });
+        conn.guard = Some(Guard { policy, cache: std::sync::Arc::new(ResolveCache::new(resolver, RESOLVE_CACHE_TTL)), session: None });
         conn.send("Fetch.enable", fetch_enable_params())
             .await
             .map_err(|e| format!("request interception unavailable: {e}"))?;
         Ok(conn)
+    }
+
+    /// Bind the connection to one consented site session (BIL-09). Needs a guarded
+    /// connection: an unguarded one cannot enforce egress, so binding fails closed.
+    #[allow(dead_code)] // BIL-09: not mounted until the server consent route lands
+    pub fn bind_site_session(&mut self, grant: crate::site_session::SiteSessionGrant) -> Result<(), String> {
+        match &mut self.guard {
+            Some(g) => { g.session = Some(grant); Ok(()) }
+            None => Err("site session needs request interception".into()),
+        }
+    }
+
+    /// Revoke the bound site session (no-op when none is bound); from then on every request but about:blank is refused.
+    #[allow(dead_code)] // BIL-09: see bind_site_session
+    pub fn revoke_site_session(&mut self) {
+        if let Some(s) = self.guard.as_ref().and_then(|g| g.session.as_ref()) { s.revoke(); }
     }
 
     /// Drain the interception failures recorded since the last call.
@@ -388,9 +410,13 @@ impl CdpConnection {
         let Some(guard) = &self.guard else { return Ok(None) };
         let policy = guard.policy.clone();
         let cache = guard.cache.clone();
+        let session = guard.session.clone();
         let url = self.current_url().await?;
         let cache_ref: &ResolveCache = &cache;
-        let reason = landed_verdict(Some(&url), &policy, &move |h| cache_ref.resolve(h)).await;
+        let reason = match session.as_ref().and_then(|s| s.egress_block(&url, now_ms())) {
+            Some(r) => Some(format!("page address blocked: {r}")),
+            None => landed_verdict(Some(&url), &policy, &move |h| cache_ref.resolve(h)).await,
+        };
         if reason.is_some() {
             // Best effort: the refusal stands even if the neutral page cannot be loaded.
             let _ = self.send("Page.navigate", json!({ "url": "about:blank" })).await;
@@ -410,7 +436,8 @@ impl CdpConnection {
         let policy = guard.policy.clone();
         let cache = guard.cache.clone();
         let cache_ref: &ResolveCache = &cache;
-        let Some(cmd) = fetch_paused_decision(v, &policy, &move |h| cache_ref.resolve(h)).await else {
+        let session = guard.session.clone();
+        let Some(cmd) = fetch_paused_decision_bound(v, &policy, session.as_ref(), now_ms(), &move |h| cache_ref.resolve(h)).await else {
             self.note_event_error("paused request without an id could not be answered".into());
             return;
         };
@@ -948,7 +975,18 @@ pub struct FetchCommand {
 /// Pure decision for a `Fetch.requestPaused` event JSON: allowed → `Fetch.continueRequest`,
 /// blocked / malformed → `Fetch.failRequest` (`BlockedByClient`). A malformed event with no
 /// usable request id yields `None` (nothing can be answered).
+#[allow(dead_code)] // kept for the unbound path; handle_event uses fetch_paused_decision_bound
 pub async fn fetch_paused_decision<R, Fut>(event: &Value, policy: &BrowserPolicy, resolver: &R) -> Option<FetchCommand>
+where
+    R: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>>,
+{
+    fetch_paused_decision_bound(event, policy, None, 0, resolver).await
+}
+
+/// `fetch_paused_decision` plus the BIL-09 site-session egress limit: with a bound grant a
+/// request outside the consented origins is failed before any name resolution.
+pub async fn fetch_paused_decision_bound<R, Fut>(event: &Value, policy: &BrowserPolicy, session: Option<&crate::site_session::SiteSessionGrant>, now_ms: u64, resolver: &R) -> Option<FetchCommand>
 where
     R: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>>,
@@ -957,6 +995,7 @@ where
     let request_id = params.get("requestId").and_then(Value::as_str).filter(|s| !s.is_empty())?;
     let url = params.get("request").and_then(|r| r.get("url")).and_then(Value::as_str);
     let blocked = match url {
+        Some(u) if session.is_some_and(|g| g.egress_block(u, now_ms).is_some()) => true,
         Some(u) => policy_block_reason_resolved(u, policy, resolver).await.is_some(),
         None => true,
     };
@@ -1018,6 +1057,7 @@ pub async fn wait_devtools_port(profile: &std::path::Path, timeout: Duration) ->
 
 #[cfg(test)]
 mod tests {
+    const MAX_TEST_TTL: u64 = 3_600_000;
 
     #[test]
     fn braavo_browser_policy_blocks_private_deny_and_off_allow_list() {
@@ -1247,6 +1287,68 @@ mod tests {
             assert_eq!(errs.len(), 1, "{errs:?}");
             assert!(errs[0].contains("could not be answered"), "{errs:?}");
             assert!(conn.take_event_errors().is_empty(), "drained");
+        });
+    }
+
+    #[test]
+    fn bil09_bound_session_fails_requests_outside_the_consented_origins() {
+        use crate::site_session::SiteSessionGrant;
+        let def = BrowserPolicy::default();
+        let g = SiteSessionGrant::new("https://app.example.com", &["https://cdn.example.net"], 1_000, 60_000).unwrap();
+        let ev = |url: &str| json!({ "method": "Fetch.requestPaused", "params": { "requestId": "r1", "request": { "url": url } } });
+        // a resolver that must never be asked for a refused origin
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = calls.clone();
+        let unused = move |_h: String| { c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst); async { Ok::<Vec<std::net::IpAddr>, String>(vec![ip("93.184.216.34")]) } };
+        let out = run(fetch_paused_decision_bound(&ev("https://other.example.org/"), &def, Some(&g), 2_000, &unused)).unwrap();
+        assert_eq!(out.method, "Fetch.failRequest");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "a refused origin must not reach name resolution (the policy alone would pass it)");
+        let public = fake(Ok(vec![ip("93.184.216.34")]));
+        for ok_url in ["https://app.example.com/x", "https://cdn.example.net/a.js"] {
+            assert_eq!(run(fetch_paused_decision_bound(&ev(ok_url), &def, Some(&g), 2_000, &public)).unwrap().method, "Fetch.continueRequest");
+        }
+        // the existing URL policy still applies inside the consented origin
+        let private = fake(Ok(vec![ip("10.0.0.5")]));
+        assert_eq!(run(fetch_paused_decision_bound(&ev("https://app.example.com/"), &def, Some(&g), 2_000, &private)).unwrap().method, "Fetch.failRequest");
+        // expired grant refuses even the consented origin
+        assert_eq!(run(fetch_paused_decision_bound(&ev("https://app.example.com/"), &def, Some(&g), 61_000, &public)).unwrap().method, "Fetch.failRequest");
+        // no grant bound: unchanged behaviour
+        assert_eq!(run(fetch_paused_decision_bound(&ev("https://other.example.org/"), &def, None, 0, &public)).unwrap().method, "Fetch.continueRequest");
+    }
+
+    #[test]
+    fn bil09_binding_needs_a_guarded_connection_and_revocation_blocks_page_checks() {
+        use crate::site_session::SiteSessionGrant;
+        rt_bounded(async {
+            let href = std::sync::Arc::new(std::sync::Mutex::new("https://other.example.org/".to_string()));
+            let h2 = href.clone();
+            let (url, log, srv) = fake_cdp(Box::new(move |req| {
+                if req["method"] == "Runtime.evaluate" {
+                    let v = h2.lock().unwrap().clone();
+                    (vec![json!({ "id": req["id"], "result": { "result": { "type": "string", "value": v } } })], false)
+                } else {
+                    (vec![reply_ok(req)], false)
+                }
+            }))
+            .await;
+            let grant = || SiteSessionGrant::new("https://app.example.com", &[], now_ms(), MAX_TEST_TTL).unwrap();
+            let (url2, _log2, srv2) = fake_cdp(Box::new(|req| (vec![reply_ok(req)], false))).await;
+            let mut unguarded = CdpConnection::connect(&url2).await.unwrap();
+            assert!(unguarded.bind_site_session(grant()).is_err(), "unguarded connection cannot hold a site session");
+            drop(unguarded);
+            join_server(srv2).await;
+            let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
+            conn.bind_site_session(grant()).unwrap();
+            // a page on another origin is refused and parked on about:blank
+            let reason = conn.check_page().await.unwrap().expect("page outside the site must be refused");
+            assert!(reason.contains("outside the consented site session"), "{reason}");
+            *href.lock().unwrap() = "https://app.example.com/home".to_string();
+            assert_eq!(conn.check_page().await.unwrap(), None);
+            conn.revoke_site_session();
+            assert!(conn.check_page().await.unwrap().is_some(), "revoked session refuses the consented page too");
+            drop(conn);
+            let _ = log;
+            join_server(srv).await;
         });
     }
 
