@@ -79,6 +79,7 @@ mod daemon;
 // Plan 5.8: governed computer control (screen + mouse + keyboard in allowed apps, macOS).
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
+mod computer_platform;
 // BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
 mod trial;
 mod session_menu;
@@ -5042,6 +5043,8 @@ struct ComputerStatus {
     apps: Vec<ComputerApp>,
     allow_apps: Vec<String>,
     session: Option<computer::SessionView>,
+    /// BRA-459: what the driver can do on this OS, judged per OS.
+    platform: computer_platform::Report,
 }
 
 fn computer_policy_path(app: &AppHandle) -> Option<PathBuf> {
@@ -5068,11 +5071,11 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session }
+        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session, platform: computer_platform::report() }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session }
+        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session, platform: computer_platform::report() }
     }
 }
 
@@ -5086,7 +5089,7 @@ fn computer_request_access(kind: String) -> Result<bool, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = kind;
-        Err("computer control is available on macOS for now".into())
+        Err(computer_platform::unsupported_message(computer_platform::current_os()))
     }
 }
 
@@ -5106,7 +5109,7 @@ fn computer_open_settings(pane: String) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pane;
-        Err("computer control is available on macOS for now".into())
+        Err(computer_platform::unsupported_message(computer_platform::current_os()))
     }
 }
 
