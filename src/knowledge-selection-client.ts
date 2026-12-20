@@ -1,0 +1,147 @@
+// BRA-532 (SOH-11) desktop host composition for the platform document
+// selection bridge. The desktop keeps the #185 reader (the picked handle); the
+// server never receives a path or handle, only the text the reader just
+// returned, on each request, and never reads a file itself. Platform contract
+// (SOH-11 b, knowledge-selection-host): POST /memory/knowledge/selections/grants
+// {companyId, content} -> {grant}; POST /memory/knowledge/selections
+// {companyId, grant, content} -> {documentId}; POST
+// /memory/knowledge/selections/:id/answer {companyId, query, content}; DELETE
+// /memory/knowledge/selections/:id. The actor comes only from our session bearer.
+//
+// OFF by default and not wired into the UI. While OFF no picker opens and no
+// request leaves. Any failure (reader null, server 404, session change)
+// revokes the reader for good; nothing is retried or revived.
+import { ApiError, apiFetch, captureSession, isCurrentSession, type SessionSnapshot, type RequestOpts } from './client'
+import type { Config } from './config'
+import { pickKnowledgeDocuments, MAX_PICKED_DOCUMENTS, type KnowledgeReader, type ShowPicker } from './knowledge-picker'
+
+export const KNOWLEDGE_SELECTION_ENABLED = false
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+type Opts = {
+  cfg: Config
+  companyId: string
+  showPicker: ShowPicker | null
+  enabled?: () => boolean
+  fetchImpl?: RequestOpts['fetchImpl']
+  save?: RequestOpts['save']
+}
+
+export function createKnowledgeSelectionHost(o: Opts) {
+  const enabled = o.enabled ?? (() => KNOWLEDGE_SELECTION_ENABLED)
+  const picked = new Map<string, KnowledgeReader>()
+  let owner: SessionSnapshot | null = null
+  let disposed = false
+  let pending = 0
+  // Checked synchronously right before every send (same tick as apiFetch's own
+  // session capture), so content read for one session never goes out under
+  // another. A flag turned off or a disposed host revokes everything for good.
+  const alive = () => {
+    const ok = !disposed && enabled() && (owner === null || isCurrentSession(o.cfg, owner))
+    if (!ok) revokeAll()
+    return ok
+  }
+  const call = async (path: string, method: string, body?: unknown) => {
+    if (!alive()) throw new Error('refused')
+    return apiFetch(path, { cfg: o.cfg, method, body, fetchImpl: o.fetchImpl, save: o.save })
+  }
+  // Cleanup deletes carry no content and are sent even when the host is dead.
+  // After a session change nothing is sent: the old user cannot be
+  // authenticated any more, so the server drops that selection by TTL (30 min).
+  const cleanup = (id: string) =>
+    owner && !isCurrentSession(o.cfg, owner) ? Promise.resolve(null) : apiFetch(`/memory/knowledge/selections/${id}`, { cfg: o.cfg, method: 'DELETE', fetchImpl: o.fetchImpl, save: o.save }).catch(() => null)
+
+  const cleanups = new Set<Promise<unknown>>()
+  // Revokes every reader and asks the server to drop its selections (no
+  // content is sent; under another session the id is simply a 404).
+  const track = (id: string) => {
+    const c: Promise<unknown> = cleanup(id).finally(() => cleanups.delete(c))
+    cleanups.add(c)
+    return c
+  }
+  function revokeAll() {
+    for (const [id, r] of picked) {
+      r.revoke()
+      void track(id)
+    }
+    picked.clear()
+  }
+  function drop(documentId: string) {
+    picked.get(documentId)?.revoke()
+    picked.delete(documentId)
+  }
+
+  /** Opens the native picker and grants only the files the user picked. */
+  async function selectDocuments(): Promise<{ documentId: string }[]> {
+    if (disposed || !enabled()) return []
+    owner ??= captureSession(o.cfg)
+    if (!alive()) { revokeAll(); return [] }
+    const readers = await pickKnowledgeDocuments(o.showPicker)
+    const out: { documentId: string }[] = []
+    for (const reader of readers) {
+      let documentId: string | null = null
+      let reserved = false
+      try {
+        if (!alive() || picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Error('refused')
+        pending++
+        reserved = true
+        const first = await reader.read()
+        if (first === null) throw new Error('unreadable')
+        const g = await call('/memory/knowledge/selections/grants', 'POST', { companyId: o.companyId, content: first })
+        if (typeof g?.grant !== 'string') throw new Error('no grant')
+        const again = await reader.read() // fresh bytes for the select request
+        if (again === null) throw new Error('unreadable')
+        const s = await call('/memory/knowledge/selections', 'POST', { companyId: o.companyId, grant: g.grant, content: again })
+        if (typeof s?.documentId !== 'string' || !UUID.test(s.documentId)) throw new Error('no selection')
+        const id: string = s.documentId
+        documentId = id
+        if (!alive()) throw new Error('session changed')
+        picked.get(id)?.revoke()
+        picked.set(id, reader)
+        out.push({ documentId: id })
+      } catch {
+        reader.revoke()
+        if (documentId) await track(documentId)
+      } finally {
+        if (reserved) pending--
+      }
+    }
+    return out.filter(x => picked.has(x.documentId))
+  }
+
+  /** Answers from one picked document. Null on any refusal; never revives. */
+  async function answer(documentId: string, query: string): Promise<unknown | null> {
+    const reader = picked.get(documentId)
+    if (!reader || !UUID.test(documentId) || !query.trim() || query.length > 256) return null
+    if (!alive()) return null
+    try {
+      const content = await reader.read()
+      if (content === null) { await revoke(documentId); return null }
+      return await call(`/memory/knowledge/selections/${documentId}/answer`, 'POST', { companyId: o.companyId, query, content })
+    } catch (e) {
+      // A rate limit is neither a miss nor a revocation: keep the selection.
+      if (e instanceof ApiError && e.status === 429) return null
+      // A 404 is a miss and a revocation alike (the server cannot tell them
+      // apart for us); any failure ends this selection locally and asks the
+      // server to free its slot too, so no orphan holds the per-user cap.
+      drop(documentId)
+      await track(documentId)
+      return null
+    }
+  }
+
+  async function revoke(documentId: string) {
+    const known = picked.has(documentId)
+    drop(documentId)
+    if (known && UUID.test(documentId)) await track(documentId)
+  }
+
+  /** Logout, company switch or flag off: revoke every reader and selection. */
+  async function dispose() {
+    disposed = true
+    revokeAll()
+    await Promise.all([...cleanups])
+  }
+
+  return { selectDocuments, answer, revoke, dispose, size: () => picked.size }
+}
