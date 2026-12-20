@@ -5009,6 +5009,7 @@ struct ComputerState(std::sync::Arc<Mutex<ComputerSlot>>);
 struct ComputerSlot {
     generation: u64,
     session: Option<computer::Session>,
+    effects: computer::EffectLedger,
 }
 
 impl ComputerState {
@@ -5016,6 +5017,7 @@ impl ComputerState {
         // Even a poisoned slot must lose the previous account's screen grant.
         let mut slot = self.0.lock().unwrap_or_else(|err| err.into_inner());
         slot.generation = slot.generation.wrapping_add(1);
+        slot.effects.retire();
         slot.session.take()
     }
 }
@@ -5149,6 +5151,7 @@ impl ComputerState {
         }
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = computer::Session::new(format!("cs_{nanos:x}_{}", slot.generation));
+        slot.effects.retire();
         let view = session.view();
         slot.session = Some(session);
         Ok(view)
@@ -5170,6 +5173,7 @@ impl ComputerState {
     fn handoff(&self, expected: &str, manual: bool, confirmed: bool) -> Result<String, String> {
         use std::hash::{BuildHasher, RandomState};
         let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
+        slot.effects.retire();
         let session = slot.session.as_mut().filter(|s| {
             s.control_id == expected && s.manual != manual && s.exhausted().is_none()
         }).ok_or("computer control changed or expired")?;
@@ -5341,6 +5345,50 @@ fn computer_preview_requires_same_app_and_latest_unspent_capture() {
 }
 
 #[test]
+fn supervised_effect_fails_closed_without_a_verifier_and_is_one_use_per_control() {
+    let state = ComputerState::default();
+    let id = state.start("0").unwrap().id;
+    let input = EffectInput { approval_id: "ap1".into(), action_hash: "h1".into(), control_id: id.clone(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 30_000 };
+    assert!(state.arm_effect(production_spend_verifier(), &input).is_err());
+    assert!(state.take_effect(&input).is_err());
+    let no = |_: &EffectInput| false;
+    assert_eq!(state.arm_effect(Some(&no), &input).unwrap_err(), "spend proof was not accepted");
+    let yes = |_: &EffectInput| true;
+    let mut wrong = input.clone();
+    wrong.control_id = "other".into();
+    assert!(state.arm_effect(Some(&yes), &wrong).is_err());
+    let mut key = input.clone();
+    key.op = "key".into();
+    key.value = Some("cmd+space".into());
+    assert!(state.arm_effect(Some(&yes), &key).is_err());
+    state.arm_effect(Some(&yes), &input).unwrap();
+    let mut other = input.clone();
+    other.action_hash = "h2".into();
+    assert!(state.take_effect(&other).is_err());
+    assert!(state.take_effect(&input).is_err(), "a mismatch spends the permit");
+    assert!(state.arm_effect(Some(&yes), &input).is_err(), "settled approval id never returns");
+    let mut next = input.clone();
+    next.approval_id = "ap2".into();
+    state.arm_effect(Some(&yes), &next).unwrap();
+    state.retire();
+    state.0.lock().unwrap().session = Some(computer::Session::new(id.clone()));
+    assert!(state.take_effect(&next).is_err(), "stop retires the pending permit");
+}
+
+#[test]
+fn supervised_effect_is_denied_after_takeover_or_session_end() {
+    let state = ComputerState::default();
+    let id = state.start("0").unwrap().id;
+    let yes = |_: &EffectInput| true;
+    let input = EffectInput { approval_id: "ap1".into(), action_hash: "h1".into(), control_id: id.clone(), app: "com.apple.Notes".into(), op: "type".into(), x: None, y: None, value: Some("hi".into()), ttl_ms: 30_000 };
+    state.arm_effect(Some(&yes), &input).unwrap();
+    state.0.lock().unwrap().session.as_mut().unwrap().manual = true;
+    assert_eq!(state.take_effect(&input).unwrap_err(), "computer control changed or expired");
+    state.0.lock().unwrap().session.as_mut().unwrap().manual = false;
+    assert!(state.take_effect(&input).is_err(), "takeover retired the permit");
+}
+
+#[test]
 fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
     let state = ComputerState::default();
     let image = || Ok(ComputerOut { ok: true, png: Some("fixture".into()), ..Default::default() });
@@ -5353,6 +5401,101 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
     assert!(state.in_session("old", |_| panic!("stale worker")).is_err());
     assert!(state.finish_action("new", true, image()).is_ok());
     assert!(state.0.lock().unwrap().session.as_ref().unwrap().read_granted);
+}
+
+/// The native action itself, shared by the token path (`computer_dispatch`) and the supervised
+/// effect path. Callers spend their authority first; every window, frame and focus check lives here.
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+            use computer::host;
+            // Check after queueing and again after bringing the target forward.
+            // Do not hold the session mutex while calling the OS or blocking Stop.
+            let state = worker_app.state::<ComputerState>();
+            let preview = if op_owned == "click" {
+                Some(state.in_session(&session_id, |s| {
+                    s.take_preview(&target, value.as_deref()).map(|frame| (s.actions, frame))
+                })??)
+            } else { None };
+            let current = || -> Result<(), String> {
+                if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
+                let actions = state.in_session(&session_id, |s| s.actions)?;
+                if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
+                    return Err("preview changed".into());
+                }
+                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || frame.captured.elapsed().as_secs() >= 60) { return Err("preview changed".into()); }
+                Ok(())
+            };
+            current()?;
+            if !host::bring_forward(&target) {
+                return Err(format!("{target} did not come to the front; the action was cancelled"));
+            }
+            let shot_window = state.in_session(&session_id, |s| s.shot_window)?;
+            let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
+            match op_owned.as_str() {
+                "screenshot" => {
+                    // Only the target app's window; its size in points keeps the pixel-to-point scale.
+                    current()?;
+                    if !host::screen_granted() { return Err("preview changed".into()); }
+                    let captured = std::time::Instant::now();
+                    let (png, win) = if supervised {
+                        let win = host::target_window(&target)?;
+                        current()?;
+                        let png = host::supervised_frame(win.id).ok_or("preview changed")?;
+                        (png, win)
+                    } else { host::screenshot_window(&target)? };
+                    let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
+                    let (pw, ph) = (win.width, win.height);
+                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png) }), revision: None };
+                    current()?;
+                    if !host::screen_granted() { return Err("preview changed".into()); }
+                    Ok(result)
+                }
+                "click" | "double_click" | "right_click" => {
+                    let (local_x, local_y) = point()?;
+                    let locate = || host::window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
+                    let (px, py) = locate()?;
+                    // Hover can move the target or open an overlay. Repeat the
+                    // full window, coverage and display check before each down.
+                    host::click(px, py, &op_owned, || {
+                        current()?;
+                        if let Some((_, frame)) = &preview {
+                            if locate()? != (px, py) { return Err("preview changed".into()); }
+                            current()?;
+                            let window = shot_window.ok_or("preview changed")?;
+                            frame.verify(host::supervised_frame(window).as_deref())?;
+                        }
+                        if locate()? != (px, py) { return Err("target moved".into()); }
+                        current()
+                    })?;
+                    Ok(ComputerOut { ok: true, ..Default::default() })
+                }
+                "type" => {
+                    if host::focused_is_secure() {
+                        return Err("typing into a password field is refused".into());
+                    }
+                    host::type_text(value.as_deref().unwrap_or(""), current)?;
+                    Ok(ComputerOut { ok: true, ..Default::default() })
+                }
+                "key" => {
+                    let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
+                    current()?;
+                    host::key(flags, code)?;
+                    Ok(ComputerOut { ok: true, ..Default::default() })
+                }
+                _ => {
+                    let (px, py) = point()?;
+                    let (px, py) = host::window_point(&target, shot_window, None, px, py)?;
+                    let (dx, dy) = value
+                        .as_deref()
+                        .and_then(|v| v.split_once(','))
+                        .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
+                        .ok_or("scroll needs dx,dy")?;
+                    current()?;
+                    host::scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
+                    Ok(ComputerOut { ok: true, ..Default::default() })
+                }
+            }
 }
 
 #[tauri::command]
@@ -5441,96 +5584,7 @@ async fn computer_dispatch(
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
-        let result = tauri::async_runtime::spawn_blocking(move || -> Result<ComputerOut, String> {
-            use computer::host;
-            // Check after queueing and again after bringing the target forward.
-            // Do not hold the session mutex while calling the OS or blocking Stop.
-            let state = worker_app.state::<ComputerState>();
-            let preview = if op_owned == "click" {
-                Some(state.in_session(&session_id, |s| {
-                    s.take_preview(&target, value.as_deref()).map(|frame| (s.actions, frame))
-                })??)
-            } else { None };
-            let current = || -> Result<(), String> {
-                if !computer_allow(&worker_app).contains(&target) { return Err("app no longer allowed".into()); }
-                let actions = state.in_session(&session_id, |s| s.actions)?;
-                if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
-                    return Err("preview changed".into());
-                }
-                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || frame.captured.elapsed().as_secs() >= 60) { return Err("preview changed".into()); }
-                Ok(())
-            };
-            current()?;
-            if !host::bring_forward(&target) {
-                return Err(format!("{target} did not come to the front; the action was cancelled"));
-            }
-            let shot_window = state.in_session(&session_id, |s| s.shot_window)?;
-            let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
-            match op_owned.as_str() {
-                "screenshot" => {
-                    // Only the target app's window; its size in points keeps the pixel-to-point scale.
-                    current()?;
-                    if !host::screen_granted() { return Err("preview changed".into()); }
-                    let captured = std::time::Instant::now();
-                    let (png, win) = if supervised {
-                        let win = host::target_window(&target)?;
-                        current()?;
-                        let png = host::supervised_frame(win.id).ok_or("preview changed")?;
-                        (png, win)
-                    } else { host::screenshot_window(&target)? };
-                    let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
-                    let (pw, ph) = (win.width, win.height);
-                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png) }), revision: None };
-                    current()?;
-                    if !host::screen_granted() { return Err("preview changed".into()); }
-                    Ok(result)
-                }
-                "click" | "double_click" | "right_click" => {
-                    let (local_x, local_y) = point()?;
-                    let locate = || host::window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
-                    let (px, py) = locate()?;
-                    // Hover can move the target or open an overlay. Repeat the
-                    // full window, coverage and display check before each down.
-                    host::click(px, py, &op_owned, || {
-                        current()?;
-                        if let Some((_, frame)) = &preview {
-                            if locate()? != (px, py) { return Err("preview changed".into()); }
-                            current()?;
-                            let window = shot_window.ok_or("preview changed")?;
-                            frame.verify(host::supervised_frame(window).as_deref())?;
-                        }
-                        if locate()? != (px, py) { return Err("target moved".into()); }
-                        current()
-                    })?;
-                    Ok(ComputerOut { ok: true, ..Default::default() })
-                }
-                "type" => {
-                    if host::focused_is_secure() {
-                        return Err("typing into a password field is refused".into());
-                    }
-                    host::type_text(value.as_deref().unwrap_or(""), current)?;
-                    Ok(ComputerOut { ok: true, ..Default::default() })
-                }
-                "key" => {
-                    let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
-                    current()?;
-                    host::key(flags, code)?;
-                    Ok(ComputerOut { ok: true, ..Default::default() })
-                }
-                _ => {
-                    let (px, py) = point()?;
-                    let (px, py) = host::window_point(&target, shot_window, None, px, py)?;
-                    let (dx, dy) = value
-                        .as_deref()
-                        .and_then(|v| v.split_once(','))
-                        .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
-                        .ok_or("scroll needs dx,dy")?;
-                    current()?;
-                    host::scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
-                    Ok(ComputerOut { ok: true, ..Default::default() })
-                }
-            }
-        })
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, op_owned, x, y, value))
         .await
         .map_err(|e| e.to_string())?;
         let result = state.finish_action(&input.session_id, kind == "computer.read", result);
@@ -5539,6 +5593,148 @@ async fn computer_dispatch(
             Err(e) => audit("error", e),
         }
         return result;
+    }
+    #[allow(unreachable_code)]
+    Err("computer control is available on macOS for now".into())
+}
+
+// ── BIL-02: supervised native effect ────────────────────────────────────────
+// One approved effect from the #720 turn. The phone approval and the signed one-use spend are
+// verified by a trusted spend verifier BEFORE a permit is armed; the permit is then consumed by
+// exactly one native attempt that repeats every window, frame, focus and control check. No
+// production verifier is installed yet, so `computer_effect_arm` fails closed.
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct EffectInput {
+    approval_id: String,
+    action_hash: String,
+    control_id: String,
+    app: String,
+    op: String,
+    x: Option<i64>,
+    y: Option<i64>,
+    value: Option<String>,
+    #[serde(default)]
+    ttl_ms: u64,
+}
+
+/// The only place a signed spend can be accepted. None until the platform key and dispatch
+/// contract exist; tests inject a fake.
+type SpendVerifier<'a> = Option<&'a dyn Fn(&EffectInput) -> bool>;
+
+fn production_spend_verifier() -> SpendVerifier<'static> {
+    None
+}
+
+impl ComputerState {
+    fn arm_effect(&self, verifier: SpendVerifier<'_>, input: &EffectInput) -> Result<(), String> {
+        let verify = verifier.ok_or("no trusted spend verifier is installed")?;
+        if !matches!(input.op.as_str(), "click" | "type" | "key" | "scroll") {
+            return Err("unsupported supervised effect".into());
+        }
+        if let Some(reason) = computer::deny_reason(Some(&input.app), Some(&input.op), input.value.as_deref()) {
+            return Err(reason.into());
+        }
+        let live = |slot: &ComputerSlot| slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == input.control_id && s.exhausted().is_none());
+        if !live(&*self.0.lock().map_err(|_| "computer state poisoned")?) {
+            return Err("computer control changed or expired".into());
+        }
+        // Verification may be slow: never hold the session lock over it (Stop must stay prompt).
+        // Control is checked again under the lock before the permit is armed.
+        if !verify(input) {
+            return Err("spend proof was not accepted".into());
+        }
+        let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
+        if !live(&slot) {
+            return Err("computer control changed or expired".into());
+        }
+        let ttl = input.ttl_ms.clamp(1, computer::PERMIT_MAX_SECS * 1000);
+        slot.effects.arm(computer::EffectPermit {
+            approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), control_id: input.control_id.clone(),
+            app: input.app.clone(), op: input.op.clone(), x: input.x, y: input.y,
+            value_digest: computer::value_digest(input.value.as_deref()),
+            expires: std::time::Instant::now() + std::time::Duration::from_millis(ttl),
+        }).map_err(String::from)
+    }
+
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    fn take_effect(&self, input: &EffectInput) -> Result<computer::EffectPermit, String> {
+        let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
+        let live = slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == input.control_id && s.exhausted().is_none());
+        if !live {
+            slot.effects.retire();
+            return Err("computer control changed or expired".into());
+        }
+        let p = slot.effects.take(&input.control_id, &input.app, &input.op, input.x, input.y, input.value.as_deref()).map_err(String::from)?;
+        if p.approval_id != input.approval_id || p.action_hash != input.action_hash {
+            return Err("request differs from the approved effect".into());
+        }
+        Ok(p)
+    }
+}
+
+#[tauri::command]
+fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerState>, input: EffectInput) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    state.arm_effect(production_spend_verifier(), &input)
+}
+
+#[tauri::command]
+fn computer_effect_disarm(window: tauri::WebviewWindow, state: State<'_, ComputerState>, approval_id: String, action_hash: String) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    state.0.lock().map_err(|_| "computer state poisoned")?.effects.retire_matching(&approval_id, &action_hash);
+    Ok(())
+}
+
+#[tauri::command]
+async fn computer_effect_apply(
+    app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>,
+    state: State<'_, ComputerState>, input: EffectInput, ts: Option<u64>,
+) -> Result<computer::Settlement, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    let ts = ts.unwrap_or(0);
+    let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome };
+    let audit = |s: &computer::Settlement, note: &str| {
+        if let Ok(mut gate) = gov.0.lock() {
+            audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{} {} {} in {}{}{}", s.approval_id, s.action_hash, input.op, input.app, if note.is_empty() { "" } else { " · " }, note), ts);
+        }
+    };
+    if !cfg!(target_os = "macos") {
+        return Err("computer control is available on macOS for now".into());
+    }
+    if let Err(e) = state.take_effect(&input) {
+        let s = settle("denied");
+        audit(&s, &e);
+        return Err(e);
+    }
+    if !computer_allow(&app).contains(&input.app) {
+        let s = settle("denied");
+        audit(&s, "not in the allowed apps");
+        return Err("app no longer allowed".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use computer::host;
+        if !host::accessibility_granted() || !host::screen_granted() {
+            let s = settle("denied");
+            audit(&s, "permissions");
+            return Err("computer permissions are not granted".into());
+        }
+        let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
+        let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
+        // A click needs the one unspent supervised preview; its revision rides in `value`.
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
+        // Typing may stop half way, and Stop may land right after the event: neither is
+        // "failed". Report them as uncertain so the phone never invites a second identical effect.
+        let typed = input.op == "type";
+        let native_ok = result.is_ok();
+        let result = state.finish_action(&input.control_id, false, result);
+        return match result {
+            Ok(_) => { let s = settle("applied"); audit(&s, ""); Ok(s) }
+            Err(e) if typed || native_ok => { let s = settle("uncertain"); audit(&s, &e); Ok(s) }
+            Err(e) => { let s = settle("failed"); audit(&s, &e); Err(e) }
+        };
     }
     #[allow(unreachable_code)]
     Err("computer control is available on macOS for now".into())
@@ -5607,6 +5803,9 @@ pub fn run() {
             computer_session_stop,
             computer_handoff,
             computer_dispatch,
+            computer_effect_arm,
+            computer_effect_disarm,
+            computer_effect_apply,
             git_changed_files,
             hunks::git_hunks,
             hunks::git_stage_hunk,

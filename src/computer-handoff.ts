@@ -1,6 +1,7 @@
 // Internal seam for one platform #720 turn. Never expose to IPC or a model.
 // #720 owns channel authentication, phone decision and committed spend. Only
-// its post-spend callback may invoke dispatch. No production driver installed.
+// its post-spend callback may invoke dispatch. The native driver is wired in
+// computer-native.ts behind a flag and a trusted spend verifier (none installed).
 export interface Ticket {
   approvalId: string;
   original: { actionHash: string };
@@ -17,13 +18,13 @@ export type Target = {
   bundleId: string;
   connectionId: string;
 };
-type Proof = {
+export type Proof = {
   confirmed: true;
   approvalId: string;
   actionHash: string;
   connectionId: string;
 };
-type Receipt = { applied: boolean; approvalId: string; actionHash: string };
+export type Receipt = { applied: boolean; approvalId: string; actionHash: string };
 
 export interface Turn<T extends Ticket, C extends Target> {
   signal: AbortSignal;
@@ -37,7 +38,11 @@ export interface Supervisor<T extends Ticket, C extends Target> {
   verifyLocal: Turn<T, C>["verifyLocal"];
   // Must atomically recheck native control, frame, target and cancellation
   // at the effect boundary. A renderer status read alone cannot authorize input.
-  apply(ticket: T, delivery: AbortSignal): Receipt;
+  apply(ticket: T, delivery: AbortSignal): Receipt | Promise<Receipt>;
+  // Called once when a started turn ends (applied, cancelled, stalled, unverified), so a host
+  // can retire anything it armed. It may run while an apply is still in flight and must never
+  // interrupt that effect. Must not throw.
+  release?(): void;
 }
 
 export function createHandoff(now: () => number) {
@@ -69,6 +74,7 @@ export function createHandoff(now: () => number) {
     let snapshot = "";
     let attempted = false;
     let applied = false;
+    let inflight: Promise<unknown> | undefined;
     const valid = (t: T, active: AbortSignal) => {
       const time = now();
       return (
@@ -135,10 +141,11 @@ export function createHandoff(now: () => number) {
             )
               throw new Error("Retired supervised turn");
             attempted = true;
-            const receipt = host.apply(
-              ticket,
-              AbortSignal.any([signal, delivery]),
+            const running = Promise.resolve(
+              host.apply(ticket, AbortSignal.any([signal, delivery])),
             );
+            inflight = running.catch(() => undefined);
+            const receipt = await running;
             applied =
               valid(ticket, delivery) &&
               receipt.applied === true &&
@@ -155,7 +162,19 @@ export function createHandoff(now: () => number) {
     } finally {
       clearTimeout(timeout);
       local.abort();
-      owner = undefined;
+      try {
+        host.release?.();
+      } catch {
+        /* Release is best effort; the native permit also expires. */
+      }
+      // An effect that is still running keeps ownership until it settles, so
+      // a new turn can never overlap an input that is already on its way.
+      if (inflight) {
+        // Bounded: a host call that never returns must not lock every later turn.
+        const free = () => { if (owner === local) owner = undefined; };
+        const grace = setTimeout(free, 15000);
+        void inflight.then(() => { clearTimeout(grace); free(); });
+      } else owner = undefined;
     }
     return attempted ? "unconfirmed" : stalled ? "stalled" : "denied";
   }
