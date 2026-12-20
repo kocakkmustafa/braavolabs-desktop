@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   budgetLevel, buildHireRequest, displayNote, flattenTree, keysAddCommand, parseBudget, parseUrls, toAgent, toCompanies, toConversationRefs, toHireResult,
-  toPanel, toPanelEvent, toTask, toTasks, TEMPLATE_IDS, toApprovals, toTaskEvents,
+  toPanel, toPanelEvent, toTask, toTasks, TEMPLATE_IDS, toApprovals, toTaskEvents, toDecisionSource, toApprovalId,
 } from "../company-panel/map";
 import { parseInline, parseMarkdown } from "../company-panel/markdown";
 import { agent, RAW_PANEL } from "./company-panel-fixture";
@@ -166,9 +166,44 @@ describe("CLI employees (plan 3.1)", () => {
       { seq: 2, kind: "tool_call", tool: "read", title: "Read a.md", paths: ["a.md"] },
       { seq: 3, kind: "diff", path: "a.md", added: 3, removed: 2, isNew: false, newText: "a\nb\nc" },
       { seq: 4, kind: "diff", path: "new.md", added: 1, removed: 0, isNew: true, newText: "x" },
-      { seq: 5, kind: "permission", tool: "execute", title: "rm", decision: "reject", by: "user" },
+      { seq: 5, kind: "permission", tool: "execute", title: "rm", decision: "reject", by: "user", source: null, approvalId: null },
     ]);
     expect(toPanelEvent("approval.requested", { type: "approval.requested", approvalId: "ap_1" })).toEqual({ kind: "approval", approvalId: "ap_1" });
     expect(toPanelEvent("task.event", { type: "task.event", taskId: "tk_1", kind: "diff" })).toEqual({ kind: "task", taskId: "tk_1" });
+  });
+});
+
+describe("managed decision source (ENT-11, display only)", () => {
+  it("maps the daemon's verified source labels and drops anything else to unverified", () => {
+    expect(toDecisionSource("local")).toEqual({ kind: "local" });
+    expect(toDecisionSource("policy")).toEqual({ kind: "policy" });
+    expect(toDecisionSource("timeout")).toEqual({ kind: "timeout" });
+    expect(toDecisionSource("stop")).toEqual({ kind: "stop" });
+    expect(toDecisionSource("unverified")).toEqual({ kind: "unverified" });
+    expect(toDecisionSource("phone:abc_12-Z")).toEqual({ kind: "phone", session: "abc_12-Z" });
+    // older daemon: no source stays absent, never invented
+    expect(toDecisionSource(undefined)).toBeNull();
+    expect(toDecisionSource(null)).toBeNull();
+    // unrecognised, malformed or hostile values are never shown as a verified source
+    for (const bad of ["admin", "phone:", "phone:123456789", "phone:a b", "phone:<b>", "LOCAL", 7, {}, ["local"]]) expect(toDecisionSource(bad)).toEqual({ kind: "unverified" });
+  });
+
+  it("keeps a clean approval id only", () => {
+    expect(toApprovalId("ap_1-Z")).toBe("ap_1-Z");
+    expect(toApprovalId("x".repeat(101))).toBeNull();
+    expect(toApprovalId("a b")).toBeNull();
+    expect(toApprovalId("<script>")).toBeNull();
+    expect(toApprovalId(undefined)).toBeNull();
+    expect(toApprovalId(5)).toBeNull();
+  });
+
+  it("carries source and approval id on permission events", () => {
+    expect(toTaskEvents({ events: [
+      { seq: 1, kind: "permission", data: { tool: "execute", title: "ls", decision: "allow", by: "user", source: "phone:cj1abcde", approvalId: "ap_9" } },
+      { seq: 2, kind: "permission", data: { tool: "execute", title: "rm", decision: "reject", by: "policy", source: "evil" } },
+    ] })).toEqual([
+      { seq: 1, kind: "permission", tool: "execute", title: "ls", decision: "allow", by: "user", source: { kind: "phone", session: "cj1abcde" }, approvalId: "ap_9" },
+      { seq: 2, kind: "permission", tool: "execute", title: "rm", decision: "reject", by: "policy", source: { kind: "unverified" }, approvalId: null },
+    ]);
   });
 });

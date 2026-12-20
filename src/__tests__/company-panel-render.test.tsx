@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { makeT } from "../i18n";
 import { createPanelApi, type PanelTransport } from "../company-panel/api";
-import { CompanyPanel, errorText } from "../company-panel/CompanyPanel";
-import { toPanel, toTasks } from "../company-panel/map";
+import { CompanyPanel, EnvContext, TaskEvents, errorText } from "../company-panel/CompanyPanel";
+import { toPanel, toTaskEvents, toTasks } from "../company-panel/map";
 import { createPanelStore, type PanelData } from "../company-panel/store";
 import { RAW_PANEL } from "./company-panel-fixture";
 
@@ -174,4 +174,33 @@ it.each(["claude-code", "codex", "gemini"])("exposes %s controls only when opted
   expect(render("en", enabled)).toContain("Review plan");
   expect(render("en", { ...enabled, workerRuns: { tk_1: "ag_1" }, taskBusy: { tk_1: true } })).toContain(">Stop</button>");
   expect(render("en", { ...enabled, tasks: [{ ...tasks[0], status: "RUNNING" }] })).toContain(">Stop</button>");
+});
+
+
+describe("task events: managed decision source and approval id", () => {
+  const html = (locale: "en" | "tr", data: unknown[]) => {
+    const store = createPanelStore(createPanelApi(idle), {});
+    const events = toTaskEvents({ events: data.map((d, i) => ({ seq: i + 1, kind: "permission", data: d })) });
+    return renderToStaticMarkup(<EnvContext.Provider value={{ t: makeT(locale), locale, store }}><TaskEvents events={events} /></EnvContext.Provider>);
+  };
+  it("shows source and approval id next to the decision", () => {
+    const h = html("en", [{ tool: "execute", title: "ls", decision: "allow", by: "user", source: "phone:cj1abcde", approvalId: "ap_9" }]);
+    expect(h).toContain("Decided by");
+    expect(h).toContain("paired phone");
+    expect(h).toContain("cj1abcde");
+    expect(h).toContain("approval");
+    expect(h).toContain("ap_9");
+    expect(html("en", [{ tool: "e", title: "x", decision: "allow", by: "user", source: "local" }])).toContain("this computer");
+    expect(html("tr", [{ tool: "e", title: "x", decision: "reject", by: "timeout", source: "timeout" }])).toContain("Karar veren");
+  });
+  it("shows no source line for an older daemon and never a verified label for an unknown source", () => {
+    const old = html("en", [{ tool: "e", title: "x", decision: "allow", by: "user" }]);
+    expect(old).not.toContain("Decided by");
+    expect(old).not.toContain("cp-ev-approval");
+    const bad = html("en", [{ tool: "e", title: "x", decision: "allow", by: "user", source: "platform-signed", approvalId: "<img>" }]);
+    expect(bad).toContain("not verified");
+    expect(bad).not.toContain("this computer");
+    expect(bad).not.toContain("<img>");
+    expect(bad).not.toContain("cp-ev-approval");
+  });
 });
