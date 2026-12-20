@@ -19,8 +19,10 @@ const OPTIONS = {
 
 /** The webview's native open-file dialog, or null where it does not exist. */
 export function nativeShowPicker(scope: object = globalThis): ShowPicker | null {
-  const fn = (scope as { showOpenFilePicker?: (o: typeof OPTIONS) => Promise<PickedHandle[]> }).showOpenFilePicker
-  return typeof fn === 'function' ? () => fn.call(scope, OPTIONS) : null
+  type S = { showOpenFilePicker?: (o: typeof OPTIONS) => Promise<PickedHandle[]> }
+  if (typeof (scope as S).showOpenFilePicker !== 'function') return null
+  // Resolved at call time, from the gesture that opens the dialog.
+  return () => (scope as S).showOpenFilePicker!(OPTIONS)
 }
 
 /** Readers for exactly the files the user picked; cancel or error yields none. */

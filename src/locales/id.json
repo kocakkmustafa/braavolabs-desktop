@@ -974,5 +974,17 @@
   "update.eng.failedHint": "Coba lagi sebentar lagi.",
   "update.eng.sigFailed": "Tanda tangan pembaruan tidak cocok",
   "update.eng.sigFailedHint": "Tidak dipasang.",
-  "about.engine": "Braavolabs hanya mengunduh pembaruan saat Anda memilihnya dan memeriksa tanda tangannya sebelum memasang. Mulai ulang menyelesaikan pemasangan."
+  "about.engine": "Braavolabs hanya mengunduh pembaruan saat Anda memilihnya dan memeriksa tanda tangannya sebelum memasang. Mulai ulang menyelesaikan pemasangan.",
+  "knowledge.pick": "Pilih dokumen",
+  "knowledge.query": "Tanya dokumen Anda",
+  "knowledge.ask": "Tanya",
+  "knowledge.remove": "Berhenti memakai",
+  "knowledge.doc": "Dokumen {n}",
+  "knowledge.line": "Baris {n}",
+  "knowledge.unavailable": "Jendela ini tidak dapat membuka pemilih berkas, jadi dokumen tidak tersedia di sini.",
+  "knowledge.companyNeeded": "Masukkan ID perusahaan terlebih dahulu.",
+  "knowledge.nonePicked": "Tidak ada dokumen yang dipilih.",
+  "knowledge.queryNeeded": "Ketik pertanyaan terlebih dahulu.",
+  "knowledge.noAnswer": "Tidak ada jawaban di dokumen yang dipilih.",
+  "knowledge.privacy": "Berkas yang dipilih tetap di perangkat ini. Hanya teks yang ditanyakan yang dikirim bersama tiap pertanyaan."
 }

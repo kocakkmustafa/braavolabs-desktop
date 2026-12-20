@@ -949,5 +949,17 @@
   "update.eng.failedHint": "Réessayez dans un instant.",
   "update.eng.sigFailed": "La signature de la mise à jour ne correspond pas",
   "update.eng.sigFailedHint": "Elle n'a pas été installée.",
-  "about.engine": "Braavolabs ne télécharge une mise à jour que sur votre demande et vérifie sa signature avant de l'installer. Le redémarrage termine l'installation."
+  "about.engine": "Braavolabs ne télécharge une mise à jour que sur votre demande et vérifie sa signature avant de l'installer. Le redémarrage termine l'installation.",
+  "knowledge.pick": "Choisir des documents",
+  "knowledge.query": "Interrogez vos documents",
+  "knowledge.ask": "Demander",
+  "knowledge.remove": "Ne plus utiliser",
+  "knowledge.doc": "Document {n}",
+  "knowledge.line": "Ligne {n}",
+  "knowledge.unavailable": "Cette fenêtre ne peut pas ouvrir de sélecteur de fichiers ; les documents sont indisponibles ici.",
+  "knowledge.companyNeeded": "Saisissez d’abord un ID d’entreprise.",
+  "knowledge.nonePicked": "Aucun document sélectionné.",
+  "knowledge.queryNeeded": "Saisissez d’abord une question.",
+  "knowledge.noAnswer": "Aucune réponse trouvée dans les documents choisis.",
+  "knowledge.privacy": "Les fichiers choisis restent sur cet appareil. Seul le texte interrogé est envoyé avec chaque question."
 }

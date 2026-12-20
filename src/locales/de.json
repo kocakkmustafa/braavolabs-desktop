@@ -949,5 +949,17 @@
   "update.eng.failedHint": "Versuchen Sie es gleich noch einmal.",
   "update.eng.sigFailed": "Die Signatur des Updates stimmt nicht",
   "update.eng.sigFailedHint": "Es wurde nicht installiert.",
-  "about.engine": "Braavolabs lädt ein Update nur auf Ihren Wunsch herunter und prüft vor der Installation die Signatur. Der Neustart schließt die Installation ab."
+  "about.engine": "Braavolabs lädt ein Update nur auf Ihren Wunsch herunter und prüft vor der Installation die Signatur. Der Neustart schließt die Installation ab.",
+  "knowledge.pick": "Dokumente wählen",
+  "knowledge.query": "Frag deine Dokumente",
+  "knowledge.ask": "Fragen",
+  "knowledge.remove": "Nicht mehr verwenden",
+  "knowledge.doc": "Dokument {n}",
+  "knowledge.line": "Zeile {n}",
+  "knowledge.unavailable": "Dieses Fenster kann keine Dateiauswahl öffnen; Dokumente sind hier nicht verfügbar.",
+  "knowledge.companyNeeded": "Zuerst eine Unternehmens-ID eingeben.",
+  "knowledge.nonePicked": "Kein Dokument ausgewählt.",
+  "knowledge.queryNeeded": "Zuerst eine Frage eingeben.",
+  "knowledge.noAnswer": "In den gewählten Dokumenten wurde keine Antwort gefunden.",
+  "knowledge.privacy": "Gewählte Dateien bleiben auf diesem Gerät. Mit jeder Frage wird nur der abgefragte Text gesendet."
 }

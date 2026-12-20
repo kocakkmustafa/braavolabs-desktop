@@ -949,5 +949,17 @@
   "update.eng.failedHint": "Biraz sonra tekrar deneyin.",
   "update.eng.sigFailed": "Güncellemenin imzası eşleşmedi",
   "update.eng.sigFailedHint": "Kurulmadı.",
-  "about.engine": "Braavolabs bir güncellemeyi yalnız siz isteyince indirir ve kurmadan önce imzasını denetler. Yeniden başlatmak kurulumu tamamlar."
+  "about.engine": "Braavolabs bir güncellemeyi yalnız siz isteyince indirir ve kurmadan önce imzasını denetler. Yeniden başlatmak kurulumu tamamlar.",
+  "knowledge.pick": "Belge seç",
+  "knowledge.query": "Belgelerine sor",
+  "knowledge.ask": "Sor",
+  "knowledge.remove": "Kullanmayı bırak",
+  "knowledge.doc": "Belge {n}",
+  "knowledge.line": "Satır {n}",
+  "knowledge.unavailable": "Bu pencere dosya seçici açamıyor; belgeler burada kullanılamaz.",
+  "knowledge.companyNeeded": "Önce şirket ID'si gir.",
+  "knowledge.nonePicked": "Hiçbir belge seçilmedi.",
+  "knowledge.queryNeeded": "Önce bir soru yaz.",
+  "knowledge.noAnswer": "Seçilen belgelerde yanıt bulunamadı.",
+  "knowledge.privacy": "Seçilen dosyalar bu cihazda kalır. Her soruyla yalnız sorduğun metin gönderilir."
 }

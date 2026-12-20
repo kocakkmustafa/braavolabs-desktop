@@ -974,5 +974,17 @@
   "update.eng.failedHint": "请稍后重试。",
   "update.eng.sigFailed": "更新签名不匹配",
   "update.eng.sigFailedHint": "未安装。",
-  "about.engine": "Braavolabs 仅在你选择时才下载更新，并在安装前校验其签名。重启后安装完成。"
+  "about.engine": "Braavolabs 仅在你选择时才下载更新，并在安装前校验其签名。重启后安装完成。",
+  "knowledge.pick": "选择文档",
+  "knowledge.query": "向你的文档提问",
+  "knowledge.ask": "提问",
+  "knowledge.remove": "停止使用",
+  "knowledge.doc": "文档 {n}",
+  "knowledge.line": "第 {n} 行",
+  "knowledge.unavailable": "此窗口无法打开文件选择器，因此这里无法使用文档。",
+  "knowledge.companyNeeded": "请先输入公司 ID。",
+  "knowledge.nonePicked": "未选择任何文档。",
+  "knowledge.queryNeeded": "请先输入问题。",
+  "knowledge.noAnswer": "在所选文档中未找到答案。",
+  "knowledge.privacy": "所选文件保留在此设备上。每次提问仅发送所询问的文本。"
 }

@@ -16,7 +16,21 @@ import type { Config } from './config'
 import { pickKnowledgeDocuments, MAX_PICKED_DOCUMENTS, type KnowledgeReader, type ShowPicker } from './knowledge-picker'
 
 export const KNOWLEDGE_SELECTION_ENABLED = false
+/** Build-time opt-in for local verification only; the shipped default stays OFF. */
+export const knowledgeSelectionEnabled = () =>
+  KNOWLEDGE_SELECTION_ENABLED || import.meta.env.VITE_BRAAVO_KNOWLEDGE_SELECTION === '1'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export type CitedAnswer = { text: string; documentId: string; line: number }
+
+/** The platform answer is exactly {text, citation:{documentId,line}} for the asked document; anything else is a miss. */
+export function parseCitedAnswer(raw: unknown, documentId: string): CitedAnswer | null {
+  const r = raw as { text?: unknown; citation?: { documentId?: unknown; line?: unknown } } | null
+  if (!r || typeof r.text !== 'string' || !r.text.trim() || r.text.length > 65536) return null
+  const c = r.citation
+  if (!c || c.documentId !== documentId || typeof c.line !== 'number' || !Number.isInteger(c.line) || c.line < 1) return null
+  return { text: r.text, documentId, line: c.line }
+}
 
 type Opts = {
   cfg: Config
@@ -74,6 +88,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
   /** Opens the native picker and grants only the files the user picked. */
   async function selectDocuments(): Promise<{ documentId: string }[]> {
     if (disposed || !enabled()) return []
+    // A new sign-in is a new user action: the old session's readers end, then a fresh owner is captured.
+    if (owner && !isCurrentSession(o.cfg, owner)) { revokeAll(); owner = null }
     owner ??= captureSession(o.cfg)
     if (!alive()) { revokeAll(); return [] }
     const readers = await pickKnowledgeDocuments(o.showPicker)
@@ -117,6 +133,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
     try {
       const content = await reader.read()
       if (content === null) { await revoke(documentId); return null }
+      // Removed or revoked while the read was in flight: the text must not leave.
+      if (picked.get(documentId) !== reader || reader.signal.aborted) return null
       return await call(`/memory/knowledge/selections/${documentId}/answer`, 'POST', { companyId: o.companyId, query, content })
     } catch (e) {
       // A rate limit is neither a miss nor a revocation: keep the selection.
@@ -143,5 +161,5 @@ export function createKnowledgeSelectionHost(o: Opts) {
     await Promise.all([...cleanups])
   }
 
-  return { selectDocuments, answer, revoke, dispose, size: () => picked.size }
+  return { selectDocuments, answer, revoke, dispose, size: () => picked.size, ids: () => [...picked.keys()] }
 }
