@@ -11,8 +11,16 @@
 //! The origin grammar matches the platform egress rule source (`lib/egress-rules.ts`):
 //! canonical credential-free HTTPS, host only, default port, no path/query/fragment, no
 //! wildcard, no IP literal.
+//!
+//! LIMITS (not yet covered, record before mounting): the limit is enforced on the bound
+//! page target's `Fetch` path only. Popups and new tabs, service workers and cross-site
+//! iframe targets (no `Target.setAutoAttach` handling), WebSocket, WebRTC and WebTransport
+//! never reach `Fetch`, and revoke or expiry does not close a socket that is already open.
+//! Time is the wall clock (`SystemTime`), so a clock set back extends a grant.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Most extra origins one grant may carry (keeps the consent dialog readable).
 pub const MAX_EXTRA_ORIGINS: usize = 8;
@@ -21,7 +29,7 @@ pub const MAX_GRANT_MS: u64 = 60 * 60 * 1000;
 
 /// Canonical origin of an exact HTTPS site, or why the text is not one.
 pub fn canonical_origin(text: &str) -> Result<String, String> {
-    if text.is_empty() || text.len() > 253 || text.contains('*') || text.contains('\\') {
+    if text.is_empty() || text.len() > 253 || text.contains('*') || text.contains('\\') || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("not an exact origin".into());
     }
     let url = url::Url::parse(text).map_err(|_| "origin could not be parsed".to_string())?;
@@ -31,7 +39,8 @@ pub fn canonical_origin(text: &str) -> Result<String, String> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err("credentials are not allowed in an origin".into());
     }
-    if url.port().is_some() {
+    let authority = text.split_once("://").map(|(_, r)| r.split('/').next().unwrap_or("")).unwrap_or("");
+    if url.port().is_some() || authority.contains(':') {
         return Err("explicit ports are not allowed".into());
     }
     let host = match url.host() {
@@ -64,12 +73,13 @@ fn request_origin(raw: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SiteSessionGrant {
     origin: String,
     extra: BTreeSet<String>,
     expires_at_ms: u64,
-    revoked: bool,
+    /// Shared with every clone, so revoking any copy ends them all.
+    revoked: Arc<AtomicBool>,
 }
 
 impl SiteSessionGrant {
@@ -77,6 +87,9 @@ impl SiteSessionGrant {
     /// (`ttl_ms` is clamped to `MAX_GRANT_MS`; zero is refused).
     pub fn new(origin: &str, extra: &[&str], now_ms: u64, ttl_ms: u64) -> Result<Self, String> {
         let origin = canonical_origin(origin)?;
+        if now_ms == u64::MAX {
+            return Err("clock is not usable".into());
+        }
         if ttl_ms == 0 {
             return Err("a grant needs a lifetime".into());
         }
@@ -94,7 +107,7 @@ impl SiteSessionGrant {
             origin,
             extra: set,
             expires_at_ms: now_ms.saturating_add(ttl_ms.min(MAX_GRANT_MS)),
-            revoked: false,
+            revoked: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -106,12 +119,12 @@ impl SiteSessionGrant {
         self.extra.iter().cloned().collect()
     }
 
-    pub fn revoke(&mut self) {
-        self.revoked = true;
+    pub fn revoke(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
     }
 
     pub fn active(&self, now_ms: u64) -> bool {
-        !self.revoked && now_ms < self.expires_at_ms
+        !self.revoked.load(Ordering::SeqCst) && now_ms < self.expires_at_ms
     }
 
     /// Egress verdict for one request or page address: `None` = may leave, `Some(reason)` = refuse.
@@ -147,7 +160,7 @@ mod tests {
         assert_eq!(canonical_origin("https://App.Example.com/").unwrap(), "https://app.example.com");
         for bad in [
             "http://example.com", "https://example.com/path", "https://example.com?x=1", "https://example.com#a",
-            "https://example.com:8443", "https://user@example.com", "https://*.example.com", "https://127.0.0.1",
+            "https://example.com:8443", "https://example.com:443", "https://exa\tmple.com", "https://user@example.com", "https://*.example.com", "https://127.0.0.1",
             "https://[::1]", "https://localhost", "example.com", "", "https://example.com\\@evil.com",
         ] {
             assert!(canonical_origin(bad).is_err(), "{bad} must be refused");
@@ -171,13 +184,22 @@ mod tests {
 
     #[test]
     fn expiry_and_revocation_fail_closed() {
-        let mut g = grant();
+        let g = grant();
         assert!(g.active(60_999));
         assert!(g.egress_block("https://app.example.com/", 61_000).is_some());
         g.revoke();
         assert!(g.egress_block("https://app.example.com/", 2_000).is_some());
         // Parking on about:blank stays possible after the session ended.
         assert_eq!(g.egress_block("about:blank", 2_000), None);
+    }
+
+    #[test]
+    fn revoking_any_clone_ends_every_copy_and_a_broken_clock_is_refused() {
+        let g = grant();
+        let copy = g.clone();
+        g.revoke();
+        assert!(copy.egress_block("https://app.example.com/", 2_000).is_some());
+        assert!(SiteSessionGrant::new("https://a.example.com", &[], u64::MAX, 1).is_err());
     }
 
     #[test]

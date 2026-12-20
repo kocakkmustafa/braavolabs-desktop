@@ -378,6 +378,7 @@ impl CdpConnection {
 
     /// Bind the connection to one consented site session (BIL-09). Needs a guarded
     /// connection: an unguarded one cannot enforce egress, so binding fails closed.
+    #[allow(dead_code)] // BIL-09: not mounted until the server consent route lands
     pub fn bind_site_session(&mut self, grant: crate::site_session::SiteSessionGrant) -> Result<(), String> {
         match &mut self.guard {
             Some(g) => { g.session = Some(grant); Ok(()) }
@@ -385,9 +386,10 @@ impl CdpConnection {
         }
     }
 
-    /// Revoke the bound site session; from then on every request but about:blank is refused.
+    /// Revoke the bound site session (no-op when none is bound); from then on every request but about:blank is refused.
+    #[allow(dead_code)] // BIL-09: see bind_site_session
     pub fn revoke_site_session(&mut self) {
-        if let Some(s) = self.guard.as_mut().and_then(|g| g.session.as_mut()) { s.revoke(); }
+        if let Some(s) = self.guard.as_ref().and_then(|g| g.session.as_ref()) { s.revoke(); }
     }
 
     /// Drain the interception failures recorded since the last call.
@@ -973,6 +975,7 @@ pub struct FetchCommand {
 /// Pure decision for a `Fetch.requestPaused` event JSON: allowed → `Fetch.continueRequest`,
 /// blocked / malformed → `Fetch.failRequest` (`BlockedByClient`). A malformed event with no
 /// usable request id yields `None` (nothing can be answered).
+#[allow(dead_code)] // kept for the unbound path; handle_event uses fetch_paused_decision_bound
 pub async fn fetch_paused_decision<R, Fut>(event: &Value, policy: &BrowserPolicy, resolver: &R) -> Option<FetchCommand>
 where
     R: Fn(String) -> Fut,
@@ -1294,9 +1297,12 @@ mod tests {
         let g = SiteSessionGrant::new("https://app.example.com", &["https://cdn.example.net"], 1_000, 60_000).unwrap();
         let ev = |url: &str| json!({ "method": "Fetch.requestPaused", "params": { "requestId": "r1", "request": { "url": url } } });
         // a resolver that must never be asked for a refused origin
-        let unused = fake(Err("resolver must not be reached".into()));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = calls.clone();
+        let unused = move |_h: String| { c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst); async { Ok::<Vec<std::net::IpAddr>, String>(vec![ip("93.184.216.34")]) } };
         let out = run(fetch_paused_decision_bound(&ev("https://other.example.org/"), &def, Some(&g), 2_000, &unused)).unwrap();
         assert_eq!(out.method, "Fetch.failRequest");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "a refused origin must not reach name resolution (the policy alone would pass it)");
         let public = fake(Ok(vec![ip("93.184.216.34")]));
         for ok_url in ["https://app.example.com/x", "https://cdn.example.net/a.js"] {
             assert_eq!(run(fetch_paused_decision_bound(&ev(ok_url), &def, Some(&g), 2_000, &public)).unwrap().method, "Fetch.continueRequest");
