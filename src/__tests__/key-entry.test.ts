@@ -33,7 +33,7 @@ function fixture() {
     list: vi.fn(async (): Promise<{ provider: string; masked: string }[]> => []),
     remove: vi.fn(async (_provider: string) => {}),
   };
-  const { keysSec, close, setupVault, dispose } = runInNewContext(code + "\nconst keysSec = renderKeysSection(deps); ({keysSec: keysSec.element, dispose: keysSec.dispose, setupVault: setupVault(), close: () => setSettings(false)})", { pairing: undefined,
+  const { keysSec, close, setupVault, dispose } = runInNewContext(code + "\nconst keysSec = renderKeysSection(deps); ({keysSec: keysSec.element, dispose: keysSec.dispose, setupVault: setupVault(), close: () => setSettings(false)})", { pairing: undefined, memberKeys: undefined,
     mountSetup: (options: { vault: typeof vault }) => options.vault, t: null, ownerPairingEnabled: false, tauriInvoke: null, containDialog: null,
     deps: { vault, t: (key: string) => key }, DIRECT_PROVIDERS: ["openai", "anthropic"],
     el: (tag: string, cls: string, text?: string) => new ElementStub(tag, cls, text),

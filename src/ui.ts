@@ -23,6 +23,8 @@ import { mountLocalModels } from "./local-models";
  */
 import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
+import { memberProviderKeysEnabled } from "./member-provider-keys";
+import { mountMemberProviderKeys } from "./member-provider-keys-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
@@ -1581,8 +1583,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     segCodeBtn.click();
   });
   const secModels = el("div", "sheet-sec");
+  // EKP-03 b: own key for a team; client flag OFF, nothing mounts and nothing is sent while OFF.
+  const memberKeys = cfg.token && memberProviderKeysEnabled() ? mountMemberProviderKeys({ cfg, tr: getLocale() === "tr" }) : undefined;
   secModels.append(
     keysSec.element,
+    ...(memberKeys ? [memberKeys.element] : []),
     setRow(t("settings.vendorCli"), t("settings.vendorCliSub"), openCodeBtn),
   );
 
@@ -1935,7 +1940,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let releaseSettingsFocus: (() => void) | undefined;
   sheet.setAttribute("aria-label", t("settings.title"));
   const setSettings = (open: boolean) => {
-    if (!open) { keysSec.clearSecret(); pairing?.hide(); }
+    if (!open) { keysSec.clearSecret(); memberKeys?.clearSecret(); pairing?.hide(); }
     settingsOpen = open;
     syncUpdateAnnouncements();
     backdrop.style.display = open ? "flex" : "none";
