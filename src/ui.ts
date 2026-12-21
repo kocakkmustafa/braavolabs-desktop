@@ -3245,6 +3245,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
+    memberKeys?.clearSecret();
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();

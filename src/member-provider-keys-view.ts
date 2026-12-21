@@ -48,10 +48,11 @@ export function mountMemberProviderKeys(d: Deps) {
 
   async function refresh() {
     registered.textContent = ''
-    if (!team.value) return
+    const asked = team.value
+    if (!asked) return
     try {
-      const have = await api.list(team.value)
-      if (!current()) return
+      const have = await api.list(asked)
+      if (!current() || team.value !== asked) return
       registered.textContent = have.length ? L('Registered by you: ', 'Senin kaydettiğin: ') + have.join(', ') : L('You have no key registered for this team.', 'Bu ekip için kayıtlı anahtarın yok.')
     } catch (e) { if (current()) fail(e) }
   }

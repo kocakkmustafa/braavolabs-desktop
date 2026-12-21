@@ -24,7 +24,7 @@ export const isMemberProvider = (v: unknown): v is MemberProvider => MEMBER_PROV
 
 /** Same shape the server accepts: visible ASCII, no whitespace, 1..8192. */
 export const validMemberKey = (v: string) => v.length >= 1 && v.length <= 8192 && /^[!-~]+$/.test(v)
-const TEAM_ID = /^[^\s/?#%\\]{1,256}$/
+const TEAM_ID = /^(?!\.{1,2}$)[^\s/?#%\\]{1,256}$/
 
 export type MemberKeyErrorCode = 'disabled' | 'invalid' | 'auth' | 'not_member' | 'rate_limited' | 'session' | 'failed'
 /** Carries a code only: never the key and never server text. */

@@ -71,6 +71,7 @@ it('rejects bad input locally before any request', async () => {
   expect(validMemberKey('')).toBe(false)
   await expect(api.set('team1', 'OPENAI', 'a b')).rejects.toMatchObject({ code: 'invalid' })
   await expect(api.set('team1', 'NOPE' as never, SECRET)).rejects.toMatchObject({ code: 'invalid' })
+  await expect(api.set('..', 'OPENAI', SECRET)).rejects.toMatchObject({ code: 'invalid' })
   await expect(api.set('../x', 'OPENAI', SECRET)).rejects.toMatchObject({ code: 'invalid' })
   expect(s.fetchImpl).not.toHaveBeenCalled()
 })
@@ -82,4 +83,13 @@ it('does not log the key', async () => {
   await api.set('team1', 'OPENAI', SECRET)
   expect(JSON.stringify(spies.map(x => x.mock.calls))).not.toContain(SECRET)
   spies.forEach(x => x.mockRestore())
+})
+
+it('sends nothing after the session changed', async () => {
+  const { invalidateSession } = await import('../client')
+  const c = cfg(); const s = server()
+  const api = createMemberProviderKeys({ cfg: c, fetchImpl: s.fetchImpl, enabled: () => true })
+  invalidateSession(c)
+  await expect(api.set('team1', 'OPENAI', SECRET)).rejects.toMatchObject({ code: 'session' })
+  expect(s.fetchImpl).not.toHaveBeenCalled()
 })
