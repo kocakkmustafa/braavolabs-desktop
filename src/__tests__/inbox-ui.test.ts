@@ -227,3 +227,29 @@ it.each([true, false])("checks authorized run detail on demand (picker %s)", asy
   config.token = "another";
   expect(await pending).toBe("");
 });
+
+it("appends coverage and match to the run receipt only with the RUN_RECEIPT_USAGE flag", async () => {
+  const cov = { version: "run-receipt-coverage.v1", heldCalls: 1, pending: 0, unpricedCalls: 0, unpricedTokens: null,
+    toolCharges: 0, outsideMicroUsd: "0", covered: true };
+  const models = [{ model: "m", microUsd: "17" }];
+  const agent = { agentId: "a", calls: 1, microUsd: "17", models };
+  const settled = { version: "job-agent-cost.v1", runId: "r", status: "matched", totalMicroUsd: "17", calls: 1, agents: [agent], models };
+  const receiptUsage = { version: "run-receipts.v1", operation: "replace", runId: "r", session: null, status: "partial",
+    pending: 1, cancelled: 0, revision: 3, settled, coverage: cov, match: { version: "run-receipt-match.v1", status: "pending",
+      settledMicroUsd: "17", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null, agents: [] } };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/runs/r")) return res(200, { id: "r", receiptUsage });
+    if (url.includes("/runs?")) return res(200, { runs: [{ id: "r" }] });
+    return res(200, []);
+  }));
+  const base = "USD 0.000017\n• a  USD 0.000017\n    ↳ m  USD 0.000017";
+  for (const [flag, expected] of [[undefined, base], ["1", base + "\n" + t("receipt.coverage.covered") + "\n" + t("receipt.match.pending")]] as const) {
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.runReceiptUsage" ? flag ?? null : null) });
+    const host = stubDom();
+    mountInbox(host as any, cfg(), t, undefined, true).open();
+    await flush();
+    const button = host.button(t("inbox.runSpend"));
+    await button.handlers.get("click")!();
+    expect(button.parent!.children[1].textContent).toBe(expected);
+  }
+});

@@ -1,4 +1,5 @@
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
+import { sessionReceiptExtras } from "./receiptCoverage";
 import { mountBuilder } from "./company-builder-ui";
 import { mountProfiles } from "./connector-profiles";
 import { permissionPreview } from "./permission-preview";
@@ -2176,7 +2177,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       try {
         const result = await apiFetch("/runs/" + id, { cfg, save: deps.persist, signal: controller.signal, raw: true });
         if (clearLocation !== reset || !current() || result.status !== 200) return;
-        const lines = sessionLines(sessionUsage(id, result.body), getLocale());
+        const view = sessionUsage(id, result.body);
+        const lines = sessionLines(view, getLocale());
+        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
       } catch { if (clearLocation === reset) reset(); }
     });
