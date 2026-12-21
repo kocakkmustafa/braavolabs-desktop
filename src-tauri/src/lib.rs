@@ -36,6 +36,7 @@ mod api_proxy;
 mod auth_clear;
 mod action_scope;
 mod bounded_io;
+mod knowledge_files;
 mod native_presentation;
 
 // Test-only, add-only synthetic fixture; production credential paths are unchanged.
@@ -5772,12 +5773,16 @@ pub fn run() {
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
+        .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
         .manage(daemon::DaemonStreams::default()) // in-flight daemon chat turns (cancel on kill/exit)
         .manage(daemon::DaemonSubscriptions::default()) // company panel event streams (closed on exit)
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
+            knowledge_files::knowledge_pick_files,
+            knowledge_files::knowledge_read_file,
+            knowledge_files::knowledge_release_file,
             api_proxy::auth_session,
             api_proxy::owner_pairing,
             api_proxy::library_epoch,
