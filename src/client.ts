@@ -535,6 +535,8 @@ export interface CascadeParams {
   confidenceThreshold?: number;
   secondOpinion?: boolean;
   budgetUsdCap?: number;
+  /** EK1-04 c (flag OFF): a server-issued chat conversation id. */
+  conversationId?: string;
 }
 
 /**
@@ -551,7 +553,22 @@ export async function cascade(
   if (p.confidenceThreshold !== undefined) body.confidenceThreshold = p.confidenceThreshold;
   if (p.secondOpinion !== undefined) body.secondOpinion = p.secondOpinion;
   if (p.budgetUsdCap !== undefined) body.budgetUsdCap = p.budgetUsdCap;
+  if (p.conversationId !== undefined) body.conversationId = p.conversationId;
   return withinRequestBudget(signal => apiFetch("/research/cascade", { method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), o);
+}
+
+type ConvOpts = { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void> };
+/** POST /research/conversations (EK1-04 c, flag OFF) → 201 {id}; the server issues the id. */
+export async function openChatConversation(cfg: Config, o: ConvOpts = {}): Promise<any> {
+  return apiFetch("/research/conversations", { method: "POST", body: {}, cfg, fetchImpl: o.fetchImpl, save: o.save });
+}
+/** POST /research/conversations/:id/close → {id, closed: true}; repeating it answers the same. */
+export async function closeChatConversation(cfg: Config, id: string, o: ConvOpts = {}): Promise<any> {
+  return apiFetch(`/research/conversations/${encodeURIComponent(id)}/close`, { method: "POST", body: {}, cfg, fetchImpl: o.fetchImpl, save: o.save });
+}
+/** GET /research/conversations/:id/usage → conversation-usage.v1, parsed by conversation-usage.ts. */
+export async function chatConversationUsage(cfg: Config, id: string, o: ConvOpts = {}): Promise<any> {
+  return apiFetch(`/research/conversations/${encodeURIComponent(id)}/usage`, { cfg, fetchImpl: o.fetchImpl, save: o.save });
 }
 
 /** POST /auth/logout — best-effort server-side refresh-token revocation. Sends

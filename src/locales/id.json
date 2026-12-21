@@ -1011,5 +1011,9 @@
   "runCost.expired": "Penawaran ini kedaluwarsa. Minta yang baru.",
   "runCost.mismatch": "Persetujuan tidak cocok dengan penawaran. Tidak ada yang dimulai.",
   "runCost.stale": "Batas berubah. Tinjau penawaran baru; tidak ada yang dimulai.",
-  "runCost.failed": "Permintaan mulai gagal. Periksa eksekusi Anda sebelum mencoba lagi, siapa tahu sudah dimulai."
+  "runCost.failed": "Permintaan mulai gagal. Periksa eksekusi Anda sebelum mencoba lagi, siapa tahu sudah dimulai.",
+  "chat.convClose": "Tutup obrolan dan tampilkan total",
+  "chat.convTotal": "Total obrolan: {usd} ({calls} panggilan)",
+  "chat.convUnknown": "Total obrolan: tidak diketahui. Biaya belum dapat dipastikan.",
+  "chat.convFailed": "Obrolan tidak dapat ditutup. Coba lagi."
 }
