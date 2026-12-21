@@ -10,6 +10,7 @@ import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
 import { createComputerReview } from "./computer-review";
+import { browserFramePorts, createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -39,7 +40,7 @@ export function tauriComputerDriver(invoke: Invoke, supervised = false): Compute
 /** A handover that has not settled after this long is reported as stuck. */
 export const HANDOFF_STALL_MS = 10000;
 export type StallKind = "take" | "return" | "agent" | "driver";
-export interface ComputerPaneDeps { t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
+export interface ComputerPaneDeps { framePort?: FramePort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -48,6 +49,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     catch { return false; }
   })();
   const driver = tauriComputerDriver(invoke, stepEnabled);
+  // BIL-05: redacted approval frame. OFF by default; uploads only through an installed port.
+  const frames = (() => {
+    try { if (!stepEnabled || !deps.framePort || globalThis.localStorage?.getItem("bv.flags.approvalFrame") !== "1") return undefined; }
+    catch { return undefined; }
+    return createFrameKeeper({ ports: browserFramePorts(), port: deps.framePort, now: () => now() });
+  })();
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -122,7 +129,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let target: { sessionId: string; id: string } | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
-  const clearPreview = () => {
+  // The click handler keeps the frame while the phone decides; everything else withdraws it.
+  const clearPreview = (keepFrame = false) => {
+    if (!keepFrame) frames?.withdraw();
     preview++;
     clearTimeout(previewExpiry);
     deadline = 0;
@@ -485,6 +494,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (stepEnabled && (!width || !height || width <= 0 || height <= 0 || !Number.isFinite(width + height)
         || !deadline || now() >= deadline || !Number.isSafeInteger(revision)
         || !revision || revision !== state.session?.actions)) { expirePreview(); return; }
+      // The raw PNG is only ever handed to the redactor; the frame is the redacted copy.
+      if (frames) void frames.capture(pendingPng);
       shot.src = `data:image/png;base64,${pendingPng}`;
       pendingPng = undefined;
       shot.hidden = false;
@@ -528,7 +539,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (!(rect.width > 0 && rect.height > 0 && x >= 0 && x < selected.width && y >= 0 && y < selected.height)) return;
       const until = deadline;
       if (!until || now() >= until) { expirePreview(); return; }
-      clearPreview();
+      clearPreview(true);
       armExpiry(until);
       pendingRevision = selected.revision;
       pendingClick = review?.begin();
@@ -563,6 +574,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
       finally {
         if (request === preview) {
+          frames?.withdraw();
           if (current()) pendingClick?.("unconfirmed");
           pendingClick = undefined;
           clearTimeout(previewExpiry);
@@ -619,5 +631,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       return result;
     });
   }
-  return { element: root, supervise, refresh, screenshot, discardPreview, session, stop, dispose };
+  /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
+  const frame = { ready: () => frames?.ready() ?? Promise.resolve(), sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
+  return { element: root, supervise, refresh, screenshot, discardPreview, session, stop, dispose, frame };
 }
