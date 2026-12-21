@@ -986,5 +986,9 @@
   "runCost.expired": "Bu teklifin süresi doldu. Yenisini isteyin.",
   "runCost.mismatch": "Onay teklifle eşleşmiyor. Hiçbir şey başlatılmadı.",
   "runCost.stale": "Sınır değişti. Yeni teklifi inceleyin; hiçbir şey başlatılmadı.",
-  "runCost.failed": "Başlatma isteği başarısız oldu. Başlamış olabilir; yeniden denemeden önce çalıştırmalarınıza bakın."
+  "runCost.failed": "Başlatma isteği başarısız oldu. Başlamış olabilir; yeniden denemeden önce çalıştırmalarınıza bakın.",
+  "chat.convClose": "Sohbeti kapat ve toplamı göster",
+  "chat.convTotal": "Sohbet toplamı: {usd} ({calls} çağrı)",
+  "chat.convUnknown": "Sohbet toplamı: bilinmiyor. Maliyet henüz doğrulanamadı.",
+  "chat.convFailed": "Sohbet kapatılamadı. Tekrar dene."
 }

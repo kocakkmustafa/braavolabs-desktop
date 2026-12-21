@@ -986,5 +986,9 @@
   "runCost.expired": "Esta oferta caducó. Solicita una nueva.",
   "runCost.mismatch": "La aprobación no coincide con la oferta. No se inició nada.",
   "runCost.stale": "El límite cambió. Revisa la nueva oferta; no se inició nada.",
-  "runCost.failed": "La solicitud de inicio falló. Revisa tus ejecuciones antes de reintentar, por si sí se inició."
+  "runCost.failed": "La solicitud de inicio falló. Revisa tus ejecuciones antes de reintentar, por si sí se inició.",
+  "chat.convClose": "Cerrar el chat y mostrar el total",
+  "chat.convTotal": "Total del chat: {usd} ({calls} llamadas)",
+  "chat.convUnknown": "Total del chat: desconocido. Aún no se pudo confirmar el costo.",
+  "chat.convFailed": "No se pudo cerrar el chat. Inténtalo de nuevo."
 }

@@ -986,5 +986,9 @@
   "runCost.expired": "Cette offre a expiré. Demandez-en une nouvelle.",
   "runCost.mismatch": "L’approbation ne correspond pas à l’offre. Rien n’a démarré.",
   "runCost.stale": "La limite a changé. Examinez la nouvelle offre ; rien n’a démarré.",
-  "runCost.failed": "La demande de démarrage a échoué. Vérifiez vos exécutions avant de réessayer, au cas où elle aurait démarré."
+  "runCost.failed": "La demande de démarrage a échoué. Vérifiez vos exécutions avant de réessayer, au cas où elle aurait démarré.",
+  "chat.convClose": "Fermer le chat et afficher le total",
+  "chat.convTotal": "Total du chat : {usd} ({calls} appels)",
+  "chat.convUnknown": "Total du chat : inconnu. Le coût n'a pas pu être confirmé.",
+  "chat.convFailed": "Impossible de fermer le chat. Réessayez."
 }

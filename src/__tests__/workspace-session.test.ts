@@ -107,6 +107,7 @@ function fixture(mode = "cascade") {
     renderErrorCard: (_scroll: unknown, message: string, retry?: () => boolean) => { retries.push(retry); renderErrorCard(message); }, renderCascadeAnswer, renderCascadeInspector() {}, renderPlainAnswer, renderCompareAnswer, renderCompareInspector() {}, renderSourceInspector() {}, speakButton: () => null,
     renderStatusCard: (_s: unknown, _t: unknown, detail: string, see: unknown) => renderStatusCard(detail, see), changesPathInput, showTab,
     bumpActivity() {}, refreshSavings, removeThinking: (row: ReturnType<typeof element>) => row.remove(),
+    isChatConversationsEnabled: () => false, chatConversation: { ensure: async () => null, id: () => null, forget() {} }, renderConversationControl() {}, ApiError: client.ApiError,
     toCascadeView, toCompareView, cascade, startCompare, pollCompare, cancelCompare,
     resolveOllamaHost: () => "http://localhost:11434", resolveOllamaModel, ollamaChat,
     isDirectProvider: () => true, resolveDirectModel: () => "synthetic-model", directChat,

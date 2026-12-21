@@ -42,6 +42,9 @@ import {
   pollCompare,
   cancelCompare,
   cascade,
+  openChatConversation,
+  closeChatConversation,
+  chatConversationUsage,
   savings as savingsCall,
   listCompanies,
   listScheduledPipelines,
@@ -49,6 +52,7 @@ import {
   resumeCompany,
 } from "./client";
 import { beginSignIn, performSignOut } from "./session";
+import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
 import { chatLabels } from "./run-chat";
@@ -836,6 +840,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let daemonOnline = false;
   let daemonConversations: Conversation[] = [];
   let activeDaemonConv: Conversation | null = null;
+  // EK1-04 c (flag OFF): one server-issued conversation for the cloud chat; closed on demand.
+  const chatConversation = createChatConversation({
+    open: () => openChatConversation(cfg),
+    close: id => closeChatConversation(cfg, id),
+    usage: id => chatConversationUsage(cfg, id),
+  });
   let daemonTurn: { conversationId: string } | null = null;
   let daemonModelOptions: ModelOption[] = [];
   let migrationNote = "";
@@ -2520,6 +2530,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = null;
     activeDaemonConv = loaded.conversation;
+    chatConversation.forget();
     scroll.replaceChildren();
     for (const m of loaded.messages) {
       if (m.role === "user") {
@@ -2567,6 +2578,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = s;
     activeDaemonConv = null;
+    chatConversation.forget(); // another saved chat must not be billed to this conversation
     scroll.replaceChildren();
     for (const e of s.entries) {
       if (e.role === "user") scroll.append(el("div", "msg-user", e.text));
@@ -2589,6 +2601,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = null; // created lazily on first send, so empty chats don't pile up
     activeDaemonConv = null; // likewise created by the daemon on first send
+    chatConversation.forget(); // a new chat is a new conversation; the old one stays open server-side until closed
     scroll.replaceChildren();
     inspectorBody.replaceChildren(el("div", "inspector-empty", t("inspector.empty")));
     refreshSessionList();
@@ -2881,13 +2894,24 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const thinking = thinkingRow(t("chat.thinking", { n: 1 }));
         scroll.append(thinking);
         scrollToEnd();
-        const raw = await cascade(cfg, { prompt: wire }, { signal: controller.signal });
+        // Flag OFF: no id, the request is exactly what it always was. A failed open sends the plain body too.
+        const conversationId = isChatConversationsEnabled() ? await chatConversation.ensure() : null;
+        if (!ownsRun()) return;
+        let raw;
+        try {
+          raw = await cascade(cfg, conversationId ? { prompt: wire, conversationId } : { prompt: wire }, { signal: controller.signal });
+        } catch (e) {
+          // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
+          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) chatConversation.forget();
+          throw e;
+        }
         if (!ownsRun()) return;
         removeThinking(thinking);
         const view = toCascadeView(raw);
         showAnswerMotion(view.answer);
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
+        if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
         renderCascadeInspector(inspectorBody, view, t);
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
@@ -3374,6 +3398,28 @@ function renderErrorCard(scroll: HTMLElement, message: string, onRetry?: () => b
 }
 
 /** Tek durum kartı: sohbette yalnız bu; ayrıntı sağ panelde (ilke 4). */
+/** EK1-04 c: one control row under the newest cloud answer; shows the server total or "unknown", never zero. */
+function renderConversationControl(scroll: HTMLElement, t: Translator, conv: ReturnType<typeof createChatConversation>, isBusy: () => boolean): void {
+  for (const old of scroll.querySelectorAll(".conv-row")) old.remove();
+  const row = el("div", "conv-row");
+  const btn = el("button", "st-btn", t("chat.convClose")) as HTMLButtonElement;
+  btn.type = "button";
+  const out = el("span", "st-text");
+  out.setAttribute("role", "status");
+  btn.addEventListener("click", () => {
+    if (btn.disabled || isBusy()) return;
+    btn.disabled = true;
+    void conv.closeAndTotal().then(total => {
+      const d = conversationDisplay(total);
+      out.textContent = t(d.key, d.vars);
+      if (total === "failed") btn.disabled = false; // retryable; any other answer closed it
+      else btn.remove();
+    });
+  });
+  row.append(btn, out);
+  scroll.append(row);
+}
+
 function renderStatusCard(scroll: HTMLElement, t: Translator, detail: string, see: { target(): "changes" | "detail"; label(target: "changes" | "detail"): string; open(target: "changes" | "detail"): void }): void {
   const card = el("div", "status-card");
   const state = el("span", "st-state");

@@ -1011,5 +1011,9 @@
   "runCost.expired": "Ta oferta wygasła. Poproś o nową.",
   "runCost.mismatch": "Zatwierdzenie nie pasuje do oferty. Nic nie uruchomiono.",
   "runCost.stale": "Limit się zmienił. Sprawdź nową ofertę; nic nie uruchomiono.",
-  "runCost.failed": "Żądanie uruchomienia nie powiodło się. Sprawdź swoje uruchomienia przed ponowną próbą — mogło się rozpocząć."
+  "runCost.failed": "Żądanie uruchomienia nie powiodło się. Sprawdź swoje uruchomienia przed ponowną próbą — mogło się rozpocząć.",
+  "chat.convClose": "Zamknij czat i pokaż sumę",
+  "chat.convTotal": "Suma czatu: {usd} (wywołań: {calls})",
+  "chat.convUnknown": "Suma czatu: nieznana. Kosztu nie udało się jeszcze potwierdzić.",
+  "chat.convFailed": "Nie udało się zamknąć czatu. Spróbuj ponownie."
 }
