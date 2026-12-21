@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createExternalComputerIntake, type ExternalDeps } from "../computer-external";
 import type { ComputerAction, ComputerDriver } from "../computer";
-import { createMemoryGovernance } from "../governance";
+import { createMemoryGovernance, type ActionDetail } from "../governance";
 
 const NOW = 1_800_000_000_000;
 const base = (over: Record<string, unknown> = {}) => ({
@@ -142,10 +142,10 @@ describe("external computer intake", () => {
   it("with real governance the token is bound to the exact action and spends once", async () => {
     const gov = createMemoryGovernance();
     let seen: { kind: string; detail: Record<string, unknown> } | undefined;
-    const gate = async (kind: string, detail: never) => {
+    const gate = async (kind: string, detail: ActionDetail) => {
       const r = await gov.request(kind as never, detail);
       const { token } = await gov.approve(r.actionId);
-      seen = { kind, detail };
+      seen = { kind, detail: detail as Record<string, unknown> };
       return { ok: true as const, token };
     };
     const s = setup({ gate });
