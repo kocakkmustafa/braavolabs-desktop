@@ -986,5 +986,5 @@
   "runCost.expired": "Bu teklifin süresi doldu. Yenisini isteyin.",
   "runCost.mismatch": "Onay teklifle eşleşmiyor. Hiçbir şey başlatılmadı.",
   "runCost.stale": "Sınır değişti. Yeni teklifi inceleyin; hiçbir şey başlatılmadı.",
-  "runCost.failed": "Çalıştırma başlatılamadı. Hiçbir şey onaylanmadı."
+  "runCost.failed": "Başlatma isteği başarısız oldu. Başlamış olabilir; yeniden denemeden önce çalıştırmalarınıza bakın."
 }

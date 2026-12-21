@@ -66,6 +66,38 @@ it("unverified lists reasons, shows the set budget as not guaranteed, and cancel
   const b = mount(quote({}));
   b.panel.fire("keydown", { key: "Escape" });
   expect(await b.p).toBeNull();
-  b.buttons[0].fire("click", { isTrusted: true }); // already closed: no second resolution
   expect(b.panel.removed).toBe(true);
+});
+
+it("unverified approval stays locked until acknowledged and returns null consent", async () => {
+  const { p, panel, buttons } = mount(quote({ status: "unverified", upperBoundUsd: null, enforcedBy: null, unverifiedReasons: ["spend-cap-off"] }));
+  expect(buttons[0].disabled).toBe(true);
+  expect(buttons[0].text).toBe("Approve without a verified limit and start");
+  expect(buttons[0].text).not.toMatch(/USD/);
+  buttons[0].fire("click", { isTrusted: true });
+  expect(panel.removed).toBe(false);
+  const [ack] = panel.find("input");
+  ack.checked = true; ack.fire("change");
+  buttons[0].fire("click", { isTrusted: true });
+  expect(await p).toEqual({ approved: true, quoteId: "c".repeat(64), upperBoundUsd: null });
+});
+
+it("a second offer replaces the first (first resolves declined) and the dialog lapses at the TTL", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1);
+  try {
+    vi.stubGlobal("document", { createElement: (t: string) => new El(t) });
+    const host = new El("div");
+    const a = askRunCostConsent(host as never, quote({}), makeT("en"));
+    const b = askRunCostConsent(host as never, quote({ quoteId: "d".repeat(64) } as never), makeT("en"));
+    expect(await a).toBeNull();
+    expect((host.children[0] as El).removed).toBe(true);
+    let settled = false;
+    void b.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 10);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await b).toBeNull();
+    expect((host.children[1] as El).removed).toBe(true);
+  } finally { vi.useRealTimers(); }
 });

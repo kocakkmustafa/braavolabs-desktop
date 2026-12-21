@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  QUOTE_TTL_MS, buildConsent, fetchRunCostQuote, formatUsdDecimal, isRunCostConsentEnabled, offerView,
+  QUOTE_TTL_MS, buildConsent, fetchRunCostQuote, formatUsdDecimal, isRunCostConsentEnabled, localizeDecimal, offerView,
   parseRunCostQuote, startRunWithConsent, type CostOffer, type RunCostQuote,
 } from "../run-cost-consent";
 import { offerHeadline, reasonText } from "../run-cost-consent-ui";
@@ -87,6 +87,15 @@ describe("display", () => {
   });
 });
 
+it("localizes separators by string arithmetic so a point is not read as thousands", () => {
+  expect(localizeDecimal("1234.50", "en")).toBe("1,234.50");
+  expect(localizeDecimal("1234.50", "de")).toBe("1.234,50");
+  expect(localizeDecimal("5.00", "de")).toBe("5,00");
+  expect(localizeDecimal("1234567.0125", "fr").replace(/\s/g, " ")).toMatch(/^1 234 567,0125$/);
+  expect(() => localizeDecimal("5", "en")).toThrow();
+  expect(offerHeadline(offerView(offer(verified({ upperBoundUsd: "1234.500000", taskBudgetUsd: "1234.500000" }))), makeT("de"), "de")).toContain("USD 1.234,50");
+});
+
 describe("buildConsent", () => {
   const ok = { approved: true as const, quoteId: ID, upperBoundUsd: "5.000000" };
   it("builds consent only for the exact offer, unexpired, explicitly approved", () => {
@@ -144,13 +153,13 @@ describe("startRunWithConsent", () => {
     expect(r).toEqual({ status: "started", run: { runId: "r1" } });
     expect(f.calls[1]).toEqual({ path: "/pipelines/p1/run", body: { budget: { maxUsd: 5 }, costConsent: { quoteId: ID, upperBoundUsd: "5.000000" } } });
   });
-  it("uses paired-review when asked and sends null consent for an unknown limit", async () => {
+  it("sends null consent for an unknown limit and passes the run input through", async () => {
     const f = fake({
       "/pipelines/p1/cost-quote": () => ({ status: 200, body: { quote: unbounded(), consentRequired: true } }),
-      "/pipelines/p1/paired-review": () => ({ status: 200, body: {} }),
+      "/pipelines/p1/run": () => ({ status: 200, body: {} }),
     });
-    await startRunWithConsent({ cfg, pipelineId: "p1", paired: true, fetchImpl: f.fetchImpl, ask: async (v, o) => { expect(v.amount).toBeNull(); return approve(o); } });
-    expect(f.calls[1].body).toEqual({ costConsent: { quoteId: ID, upperBoundUsd: null } });
+    await startRunWithConsent({ cfg, pipelineId: "p1", input: { q: 1 }, fetchImpl: f.fetchImpl, ask: async (v, o) => { expect(v.amount).toBeNull(); return approve(o); } });
+    expect(f.calls[1].body).toEqual({ input: { q: 1 }, costConsent: { quoteId: ID, upperBoundUsd: null } });
   });
   it("does not start when declined, mismatched or expired", async () => {
     const routes = {

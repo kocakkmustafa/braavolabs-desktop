@@ -5,8 +5,8 @@
  * Unknown or unverified limits additionally need an acknowledgement box, and
  * the amount is never rendered for them (null is never shown as zero).
  */
-import type { Translator } from "./i18n";
-import { offerView, type Approval, type CostOffer, type OfferView, type ConsentRefusal } from "./run-cost-consent";
+import { getLocale, type Translator } from "./i18n";
+import { QUOTE_TTL_MS, localizeDecimal, offerView, type Approval, type CostOffer, type OfferView, type ConsentRefusal } from "./run-cost-consent";
 
 const REASON_KEYS: Readonly<Record<string, string>> = {
   "spend-cap-off": "runCost.reason.capOff",
@@ -22,9 +22,9 @@ export function reasonText(code: string, t: Translator): string {
   return t(REASON_KEYS[code] ?? "runCost.reason.other");
 }
 
-export function offerHeadline(view: OfferView, t: Translator): string {
-  if (view.kind === "verified" && view.amount !== null) return t("runCost.verified", { amount: view.amount });
-  if (view.kind === "unverified" && view.setBudget !== null) return t("runCost.unverified", { amount: view.setBudget });
+export function offerHeadline(view: OfferView, t: Translator, locale: string = getLocale()): string {
+  if (view.kind === "verified" && view.amount !== null) return t("runCost.verified", { amount: localizeDecimal(view.amount, locale) });
+  if (view.kind === "unverified" && view.setBudget !== null) return t("runCost.unverified", { amount: localizeDecimal(view.setBudget, locale) });
   return t("runCost.unbounded");
 }
 
@@ -33,13 +33,16 @@ export function refusalText(reason: ConsentRefusal | "stale" | "failed", t: Tran
     case "expired": return t("runCost.expired");
     case "mismatch": return t("runCost.mismatch");
     case "stale": return t("runCost.stale");
-    case "not-approved": return t("runCost.cancel");
+    case "not-approved": return t("runCost.mismatch");
     default: return t("runCost.failed");
   }
 }
 
 /** Mounts the dialog under `host`; resolves null on Cancel/close and removes itself either way. */
-export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Translator): Promise<Approval | null> {
+let openDialog: (() => void) | null = null;
+
+export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Translator, locale: string = getLocale()): Promise<Approval | null> {
+  openDialog?.(); // one offer on screen at a time; the older one resolves to "declined"
   const view = offerView(offer);
   const quoteId = offer.quote.quoteId;
   const upperBoundUsd = offer.quote.upperBoundUsd;
@@ -47,13 +50,14 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
     const panel = document.createElement("div");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
-    panel.setAttribute("aria-label", t("runCost.title"));
+    panel.setAttribute("aria-labelledby", "run-cost-title");
+    panel.setAttribute("tabindex", "-1");
     const title = document.createElement("h2");
+    title.setAttribute("id", "run-cost-title");
     title.textContent = t("runCost.title");
     const headline = document.createElement("p");
-    headline.setAttribute("role", "status");
     headline.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
-    headline.textContent = offerHeadline(view, t);
+    headline.textContent = offerHeadline(view, t, locale);
     panel.append(title, headline);
     if (view.reasons.length) {
       const head = document.createElement("p");
@@ -68,7 +72,7 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
     }
     const approve = document.createElement("button");
     const verified = view.kind === "verified" && view.amount !== null;
-    approve.textContent = verified ? t("runCost.approveVerified", { amount: view.amount as string }) : t("runCost.approveUnverified");
+    approve.textContent = verified ? t("runCost.approveVerified", { amount: localizeDecimal(view.amount as string, locale) }) : t("runCost.approveUnverified");
     let ack: HTMLInputElement | null = null;
     if (!verified) {
       ack = document.createElement("input");
@@ -82,20 +86,33 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
     const cancel = document.createElement("button");
     cancel.textContent = t("runCost.cancel");
     let done = false;
+    const previous = (globalThis as { document?: { activeElement?: { focus?: () => void } | null } }).document?.activeElement ?? null;
+    const onKey = (e: Event) => { if ((e as KeyboardEvent).key === "Escape") finish(null); };
     const finish = (value: Approval | null) => {
       if (done) return;
       done = true;
+      clearTimeout(lapse);
+      if (openDialog === close) openDialog = null;
+      document.removeEventListener?.("keydown", onKey);
       panel.remove();
+      try { previous?.focus?.(); } catch { /* focus restore is best effort */ }
       resolve(value);
     };
+    const close = () => finish(null);
+    // The offer lapses on screen too, so nobody approves an expired figure.
+    const lapse = setTimeout(close, Math.max(0, QUOTE_TTL_MS - (Date.now() - offer.fetchedAt)));
+    openDialog = close;
     // Only a real user click approves; a synthetic event cannot.
     approve.addEventListener("click", (e: Event) => {
       if (!e.isTrusted || approve.disabled || (ack && !ack.checked)) return;
       finish({ approved: true, quoteId, upperBoundUsd });
     });
     cancel.addEventListener("click", () => finish(null));
-    panel.addEventListener("keydown", (e: Event) => { if ((e as KeyboardEvent).key === "Escape") finish(null); });
+    // Escape works wherever focus is, since the dialog is modal.
+    panel.addEventListener("keydown", onKey);
+    document.addEventListener?.("keydown", onKey);
     panel.append(approve, cancel);
     host.append(panel);
+    (panel as { focus?: () => void }).focus?.();
   });
 }

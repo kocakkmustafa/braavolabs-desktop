@@ -1011,5 +1011,5 @@
   "runCost.expired": "此报价已过期。请重新获取。",
   "runCost.mismatch": "批准与报价不一致。未开始任何运行。",
   "runCost.stale": "上限已变化。请查看新报价；未开始任何运行。",
-  "runCost.failed": "无法开始运行。未批准任何内容。"
+  "runCost.failed": "启动请求失败。重试之前请先查看你的运行记录，它可能已经开始。"
 }

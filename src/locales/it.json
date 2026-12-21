@@ -1011,5 +1011,5 @@
   "runCost.expired": "Questa offerta è scaduta. Richiedine una nuova.",
   "runCost.mismatch": "L’approvazione non corrisponde all’offerta. Non è stato avviato nulla.",
   "runCost.stale": "Il limite è cambiato. Controlla la nuova offerta; non è stato avviato nulla.",
-  "runCost.failed": "Impossibile avviare l’esecuzione. Non è stato approvato nulla."
+  "runCost.failed": "La richiesta di avvio non è riuscita. Controlla le tue esecuzioni prima di riprovare, nel caso sia partita."
 }

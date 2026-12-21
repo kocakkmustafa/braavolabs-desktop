@@ -967,7 +967,7 @@
   "computer.stall.agent": "The agent did not finish in time and this step was cancelled. Press Stop, or take control yourself.",
   "computer.stall.driver": "The local computer driver is not answering. Nothing will run until it answers. Try again, or press Stop.",
   "runCost.title": "Confirmer la limite de coût de cette exécution",
-  "runCost.verified": "Limite supérieure vérifiée : USD {amount}. Cette exécution ne peut pas dépenser plus avec vos clés de fournisseur.",
+  "runCost.verified": "Limite supérieure vérifiée : USD {amount}. Cette exécution ne peut pas dépenser plus que ce montant avec vos clés de fournisseur.",
   "runCost.unverified": "Non vérifié. Votre budget de tâche est de USD {amount}, mais ce n’est pas une limite garantie.",
   "runCost.unbounded": "Limite supérieure inconnue. Aucun budget de tâche n’est défini : rien ne limite la dépense de cette exécution.",
   "runCost.reasonsHead": "Pourquoi ce n’est pas vérifié",
@@ -986,5 +986,5 @@
   "runCost.expired": "Cette offre a expiré. Demandez-en une nouvelle.",
   "runCost.mismatch": "L’approbation ne correspond pas à l’offre. Rien n’a démarré.",
   "runCost.stale": "La limite a changé. Examinez la nouvelle offre ; rien n’a démarré.",
-  "runCost.failed": "L’exécution n’a pas pu démarrer. Rien n’a été approuvé."
+  "runCost.failed": "La demande de démarrage a échoué. Vérifiez vos exécutions avant de réessayer, au cas où elle aurait démarré."
 }

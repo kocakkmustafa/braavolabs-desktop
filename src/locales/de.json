@@ -967,7 +967,7 @@
   "computer.stall.agent": "The agent did not finish in time and this step was cancelled. Press Stop, or take control yourself.",
   "computer.stall.driver": "The local computer driver is not answering. Nothing will run until it answers. Try again, or press Stop.",
   "runCost.title": "Kostenlimit dieses Laufs bestätigen",
-  "runCost.verified": "Geprüfte Obergrenze: USD {amount}. Dieser Lauf kann mit Ihren Anbieter-Schlüsseln nicht mehr ausgeben.",
+  "runCost.verified": "Geprüfte Obergrenze: USD {amount}. Dieser Lauf kann mit Ihren Anbieter-Schlüsseln nicht mehr als diesen Betrag ausgeben.",
   "runCost.unverified": "Nicht geprüft. Ihr Aufgabenbudget beträgt USD {amount}, ist aber kein garantiertes Limit.",
   "runCost.unbounded": "Obergrenze unbekannt. Es gibt kein Aufgabenbudget, daher begrenzt nichts die Ausgaben dieses Laufs.",
   "runCost.reasonsHead": "Warum nicht geprüft",
@@ -986,5 +986,5 @@
   "runCost.expired": "Dieses Angebot ist abgelaufen. Fordern Sie ein neues an.",
   "runCost.mismatch": "Die Genehmigung passt nicht zum Angebot. Es wurde nichts gestartet.",
   "runCost.stale": "Das Limit hat sich geändert. Prüfen Sie das neue Angebot; es wurde nichts gestartet.",
-  "runCost.failed": "Der Lauf konnte nicht gestartet werden. Nichts wurde genehmigt."
+  "runCost.failed": "Die Startanfrage ist fehlgeschlagen. Prüfen Sie Ihre Läufe, bevor Sie es erneut versuchen – der Lauf könnte gestartet sein."
 }

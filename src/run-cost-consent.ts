@@ -3,7 +3,7 @@
  *
  * The platform (#792) answers POST /pipelines/:id/cost-quote with the upper
  * limit of what a run may spend on the customer's own provider keys, and with
- * RUN_COST_CONSENT on, POST /pipelines/:id/run (and /paired-review) only starts
+ * RUN_COST_CONSENT on, POST /pipelines/:id/run only starts
  * a run whose body echoes that quote as `costConsent: { quoteId, upperBoundUsd }`.
  *
  * This module is the desktop's side of that contract, fail closed:
@@ -94,6 +94,24 @@ export function formatUsdDecimal(value: string): string {
   return `${whole}.${trimmed}`;
 }
 
+/**
+ * Shows an ASCII amount from formatUsdDecimal with the locale's own group and
+ * decimal separators, by string arithmetic (no float): "1234.50" in de is
+ * "1.234,50", so a decimal point is never mistaken for a thousands separator.
+ */
+export function localizeDecimal(ascii: string, locale: string): string {
+  const m = /^(\d+)\.(\d+)$/.exec(ascii);
+  if (!m) throw new Error("Invalid USD amount");
+  let group = ",";
+  let decimal = ".";
+  try {
+    const parts = new Intl.NumberFormat(locale, { useGrouping: true }).formatToParts(12345.6);
+    group = parts.find(p => p.type === "group")?.value ?? group;
+    decimal = parts.find(p => p.type === "decimal")?.value ?? decimal;
+  } catch { /* unknown locale: keep ASCII separators */ }
+  return m[1].replace(/\B(?=(\d{3})+$)/g, group) + decimal + m[2];
+}
+
 export interface CostOffer {
   quote: RunCostQuote;
   /** When the quote was received (ms); the offer expires QUOTE_TTL_MS later. */
@@ -179,7 +197,8 @@ export type StartOutcome =
 export interface StartDeps extends Net {
   pipelineId: string;
   budget?: unknown;
-  paired?: boolean;
+  /** The run request's own `input`, passed through unchanged. */
+  input?: unknown;
   /** Shows the offer and returns the person's approval, or null when they decline or close it. */
   ask: (view: OfferView, offer: CostOffer) => Promise<Approval | null>;
   now?: () => number;
@@ -202,8 +221,14 @@ export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
     if (!built.ok) return { status: "refused", reason: built.reason };
     costConsent = built.consent;
   }
-  const path = `${pipelinePath(d.pipelineId)}/${d.paired ? "paired-review" : "run"}`;
-  const body: Record<string, unknown> = { ...(d.budget === undefined ? {} : { budget: d.budget }), ...(costConsent ? { costConsent } : {}) };
+  // /paired-review is deliberately not offered: the platform accepts only `pairedStep` there
+  // (paired-task.ts rejects any other key), so consent cannot be sent on that route yet.
+  const path = `${pipelinePath(d.pipelineId)}/run`;
+  const body: Record<string, unknown> = {
+    ...(d.budget === undefined ? {} : { budget: d.budget }),
+    ...(d.input === undefined ? {} : { input: d.input }),
+    ...(costConsent ? { costConsent } : {}),
+  };
   let res: RawResult;
   try {
     res = await apiFetch(path, { cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, signal: d.signal, method: "POST", raw: true, body });

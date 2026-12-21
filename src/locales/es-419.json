@@ -986,5 +986,5 @@
   "runCost.expired": "Esta oferta caducó. Solicita una nueva.",
   "runCost.mismatch": "La aprobación no coincide con la oferta. No se inició nada.",
   "runCost.stale": "El límite cambió. Revisa la nueva oferta; no se inició nada.",
-  "runCost.failed": "No se pudo iniciar la ejecución. No se aprobó nada."
+  "runCost.failed": "La solicitud de inicio falló. Revisa tus ejecuciones antes de reintentar, por si sí se inició."
 }
