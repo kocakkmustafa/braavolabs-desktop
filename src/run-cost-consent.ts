@@ -1,0 +1,220 @@
+/**
+ * MAL-02 (BRA-426) desktop: pre-run cost offer and explicit consent.
+ *
+ * The platform (#792) answers POST /pipelines/:id/cost-quote with the upper
+ * limit of what a run may spend on the customer's own provider keys, and with
+ * RUN_COST_CONSENT on, POST /pipelines/:id/run (and /paired-review) only starts
+ * a run whose body echoes that quote as `costConsent: { quoteId, upperBoundUsd }`.
+ *
+ * This module is the desktop's side of that contract, fail closed:
+ *  - an unknown limit is `null` and is never rendered or sent as zero; an
+ *    explicit "0.000000" is a different, verified quote;
+ *  - the amount is a decimal string, never a float;
+ *  - consent is built only from an explicit approval of exactly the offered
+ *    quote id and amount, and is refused once the offer is older than
+ *    QUOTE_TTL_MS (the server quote has no expiry; the desktop adds one so a
+ *    stale screen cannot approve) or when anything differs from the offer;
+ *  - a stale/required answer from the server is surfaced with its fresh quote
+ *    for a new, separate approval; it is never re-approved automatically.
+ *
+ * Desktop flag `bv.flags.runCostConsent` (OFF). Nothing here calls a provider
+ * or spends anything; the only requests are the quote (read only) and the run
+ * start the caller asked for.
+ */
+import { apiFetch, type RawResult } from "./client";
+import type { Config } from "./config";
+
+export const RUN_COST_CONSENT_FLAG_KEY = "bv.flags.runCostConsent";
+/** Client-side offer lifetime. The server's quote id never expires on its own. */
+export const QUOTE_TTL_MS = 5 * 60_000;
+export const RUN_COST_QUOTE_VERSION = "run-cost-quote.v1";
+
+export interface FlagStorage { getItem(key: string): string | null }
+
+/** Only the literal "1" enables the surface. Missing or unreadable storage = off. */
+export function isRunCostConsentEnabled(storage?: FlagStorage): boolean {
+  try {
+    const s = storage ?? (globalThis as { localStorage?: FlagStorage }).localStorage;
+    return s?.getItem(RUN_COST_CONSENT_FLAG_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export type CostBoundStatus = "verified" | "unverified" | "unbounded";
+
+export interface RunCostQuote {
+  version: typeof RUN_COST_QUOTE_VERSION;
+  pipelineId: string;
+  status: CostBoundStatus;
+  /** Decimal USD string with 6 places, only when status is "verified". */
+  upperBoundUsd: string | null;
+  taskBudgetUsd: string | null;
+  enforcedBy: "provider-spend-cap" | null;
+  unverifiedReasons: string[];
+  quoteId: string;
+}
+
+export interface RunCostConsent { quoteId: string; upperBoundUsd: string | null }
+
+const DECIMAL = /^\d{1,12}\.\d{6}$/;
+const QUOTE_ID = /^[0-9a-f]{64}$/;
+const REASON = /^[a-z0-9][a-z0-9-]{0,80}$/;
+
+/** Strict parse of the server quote. Anything off-contract is rejected (null), never repaired. */
+export function parseRunCostQuote(raw: unknown, pipelineId?: string): RunCostQuote | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const q = raw as Record<string, unknown>;
+  if (q.version !== RUN_COST_QUOTE_VERSION) return null;
+  if (typeof q.pipelineId !== "string" || !q.pipelineId || (pipelineId !== undefined && q.pipelineId !== pipelineId)) return null;
+  if (q.status !== "verified" && q.status !== "unverified" && q.status !== "unbounded") return null;
+  if (typeof q.quoteId !== "string" || !QUOTE_ID.test(q.quoteId)) return null;
+  const upper = q.upperBoundUsd;
+  const budget = q.taskBudgetUsd;
+  if (upper !== null && (typeof upper !== "string" || !DECIMAL.test(upper))) return null;
+  if (budget !== null && (typeof budget !== "string" || !DECIMAL.test(budget))) return null;
+  if (!Array.isArray(q.unverifiedReasons) || q.unverifiedReasons.length > 32
+    || q.unverifiedReasons.some(r => typeof r !== "string" || !REASON.test(r))) return null;
+  // Status and amounts must agree; a mixed answer is not an offer.
+  if (q.status === "verified" && (upper === null || upper !== budget || q.enforcedBy !== "provider-spend-cap" || q.unverifiedReasons.length)) return null;
+  if (q.status === "unverified" && (upper !== null || budget === null || q.enforcedBy !== null || !q.unverifiedReasons.length)) return null;
+  if (q.status === "unbounded" && (upper !== null || budget !== null || q.enforcedBy !== null || q.unverifiedReasons.length)) return null;
+  return {
+    version: RUN_COST_QUOTE_VERSION, pipelineId: q.pipelineId, status: q.status, upperBoundUsd: upper,
+    taskBudgetUsd: budget, enforcedBy: q.enforcedBy as RunCostQuote["enforcedBy"],
+    unverifiedReasons: [...(q.unverifiedReasons as string[])], quoteId: q.quoteId,
+  };
+}
+
+/** "5.000000" → "5.00", "0.012500" → "0.0125". String arithmetic only. */
+export function formatUsdDecimal(value: string): string {
+  if (!DECIMAL.test(value)) throw new Error("Invalid USD amount");
+  const [whole, frac] = value.split(".");
+  const trimmed = frac.replace(/0+$/, "").padEnd(2, "0");
+  return `${whole}.${trimmed}`;
+}
+
+export interface CostOffer {
+  quote: RunCostQuote;
+  /** When the quote was received (ms); the offer expires QUOTE_TTL_MS later. */
+  fetchedAt: number;
+}
+
+/** What the screen shows. `amount` is null unless the limit is verified; null is never zero. */
+export interface OfferView {
+  kind: CostBoundStatus;
+  amount: string | null;
+  /** The task budget as set when it is not a verified limit; informational only. */
+  setBudget: string | null;
+  reasons: string[];
+}
+
+export function offerView(offer: CostOffer): OfferView {
+  const { quote } = offer;
+  return {
+    kind: quote.status,
+    amount: quote.status === "verified" && quote.upperBoundUsd !== null ? formatUsdDecimal(quote.upperBoundUsd) : null,
+    setBudget: quote.status === "unverified" && quote.taskBudgetUsd !== null ? formatUsdDecimal(quote.taskBudgetUsd) : null,
+    reasons: quote.unverifiedReasons,
+  };
+}
+
+export function isOfferExpired(offer: CostOffer, now: number): boolean {
+  return !Number.isFinite(now) || !Number.isFinite(offer.fetchedAt) || now < offer.fetchedAt || now - offer.fetchedAt >= QUOTE_TTL_MS;
+}
+
+export type ConsentRefusal = "not-approved" | "expired" | "mismatch";
+
+/**
+ * The approval the person gave: the literal `true` plus the exact quote id and
+ * amount shown on the screen they approved. Anything else is no consent.
+ */
+export interface Approval { approved: boolean; quoteId: string; upperBoundUsd: string | null }
+
+export function buildConsent(offer: CostOffer, approval: Approval, now: number):
+  { ok: true; consent: RunCostConsent } | { ok: false; reason: ConsentRefusal } {
+  if (approval.approved !== true) return { ok: false, reason: "not-approved" };
+  if (isOfferExpired(offer, now)) return { ok: false, reason: "expired" };
+  if (approval.quoteId !== offer.quote.quoteId || approval.upperBoundUsd !== offer.quote.upperBoundUsd) {
+    return { ok: false, reason: "mismatch" };
+  }
+  return { ok: true, consent: { quoteId: offer.quote.quoteId, upperBoundUsd: offer.quote.upperBoundUsd } };
+}
+
+type Net = { cfg: Config; save?: (c: Config) => void | Promise<void>; fetchImpl?: (url: string, init?: any) => Promise<any>; signal?: AbortSignal };
+
+const pipelinePath = (id: string) => `/pipelines/${encodeURIComponent(id)}`;
+
+export type QuoteResult =
+  | { ok: true; offer: CostOffer; consentRequired: boolean }
+  | { ok: false; reason: "unavailable" | "malformed" };
+
+/** Read-only: no quota claim, no Run, no provider call. */
+export async function fetchRunCostQuote(o: Net & { pipelineId: string; budget?: unknown; now?: () => number }): Promise<QuoteResult> {
+  let res: RawResult;
+  try {
+    res = await apiFetch(`${pipelinePath(o.pipelineId)}/cost-quote`, {
+      cfg: o.cfg, save: o.save, fetchImpl: o.fetchImpl, signal: o.signal, method: "POST", raw: true,
+      body: o.budget === undefined ? {} : { budget: o.budget },
+    });
+  } catch {
+    return { ok: false, reason: "unavailable" };
+  }
+  if (res.status !== 200) return { ok: false, reason: "unavailable" };
+  const body = res.body as { quote?: unknown; consentRequired?: unknown } | null;
+  const quote = parseRunCostQuote(body?.quote, o.pipelineId);
+  if (!quote || typeof body?.consentRequired !== "boolean") return { ok: false, reason: "malformed" };
+  return { ok: true, consentRequired: body.consentRequired, offer: { quote, fetchedAt: (o.now ?? Date.now)() } };
+}
+
+export type StartOutcome =
+  | { status: "started"; run: unknown }
+  | { status: "declined" }
+  | { status: "refused"; reason: ConsentRefusal }
+  /** The server's quote changed (or consent was missing): show `offer` again for a new approval. */
+  | { status: "reoffer"; offer: CostOffer | null }
+  | { status: "quote-failed"; reason: "unavailable" | "malformed" }
+  | { status: "failed"; httpStatus: number };
+
+export interface StartDeps extends Net {
+  pipelineId: string;
+  budget?: unknown;
+  paired?: boolean;
+  /** Shows the offer and returns the person's approval, or null when they decline or close it. */
+  ask: (view: OfferView, offer: CostOffer) => Promise<Approval | null>;
+  now?: () => number;
+}
+
+/**
+ * Quote → explicit approval → start with that exact consent. With the server
+ * flag off (consentRequired=false) the start is sent without costConsent, as
+ * before, and no approval is asked for.
+ */
+export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
+  const now = d.now ?? Date.now;
+  const q = await fetchRunCostQuote({ ...d, now });
+  if (!q.ok) return { status: "quote-failed", reason: q.reason };
+  let costConsent: RunCostConsent | undefined;
+  if (q.consentRequired) {
+    const approval = await d.ask(offerView(q.offer), q.offer);
+    if (!approval) return { status: "declined" };
+    const built = buildConsent(q.offer, approval, now());
+    if (!built.ok) return { status: "refused", reason: built.reason };
+    costConsent = built.consent;
+  }
+  const path = `${pipelinePath(d.pipelineId)}/${d.paired ? "paired-review" : "run"}`;
+  const body: Record<string, unknown> = { ...(d.budget === undefined ? {} : { budget: d.budget }), ...(costConsent ? { costConsent } : {}) };
+  let res: RawResult;
+  try {
+    res = await apiFetch(path, { cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, signal: d.signal, method: "POST", raw: true, body });
+  } catch {
+    return { status: "failed", httpStatus: 0 };
+  }
+  if (res.status >= 200 && res.status < 300) return { status: "started", run: res.body };
+  const b = res.body as { code?: unknown; details?: { quote?: unknown } } | null;
+  if (res.status === 409 && (b?.code === "cost-consent-stale" || b?.code === "cost-consent-required")) {
+    const fresh = parseRunCostQuote(b.details?.quote, d.pipelineId);
+    return { status: "reoffer", offer: fresh ? { quote: fresh, fetchedAt: now() } : null };
+  }
+  return { status: "failed", httpStatus: res.status };
+}
