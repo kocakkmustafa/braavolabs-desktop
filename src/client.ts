@@ -560,15 +560,15 @@ export async function cascade(
 type ConvOpts = { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void> };
 /** POST /research/conversations (EK1-04 c, flag OFF) → 201 {id}; the server issues the id. */
 export async function openChatConversation(cfg: Config, o: ConvOpts = {}): Promise<any> {
-  return apiFetch("/research/conversations", { method: "POST", body: {}, cfg, fetchImpl: o.fetchImpl, save: o.save });
+  return withinRequestBudget(signal => apiFetch("/research/conversations", { method: "POST", body: {}, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), { timeoutMs: 15000 });
 }
 /** POST /research/conversations/:id/close → {id, closed: true}; repeating it answers the same. */
 export async function closeChatConversation(cfg: Config, id: string, o: ConvOpts = {}): Promise<any> {
-  return apiFetch(`/research/conversations/${encodeURIComponent(id)}/close`, { method: "POST", body: {}, cfg, fetchImpl: o.fetchImpl, save: o.save });
+  return withinRequestBudget(signal => apiFetch(`/research/conversations/${encodeURIComponent(id)}/close`, { method: "POST", body: {}, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), { timeoutMs: 15000 });
 }
 /** GET /research/conversations/:id/usage → conversation-usage.v1, parsed by conversation-usage.ts. */
 export async function chatConversationUsage(cfg: Config, id: string, o: ConvOpts = {}): Promise<any> {
-  return apiFetch(`/research/conversations/${encodeURIComponent(id)}/usage`, { cfg, fetchImpl: o.fetchImpl, save: o.save });
+  return withinRequestBudget(signal => apiFetch(`/research/conversations/${encodeURIComponent(id)}/usage`, { cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), { timeoutMs: 15000 });
 }
 
 /** POST /auth/logout — best-effort server-side refresh-token revocation. Sends

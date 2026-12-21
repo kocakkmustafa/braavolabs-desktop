@@ -2530,6 +2530,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = null;
     activeDaemonConv = loaded.conversation;
+    chatConversation.forget();
     scroll.replaceChildren();
     for (const m of loaded.messages) {
       if (m.role === "user") {
@@ -2577,6 +2578,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = s;
     activeDaemonConv = null;
+    chatConversation.forget(); // another saved chat must not be billed to this conversation
     scroll.replaceChildren();
     for (const e of s.entries) {
       if (e.role === "user") scroll.append(el("div", "msg-user", e.text));
@@ -2900,7 +2902,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           raw = await cascade(cfg, conversationId ? { prompt: wire, conversationId } : { prompt: wire }, { signal: controller.signal });
         } catch (e) {
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
-          if (conversationId && e instanceof ApiError && e.status === 409) chatConversation.forget();
+          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) chatConversation.forget();
           throw e;
         }
         if (!ownsRun()) return;
@@ -2909,7 +2911,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         showAnswerMotion(view.answer);
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
-        if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation);
+        if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
         renderCascadeInspector(inspectorBody, view, t);
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
@@ -3397,7 +3399,7 @@ function renderErrorCard(scroll: HTMLElement, message: string, onRetry?: () => b
 
 /** Tek durum kartı: sohbette yalnız bu; ayrıntı sağ panelde (ilke 4). */
 /** EK1-04 c: one control row under the newest cloud answer; shows the server total or "unknown", never zero. */
-function renderConversationControl(scroll: HTMLElement, t: Translator, conv: ReturnType<typeof createChatConversation>): void {
+function renderConversationControl(scroll: HTMLElement, t: Translator, conv: ReturnType<typeof createChatConversation>, isBusy: () => boolean): void {
   for (const old of scroll.querySelectorAll(".conv-row")) old.remove();
   const row = el("div", "conv-row");
   const btn = el("button", "st-btn", t("chat.convClose")) as HTMLButtonElement;
@@ -3405,7 +3407,7 @@ function renderConversationControl(scroll: HTMLElement, t: Translator, conv: Ret
   const out = el("span", "st-text");
   out.setAttribute("role", "status");
   btn.addEventListener("click", () => {
-    if (btn.disabled) return;
+    if (btn.disabled || isBusy()) return;
     btn.disabled = true;
     void conv.closeAndTotal().then(total => {
       const d = conversationDisplay(total);

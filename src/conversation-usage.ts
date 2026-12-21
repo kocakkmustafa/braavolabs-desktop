@@ -59,7 +59,8 @@ export function parseConversationUsage(raw: unknown, id: string): ConversationTo
   if (typeof r.totalMicroUsd !== "string") return unreadable;
   const usd = microUsdToDollars(r.totalMicroUsd);
   if (usd === null) return unreadable;
-  const calls = typeof r.calls === "number" && Number.isSafeInteger(r.calls) && r.calls >= 0 ? r.calls : 0;
+  if (typeof r.calls !== "number" || !Number.isSafeInteger(r.calls) || r.calls < 0) return unreadable; // doubtful shape is unknown, never "0 calls"
+  const calls = r.calls;
   return { kind: "total", usd, calls };
 }
 
@@ -78,10 +79,12 @@ export interface ConversationApi {
 /** One open conversation at a time, in memory only. */
 export function createChatConversation(api: ConversationApi) {
   let current: string | null = null;
+  let closing = false;
   return {
     id: () => current,
     /** The id to attach, opening one on the first chat call. Best effort: null sends the plain legacy body. */
     async ensure(): Promise<string | null> {
+      if (closing) return null; // a close is in flight: this call goes out without an id rather than onto a closing conversation
       if (current) return current;
       const id = await api.open().then(parseConversationId, () => null);
       if (id) current = id;
@@ -93,7 +96,8 @@ export function createChatConversation(api: ConversationApi) {
       const id = current;
       if (!id) return "failed";
       let closed = false;
-      try { closed = parseConversationClosed(await api.close(id), id); } catch { closed = false; }
+      closing = true;
+      try { closed = parseConversationClosed(await api.close(id), id); } catch { closed = false; } finally { closing = false; }
       if (!closed) return "failed";
       if (current === id) current = null; // a newer conversation is not ours to drop
       return api.usage(id).then(raw => parseConversationUsage(raw, id), (): ConversationTotal => ({ kind: "unknown", reason: "unreadable" }));

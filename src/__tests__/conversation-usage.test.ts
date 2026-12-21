@@ -45,7 +45,7 @@ describe("parsers", () => {
     const unk = { kind: "unknown", reason: "unreadable" };
     for (const bad of [null, "x", {}, matched({ version: "v2" }), matched({ conversationId: "o" }), matched({ closed: false }),
       matched({ final: false }), matched({ openCalls: 1 }), matched({ totalMicroUsd: null }), matched({ totalMicroUsd: 5 }),
-      matched({ totalMicroUsd: "-5" }), u("weird")]) expect(parseConversationUsage(bad, ID)).toEqual(unk);
+      matched({ totalMicroUsd: "-5" }), matched({ calls: "2" }), matched({ calls: -1 }), u("weird")]) expect(parseConversationUsage(bad, ID)).toEqual(unk);
   });
   it("display keys", () => {
     expect(conversationDisplay({ kind: "total", usd: "$1.00", calls: 1 })).toEqual({ key: "chat.convTotal", vars: { usd: "$1.00", calls: 1 } });
@@ -84,22 +84,6 @@ describe("controller", () => {
     await c.ensure();
     expect(await c.closeAndTotal()).toEqual({ kind: "unknown", reason: "unreadable" });
   });
-  it("closing does not drop a newer conversation", async () => {
-    const ID2 = "99999999-2222-4333-8444-555555555555";
-    let release!: () => void;
-    const gate = new Promise<void>(r => { release = r; });
-    let n = 0;
-    const c = createChatConversation({
-      open: async () => ({ id: ++n === 1 ? ID : ID2 }),
-      close: async id => { await gate; return { id, closed: true }; },
-      usage: async () => matched(),
-    });
-    await c.ensure();
-    const pending = c.closeAndTotal();
-    c.forget(); await c.ensure();
-    release(); await pending;
-    expect(c.id()).toBe(ID2);
-  });
 });
 
 describe("client calls", () => {
@@ -121,5 +105,19 @@ describe("client calls", () => {
     ]);
     expect(JSON.parse(seen[1].body!)).toEqual({ prompt: "q", conversationId: ID });
     expect(JSON.parse(seen[2].body!)).toEqual({ prompt: "q" });
+  });
+});
+
+describe("close in flight", () => {
+  it("a send during a close goes out without an id", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const c = createChatConversation({
+      open: async () => ({ id: ID }), close: async id => { await gate; return { id, closed: true }; }, usage: async () => matched(),
+    });
+    await c.ensure();
+    const pending = c.closeAndTotal();
+    expect(await c.ensure()).toBeNull();
+    release(); await pending;
   });
 });
