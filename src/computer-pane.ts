@@ -51,9 +51,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const driver = tauriComputerDriver(invoke, stepEnabled);
   // BIL-05: redacted approval frame. OFF by default; uploads only through an installed port.
   const frames = (() => {
-    try { if (!stepEnabled || globalThis.localStorage?.getItem("bv.flags.approvalFrame") !== "1") return undefined; }
+    try { if (!stepEnabled || !deps.framePort || globalThis.localStorage?.getItem("bv.flags.approvalFrame") !== "1") return undefined; }
     catch { return undefined; }
-    return createFrameKeeper({ ports: browserFramePorts(), port: deps.framePort });
+    return createFrameKeeper({ ports: browserFramePorts(), port: deps.framePort, now: () => now() });
   })();
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
@@ -632,6 +632,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     });
   }
   /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
-  const frame = { sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
+  const frame = { ready: () => frames?.ready() ?? Promise.resolve(), sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
   return { element: root, supervise, refresh, screenshot, discardPreview, session, stop, dispose, frame };
 }

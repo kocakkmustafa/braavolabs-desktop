@@ -23,7 +23,8 @@ export const FRAME_MAX_BYTES = 512 * 1024;
 export const FRAME_MAX_EDGE = 2048;
 /** The platform keeps a frame at most 60 s. */
 export const FRAME_TTL_MS = 60_000;
-export const MAX_COLUMNS = 240;
+export const MAX_COLUMNS = 64;
+export const MIN_CELL = 16;
 /** Refuse sources that would need an absurd amount of memory to decode. */
 export const MAX_SOURCE_PIXELS = 64_000_000;
 export const MAX_SOURCE_BASE64 = 48 * 1024 * 1024;
@@ -45,7 +46,7 @@ export interface FramePorts {
 export function redactRaster(src: Raster): { width: number; height: number; rgb: Uint8Array } | null {
   const { width: w, height: h, rgba } = src;
   if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 1 || h < 1 || w * h > MAX_SOURCE_PIXELS || rgba.length !== w * h * 4) return null;
-  const cell = Math.max(8, Math.ceil(w / MAX_COLUMNS));
+  const cell = Math.max(MIN_CELL, Math.ceil(w / MAX_COLUMNS));
   const ow = Math.ceil(w / cell);
   const oh = Math.ceil(h / cell);
   if (ow > FRAME_MAX_EDGE || oh > FRAME_MAX_EDGE) return null;
@@ -58,7 +59,8 @@ export function redactRaster(src: Raster): { width: number; height: number; rgb:
         for (let x = bx * cell, i = (y * w + x) * 4; x < x1; x++, i += 4) { r += rgba[i]; g += rgba[i + 1]; b += rgba[i + 2]; n++; }
       }
       const o = (by * ow + bx) * 3;
-      rgb[o] = Math.round(r / n); rgb[o + 1] = Math.round(g / n); rgb[o + 2] = Math.round(b / n);
+      // Averaged, then posterized to 16 levels so block values cannot be inverted back to strokes.
+      rgb[o] = Math.round(r / n / 17) * 17; rgb[o + 1] = Math.round(g / n / 17) * 17; rgb[o + 2] = Math.round(b / n / 17) * 17;
     }
   }
   return { width: ow, height: oh, rgb };
@@ -108,21 +110,28 @@ export function toBase64(bytes: Uint8Array): string {
 }
 export function fromBase64(text: string): Uint8Array | null {
   if (text.length > MAX_SOURCE_BASE64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4) return null;
-  try { return Uint8Array.from(atob(text), c => c.charCodeAt(0)); } catch { return null; }
+  try {
+    const bin = atob(text);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch { return null; }
 }
 
 /** The raw screenshot (base64 PNG) → the redacted, hashed frame. Null on any failure. */
 export async function redactFrame(rawBase64: string, ports: FramePorts, now: () => number): Promise<RedactedFrame | null> {
+  const capturedAtMs = now(); // freshness runs from the capture, not from the end of redaction
   try {
     const raw = fromBase64(rawBase64);
     if (!raw?.length) return null;
     const raster = await ports.decode(raw);
     if (!raster) return null;
     const red = redactRaster(raster);
+    raster.rgba.fill(0); // the raw pixels are not kept
     if (!red) return null;
     const png = await encodeStrictPng(red.rgb, red.width, red.height, ports.deflate);
     if (!png) return null;
-    return { png, base64: toBase64(png), sha256: await ports.sha256(png), width: red.width, height: red.height, capturedAtMs: now() };
+    return { png, base64: toBase64(png), sha256: await ports.sha256(png), width: red.width, height: red.height, capturedAtMs };
   } catch { return null; }
 }
 
@@ -168,7 +177,7 @@ export interface FrameKeeperDeps {
   onEvent?: (event: FrameEvent) => void;
 }
 
-const APPROVAL_ID = /^p16_[a-f0-9-]{36}$/;
+const APPROVAL_ID = /^p16_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
 
 export function createFrameKeeper(deps: FrameKeeperDeps) {
@@ -178,6 +187,7 @@ export function createFrameKeeper(deps: FrameKeeperDeps) {
   let frame: RedactedFrame | undefined;
   let deposited: string | undefined; // approvalId on the platform
   let depositing: string | undefined;
+  let settled: Promise<unknown> = Promise.resolve();
 
   const revoke = (approvalId: string) => {
     const port = deps.port;
@@ -205,13 +215,17 @@ export function createFrameKeeper(deps: FrameKeeperDeps) {
       withdraw();
       const mine = generation;
       if (!deps.ports) { emit("refused"); return null; }
-      const result = await redactFrame(rawBase64, deps.ports, now);
+      const work = redactFrame(rawBase64, deps.ports, now);
+      settled = work;
+      const result = await work;
       if (mine !== generation) return null; // a newer capture, Stop or handoff retired this one
       if (!result) { emit("refused"); return null; }
       frame = result;
       emit("captured");
       return result.sha256;
     },
+    /** Resolves when the latest capture finished: a click must wait for it before it reads sha256(). */
+    ready: () => settled.then(() => undefined),
     /** Hash the signed click must carry, while a frame is held. */
     sha256: () => frame?.sha256,
     /**
@@ -232,12 +246,13 @@ export function createFrameKeeper(deps: FrameKeeperDeps) {
       let ok = false;
       try { ok = await port.deposit({ approvalId, mediaType: "image/png", redacted: true, pngBase64: held.base64 }); } catch { ok = false; }
       if (mine !== generation) {
-        // Withdrawn while in flight: the platform may have stored it, so revoke regardless of the answer.
-        revoke(approvalId);
+        // withdraw() already revoked this id; revoke again only if the platform stored it after that.
+        if (ok) revoke(approvalId);
         return false;
       }
       depositing = undefined;
-      if (!ok) { frame = undefined; emit("failed"); return false; }
+      // An error or a lost answer may still have stored it: revoke before dropping the frame.
+      if (!ok) { frame = undefined; revoke(approvalId); emit("failed"); return false; }
       deposited = approvalId;
       emit("deposited");
       return true;

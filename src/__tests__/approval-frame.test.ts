@@ -35,7 +35,8 @@ function parseChunks(png: Uint8Array) {
 describe("redaction and strict PNG", () => {
   it("block-averages so a thin dark line is no longer a black pixel", () => {
     const red = redactRaster(raster())!;
-    expect(red.width).toBe(60); expect(red.height).toBe(38); // cell 8 -> ceil(480/8)
+    expect(red.width).toBe(30); expect(red.height).toBe(19); // cell 16 -> ceil(480/16)
+    expect(red.rgb.every(v => v % 17 === 0)).toBe(true);
     expect(Math.min(...red.rgb)).toBeGreaterThan(200);
   });
   it("refuses bad sizes", () => {
@@ -64,6 +65,12 @@ describe("redaction and strict PNG", () => {
     expect(await redactFrame(raw, ports(null), Date.now)).toBeNull();
     expect(await redactFrame(raw, { ...ports(), decode: async () => { throw new Error("x"); } }, Date.now)).toBeNull();
     expect(fromBase64("abc")).toBeNull();
+  });
+  it("freshness starts at the capture, not after redaction", async () => {
+    let t = 100;
+    const slow: FramePorts = { ...ports(), decode: async () => { t += 59_000; return raster(); } };
+    const f = (await redactFrame(raw, slow, () => t))!;
+    expect(f.capturedAtMs).toBe(100);
   });
   it("frame hash is the hash of the redacted bytes, never of the raw screenshot", async () => {
     const f = (await redactFrame(raw, ports(), () => 5))!;
@@ -111,7 +118,7 @@ describe("frame keeper", () => {
     expect(await k.claimed(ID, "0".repeat(64))).toBe(false);
     expect(await keeper.claimed(ID, "0".repeat(64))).toBe(false);
     expect(port.deposit).not.toHaveBeenCalled();
-    expect(createFrameKeeper({ ports: null, port }).capture(raw)).resolves.toBeNull();
+    expect(await createFrameKeeper({ ports: null, port }).capture(raw)).toBeNull();
   });
   it("withdraw (Stop, handoff, new capture) revokes a deposited frame", async () => {
     const { port, keeper } = make();
@@ -137,6 +144,7 @@ describe("frame keeper", () => {
     expect(await pending).toBe(false);
     await new Promise(r => setTimeout(r, 0));
     expect(port.revoke).toHaveBeenCalledWith(ID);
+    expect(port.revoke).toHaveBeenCalledTimes(2); // at withdraw, and again because the deposit landed
   });
   it("a failed deposit drops the frame; a failing revoke is retried then reported", async () => {
     const a = make({ deposit: vi.fn(async () => { throw new Error("net"); }) });
@@ -144,6 +152,8 @@ describe("frame keeper", () => {
     expect(await a.keeper.claimed(ID, h)).toBe(false);
     expect(a.keeper.held()).toBe(false);
     expect(a.events).toContain("failed");
+    await new Promise(r => setTimeout(r, 0));
+    expect(a.port.revoke).toHaveBeenCalledWith(ID); // a lost answer may still have stored it
     const b = make({ revoke: vi.fn(async () => false) });
     const h2 = (await b.keeper.capture(raw))!;
     await b.keeper.claimed(ID, h2);
@@ -151,6 +161,13 @@ describe("frame keeper", () => {
     await new Promise(r => setTimeout(r, 0));
     expect(b.port.revoke).toHaveBeenCalledTimes(2);
     expect(b.events).toContain("failed");
+  });
+  it("ready() waits for the latest capture", async () => {
+    const { keeper } = make();
+    const p = keeper.capture(raw);
+    await keeper.ready();
+    expect(keeper.sha256()).toBeDefined();
+    await p;
   });
   it("a capture superseded while redacting is discarded", async () => {
     const { keeper } = make();
