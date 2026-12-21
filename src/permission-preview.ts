@@ -1,3 +1,5 @@
+import type { Config } from "./config";
+import { policySummary, policyTarget, readBundlePolicy, unavailablePolicy } from "./bundle-policy";
 import { permissionReport, permissionSummary } from "./permission-contract";
 
 async function read(file: File) {
@@ -5,7 +7,9 @@ async function read(file: File) {
   return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
 }
 
-export function permissionPreview(tr: boolean) {
+// EK3-02: `policy` (signed-in session) adds an explicit, person-triggered read of
+// the platform's shared policy for the package's connector tools. Never automatic.
+export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: () => boolean }) {
   const panel = document.createElement("details");
   const heading = document.createElement("summary");
   heading.textContent = tr ? "Kurulum öncesi izinler · Yalnızca yerel önizleme" : "Pre-install permissions · Local preview only";
@@ -30,15 +34,16 @@ export function permissionPreview(tr: boolean) {
   const review = picker(tr ? "İsteğe bağlı yerel karşılaştırma · review.json " : "Optional local comparison · review.json ");
   review.disabled = true;
   let generation = 0;
+  let base = "";
   async function update() {
     const current = ++generation;
-    result.textContent = "";
+    result.textContent = base = "";
     const file = manifest.files?.[0];
     const local = review.files?.[0];
     if (!file) return;
     try {
       const report = permissionReport(await read(file), local ? await read(local) : undefined);
-      if (current === generation) result.textContent = permissionSummary(report, tr);
+      if (current === generation) result.textContent = base = permissionSummary(report, tr);
     } catch {
       if (current === generation) result.textContent = tr
         ? "Dosyalar okunamadı. Biçimi ve izin alanlarını kontrol edin."
@@ -48,5 +53,51 @@ export function permissionPreview(tr: boolean) {
   manifest.onchange = () => { review.value = ""; review.disabled = !manifest.files?.length; void update(); };
   review.onchange = update;
   panel.append(result);
+  if (policy) {
+    const field = (title: string) => {
+      const label = document.createElement("label");
+      label.style.display = "block";
+      label.textContent = title;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 200;
+      label.append(input);
+      panel.append(label);
+      return input;
+    };
+    const company = field(tr ? "Şirket kimliği " : "Company id ");
+    const agent = field(tr ? "Ajan kimliği " : "Agent id ");
+    const installation = field(tr ? "Kurulum kimliği " : "Installation id ");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = tr ? "Ortak politikayı oku" : "Read shared policy";
+    let busy = false;
+    button.onclick = async () => {
+      if (busy) return;
+      const file = manifest.files?.[0];
+      const target = policyTarget.safeParse({ companyId: company.value, agentId: agent.value, installationId: installation.value });
+      if (!file || !target.success) {
+        result.textContent = base + (base ? "\n" : "") + policySummary(unavailablePolicy(), tr);
+        return;
+      }
+      busy = true;
+      button.disabled = true;
+      const current = generation;
+      let shared = unavailablePolicy();
+      try {
+        const text = await read(file);
+        const report = permissionReport(text, review.files?.[0] ? await read(review.files[0]) : undefined);
+        if (report.schemaVersion === "2" && policy.current()) {
+          shared = await readBundlePolicy(policy.cfg, text, target.data,
+            report.connectorRequests.map(row => ({ provider: row.provider, scopes: row.scopes }))).catch(() => unavailablePolicy());
+        }
+      } catch { /* shared stays unavailable */ }
+      // A new or changed manifest starts a new generation and drops this answer.
+      if (current === generation) result.textContent = base + (base ? "\n" : "") + policySummary(shared, tr);
+      busy = false;
+      button.disabled = false;
+    };
+    panel.append(button);
+  }
   return panel;
 }

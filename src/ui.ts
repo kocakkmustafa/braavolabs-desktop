@@ -1591,7 +1591,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   secConn.append(
     setRow(t("settings.hosts"), t("settings.hostsSub")),
     mcpSec,
-    permissionPreview(getLocale() === "tr"),
+    permissionPreview(getLocale() === "tr", cfg.token && import.meta.env.VITE_BRAAVO_EK302_POLICY === "1" ? { cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) } : undefined),
   );
 
   const profiles = tauriInvoke && cfg.token
