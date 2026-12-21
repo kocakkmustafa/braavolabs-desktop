@@ -961,5 +961,9 @@
   "knowledge.nonePicked": "Hiçbir belge seçilmedi.",
   "knowledge.queryNeeded": "Önce bir soru yaz.",
   "knowledge.noAnswer": "Seçilen belgelerde yanıt bulunamadı.",
-  "knowledge.privacy": "Seçilen dosyalar bu cihazda kalır. Her soruyla yalnız sorduğun metin gönderilir."
+  "knowledge.privacy": "Seçilen dosyalar bu cihazda kalır. Her soruyla yalnız sorduğun metin gönderilir.",
+  "computer.stall.take": "Kontrolü size devretmek çok uzun sürüyor. Ajan duraklatıldı. Bekleyin ya da oturumu bitirmek için Durdur'a basın.",
+  "computer.stall.return": "Kontrolü ajana geri vermek çok uzun sürüyor. Ajan duraklı kalıyor. Bekleyin ya da oturumu bitirmek için Durdur'a basın.",
+  "computer.stall.agent": "Ajan zamanında bitiremedi ve bu adım iptal edildi. Durdur'a basın ya da kontrolü kendiniz alın.",
+  "computer.stall.driver": "Yerel bilgisayar sürücüsü yanıt vermiyor. Yanıt verene kadar hiçbir işlem çalışmayacak. Yeniden deneyin ya da Durdur'a basın."
 }
