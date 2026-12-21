@@ -581,6 +581,16 @@ describe("stuck-state alert", () => {
     expect(alert(root).hidden).toBe(true);
     pane.dispose();
   });
+  it("alerts when the driver never answers the status read", async () => {
+    const { pane, root, status } = await setup();
+    vi.useFakeTimers();
+    status.mockReturnValueOnce(new Promise(() => {}));
+    void pane.refresh();
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(alert(root).hidden).toBe(false);
+    pane.dispose();
+    expect(alert(root).hidden).toBe(true);
+  });
   it("alerts for the local driver connection and clears on recovery", async () => {
     const { pane, root, status, state } = await setup();
     status.mockRejectedValueOnce(new Error("driver gone"));
@@ -592,10 +602,16 @@ describe("stuck-state alert", () => {
     expect(alert(root).hidden).toBe(true);
     pane.dispose();
   });
-  it("Stop clears a stall alert", async () => {
-    const { pane, root, status } = await setup();
-    status.mockRejectedValueOnce(new Error("driver gone"));
+  it("Stop clears a stuck takeover alert", async () => {
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith("computerHandoff") ? "1" : null });
+    const { state, pane, root, handoff } = await setup();
+    state.session!.controlId = "one";
     await pane.refresh();
+    vi.useFakeTimers();
+    handoff.mockReturnValueOnce(new Promise(() => {}));
+    void root.all().find(n => n.className.includes("cc-handoff"))!.handlers.get("click")!();
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(alert(root).hidden).toBe(false);
     await pane.stop();
     expect(alert(root).hidden).toBe(true);
     pane.dispose();
@@ -958,6 +974,18 @@ describe("one supervised computer turn (synthetic only)", () => {
     };
     return { ...f, select, start, ready, wait, parent, active, transfer, apply, verifyLocal };
   }
+  it("raises the agent alert when a turn stalls and clears it on session end", async () => {
+    const f = await fixture();
+    const alert = () => f.root.all().find(n => n.className.includes("cc-stall"))!;
+    const pending = f.pane.supervise(app.bundleId, { signal: new AbortController().signal, apply: f.apply, verifyLocal: f.verifyLocal, run: () => new Promise(() => {}) });
+    await vi.advanceTimersByTimeAsync(60001);
+    expect(await pending).toBe("stalled");
+    expect(alert().hidden).toBe(false);
+    expect(alert().textContent).toContain("did not finish in time");
+    await f.pane.stop();
+    expect(alert().hidden).toBe(true);
+    f.pane.dispose();
+  });
   it("requires fresh authority after takeover and native return", async () => {
     const f = await fixture();
     const pending = f.start();

@@ -164,6 +164,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     session.id = "";
     session.readGranted = false;
     clearPreview();
+    raise(null);
   };
   const active = (s: ComputerStatus["session"]) =>
     !!s && s.remainingSecs > 0 && s.actions < s.maxActions;
@@ -246,7 +247,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (disposed) return Promise.resolve(false);
     stopping = true;
     handoffPending = undefined;
-    raise(null);
     statusRequest++;
     resetSession();
     sessionBox.replaceChildren();
@@ -327,7 +327,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           } catch (e) { error = message(e); }
           clearTimeout(stuck);
           if (disposed || handoffPending !== transfer) return;
-          if (stallKind === "take" || stallKind === "return") raise(null);
+          raise(null);
           handoffPending = undefined;
           if (await readStatus({ controlId, manual, failed: error !== undefined }) && error && !disposed && !stopping) say(error, true);
         };
@@ -401,8 +401,11 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (disposed || stopping || stopFailed || handoffPending) return false;
     statusFailed = false;
     const request = ++statusRequest;
+    // A host that never answers is as stuck as one that errors.
+    const silent = setTimeout(() => { if (!disposed && request === statusRequest) raise("driver"); }, HANDOFF_STALL_MS);
     try {
       const fresh = (await invoke("computer_status")) as ComputerStatus;
+      clearTimeout(silent);
       if (disposed || request !== statusRequest) return false;
       clearTimeout(expiry);
       if (stallKind === "driver") raise(null);
@@ -437,6 +440,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (transfer && sameTransfer) review?.begin()?.(transfer.failed ? "unchanged" : transfer.manual ? "returned" : "taken");
       return true;
     } catch (e) {
+      clearTimeout(silent);
       if (disposed || request !== statusRequest) return false;
       statusFailed = true;
       resetSession();
@@ -597,6 +601,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     disposed = true;
     statusRequest++;
     resetSession();
+    raise(null);
   }
   // No default caller. A fresh supervisor is required after every handoff.
   function supervise<T extends Ticket, C extends Target>(bundle: string, host: Supervisor<T, C>) {
