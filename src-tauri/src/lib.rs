@@ -86,6 +86,7 @@ mod daemon;
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
 mod computer_dispatch;
+mod computer_executor;
 mod computer_focus;
 mod computer_platform;
 // BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
@@ -5385,7 +5386,7 @@ fn supervised_effect_fails_closed_without_a_verifier_and_is_one_use_per_control(
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
     let input = EffectInput { control_id: id.clone(), ttl_ms: 30_000, ..computer_dispatch::tests::effect() };
-    assert_eq!(state.arm_effect(&production_spend_verifier, &input).unwrap_err(), "no platform dispatch key is pinned in this build");
+    assert_eq!(state.arm_effect(&|i| production_spend_verifier(Some(&computer_dispatch::tests::me()), i), &input).unwrap_err(), "no platform dispatch key is pinned in this build");
     assert!(state.take_effect(&input).is_err());
     assert_eq!(state.arm_effect(&|_: &EffectInput| Err("no"), &input).unwrap_err(), "no");
     let mut wrong = input.clone();
@@ -5438,7 +5439,7 @@ fn a_signed_dispatch_runs_one_exact_effect_once() {
         let mut arm = EffectInput { control_id: id.clone(), ..asked.clone() };
         arm.dispatch = Some(signed(&key, &me(), &effect(), NOW, |_| ()));
         state.arm_effect(&verifier, &arm)?;
-        state.begin_effect(spent.path(), &EffectInput { control_id: id, ..applied.clone() })
+        state.begin_effect(spent.path(), &EffectInput { control_id: id, ..applied.clone() }, &|_, spend| spend())
     };
     let other = EffectInput { value: Some("2".into()), ..effect() };
     assert_eq!(begin(NOW, &other, &other).unwrap_err(), "the effect differs from the signed dispatch");
@@ -5693,21 +5694,29 @@ struct EffectInput {
     value: Option<String>,
     #[serde(default)]
     ttl_ms: u64,
-    /// The server's signed work answer. Needed to arm; ignored when applying.
-    #[serde(default)]
+    /// The server's signed work answer. Only the native executor client fills it, never the webview.
+    #[serde(skip)]
     dispatch: Option<computer_dispatch::Work>,
 }
+
+/// The claim's last check before `spend` records the effect id.
+type BeginEffect<'a> = &'a dyn Fn(&str, &dyn Fn() -> Result<(), String>) -> Result<(), String>;
 
 /// The only place a signed spend can be accepted; tests inject their own key.
 type SpendVerifier<'a> = &'a dyn Fn(&EffectInput) -> Result<computer_dispatch::Accepted, &'static str>;
 
 /// The platform's signed dispatch, checked against the keys pinned in this build. None is pinned
 /// yet, so this refuses everything (see computer_dispatch.rs).
-fn production_spend_verifier(input: &EffectInput) -> Result<computer_dispatch::Accepted, &'static str> {
-    computer_dispatch::verify(computer_dispatch::PINNED, computer_dispatch::own_executor().as_ref(), input, computer_dispatch::wall_ms())
+fn production_spend_verifier(me: Option<&computer_dispatch::Executor>, input: &EffectInput) -> Result<computer_dispatch::Accepted, &'static str> {
+    computer_dispatch::verify(computer_dispatch::PINNED, me, input, computer_dispatch::wall_ms())
 }
 
 impl ComputerState {
+    /// The user's control session `control_id` runs and was not taken over.
+    fn in_control(&self, control_id: &str) -> bool {
+        self.0.lock().is_ok_and(|slot| slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == control_id && s.exhausted().is_none()))
+    }
+
     fn arm_effect(&self, verifier: SpendVerifier<'_>, input: &EffectInput) -> Result<(), String> {
         if !matches!(input.op.as_str(), "click" | "type" | "key" | "scroll") {
             return Err("unsupported supervised effect".into());
@@ -5754,18 +5763,102 @@ impl ComputerState {
     }
 
     /// The last gate before native input: take the permit, then record the effect id on disk, so
-    /// the same signed effect can never run again, not even after a restart.
-    fn begin_effect(&self, spent: &Path, input: &EffectInput) -> Result<computer::EffectPermit, String> {
+    /// the same signed effect can never run again, not even after a restart. `begin` is the executor
+    /// client's last check that the claim behind the permit still holds.
+    fn begin_effect(&self, spent: &Path, input: &EffectInput, begin: BeginEffect<'_>) -> Result<computer::EffectPermit, String> {
         let permit = self.take_effect(input)?;
-        computer_dispatch::spend_once(spent, &permit.effect_id)?;
+        begin(&permit.effect_id, &|| computer_dispatch::spend_once(spent, &permit.effect_id))?;
         Ok(permit)
     }
 }
 
 #[tauri::command]
-fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerState>, input: EffectInput) -> Result<(), String> {
+fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, mut input: EffectInput) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    state.arm_effect(&production_spend_verifier, &input)
+    let me = attach_work(&executor, &mut input);
+    state.arm_effect(&|i| production_spend_verifier(me.as_ref(), i), &input)
+}
+
+/// Put the work native itself read next to the webview's request, and cap the window by what is left
+/// of the grant since that read was sent.
+fn attach_work(executor: &computer_executor::ExecutorState, input: &mut EffectInput) -> Option<computer_dispatch::Executor> {
+    let (me, work, left_ms) = executor.held()?;
+    input.dispatch = Some(work);
+    input.ttl_ms = input.ttl_ms.min(left_ms);
+    Some(me)
+}
+
+/// The executor client's way out of the app: the signed-in session, and the control session of the
+/// turn (`None` only to deliver earlier outcomes).
+struct ExecutorPort {
+    app: AppHandle,
+    session: api_proxy::NativeSession,
+    control: Option<String>,
+}
+
+impl computer_executor::Port for ExecutorPort {
+    fn call<'a>(&'a self, method: &'static str, path: String, body: Option<serde_json::Value>, limit: std::time::Duration) -> computer_executor::Later<'a, Option<(u16, serde_json::Value)>> {
+        Box::pin(async move {
+            let dir = config_dir(&self.app).ok()?;
+            let backend = make_backend(&dir);
+            api_proxy::executor_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, method, &path, body.as_ref(), limit).await
+        })
+    }
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> computer_executor::Later<'a, computer_executor::Ask> {
+        Box::pin(async move {
+            let Ok(dir) = config_dir(&self.app) else { return computer_executor::Ask::Refused };
+            let backend = make_backend(&dir);
+            api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request).await
+        })
+    }
+    fn live(&self) -> bool {
+        self.app.state::<api_proxy::ApiState>().holds(&self.session)
+            && self.control.as_ref().map_or(true, |id| self.app.state::<ComputerState>().in_control(id))
+    }
+}
+
+fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, control: Option<String>) -> Result<(computer_executor::key::Owner, std::sync::Arc<ExecutorPort>), String> {
+    let (owner, session) = api_proxy::native_session(&app.state(), dir, backend).ok_or("not signed in")?;
+    Ok((owner, std::sync::Arc::new(ExecutorPort { app: app.clone(), session, control })))
+}
+
+/// Claim the run step the user started here and wait for its released, signed work.
+#[tauri::command]
+async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, run_id: String, step_id: String) -> Result<computer_executor::Released, String> {
+    let since = executor.now(); // before anything slow: a Stop from here on counts
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    // First of all: without a pinned key no secret is read and nothing is sent.
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    // Never take an attempt this computer could not carry out.
+    #[cfg(target_os = "macos")]
+    let able = computer::host::accessibility_granted() && computer::host::screen_granted();
+    #[cfg(not(target_os = "macos"))]
+    let able = false;
+    if !able { return Err("computer permissions are not granted".into()); }
+    if !state.in_control(&control_id) { return Err("computer control changed or expired".into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id))?;
+    let want = computer_executor::Wanted { run_id: &run_id, step_id: &step_id, since };
+    executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
+}
+
+#[tauri::command]
+fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    executor.stop();
+    Ok(())
+}
+
+/// Deliver outcomes that an earlier run of the app recorded but could not send.
+#[tauri::command]
+async fn computer_executor_recover(app: AppHandle, window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    executor.recover(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir).await.map_err(String::from)
 }
 
 #[tauri::command]
@@ -5778,7 +5871,7 @@ fn computer_effect_disarm(window: tauri::WebviewWindow, state: State<'_, Compute
 #[tauri::command]
 async fn computer_effect_apply(
     app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>,
-    state: State<'_, ComputerState>, input: EffectInput, ts: Option<u64>,
+    state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, input: EffectInput, ts: Option<u64>,
 ) -> Result<computer::Settlement, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
@@ -5794,6 +5887,7 @@ async fn computer_effect_apply(
     // Refusals that need no permit come first: they end it without spending the effect id on disk.
     let refuse = |note: &str, reason: &str| {
         let _ = state.take_effect(&input);
+        executor.give_up();
         audit(&settle("denied"), note);
         Err(reason.to_string())
     };
@@ -5804,9 +5898,11 @@ async fn computer_effect_apply(
     if !computer::host::accessibility_granted() || !computer::host::screen_granted() {
         return refuse("permissions", "computer permissions are not granted");
     }
-    let permit = match config_dir(&app).and_then(|dir| state.begin_effect(&dir.join("computer-effects"), &input)) {
+    let Ok(folder) = config_dir(&app) else { return refuse("no config folder", "the effect could not be recorded; nothing was sent") };
+    let permit = match state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend)) {
         Ok(p) => p,
         Err(e) => {
+            executor.give_up();
             audit(&settle("denied"), &e);
             return Err(e);
         }
@@ -5826,6 +5922,8 @@ async fn computer_effect_apply(
         let finished = state.finish_action(&input.control_id, false, result);
         let s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
+        // Native signs what native saw. The webview never reports an outcome.
+        if let Some(report) = executor.finish(&folder, &permit.effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
         return Ok(s);
     }
     #[cfg(not(target_os = "macos"))]
@@ -5849,6 +5947,7 @@ pub fn run() {
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
+        .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
@@ -5911,6 +6010,9 @@ pub fn run() {
             computer_effect_arm,
             computer_effect_disarm,
             computer_effect_apply,
+            computer_executor_next,
+            computer_executor_stop,
+            computer_executor_recover,
             git_changed_files,
             hunks::git_hunks,
             hunks::git_stage_hunk,

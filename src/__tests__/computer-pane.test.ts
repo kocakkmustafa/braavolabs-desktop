@@ -975,25 +975,56 @@ describe("one supervised computer turn (synthetic only)", () => {
     };
     return { ...f, select, start, ready, wait, parent, active, transfer, apply, verifyLocal };
   }
-  // BIL-02 c. Fake native host; the real signature check is in computer_dispatch.rs.
-  it.each([["1", true, "applied"], [null, true, "denied"], ["1", false, "denied"]])("applies a signed dispatch only with its flag (%s) and a port (%s)", async (flag, installed, want) => {
+  // BIL-02 c, d. Fake native host; the real checks are in computer_executor.rs and computer_dispatch.rs.
+  it.each([["1", "released", "applied"], [null, "released", "denied"], ["1", "refused", "denied"], ["1", "stopped", "denied"]])("applies a signed dispatch only with its flag (%s) and work native has %s", async (flag, native, want) => {
     const f = await fixture();
     vi.setSystemTime(vector.work.proof.issuedAtMs);
     vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.computerEffect" ? flag : "1") });
     const work = structuredClone(vector.work);
     work.step.input.app = app.bundleId;
-    const port = { computerId: work.computerId, connectionId: "link", next: vi.fn(async () => work), settle: vi.fn(async () => undefined) };
     const calls: string[] = [];
-    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), ...(installed ? { dispatchPort: port } : {}), invoke: async (cmd) => {
+    const asked = vi.fn();
+    const active = new AbortController();
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd, args) => {
       if (cmd === "computer_status") return f.state;
       calls.push(cmd);
+      if (cmd === "computer_executor_recover") throw Error("no platform dispatch key is pinned in this build");
+      if (cmd === "computer_executor_next") {
+        asked(args);
+        if (native === "refused") throw Error("no platform dispatch key is pinned in this build");
+        if (native === "stopped") active.abort();
+        return { computerId: work.computerId, connectionId: "link", startWithinMs: 15_000, work };
+      }
       return cmd === "computer_effect_apply" ? { approvalId: "ap1", actionHash: "a".repeat(64), applied: true, outcome: "applied" } : undefined;
     } });
     await pane.refresh();
-    expect(await pane.applyDispatch(app.bundleId, new AbortController().signal)).toBe(want);
-    expect(calls).toEqual(want === "applied" ? ["computer_effect_arm", "computer_effect_apply"] : []);
-    expect(port.next).toHaveBeenCalledTimes(want === "applied" ? 1 : 0);
+    expect(await pane.applyDispatch(app.bundleId, { runId: "r", stepId: "s" }, active.signal)).toBe(want);
+    const stop = "computer_executor_stop";
+    const then = { released: ["computer_effect_arm", "computer_effect_apply"], refused: [], stopped: [stop, stop] }[native]!;
+    expect(calls).toEqual(flag ? ["computer_executor_recover", "computer_executor_recover", "computer_executor_next", ...then] : []);
+    if (flag) expect(asked.mock.calls).toEqual([[{ controlId: "one", runId: "r", stepId: "s" }]]);
     pane.dispose();
+    f.pane.dispose();
+  });
+  it("stops waiting for a dispatch when the pane goes away, and waits for one at a time", async () => {
+    const f = await fixture();
+    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    const calls: string[] = [];
+    const answer = deferred<unknown>();
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd) => {
+      if (cmd === "computer_status") return f.state;
+      if (cmd !== "computer_executor_recover") calls.push(cmd);
+      return cmd === "computer_executor_next" ? answer.promise : undefined;
+    } });
+    await pane.refresh();
+    const step = { runId: "r", stepId: "s" };
+    const pending = pane.applyDispatch(app.bundleId, step, new AbortController().signal);
+    expect(await pane.applyDispatch(app.bundleId, step, new AbortController().signal)).toBe("denied");
+    pane.dispose();
+    expect(calls).toEqual(["computer_executor_next", "computer_executor_stop"]);
+    answer.resolve({ computerId: "c", connectionId: "link", startWithinMs: 15_000, work: {} });
+    expect(await pending).toBe("denied");
+    expect(calls).not.toContain("computer_effect_arm");
     f.pane.dispose();
   });
   it("raises the agent alert when a turn stalls and clears it on session end", async () => {
