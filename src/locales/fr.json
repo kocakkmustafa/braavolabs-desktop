@@ -1016,5 +1016,7 @@
   "receipt.match.short": "reçus au-delà de l’enregistré : {amount}",
   "receipt.match.unassigned": "Enregistré sans agent : {amount}",
   "receipt.match.stepsOver": "Les étapes enregistrent plus que l’exécution : {amount}",
-  "receipt.match.unavailable": "Concordance indisponible"
+  "receipt.match.unavailable": "Concordance indisponible",
+  "bundlePolicy.revision": "Révision de la politique {revision}",
+  "bundlePolicy.changed": "La politique partagée a changé. Révision attendue {expected}, révision actuelle {revision}. Relisez-la avant de vous y fier."
 }

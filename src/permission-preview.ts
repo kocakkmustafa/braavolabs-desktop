@@ -72,6 +72,8 @@ export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: 
     button.type = "button";
     button.textContent = tr ? "Ortak politikayı oku" : "Read shared policy";
     let busy = false;
+    // The revision the person last saw for this package and target. A later read must match it or say it changed.
+    let seen: { key: string; revision: string } | undefined;
     button.onclick = async () => {
       if (busy) return;
       const file = manifest.files?.[0];
@@ -88,8 +90,12 @@ export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: 
         const text = await read(file);
         const report = permissionReport(text, review.files?.[0] ? await read(review.files[0]) : undefined);
         if (report.schemaVersion === "2" && policy.current()) {
+          const key = JSON.stringify([target.data, text]);
           shared = await readBundlePolicy(policy.cfg, text, target.data,
-            report.connectorRequests.map(row => ({ provider: row.provider, scopes: row.scopes }))).catch(() => unavailablePolicy());
+            report.connectorRequests.map(row => ({ provider: row.provider, scopes: row.scopes })),
+            seen?.key === key ? { expected: seen.revision } : {}).catch(() => unavailablePolicy());
+          // Only what is really shown counts as seen; after a change the next read shows the new restrictions.
+          if (current === generation && shared.status !== "unavailable") seen = { key, revision: shared.revision };
         }
       } catch { /* shared stays unavailable */ }
       // A new or changed manifest starts a new generation and drops this answer.

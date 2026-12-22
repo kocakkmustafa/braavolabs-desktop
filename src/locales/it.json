@@ -1041,5 +1041,7 @@
   "receipt.match.short": "ricevute oltre il registrato: {amount}",
   "receipt.match.unassigned": "Registrato senza agente: {amount}",
   "receipt.match.stepsOver": "I passaggi registrano più dell’esecuzione: {amount}",
-  "receipt.match.unavailable": "Corrispondenza non disponibile"
+  "receipt.match.unavailable": "Corrispondenza non disponibile",
+  "bundlePolicy.revision": "Revisione della policy {revision}",
+  "bundlePolicy.changed": "La policy condivisa è cambiata. Revisione attesa {expected}, revisione attuale {revision}. Rileggila prima di farci affidamento."
 }

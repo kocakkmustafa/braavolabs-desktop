@@ -1016,5 +1016,7 @@
   "receipt.match.short": "comprobantes por encima de lo registrado: {amount}",
   "receipt.match.unassigned": "Registrado sin agente: {amount}",
   "receipt.match.stepsOver": "Los pasos registran más que la ejecución: {amount}",
-  "receipt.match.unavailable": "Coincidencia no disponible"
+  "receipt.match.unavailable": "Coincidencia no disponible",
+  "bundlePolicy.revision": "Revisión de la política {revision}",
+  "bundlePolicy.changed": "La política compartida cambió. Revisión esperada {expected}, revisión actual {revision}. Vuelve a leerla antes de confiar en ella."
 }

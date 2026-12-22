@@ -1016,5 +1016,7 @@
   "receipt.match.short": "receipts beyond recorded: {amount}",
   "receipt.match.unassigned": "Recorded on no agent: {amount}",
   "receipt.match.stepsOver": "Steps record more than the run: {amount}",
-  "receipt.match.unavailable": "Match unavailable"
+  "receipt.match.unavailable": "Match unavailable",
+  "bundlePolicy.revision": "Policy revision {revision}",
+  "bundlePolicy.changed": "The shared policy changed. Expected revision {expected}, current revision {revision}. Read it again before you rely on it."
 }
