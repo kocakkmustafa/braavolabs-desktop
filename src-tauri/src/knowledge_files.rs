@@ -19,8 +19,8 @@ const SUPPORTED: bool = cfg!(unix);
 const UNAVAILABLE: &str = "file not available";
 
 /// Device, inode and creation time: a freed inode number may be given to a new file
-/// (ext4, tmpfs), the creation time then differs. File systems that report no creation
-/// time (some network mounts) are compared by device and inode only.
+/// (ext4), the creation time then differs. File systems that report no creation time
+/// (some network mounts, ext4 with small inodes) are compared by device and inode only.
 type FileId = (u64, u64, Option<SystemTime>);
 /// Both clocks: `Instant` may stop while the machine sleeps, the wall clock can be set back.
 struct Picked { path: PathBuf, id: FileId, at: Instant, wall: SystemTime }
@@ -84,7 +84,8 @@ fn admit(path: &Path) -> Option<Admitted> {
 
 /// Reads the admitted file. The path must still be canonical and the opened
 /// handle must have the identity stored at pick time. An in-place edit of that
-/// same file is allowed: the user picked the file, not a snapshot of it.
+/// same file is allowed: the user picked the file, not a snapshot of it. (Backdating
+/// it on macOS also moves its creation time; it must then be picked again.)
 fn read_picked(path: &Path, id: FileId) -> Result<String, String> {
     if std::fs::canonicalize(path).ok().as_deref() != Some(path) { return Err(UNAVAILABLE.into()); }
     match open_checked(path) {
@@ -422,6 +423,8 @@ mod unix_tests {
         let t = one(&s, &a);
         let (path, (dev, ino, created)) = s.granted(&t).unwrap();
         assert_eq!(created, std::fs::metadata(&a).unwrap().created().ok());
+        #[cfg(target_os = "macos")]
+        assert!(created.is_some());
         assert!(read_picked(&path, (dev, ino, created)).is_ok());
         // same device and inode number, created at another time
         assert!(read_picked(&path, (dev, ino, Some(SystemTime::UNIX_EPOCH))).is_err());
