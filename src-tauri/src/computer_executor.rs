@@ -37,7 +37,7 @@ pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum Ask {
     /// The phone was asked: never ask again for this effect. With the review it shows, unless the
     /// step is a click.
-    Sent(Option<Review>),
+    Sent(Option<Box<Review>>),
     /// Not asked, or the server refused, for a reason it does not name.
     Refused,
     /// Nobody knows. Only the same request may be repeated: the server takes a request id once.
@@ -367,7 +367,7 @@ impl Turn {
                                     if !self.port.show(&review) {
                                         return Err(UNSHOWN);
                                     }
-                                    shown = Some(review);
+                                    shown = Some(*review);
                                 }
                             }
                             // A refusal names no reason: it may be the repeat of an ask that did arrive, or

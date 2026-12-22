@@ -987,10 +987,13 @@ pub mod host {
         ax_value(sys.as_CFTypeRef(), "AXFocusedUIElement").map(crate::computer_review::Element)
     }
 
+    /// The role and label of a focused element, unless it is the window itself, and the element.
+    pub type Focus = (Option<(String, String)>, crate::computer_review::Element);
+
     /// The element that has the focus in the app of `window`, which need not be in front, with its role
     /// and label. No role and label: the window itself has the focus. An error when the app names no
     /// focus, for a password field, and when the focus is in another window than the one a person is shown.
-    pub fn focused_field(window: &WindowInfo) -> Result<(Option<(String, String)>, crate::computer_review::Element), &'static str> {
+    pub fn focused_field(window: &WindowInfo) -> Result<Focus, &'static str> {
         use crate::computer_review::{NO_FIELD, NO_WINDOW, PASSWORD};
         if !accessibility_granted() {
             return Err(NO_FIELD);
