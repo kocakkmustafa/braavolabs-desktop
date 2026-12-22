@@ -1,7 +1,7 @@
 // BRA-475 BIL-03. OFF. Native SiteReadHost for site-read.ts: binds the server's
 // scoped permission to one pinned local document and applies revocation at once.
 // The ports are injected: the authenticated server transport (platform
-// /api/v1/site-permissions/v1, not wired here), and the pinned-document reader,
+// /api/v1/site-permissions/v1, site-permissions-client.ts), and the pinned-document reader,
 // the durable revocation store and the audit sink of site-read-native.ts. No
 // token. A decision id must never be reused by the server: a local revocation is
 // kept for good.
@@ -101,6 +101,7 @@ export function createSiteReadHost(deps: {
 
   return {
     current: (signal) => deps.document.current(signal),
+    isRevoked: (actor) => isRevoked(revocationKey(actor)),
 
     async checkAndRead(target, signal) {
       const k = revocationKey(target);

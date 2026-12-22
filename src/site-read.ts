@@ -54,6 +54,10 @@ export interface SiteReadHost {
   revoke(
     actor: Pick<Binding, "tenantId" | "userId" | "decisionId">,
   ): Promise<boolean>;
+  /** Revoked on this computer, also before the last start. For the list only. */
+  isRevoked?(
+    actor: Pick<Binding, "tenantId" | "userId" | "decisionId">,
+  ): boolean;
 }
 
 // Share cancellation across readers and retain failed revocations through expiry.
@@ -206,7 +210,8 @@ export async function listTrustedSites(
         origin,
         what,
         expiresAt,
-        revocationPending: stop.signal.aborted,
+        revocationPending:
+          stop.signal.aborted || host.isRevoked?.(grant) === true,
         revoke: siteReader(grant, host).revoke,
       });
     }
