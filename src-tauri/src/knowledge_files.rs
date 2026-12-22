@@ -220,10 +220,11 @@ fn moved_since(path: &Path, real: &Path, closed: SystemTime) -> bool {
                 Ok(Some(t)) if closed < t && t <= now => return true,
                 Ok(_) => {}
                 // Unix shows every folder that a path can pass through. Windows may pass through one it does not show.
-                Err(_) => if cfg!(unix) { return true },
+                Err(_) => if cfg!(unix) || step == path || step == real { return true },
             }
             if let (Ok(target), Some(parent)) = (std::fs::read_link(step), step.parent()) {
-                let next = parent.join(target);
+                // Resolved first: `..` in the target counts from where the link really is.
+                let next = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.into()).join(target);
                 if !ways.contains(&next) { ways.push(next); }
             }
         }
@@ -246,7 +247,6 @@ fn admit_in(dir: &Path, name: &str) -> Option<Admitted> {
 fn list_folder(picked: &Path, closed: SystemTime, max_entries: usize, max_listed: usize) -> Option<(Vec<Admitted>, bool)> {
     let dir = std::fs::canonicalize(picked).ok()?;
     let mut entries = std::fs::read_dir(&dir).ok()?;
-    if moved_since(picked, &dir, closed) { return None; }
     let mut names: Vec<String> = entries.by_ref().take(max_entries)
         .filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| text_name(n)).collect();
     let texts = names.len();
@@ -256,6 +256,7 @@ fn list_folder(picked: &Path, closed: SystemTime, max_entries: usize, max_listed
     let mut files: Vec<Admitted> = names.iter().filter_map(|n| admit_in(&dir, n)).take(max_listed + 1).collect();
     files.truncate(max_listed);
     let more = cut || texts > files.len();
+    if moved_since(picked, &dir, closed) { return None; } // last: it covers everything read above
     Some((files, more))
 }
 
@@ -558,6 +559,21 @@ mod file_tests {
         let path = std::fs::canonicalize(own.path()).unwrap();
         Dir { _own: own, path }
     }
+    /// Next to the test program: parallel tests change nothing on the way there.
+    fn quiet_dir() -> Dir {
+        let own = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
+        let path = std::fs::canonicalize(own.path()).unwrap();
+        Dir { _own: own, path }
+    }
+    /// A moment after which `ok` holds; tried again if something else changed a folder on the way.
+    fn closed_when(ok: impl Fn(SystemTime) -> bool) -> SystemTime {
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50)); // file system clocks are coarse
+            let closed = SystemTime::now();
+            if ok(closed) { return closed; }
+        }
+        panic!("always refused");
+    }
     fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf { let p = dir.join(name); std::fs::write(&p, bytes).unwrap(); p }
     fn one(s: &KnowledgeFiles, p: &Path) -> String { s.add(vec![p.to_path_buf()]).unwrap().remove(0).token }
     fn expire(s: &KnowledgeFiles, token: &str) { s.0.lock().unwrap().map.get_mut(token).unwrap().since.wall -= TTL + Duration::from_secs(1); }
@@ -631,7 +647,7 @@ mod file_tests {
         assert!(s.read(&t).is_err());
     }
     #[test] fn a_swap_right_after_the_dialog_closed_is_refused() {
-        let d = tempdir();
+        let d = quiet_dir();
         let s = KnowledgeFiles::default();
         let wait = || std::thread::sleep(Duration::from_millis(50)); // file system clocks are coarse
         let a = file(d.path(), "a.txt", b"one");
@@ -639,8 +655,10 @@ mod file_tests {
         let sub = d.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
         let c = file(&sub, "c.txt", b"c");
-        wait();
-        let closed = SystemTime::now();
+        let closed = closed_when(|closed| {
+            let s = KnowledgeFiles::default();
+            s.register(0, vec![a.clone(), c.clone()], closed).unwrap().len() == 2 && s.list(0, &sub, closed).is_ok()
+        });
         let changed = |p: &Path| change_time(p).unwrap().unwrap();
         assert!(changed(&a) < closed && changed(&sub) < closed);
         wait();
@@ -660,7 +678,7 @@ mod file_tests {
         let wait = || std::thread::sleep(Duration::from_millis(50));
         // picked: links/one/c.txt; one -> hop/two -> shared/a/sub. The links stay as they are.
         for part in ["shared/a", "hop/two"] {
-            let d = tempdir();
+            let d = quiet_dir();
             let s = KnowledgeFiles::default();
             for dir in ["links", "shared/a/sub", "old/sub"] { std::fs::create_dir_all(d.path().join(dir)).unwrap(); }
             file(&d.path().join("shared/a/sub"), "c.txt", b"picked");
@@ -670,10 +688,10 @@ mod file_tests {
             link_dir(d.path().join("shared/a/sub"), d.path().join("hop/two")).unwrap();
             link_dir(d.path().join("hop/two"), d.path().join("links/one")).unwrap();
             let picked = d.path().join("links/one/c.txt");
-            wait();
-            let closed = SystemTime::now();
-            assert_eq!(s.register(0, vec![picked.clone()], closed).unwrap().len(), 1);
-            assert!(s.list(0, &d.path().join("links/one"), closed).unwrap().is_some());
+            let closed = closed_when(|closed| {
+                let s = KnowledgeFiles::default();
+                s.register(0, vec![picked.clone()], closed).unwrap().len() == 1 && s.list(0, &d.path().join("links/one"), closed).is_ok()
+            });
             wait();
             if part == "shared/a" {
                 std::fs::rename(d.path().join("shared/a"), d.path().join("shared/b")).unwrap();
