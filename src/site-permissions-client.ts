@@ -355,5 +355,16 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
       });
       return listTrustedSites({ snapshot: client.snapshot(what) }, host);
     },
+    /**
+     * Ends an entry of `held()`, also one given under another role, agent or run,
+     * or one that cannot be verified. Saved on this computer next to the server
+     * call: false means not confirmed yet, and the next use or start finishes it.
+     */
+    async end(decisionId: string): Promise<boolean> {
+      const host = await hostFor(async () => {
+        throw new Error("end only");
+      });
+      return host.revoke({ ...client.user, decisionId });
+    },
   };
 }

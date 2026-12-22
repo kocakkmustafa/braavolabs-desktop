@@ -195,6 +195,39 @@ it("finishes a revoke after a restart that the server never took", async () => {
   expect(p.count("/revoke")).toBe(before);
 });
 
+it("ends a held permission of another role, agent or run, also over a restart", async () => {
+  for (const over of [
+    { runId: "other" },
+    { agentId: "b" },
+    { companyId: "c2" },
+    { check: { ...check, role: "ADMIN" } },
+    { check: null },
+    { verified: false },
+  ]) {
+    const [foreign, mine] = [saved(over), saved()];
+    const p = platform([foreign, mine]);
+    const disk = new Set<string>();
+    const sites = await open(p, native(disk));
+    expect((await sites.held()).map((e) => e.decisionId)).toContain(foreign.decisionId);
+    await expect(sites.reader(foreign.decisionId, "dom")).rejects.toThrow("No permission");
+    // The server does not answer: not called ended, and nothing saved is used meanwhile.
+    p.state.revokeFails = true;
+    expect(await sites.end(foreign.decisionId)).toBe(false);
+    await vi.waitFor(() => expect([...disk]).toEqual([foreign.decisionId]));
+    await expect(sites.reader(mine.decisionId, "dom")).rejects.toBeDefined();
+    p.state.revokeFails = false;
+    expect((await open(p, native(disk))).revokesFinished).toBe(true);
+    expect(p.state.entries).toEqual([]);
+    // Confirmed at once when the server answers.
+    const next = saved(over);
+    p.state.entries = [next];
+    const again = await open(p, native(disk));
+    expect(await again.end(next.decisionId)).toBe(true);
+    expect(await again.held()).toEqual([]);
+    expect(p.state.calls.filter((c) => c.path === "/revoke").at(-1)?.body).toEqual({ decisionId: next.decisionId });
+  }
+});
+
 it("uses nothing saved until a failed revoke is confirmed", async () => {
   const [a, b] = [saved(), saved()];
   const p = platform([a, b]);

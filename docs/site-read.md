@@ -25,7 +25,8 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
 - **Phone questions** need the pairing handle, which only the native process holds. They go through the
   injected `phoneRequest`; without it nothing is asked.
 - **A permission is used only for this run's principal.** One given under another role, revision, agent or run
-  stays in `held()` so that it can be ended, and is not used.
+  stays in `held()`, is not used, and is ended with `end(decisionId)`: saved on this computer and sent to
+  the server, under the person's own session only.
 - **One revoke ends all saved permissions of the person** on the server, so all are dropped here as well.
   A revoke the server did not confirm is repeated before anything saved is used, and at the next start; it is
   finished once `/list` no longer holds it. That repeat also ends permissions given since.
