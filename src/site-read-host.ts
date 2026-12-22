@@ -1,9 +1,10 @@
 // BRA-475 BIL-03. OFF. Native SiteReadHost for site-read.ts: binds the server's
 // scoped permission to one pinned local document and applies revocation at once.
-// The ports are injected: the authenticated server transport (no HTTP route is
-// mounted yet), the native pinned-document reader and, optionally, a durable
-// revocation store. No renderer IPC, no token. A decision id must never be
-// reused by the server: a local revocation is kept for good.
+// The ports are injected: the authenticated server transport (platform
+// /api/v1/site-permissions/v1, not wired here), and the pinned-document reader,
+// the durable revocation store and the audit sink of site-read-native.ts. No
+// token. A decision id must never be reused by the server: a local revocation is
+// kept for good.
 import type { SiteReadHost } from "./site-read";
 
 type Target = Parameters<SiteReadHost["checkAndRead"]>[0];
@@ -27,10 +28,13 @@ export interface PinnedDocument {
   read(target: Target, signal: AbortSignal): Promise<string | null>;
 }
 
-/** Synchronous so a revocation is visible before any await. A durable native store plugs in here. */
+/**
+ * Synchronous so a revocation is visible before any await. `add` may return the
+ * promise of the durable write; it rejects when the revocation was not saved.
+ */
 export interface RevocationStore {
   has(key: string): boolean;
-  add(key: string): void;
+  add(key: string): void | Promise<void>;
 }
 
 export interface SiteReadAudit {
@@ -42,37 +46,44 @@ export interface SiteReadAudit {
   origin?: string;
   what?: Target["what"];
   outcome:
+    | "started"
     | "read"
     | "revoked-local"
     | "expired"
     | "server-denied"
     | "failed"
     | "revoked"
-    | "revoke-failed";
+    | "revoke-failed"
+    | "revoke-not-saved";
 }
 
-const key = (a: Actor) => JSON.stringify([a.tenantId, a.userId, a.decisionId]);
+export const revocationKey = (a: Actor) =>
+  JSON.stringify([a.tenantId, a.userId, a.decisionId]);
 
 export function createSiteReadHost(deps: {
   transport: SiteTrustTransport;
   document: PinnedDocument;
-  /** Required in production: an unaudited host would read silently. Never receives page content. */
-  audit?: (entry: SiteReadAudit) => void | Promise<void>;
+  /**
+   * Must settle once the entry is recorded and fail otherwise: without the
+   * "started" entry the page is not read, without the "read" entry the value is
+   * dropped. Never receives page content.
+   */
+  audit: (entry: SiteReadAudit) => void | Promise<void>;
   /** Default is process memory only; revocations are lost on restart. */
   revocations?: RevocationStore;
   now?: () => number;
 }): SiteReadHost {
   const now = deps.now ?? Date.now;
-  const memory = new Set<string>();
-  const store: RevocationStore = deps.revocations ?? {
-    has: (k) => memory.has(k),
-    add: (k) => void memory.add(k),
-  };
+  // Holds for this process even when the durable store fails.
+  const revoked = new Set<string>();
+  const isRevoked = (k: string) =>
+    revoked.has(k) || (deps.revocations?.has(k) ?? false);
   const inflight = new Map<string, Set<AbortController>>();
-  const note = (
+  /** True once recorded. A failing sink never throws from here. */
+  const note = async (
     actor: Actor,
     rest: Omit<SiteReadAudit, "at" | "tenantId" | "userId" | "decisionId">,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const entry = {
         at: now(),
@@ -81,9 +92,10 @@ export function createSiteReadHost(deps: {
         decisionId: actor.decisionId,
         ...rest,
       };
-      Promise.resolve(deps.audit?.(entry)).catch(() => {});
+      await deps.audit(entry);
+      return true;
     } catch {
-      // An audit sink failure must not become a read or a crash.
+      return false;
     }
   };
 
@@ -91,7 +103,7 @@ export function createSiteReadHost(deps: {
     current: (signal) => deps.document.current(signal),
 
     async checkAndRead(target, signal) {
-      const k = key(target);
+      const k = revocationKey(target);
       const log = (outcome: SiteReadAudit["outcome"]) =>
         note(target, {
           documentId: target.documentId,
@@ -99,9 +111,9 @@ export function createSiteReadHost(deps: {
           what: target.what,
           outcome,
         });
-      const stopped = () => store.has(k) || own.signal.aborted;
+      const stopped = () => isRevoked(k) || own.signal.aborted;
       const gone = (): "revoked-local" | "expired" | null =>
-        store.has(k)
+        isRevoked(k)
           ? "revoked-local"
           : target.expiresAt <= now()
             ? "expired"
@@ -109,7 +121,7 @@ export function createSiteReadHost(deps: {
       const own = new AbortController();
       const early = gone();
       if (early || signal.aborted) {
-        log(early ?? "failed");
+        void log(early ?? "failed");
         return null;
       }
       const forward = () => own.abort();
@@ -125,29 +137,36 @@ export function createSiteReadHost(deps: {
       });
       const run = async (): Promise<string | null> => {
         if ((await deps.transport.check(target, own.signal)) !== true) {
-          log("server-denied");
+          void log("server-denied");
           return null;
         }
         // Revoked or expired while the server check was in flight: never touch the page.
         const mid = stopped() ? "revoked-local" : gone();
         if (mid) {
-          log(mid);
+          void log(mid);
+          return null;
+        }
+        // No audit entry, no read. The entry takes time, so look again after it.
+        const recorded = await log("started");
+        const late = stopped() ? "revoked-local" : gone();
+        if (!recorded || late) {
+          void log(late ?? "failed");
           return null;
         }
         const value = await deps.document.read(target, own.signal);
         const after = stopped() ? "revoked-local" : gone();
         if (after || typeof value !== "string") {
-          log(after ?? "failed");
+          void log(after ?? "failed");
           return null;
         }
-        log("read");
+        if (!(await log("read")) || stopped() || gone()) return null;
         return value;
       };
       try {
         return await Promise.race([
           run().catch(
             () => {
-              log(stopped() ? "revoked-local" : "failed");
+              void log(stopped() ? "revoked-local" : "failed");
               return null;
             },
           ),
@@ -162,11 +181,15 @@ export function createSiteReadHost(deps: {
     },
 
     async revoke(actor) {
-      const k = key(actor);
+      const k = revocationKey(actor);
       // Immediate and local: record, cancel in-flight reads, then the server.
       // A server failure leaves the local revocation in place.
-      store.add(k);
-      note(actor, { outcome: "revoked-local" });
+      revoked.add(k);
+      // The durable write runs next to the server call and never holds it back.
+      void (async () => deps.revocations?.add(k))().catch(() =>
+        note(actor, { outcome: "revoke-not-saved" }),
+      );
+      void note(actor, { outcome: "revoked-local" });
       for (const c of inflight.get(k) ?? []) c.abort();
       let ok = false;
       try {
@@ -174,7 +197,7 @@ export function createSiteReadHost(deps: {
       } catch {
         ok = false;
       }
-      note(actor, { outcome: ok ? "revoked" : "revoke-failed" });
+      void note(actor, { outcome: ok ? "revoked" : "revoke-failed" });
       return ok;
     },
   };

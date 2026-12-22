@@ -143,6 +143,7 @@ it("a durable revocation store survives a new host and other decisions are unaff
     createSiteReadHost({
       transport: { check: async () => true, revoke: async () => false },
       document: { current: async () => [target], read: async () => "page" },
+      audit: () => {},
       revocations: store,
     });
   await mk().revoke(actor);
@@ -163,6 +164,7 @@ it("a permission that expires during the server check is not read", async () => 
       revoke: async () => true,
     },
     document: { current: async () => [], read },
+    audit: () => {},
     now: () => t,
   });
   const bound = { ...(target as object), expiresAt: 2000 } as never;
@@ -170,25 +172,58 @@ it("a permission that expires during the server check is not read", async () => 
   expect(read).not.toHaveBeenCalled();
 });
 
-it("a rejecting async audit sink is contained and never gets page content", async () => {
-  const seen: unknown[] = [];
-  const host = createSiteReadHost({
-    transport: { check: async () => true, revoke: async () => true },
-    document: { current: async () => [], read: async () => "secret-body" },
-    audit: async (e) => {
-      seen.push(e);
-      throw new Error("sink");
-    },
+it("without a recorded start the page is not read, and nothing throws", async () => {
+  const rejecting = setup();
+  rejecting.audit.mockImplementation(async () => {
+    throw new Error("sink");
   });
-  setup();
-  expect(await host.checkAndRead(target, live())).toBe("secret-body");
-  expect(JSON.stringify(seen)).not.toContain("secret-body");
-});
-
-it("an audit sink that throws does not break the read", async () => {
-  const s = setup();
-  s.audit.mockImplementation(() => {
+  expect(await rejecting.reader.read(dom)).toBeNull();
+  expect(rejecting.read).not.toHaveBeenCalled();
+  const throwing = setup();
+  throwing.audit.mockImplementation(() => {
     throw new Error("x");
   });
-  expect(await s.reader.read(dom)).toBe("page");
+  expect(await throwing.reader.read(dom)).toBeNull();
+  expect(throwing.read).not.toHaveBeenCalled();
+});
+
+it("a read that cannot be recorded is dropped", async () => {
+  const s = setup();
+  s.audit.mockImplementation(async (e: { outcome: string }) => {
+    if (e.outcome === "read") throw new Error("disk full");
+  });
+  expect(await s.reader.read(dom)).toBeNull();
+  expect(s.read).toHaveBeenCalledTimes(1);
+});
+
+it("revoking while the start is being recorded stops the read", async () => {
+  const s = setup();
+  s.audit.mockImplementation(async (e: { outcome: string }) => {
+    if (e.outcome === "started") await s.host.revoke(actor);
+  });
+  expect(await s.reader.read(dom)).toBeNull();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(s.read).not.toHaveBeenCalled();
+});
+
+it("a revocation that cannot be saved holds here, reaches the server and is recorded", async () => {
+  setup();
+  const outcomes: string[] = [];
+  const revoke = vi.fn(async () => true);
+  const check = vi.fn(async () => true);
+  const host = createSiteReadHost({
+    transport: { check, revoke },
+    document: { current: async () => [target], read: async () => "page" },
+    audit: (e) => void outcomes.push(e.outcome),
+    revocations: {
+      has: () => false,
+      add: () => Promise.reject(new Error("disk full")),
+    },
+  });
+  expect(await host.revoke(actor)).toBe(true);
+  expect(revoke).toHaveBeenCalledTimes(1);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(outcomes).toContain("revoke-not-saved");
+  expect(await host.checkAndRead(target, live())).toBeNull();
+  expect(check).not.toHaveBeenCalled();
 });

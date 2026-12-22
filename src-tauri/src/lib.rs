@@ -74,6 +74,8 @@ mod browser;
 // BIL-09: unwired until the server consent route lands; see site_session.rs
 #[allow(dead_code)]
 mod site_session;
+// BIL-03 b: permitted site reads (pinned document, durable revocations); switched off, see site_read.rs
+mod site_read;
 
 // Plan 1.3: loopback client for the local `braavo daemon` (chat engine). The
 // daemon refuses webview fetches (Origin header), so chat calls go through these
@@ -1593,6 +1595,13 @@ fn audit_append(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &st
 /// `audit_append` for a decision line that says where the decision came from (BRA-251).
 #[allow(clippy::too_many_arguments)]
 fn audit_append_origin(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &str, outcome: &str, summary: &str, ts: u64, origin: &str) -> AuditEntry {
+    audit_append_saved(app, gate, kind, decision, outcome, summary, ts, origin).0
+}
+
+/// `audit_append_origin` that also says whether the line reached the log, for a caller that must
+/// not act without it (BIL-03 site reads).
+#[allow(clippy::too_many_arguments)]
+fn audit_append_saved(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &str, outcome: &str, summary: &str, ts: u64, origin: &str) -> (AuditEntry, Result<(), String>) {
     // GateState is in-memory and resets to seq=0 on every launch, but audit.log
     // PERSISTS. Seed the counter from the existing log on the first append of a
     // run so `seq` stays strictly monotonic across restarts (the documented
@@ -1606,25 +1615,21 @@ fn audit_append_origin(app: &AppHandle, gate: &mut GateState, kind: &str, decisi
     }
     gate.seq += 1;
     let entry = build_audit_entry(gate.seq, ts, kind, decision, outcome, summary, origin);
-    if let Ok(path) = audit_path(app) {
-        if let Ok(mut line) = serde_json::to_vec(&entry) {
-            line.push(b'\n');
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&path) {
-                    let _ = f.write_all(&line);
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = f.write_all(&line);
-                }
-            }
-        }
+    let saved = audit_path(app).and_then(|path| audit_write_line(&path, &entry));
+    (entry, saved)
+}
+
+fn audit_write_line(path: &Path, entry: &AuditEntry) -> Result<(), String> {
+    let mut line = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    entry
+    options.open(path).and_then(|mut f| f.write_all(&line)).map_err(|e| e.to_string())
 }
 
 fn mint_id(prefix: &str, seq: u64) -> String {
@@ -5877,6 +5882,11 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_document,
+            site_read::site_read_page,
+            site_read::site_read_revoke,
+            site_read::site_read_revocations,
+            site_read::site_read_report,
             computer_status,
             computer_request_access,
             computer_open_settings,
