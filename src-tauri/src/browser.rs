@@ -469,7 +469,7 @@ impl CdpConnection {
     /// other-id responses until the matching id arrives (or the timeout elapses).
     /// A CDP `error` object becomes an `Err` — a protocol/transport failure the
     /// caller treats as invalidating the session.
-    async fn send(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) async fn send(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.id += 1;
         let id = self.id;
         let payload = json!({ "id": id, "method": method, "params": params });
