@@ -304,6 +304,7 @@ impl Turn {
     async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer, want: &Chosen) -> Result<Held, &'static str> {
         let assignment = self.assignment();
         let begun = self.port.mono();
+        let limit = if want.op == "click" { CLICK_WAIT } else { WAIT };
         let (mut asked, mut ask_after) = (false, Duration::from_secs(2));
         let mut unclear: Option<String> = None;
         loop {
@@ -311,7 +312,7 @@ impl Turn {
                 return Err(reason);
             }
             let waited = self.port.mono().saturating_duration_since(begun);
-            if waited > if want.op == "click" { CLICK_WAIT } else { WAIT } {
+            if waited > limit {
                 return Err("nothing was released in time");
             }
             let at = self.port.wall_ms();
