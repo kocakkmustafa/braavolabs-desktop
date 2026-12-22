@@ -44,6 +44,8 @@ type Opts = {
 export function createKnowledgeSelectionHost(o: Opts) {
   const enabled = o.enabled ?? (() => KNOWLEDGE_SELECTION_ENABLED)
   const picked = new Map<string, KnowledgeReader>()
+  // Picked but not selected yet: revoked with the rest, so their host tokens do not hold slots.
+  const opening = new Set<KnowledgeReader>()
   let owner: SessionSnapshot | null = null
   let disposed = false
   let pending = 0
@@ -74,6 +76,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
     return c
   }
   function revokeAll() {
+    for (const r of opening) r.revoke()
+    opening.clear()
     for (const [id, r] of picked) {
       r.revoke()
       void track(id)
@@ -92,13 +96,15 @@ export function createKnowledgeSelectionHost(o: Opts) {
     if (owner && !isCurrentSession(o.cfg, owner)) { revokeAll(); owner = null }
     owner ??= captureSession(o.cfg)
     if (!alive()) { revokeAll(); return [] }
+    const mine = owner // a dialog opened under one session never grants under the next
     const readers = await pickKnowledgeDocuments(o.showPicker)
+    for (const reader of readers) opening.add(reader)
     const out: { documentId: string }[] = []
     for (const reader of readers) {
       let documentId: string | null = null
       let reserved = false
       try {
-        if (!alive() || picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Error('refused')
+        if (!alive() || owner !== mine || picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Error('refused')
         pending++
         reserved = true
         const first = await reader.read()
@@ -111,7 +117,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
         if (typeof s?.documentId !== 'string' || !UUID.test(s.documentId)) throw new Error('no selection')
         const id: string = s.documentId
         documentId = id
-        if (!alive()) throw new Error('session changed')
+        if (!alive() || reader.signal.aborted) throw new Error('session changed')
         picked.get(id)?.revoke()
         picked.set(id, reader)
         out.push({ documentId: id })
@@ -119,6 +125,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
         reader.revoke()
         if (documentId) await track(documentId)
       } finally {
+        opening.delete(reader)
         if (reserved) pending--
       }
     }
