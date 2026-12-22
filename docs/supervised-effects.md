@@ -97,6 +97,10 @@ Run the second form after every change of the contract on either side. The CI of
   bound to them more tightly by the exact comparison of the screen with native's own preview.
 - Only a click carries a picture. Text, key and scroll have no review on the phone that shows them; they rest
   on the execution grant alone.
+- A key is refused when the field in front is a password field. When macOS cannot say which field is in
+  front, a signed key still goes through, because it was approved for that app.
+- A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
+  nothing is clicked and the step is settled as failed.
 
 ## What is missing before it can be used
 
