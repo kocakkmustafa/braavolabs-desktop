@@ -243,6 +243,34 @@ it("does not promise an end that was neither confirmed nor saved", async () => {
   expect(await sites.end(foreign.decisionId)).toBe(true); // confirmed by the server is enough
 });
 
+it("ends a permission while the saved ends cannot be read, and reads no page", async () => {
+  for (const from of ["start", "later"]) {
+    const [foreign, mine] = [saved({ runId: "other" }), saved()];
+    const p = platform([foreign, mine]);
+    const disk = new Set<string>();
+    const ok = native(disk);
+    let broken = from === "start";
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, any>) => {
+      if (broken && cmd === "site_read_revocations") throw new Error("saved revocations cannot be read");
+      return ok(cmd, args);
+    });
+    const sites = await open(p, invoke as never);
+    expect(sites.revokesFinished).toBe(from === "later");
+    broken = true;
+    await expect(sites.reader(mine.decisionId, "dom")).rejects.toThrow("cannot be read");
+    p.state.revokeFails = true;
+    expect(await sites.end(foreign.decisionId)).toBe(false);
+    expect([...disk]).toEqual([foreign.decisionId]);
+    p.state.revokeFails = false;
+    expect(await sites.end(foreign.decisionId)).toBe(true);
+    expect(p.state.entries).toEqual([]);
+    // Readable again: compared before the first use.
+    p.state.entries = [mine];
+    broken = false;
+    expect(await (await sites.reader(mine.decisionId, "dom")).read(dom)).toBe("page");
+  }
+});
+
 it("uses nothing saved until a failed revoke is confirmed", async () => {
   const [a, b] = [saved(), saved()];
   const p = platform([a, b]);

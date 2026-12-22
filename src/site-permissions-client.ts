@@ -331,12 +331,21 @@ export type SitePermissionsClient = ReturnType<typeof sitePermissionsClient>;
  */
 export async function openSitePermissions(invoke: Invoke, client: SitePermissionsClient, on: () => boolean = flagOn) {
   if (!on()) return null;
-  const hostFor = async (binding: CurrentBinding) =>
-    createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding)) });
-  const saved = await invoke("site_read_revocations", client.user);
-  if (!Array.isArray(saved) || saved.some((v) => typeof v !== "string")) throw new Error("saved revocations unavailable");
-  // Not fatal: nothing saved is used before it is done, and every use tries again.
-  const revokesFinished = await client.finishRevokes(saved as string[]).catch(() => false);
+  let compared = false;
+  /** Rejects when the ends saved on this computer cannot be read. */
+  const compare = async () => {
+    const saved = await invoke("site_read_revocations", client.user);
+    if (!Array.isArray(saved) || saved.some((v) => typeof v !== "string")) throw new Error("saved revocations unavailable");
+    compared = true;
+    // Not fatal: nothing saved is used before it is done, and every use tries again.
+    return client.finishRevokes(saved as string[]).catch(() => false);
+  };
+  // Unreadable: nothing is read from a page until it can be compared, but a permission can still be ended.
+  const revokesFinished = await compare().catch(() => false);
+  const hostFor = async (binding: CurrentBinding) => {
+    if (!compared) await compare();
+    return createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding)) });
+  };
   return {
     revokesFinished,
     ask: client.ask,
@@ -362,13 +371,22 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
      * Rejects when it is neither confirmed nor saved: then a restart forgets it.
      */
     async end(decisionId: string): Promise<boolean> {
+      const actor = { ...client.user, decisionId };
+      const save = () => invoke("site_read_revoke", { actor });
       const host = await hostFor(async () => {
         throw new Error("end only");
-      });
-      const actor = { ...client.user, decisionId };
-      const done = await host.revoke(actor);
+      }).catch(() => null);
+      let done: boolean;
+      if (host) done = await host.revoke(actor);
+      else {
+        // The saved ends cannot be read: the server is asked all the same.
+        void save().catch(() => undefined);
+        done = await client.transport.revoke(actor).catch(() => false);
+        const outcome = done ? "revoked" : "revoke-failed";
+        void invoke("site_read_report", { entry: { decisionId, outcome } }).catch(() => undefined);
+      }
       // Safe to repeat. Resolves only when the end is on disk.
-      if (!done) await invoke("site_read_revoke", { actor });
+      if (!done) await save();
       return done;
     },
   };
