@@ -45,7 +45,7 @@ mod keychain_fixture;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,6 +74,8 @@ mod browser;
 // BIL-09: unwired until the server consent route lands; see site_session.rs
 #[allow(dead_code)]
 mod site_session;
+// BIL-03 b: permitted site reads (pinned document, durable revocations); switched off, see site_read.rs
+mod site_read;
 
 // Plan 1.3: loopback client for the local `braavo daemon` (chat engine). The
 // daemon refuses webview fetches (Origin header), so chat calls go through these
@@ -1594,38 +1596,52 @@ fn audit_append(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &st
 /// `audit_append` for a decision line that says where the decision came from (BRA-251).
 #[allow(clippy::too_many_arguments)]
 fn audit_append_origin(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &str, outcome: &str, summary: &str, ts: u64, origin: &str) -> AuditEntry {
+    audit_append_saved(app, gate, kind, decision, outcome, summary, ts, origin).0
+}
+
+/// `audit_append_origin` that also says whether the line reached the log, for a caller that must
+/// not act without it (BIL-03 site reads).
+#[allow(clippy::too_many_arguments)]
+fn audit_append_saved(app: &AppHandle, gate: &mut GateState, kind: &str, decision: &str, outcome: &str, summary: &str, ts: u64, origin: &str) -> (AuditEntry, Result<(), String>) {
     // GateState is in-memory and resets to seq=0 on every launch, but audit.log
     // PERSISTS. Seed the counter from the existing log on the first append of a
     // run so `seq` stays strictly monotonic across restarts (the documented
     // "reliable order key") instead of restarting at 1 and colliding.
     if gate.seq == 0 {
         if let Ok(path) = audit_path(app) {
-            if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(text) = read_ledger(&path) {
                 gate.seq = max_seq_in_log(&text);
             }
         }
     }
     gate.seq += 1;
     let entry = build_audit_entry(gate.seq, ts, kind, decision, outcome, summary, origin);
-    if let Ok(path) = audit_path(app) {
-        if let Ok(mut line) = serde_json::to_vec(&entry) {
-            line.push(b'\n');
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&path) {
-                    let _ = f.write_all(&line);
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = f.write_all(&line);
-                }
-            }
-        }
+    let saved = audit_path(app).and_then(|path| audit_write_line(&path, &entry));
+    (entry, saved)
+}
+
+/// The ledger text. A line cut inside a character (full disk) must not hide all the others.
+fn read_ledger(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
+fn audit_write_line(path: &Path, entry: &AuditEntry) -> Result<(), String> {
+    let mut line = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    let mut options = fs::OpenOptions::new();
+    options.read(true).create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    entry
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    // A line cut short earlier (full disk) must not swallow this one.
+    let mut last = *b"\n";
+    if file.seek(SeekFrom::End(-1)).is_ok() && file.read_exact(&mut last).is_ok() && last != *b"\n" {
+        line.insert(0, b'\n');
+    }
+    file.write_all(&line).map_err(|e| e.to_string())
 }
 
 fn mint_id(prefix: &str, seq: u64) -> String {
@@ -1929,7 +1945,7 @@ fn settle_action(app: AppHandle, gov: State<'_, Governance>, kind: String, outco
 fn audit_recent(app: AppHandle, n: Option<usize>) -> Result<Vec<AuditEntry>, String> {
     let n = n.unwrap_or(50);
     let path = audit_path(&app)?;
-    let text = match fs::read_to_string(&path) {
+    let text = match read_ledger(&path) {
         Ok(t) => t,
         Err(_) => return Ok(vec![]), // no log yet ⇒ empty
     };
@@ -5976,6 +5992,11 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_document,
+            site_read::site_read_page,
+            site_read::site_read_revoke,
+            site_read::site_read_revocations,
+            site_read::site_read_report,
             computer_status,
             computer_request_access,
             computer_open_settings,
