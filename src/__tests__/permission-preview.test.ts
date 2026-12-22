@@ -49,8 +49,9 @@ it("renders a local manifest, clears failures and ignores late reads", async () 
 it("reads the shared policy only on request and keeps it a restriction", async () => {
   class Field extends ElementStub { value = ""; onclick: () => Promise<void> = async () => {}; }
   vi.stubGlobal("document", { createElement: () => new Field() });
+  let revision = "a".repeat(64);
   const send = vi.fn(async (_url: string, init: any) => new Response(JSON.stringify(
-    { toolName: JSON.parse(init.body).toolName, effective: "deny", previewOnly: true }),
+    { toolName: JSON.parse(init.body).toolName, effective: "deny", previewOnly: true, revision }),
   { headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" } }));
   vi.stubGlobal("fetch", send);
   try {
@@ -72,6 +73,35 @@ it("reads the shared policy only on request and keeps it a restriction", async (
     await button.onclick();
     expect(output.textContent).toContain("demo · read · Blocked");
     expect(output.textContent).toContain("Grants nothing");
+    const shown = /Policy revision [a-f0-9]{64}/.exec(output.textContent)?.[0];
+    expect(shown).toBeDefined();
+    await button.onclick();
+    expect(output.textContent).toContain(shown);
+    // The authority moved since the last look: say so once, with no restriction shown, then show the new state.
+    revision = "b".repeat(64);
+    await button.onclick();
+    expect(output.textContent).toContain("The shared policy changed.");
+    expect(output.textContent).not.toContain("Blocked");
+    await button.onclick();
+    expect(output.textContent).toContain("demo · read · Blocked");
+    expect(output.textContent).not.toContain(shown);
+    // Another target was never seen, so nothing can have changed.
+    installation.children[0].value = "i_other";
+    installation.children[0].oninput();
+    expect(output.textContent).not.toContain("Blocked");
+    await button.onclick();
+    expect(output.textContent).toContain("demo · read · Blocked");
+    // Back to the first target: what was seen there still counts.
+    revision = "c".repeat(64);
+    installation.children[0].value = "i_demo"; installation.children[0].oninput();
+    await button.onclick();
+    expect(output.textContent).toContain("The shared policy changed.");
+    // An id edited during a read drops the answer, which was for the other id.
+    const late = button.onclick();
+    installation.children[0].value = "i_third"; installation.children[0].oninput();
+    await late;
+    expect(output.textContent).not.toMatch(/Shared policy|Policy revision/);
+    expect(output.textContent).toContain("demo");
   } finally {
     vi.unstubAllGlobals();
   }

@@ -1041,5 +1041,7 @@
   "receipt.match.short": "超出记录的回执：{amount}",
   "receipt.match.unassigned": "未归属任何智能体的记录：{amount}",
   "receipt.match.stepsOver": "步骤记录多于运行：{amount}",
-  "receipt.match.unavailable": "核对结果不可用"
+  "receipt.match.unavailable": "核对结果不可用",
+  "bundlePolicy.revision": "策略修订版 {revision}",
+  "bundlePolicy.changed": "共享策略已更改。预期修订版 {expected}，当前修订版 {revision}。请重新读取后再依赖它。"
 }

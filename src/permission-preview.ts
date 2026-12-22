@@ -54,6 +54,7 @@ export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: 
   review.onchange = update;
   panel.append(result);
   if (policy) {
+    let asked = 0;
     const field = (title: string) => {
       const label = document.createElement("label");
       label.style.display = "block";
@@ -61,6 +62,8 @@ export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: 
       const input = document.createElement("input");
       input.type = "text";
       input.maxLength = 200;
+      // An answer belongs to the ids it was read for: another id drops it, also while it is still on its way.
+      input.oninput = () => { asked++; if (base) result.textContent = base; };
       label.append(input);
       panel.append(label);
       return input;
@@ -72,6 +75,8 @@ export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: 
     button.type = "button";
     button.textContent = tr ? "Ortak politikayı oku" : "Read shared policy";
     let busy = false;
+    // The revision the person last saw for each package and target. A later read must match it or say it changed.
+    const seen = new Map<string, string>();
     button.onclick = async () => {
       if (busy) return;
       const file = manifest.files?.[0];
@@ -83,17 +88,23 @@ export function permissionPreview(tr: boolean, policy?: { cfg: Config; current: 
       busy = true;
       button.disabled = true;
       const current = generation;
+      const mine = asked;
+      const fresh = () => current === generation && mine === asked;
       let shared = unavailablePolicy();
       try {
         const text = await read(file);
         const report = permissionReport(text, review.files?.[0] ? await read(review.files[0]) : undefined);
         if (report.schemaVersion === "2" && policy.current()) {
+          const key = JSON.stringify([target.data, text]);
           shared = await readBundlePolicy(policy.cfg, text, target.data,
-            report.connectorRequests.map(row => ({ provider: row.provider, scopes: row.scopes }))).catch(() => unavailablePolicy());
+            report.connectorRequests.map(row => ({ provider: row.provider, scopes: row.scopes })),
+            { expected: seen.get(key) }).catch(() => unavailablePolicy());
+          // Only what is really shown counts as seen; after a change the next read shows the new restrictions.
+          if (fresh() && shared.status !== "unavailable") seen.set(key, shared.revision);
         }
       } catch { /* shared stays unavailable */ }
-      // A new or changed manifest starts a new generation and drops this answer.
-      if (current === generation) result.textContent = base + (base ? "\n" : "") + policySummary(shared, tr);
+      // A new or changed manifest or target drops this answer.
+      if (fresh()) result.textContent = base + (base ? "\n" : "") + policySummary(shared, tr);
       busy = false;
       button.disabled = false;
     };
