@@ -39,7 +39,9 @@ const action = z.discriminatedUnion("op", [
 ]);
 
 // A label is shown to the user in the approval dialog: printable, short, no bidi or control characters.
-const label = z.string().min(1).max(48).regex(/^[A-Za-z0-9._:@/-]+(?: [A-Za-z0-9._:@/-]+)*$/);
+// Nothing the audit log would redact as a key (a run of 32 or more, or `sk-`), so the log always names the source.
+const label = z.string().min(1).max(48).regex(/^[A-Za-z0-9._:@/-]+(?: [A-Za-z0-9._:@/-]+)*$/)
+  .refine(s => s.split(/[^A-Za-z0-9_-]+/).every(run => run.length < 32 && !run.startsWith("sk-")));
 
 export const externalComputerRequest = z.strictObject({
   version: z.literal("external-computer.v1"),
@@ -135,16 +137,20 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     const session = { id: local.id, readGranted: false };
     const gate: GateFn = (kind, detail) => deps.gate(kind, { ...detail, externalSource: { ...req.source }, summary: `[external ${who}] ${detail.summary ?? kind}` });
 
-    // An answer that comes after the timeout was already reported as refused, so it must not act.
+    // The timeout is for the user's answer only. A later answer was already reported as refused, so it must not act;
+    // once the action started, its own result is reported, never "timed out".
     let waiting = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const driver = {
-      dispatch: async (a: ComputerAction, target: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> =>
-        token && waiting ? deps.driver.dispatch(a, target, sessionId, token, { ...req.source }) : { ok: false },
+      dispatch: async (a: ComputerAction, target: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> => {
+        if (!token || !waiting) return { ok: false };
+        clearTimeout(timer);
+        return deps.driver.dispatch(a, target, sessionId, token, { ...req.source });
+      },
     };
 
     busy = true;
     try {
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<{ ok: false; reason: string }>(r => { timer = setTimeout(() => { waiting = false; r({ ok: false, reason: "timed out waiting for the user" }); }, DECISION_TIMEOUT_MS); });
       const out = await Promise.race([governedComputer(act, app, session, gate, driver), timeout]).finally(() => clearTimeout(timer));
       if (!out.ok) {

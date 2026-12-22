@@ -176,8 +176,9 @@ export interface ActionDetail {
   body?: string;
   files?: string[];
   draft?: boolean;
-  /** computer.* from outside the user's own pane (BIL-11): the caller's claimed source. Bound into the token, so an
-   * approval for an external request is not spendable as a pane action. The host must show it in the native dialog. */
+  /** computer.* from outside the user's own pane (BIL-11): the caller's claimed source. Bound into the token
+   * here, so an approval for an external request is not spendable as a pane action. The Rust host still drops this
+   * field (docs/external-computer-control.md); until it binds and shows it, the intake refuses that host. */
   externalSource?: { kind: "sdk" | "relay" | "mcp"; label: string };
 }
 

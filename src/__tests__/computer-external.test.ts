@@ -46,6 +46,7 @@ describe("external computer intake", () => {
     const s = setup();
     for (const bad of [
       { ...base(), extra: 1 }, base({ action: { op: "shell", cmd: "ls" } }), base({ action: { op: "type", text: "x" } }), base({ action: { op: "key", keys: "cmd+space" } }), base({ action: { op: "scroll", x: 1, y: 1, dx: 1, dy: 1 } }), base({ action: { op: "click", x: 1, y: 2 } }), base({ app: { bundleId: "com.apple.Notes", name: "Notes" } }), base({ source: { kind: "sdk", label: "a\u3164b" } }),
+      ...["a".repeat(49), "a".repeat(32), "sk-agent", "a  b", " a", "a\nb", ""].map(label => base({ source: { kind: "sdk", label } })), base({ source: { kind: "pane", label: "a" } }),
       base({ source: { kind: "sdk", label: "ev\u202Eil" } }), base({ action: { op: "click", x: 1.5, y: 2 } }), null, "x",
     ]) expect(await s.handle(bad)).toMatchObject({ ok: false, code: "malformed" });
     expect(s.gate).not.toHaveBeenCalled();
@@ -176,6 +177,36 @@ describe("external computer intake", () => {
     expect(s.calls).toEqual([]);
   });
 
+  it("an action approved in time reports its own result, also when it ends after the timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      let approve: (v: { ok: true; token: string }) => void = () => {};
+      let finish: (v: { ok: true }) => void = () => {};
+      const dispatch = vi.fn(() => new Promise<{ ok: true }>(r => { finish = r; }));
+      const s = setup({ driver: { dispatch }, gate: vi.fn(() => new Promise(r => { approve = r as typeof approve; })) as never });
+      const settled = vi.fn();
+      const out = s.handle(base()).then(r => { settled(); return r; });
+      await vi.advanceTimersByTimeAsync(119_500);
+      approve({ ok: true, token: "tok" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(settled).not.toHaveBeenCalled();
+      expect(await s.handle(base({ requestId: "r2" }))).toMatchObject({ code: "busy" });
+      finish({ ok: true });
+      expect(await out).toMatchObject({ ok: true });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("audit lines name the source and the action, and nothing the request typed or saw", async () => {
+    const s = setup();
+    await s.handle(base({ action: { op: "screenshot" } }));
+    await s.handle(base({ requestId: "r2", sessionId: "cs_other" }));
+    expect(s.audit.mock.calls).toEqual([
+      ["external computer request ran: screenshot in com.apple.Notes (sdk:Agent SDK)"],
+      ["external computer request refused: wrong-session (sdk:Agent SDK)"],
+    ]);
+  });
+
   it("an approval that arrives after the timeout does nothing", async () => {
     vi.useFakeTimers();
     try {
@@ -203,18 +234,20 @@ describe("external computer intake", () => {
 
   it("with real governance the token is bound to the exact action and spends once", async () => {
     const gov = createMemoryGovernance();
-    let seen: { kind: string; detail: Record<string, unknown> } | undefined;
+    let seen: { kind: string; detail: Record<string, unknown>; token: string } | undefined;
     const gate = async (kind: string, detail: ActionDetail) => {
       const r = await gov.request(kind as never, detail);
       const { token } = await gov.approve(r.actionId);
-      seen = { kind, detail: detail as Record<string, unknown> };
+      seen = { kind, detail: detail as Record<string, unknown>, token };
       return { ok: true as const, token };
     };
     const s = setup({ gate });
     await s.handle(base());
     expect(seen).toMatchObject({ kind: "computer.interact", detail: { app: "com.apple.Notes", x: 1, y: 2, value: "3", interactKind: "click" } });
     const other = { ...seen!.detail, x: 99 };
-    expect(await gov.consume("not-the-token", seen!.kind as never, seen!.detail as never)).toBe(false);
-    expect(await gov.consume("tok", seen!.kind as never, other as never)).toBe(false);
+    expect(await gov.consume(seen!.token, seen!.kind as never, other as never)).toBe(false);
+    await s.handle(base({ requestId: "r2" }));
+    expect(await gov.consume(seen!.token, seen!.kind as never, seen!.detail as never)).toBe(true);
+    expect(await gov.consume(seen!.token, seen!.kind as never, seen!.detail as never)).toBe(false);
   });
 });

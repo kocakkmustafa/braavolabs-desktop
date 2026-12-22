@@ -130,10 +130,16 @@ pub struct ExternalSource {
 
 #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
 impl ExternalSource {
-    /// Same rule as `label` in src/computer-external.ts: 1 to 48 ASCII characters, single spaces.
+    /// Same rule as `label` in src/computer-external.ts: 1 to 48 ASCII characters, single spaces,
+    /// and nothing the audit log would redact as a key.
     pub fn valid(&self) -> bool {
         (1..=48).contains(&self.label.len())
             && self.label.split(' ').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b)))
+            && self.label.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').all(|run| run.len() < 32 && !run.starts_with("sk-"))
+    }
+    /// What an external request may ask for. The rest has no fresh-preview proof (same list as the intake).
+    pub fn may(op: &str) -> bool {
+        matches!(op, "screenshot" | "click")
     }
     /// Part of the token binding: an approval for one source is not spendable by another or by the pane.
     pub fn binding(&self) -> String {
@@ -149,7 +155,7 @@ impl ExternalSource {
         };
         let mut lines = vec![
             crate::native_presentation::message("en", "external_request").to_string(),
-            format!("Claimed source: {kind} / {}", self.label),
+            format!("Claimed source: {kind} \"{}\"", self.label),
         ];
         if is_read {
             lines.push(crate::native_presentation::message("en", "external_read_once").to_string());
@@ -1567,14 +1573,20 @@ mod tests {
 
     #[test]
     fn external_source_is_one_short_printable_line() {
-        for ok in ["Agent SDK", "a", "org/tool:1.2@x-y_z", &"a".repeat(48)] {
+        for ok in ["Agent SDK", "a", "org/tool:1.2@x-y_z", &"a".repeat(31), &format!("{} {}", "a".repeat(31), "b".repeat(16))] {
             assert!(sdk(ok).valid(), "{ok}");
         }
-        for bad in ["", " a", "a ", "a  b", "a\nb", "a\tb", "ev\u{202E}il", "ş", "a\"b", &"a".repeat(49)] {
+        for bad in ["", " a", "a ", "a  b", "a\nb", "a\tb", "ev\u{202E}il", "ş", "a\"b", "sk-agent", &"a".repeat(32), &format!("{} {}", "a".repeat(31), "b".repeat(17))] {
             assert!(!sdk(bad).valid(), "{bad:?}");
         }
         let parse = |s: &str| serde_json::from_str::<ExternalSource>(s);
-        assert_eq!(parse(r#"{"kind":"sdk","label":"Agent SDK"}"#).unwrap(), sdk("Agent SDK"));
+        for (text, kind, shown) in [("sdk", SourceKind::Sdk, "SDK"), ("relay", SourceKind::Relay, "Relay"), ("mcp", SourceKind::Mcp, "MCP")] {
+            let source = parse(&format!(r#"{{"kind":"{text}","label":"Agent SDK"}}"#)).unwrap();
+            assert_eq!(source, ExternalSource { kind, label: "Agent SDK".into() });
+            assert_eq!(source.dialog_lines(false)[1], format!("Claimed source: {shown} \"Agent SDK\""));
+        }
+        assert!(["screenshot", "click"].into_iter().all(ExternalSource::may));
+        assert!(!["type", "key", "scroll", "double_click", "right_click", ""].into_iter().any(ExternalSource::may));
         for bad in [r#"{"kind":"pane","label":"a"}"#, r#"{"kind":"SDK","label":"a"}"#, r#"{"label":"a"}"#, r#"{"kind":"sdk"}"#, r#"{"kind":"sdk","label":"a","trusted":true}"#, r#""sdk""#] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -1584,10 +1596,10 @@ mod tests {
     fn the_dialog_names_the_external_source_and_the_binding_tells_sources_apart() {
         let agent = sdk("Agent SDK");
         let read = agent.dialog_lines(true);
-        assert_eq!(read, ["Request from outside this app, not from your own computer-control pane.", "Claimed source: SDK / Agent SDK", "This approval covers one screenshot only."]);
+        assert_eq!(read, ["Request from outside this app, not from your own computer-control pane.", "Claimed source: SDK \"Agent SDK\"", "This approval covers one screenshot only."]);
         assert_eq!(agent.dialog_lines(false), read[..2]);
         let tr = crate::native_presentation::body("tr", &read.join("\n"));
-        assert!(tr.ends_with("yalnızca tek bir ekran görüntüsü içindir.") && tr.contains("Beyan edilen kaynak: SDK / Agent SDK"), "{tr}");
+        assert!(tr.ends_with("yalnızca tek bir ekran görüntüsü içindir.") && tr.contains("Beyan edilen kaynak: SDK \"Agent SDK\""), "{tr}");
         let relay = ExternalSource { kind: SourceKind::Relay, ..agent.clone() };
         assert_ne!(agent.binding(), relay.binding());
         assert_ne!(agent.binding(), sdk("Agent").binding());
