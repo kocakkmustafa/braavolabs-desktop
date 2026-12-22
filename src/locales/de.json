@@ -997,7 +997,7 @@
   "receipt.coverage.unpriced": "Aufrufe ohne bekannten Preis: {count}",
   "receipt.coverage.tokens": "Deren Tokens: {input} ein / {output} aus",
   "receipt.coverage.tokensUnknown": "Deren Tokens: unbekannt",
-  "receipt.coverage.tools": "Kosten bezahlter Tools: {count}",
+  "receipt.coverage.tools": "Aufrufe bezahlter Tools: {count}",
   "receipt.coverage.outside": "Kosten außerhalb der Belege: {amount}",
   "receipt.coverage.outsideUnknown": "Kosten außerhalb der Belege: noch nicht bekannt",
   "receipt.coverage.unavailable": "Abdeckung nicht verfügbar",

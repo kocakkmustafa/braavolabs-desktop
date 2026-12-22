@@ -81,7 +81,8 @@ describe("run match", () => {
     for (const bad of [{ unassignedMicroUsd: "1" }, { stepsOverRunMicroUsd: "1" }, { runRecordedMicroUsd: null },
       { agents: [{ ...agent, matched: false }] }, { agents: [{ ...agent, recordedMicroUsd: "18" }] },
       { agents: [{ ...agent, outsideMicroUsd: "1" }] }, { agents: [agent, agent] }, { agents: [{ ...agent, shortMicroUsd: null }] },
-      { status: "bogus" }, { version: "v2" }, { settledMicroUsd: 17 }])
+      { runRecordedMicroUsd: "99" }, { agents: [] }, { agents: [{ ...agent, agentId: "x".repeat(161) }] },
+      { agents: [{ ...agent, agentId: "a\u200fb" }] }, { status: "bogus" }, { version: "v2" }, { settledMicroUsd: 17 }])
       expect(parseRunMatch({ ...match, ...bad })).toBeNull();
   });
   it("differs shows per-agent settled vs recorded with outside and short apart", () => {

@@ -997,7 +997,7 @@
   "receipt.coverage.unpriced": "Fiyatı bilinmeyen çağrı: {count}",
   "receipt.coverage.tokens": "Token'ları: {input} giriş / {output} çıkış",
   "receipt.coverage.tokensUnknown": "Token'ları: bilinmiyor",
-  "receipt.coverage.tools": "Ücretli araç harcaması: {count}",
+  "receipt.coverage.tools": "Ücretli araç çağrısı: {count}",
   "receipt.coverage.outside": "Makbuz dışı maliyet: {amount}",
   "receipt.coverage.outsideUnknown": "Makbuz dışı maliyet: henüz bilinmiyor",
   "receipt.coverage.unavailable": "Kapsam bilgisi yok",

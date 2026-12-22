@@ -12,7 +12,8 @@ const count = (x: unknown): x is number => typeof x === "number" && Number.isSaf
 const money = (x: unknown): x is string => typeof x === "string" && /^(0|[1-9]\d{0,39})$/.test(x);
 const maybeMoney = (x: unknown): x is string | null => x === null || money(x);
 const label = (x: unknown): x is string =>
-  typeof x === "string" && !!x && x.trim() === x && !/[\x00-\x1f\u2028-\u202e\u2066-\u2069]/.test(x);
+  typeof x === "string" && !!x && x.length <= 160 && x.trim() === x &&
+  !/[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/.test(x);
 const id = (x: unknown): x is string => typeof x === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(x);
 
 export function receiptUsageEnabled(storage?: Pick<Storage, "getItem">): boolean {
@@ -105,6 +106,8 @@ export function parseRunMatch(x: unknown): RunMatch | null {
     agents.every(a => a.matched && a.outsideMicroUsd === "0" && a.shortMicroUsd === "0" && a.settledMicroUsd === a.recordedMicroUsd);
   // `matched` only for a clean run; a clean run is never `differs`.
   if ((status === "matched") !== clean) return null;
+  if (status === "matched" && (x.runRecordedMicroUsd !== x.settledMicroUsd ||
+      agents.reduce((n, a) => n + BigInt(a.settledMicroUsd), 0n) !== BigInt(x.settledMicroUsd))) return null;
   return { status, settledMicroUsd: x.settledMicroUsd, runRecordedMicroUsd: x.runRecordedMicroUsd,
     unassignedMicroUsd: x.unassignedMicroUsd, stepsOverRunMicroUsd: x.stepsOverRunMicroUsd, agents };
 }
