@@ -164,6 +164,21 @@ pub fn own_key_route(
     }
 }
 
+/// MAL-10: the program's own setting that forces the API-key login (`forced_login_method = "api"`, present in
+/// codex 0.169.0), handed over as start arguments and never written into the person's config. Without it a codex
+/// started with the real HOME can take a saved ChatGPT login instead of the key.
+pub fn forced_login_args(vendor: &str) -> Vec<String> {
+    match vendor {
+        "codex" => vec!["-c".to_string(), "forced_login_method=\"api\"".to_string()],
+        _ => Vec::new(),
+    }
+}
+
+/// True when the caller's own arguments try to set the login method (so they could undo the force).
+pub fn overrides_login_method(args: &[String]) -> bool {
+    args.iter().any(|a| a.to_ascii_lowercase().contains("forced_login_method"))
+}
+
 /// The pre-consume admission decision, split out so the "cap is enforced BEFORE
 /// the token is spent" ordering is unit-testable without a live gate/AppHandle.
 /// A poisoned-lock caller passes `usize::MAX` (fail-closed → refuse).
@@ -503,6 +518,19 @@ mod tests {
         let r = own_key_route("codex", &env_of(&[("OPENAI_API_KEY", "first"), ("CODEX_API_KEY", "second")])).unwrap();
         assert_eq!(r, vec![("OPENAI_API_KEY".to_string(), "first".to_string())]);
         assert!(!own_key_route("codex", &env_of(&[])).unwrap_err().contains("k-test"));
+    }
+
+    #[test]
+    fn codex_is_started_with_the_api_login_forced_and_claude_untouched() {
+        assert_eq!(forced_login_args("codex"), vec!["-c".to_string(), "forced_login_method=\"api\"".to_string()]);
+        assert!(forced_login_args("claude").is_empty());
+    }
+
+    #[test]
+    fn a_caller_cannot_set_the_login_method_itself() {
+        assert!(overrides_login_method(&["-c".into(), "forced_login_method=\"chatgpt\"".into()]));
+        assert!(overrides_login_method(&["--config=Forced_Login_Method=chatgpt".into()]));
+        assert!(!overrides_login_method(&["--model".into(), "o3".into()]));
     }
 
     #[test]

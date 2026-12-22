@@ -2283,6 +2283,11 @@ fn pty_spawn(
         }
     };
 
+    if pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {
+        audit_pty("deny", "MAL-10: caller tried to set the program's login method");
+        return Err("the login method is fixed by Braavolabs and cannot be set in the arguments".into());
+    }
+
     // The Linux sandbox wrapper (bwrap --clearenv) drops the child env, so the own key would never reach the
     // program and it would ask for a login itself: fail closed for the key route there.
     if cfg!(target_os = "linux") && !own_key_env.is_empty() {
@@ -2369,6 +2374,7 @@ fn pty_spawn(
     };
     let mut argv = vec![bin_path.to_string_lossy().into_owned()];
     argv.extend(norm_args.clone().unwrap_or_default());
+    argv.extend(pty::forced_login_args(&vendor)); // MAL-10: the own key is the login, not a saved subscription login
     let wrapped = match sandbox::wrap_command(&argv, &resolved) {
         Ok(w) => w,
         Err(e) => {
