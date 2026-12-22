@@ -315,6 +315,7 @@ pub(in crate::api_proxy) async fn ask_grant(
     backend: &dyn SecretBackend,
     session: &NativeSession,
     assignment: &str,
+    request: &str,
 ) -> crate::computer_executor::Ask {
     use crate::computer_executor::Ask;
     let found = || {
@@ -327,12 +328,12 @@ pub(in crate::api_proxy) async fn ask_grant(
         let Phase::Bound(hash, r) = &*phase else {
             return None;
         };
-        let body = json!({"relaySessionId":lease.relay,"surface":"desktop","requestId":crate::computer_executor::random_uuid().ok()?,
+        let body = json!({"relaySessionId":lease.relay,"surface":"desktop","requestId":request,
             "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash});
         Some((lease.id.clone(), body))
     };
     let Some((id, body)) = found() else {
-        return Ask::Again;
+        return Ask::Refused;
     };
     let route = format!("{EXECUTOR}/assignments/{assignment}/grant");
     let permit = Permit {
@@ -341,7 +342,7 @@ pub(in crate::api_proxy) async fn ask_grant(
         route: Some(route.clone()),
     };
     let Ok(url) = resolve_url(&session.base, &route) else {
-        return Ask::Again;
+        return Ask::Refused;
     };
     let p = Prepared {
         pairing_id: None,
@@ -354,7 +355,8 @@ pub(in crate::api_proxy) async fn ask_grant(
     };
     match post_once(state, &p, backend, &body, &permit).await {
         Some(r) if r.status().is_success() => Ask::Sent,
-        _ => Ask::Again,
+        Some(r) if r.status().is_client_error() => Ask::Refused,
+        _ => Ask::Unknown,
     }
 }
 #[derive(Deserialize)]

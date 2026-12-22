@@ -48,6 +48,8 @@ of the control session drops work that has not begun; an attempt that has begun 
   after its grant was used.
 - The phone can be asked only while this window holds a confirmed pairing (`BRAAVO_G16_OWNER` builds, at
   most 5 min). Without one the turn waits 6 min for a grant asked for elsewhere and then ends.
+- A sign-in refresh that hangs (up to 2 min) can outlast the 15 s lease; the turn then ends without an
+  input, and Stop takes effect only after it.
 - A computer key the owner revoked is refused by the server from then on. There is no command yet to forget
   it and enroll again.
 - If a settlement cannot be written to disk and the app ends before it is sent, the effect stays unknown.

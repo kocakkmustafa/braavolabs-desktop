@@ -5804,11 +5804,11 @@ impl computer_executor::Port for ExecutorPort {
             api_proxy::executor_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, method, &path, body.as_ref(), limit).await
         })
     }
-    fn ask<'a>(&'a self, assignment: &'a str) -> computer_executor::Later<'a, computer_executor::Ask> {
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> computer_executor::Later<'a, computer_executor::Ask> {
         Box::pin(async move {
-            let Ok(dir) = config_dir(&self.app) else { return computer_executor::Ask::Again };
+            let Ok(dir) = config_dir(&self.app) else { return computer_executor::Ask::Refused };
             let backend = make_backend(&dir);
-            api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment).await
+            api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request).await
         })
     }
     fn live(&self) -> bool {

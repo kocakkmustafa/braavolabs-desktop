@@ -36,8 +36,10 @@ pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum Ask {
     /// The phone was asked: never ask again for this effect.
     Sent,
-    /// Refused, or nobody knows. Asking again is safe: the server refuses it while a grant is open.
-    Again,
+    /// Not asked, or the server refused: it may be asked anew.
+    Refused,
+    /// Nobody knows. Only the same request may be repeated: the server takes a request id once.
+    Unknown,
 }
 
 /// The network, the clocks and the live control session. Tests bring their own.
@@ -45,7 +47,7 @@ pub trait Port: Send + Sync {
     /// One request below `/executor/v1`. `None` = no answer.
     fn call<'a>(&'a self, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Later<'a, Option<(u16, Value)>>;
     /// Ask the owner's phone for the execution grant of this assignment's effect.
-    fn ask<'a>(&'a self, assignment: &'a str) -> Later<'a, Ask>;
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> Later<'a, Ask>;
     /// The same account is signed in and the user's control session still runs.
     fn live(&self) -> bool;
     fn wall_ms(&self) -> u64 {
@@ -76,7 +78,7 @@ fn uuid_text(b: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
-pub(crate) fn random_uuid() -> Result<String, &'static str> {
+fn random_uuid() -> Result<String, &'static str> {
     use ring::rand::SecureRandom;
     let mut b = [0u8; 16];
     ring::rand::SystemRandom::new().fill(&mut b).map_err(|_| "no random numbers")?;
@@ -265,6 +267,7 @@ impl Turn {
         let assignment = self.assignment();
         let begun = self.port.mono();
         let (mut asked, mut ask_after) = (false, Duration::from_secs(2));
+        let mut unclear: Option<String> = None;
         loop {
             if let Some(reason) = self.blocked() {
                 return Err(reason);
@@ -298,7 +301,13 @@ impl Turn {
                 }
                 answer @ (None | Some((204, _))) => {
                     if answer.is_some() && !asked && waited >= ask_after {
-                        asked = tokio::time::timeout(NORMAL, self.port.ask(&assignment)).await == Ok(Ask::Sent);
+                        let request = unclear.clone().map_or_else(random_uuid, Ok)?;
+                        match tokio::time::timeout(NORMAL, self.port.ask(&assignment, &request)).await {
+                            Ok(Ask::Sent) => asked = true,
+                            // Refused as a repeat: the first one did arrive, and the owner may have said no.
+                            Ok(Ask::Refused) => asked = unclear.is_some(),
+                            Ok(Ask::Unknown) | Err(_) => unclear = Some(request),
+                        }
                         ask_after = waited + Duration::from_secs(5);
                     }
                     tokio::time::sleep(RETRY * 2).await;

@@ -64,6 +64,7 @@ struct Book {
     yes: bool,
     ask: Ask,
     asks: u32,
+    requests: Vec<String>,
     window: u64,
     edit: fn(&mut Value),
     settled: Option<(String, String)>,
@@ -243,10 +244,19 @@ impl Port for Server {
             }
         })
     }
-    fn ask<'a>(&'a self, assignment: &'a str) -> Later<'a, Ask> {
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> Later<'a, Ask> {
         assert_eq!(assignment, ASSIGNMENT);
         let mut b = lock(&self.book);
+        assert!(dispatch::is_uuid(request));
         b.asks += 1;
+        let repeat = b.requests.contains(&request.to_owned());
+        b.requests.push(request.into());
+        if repeat {
+            return Box::pin(async { Ask::Refused });
+        }
+        if b.ask == Ask::Unknown {
+            return Box::pin(std::future::pending()); // arrived, but no reply ever comes
+        }
         b.granted |= b.ask == Ask::Sent && b.yes;
         let out = b.ask;
         Box::pin(async move { out })
@@ -270,7 +280,7 @@ impl Desk {
     fn new() -> Self {
         let book = Book {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
-            ask: Ask::Sent, asks: 0, window: 60_000, edit: |_| (), settled: None, abandoned: false,
+            ask: Ask::Sent, asks: 0, requests: vec![], window: 60_000, edit: |_| (), settled: None, abandoned: false,
         };
         let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), book: Mutex::new(book) };
         Desk { server: Arc::new(server), state: Default::default(), store: Default::default(), dir: tempfile::tempdir().unwrap() }
@@ -462,13 +472,29 @@ fn the_lease_is_kept_while_the_phone_decides() {
 fn an_ask_that_did_not_arrive_is_repeated_a_sent_one_never() {
     run(|| async {
         let d = Desk::new();
-        lock(&d.server.book).ask = Ask::Again;
+        lock(&d.server.book).ask = Ask::Refused;
         let turn = d.next();
         tokio::pin!(turn);
         assert!(tokio::time::timeout(Duration::from_secs(12), &mut turn).await.is_err());
         assert!(lock(&d.server.book).asks >= 2);
         lock(&d.server.book).ask = Ask::Sent;
         assert!(turn.await.is_ok());
+    });
+}
+
+#[test]
+fn an_ask_without_a_reply_never_becomes_a_second_prompt() {
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).ask = Ask::Unknown;
+        lock(&d.server.book).yes = false;
+        let turn = d.next();
+        tokio::pin!(turn);
+        assert!(tokio::time::timeout(Duration::from_secs(90), &mut turn).await.is_err());
+        let requests = lock(&d.server.book).requests.clone();
+        assert!(requests.len() == 2 && requests[0] == requests[1], "{requests:?}");
+        d.state.stop();
+        assert_eq!(turn.await.unwrap_err(), "stopped");
     });
 }
 
