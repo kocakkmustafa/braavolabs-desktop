@@ -129,10 +129,13 @@ export function sitePermissionsClient(deps: {
 }) {
   const { cfg, user, context } = deps;
   const session = captureSession(cfg);
-  const once = new Map<string, Asked & { origin: string; taken: boolean }>();
+  // "once" has no saved permission: its taken answer is the server's word for one read.
+  const once = new Map<string, Asked & { origin: string; state: "asked" | "granted" | "over" }>();
   let grants = new Map<string, Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> }>();
   // Rises with every revoke: an answer given before it is not used after it.
   let revokes = 0;
+  // Revokes the server did not confirm. Nothing saved is used before they are done.
+  const unfinished = new Set<string>();
 
   async function post<T>(schema: z.ZodType<T>, path: string, body: unknown, signal?: AbortSignal): Promise<T> {
     if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
@@ -162,8 +165,22 @@ export function sitePermissionsClient(deps: {
     throw new Error("List incomplete");
   }
 
+  /** Ends every saved permission of the person on the server. */
+  async function end(decisionId: string): Promise<boolean> {
+    revokes++;
+    grants = new Map();
+    unfinished.add(decisionId);
+    // `true` is said only once. Gone from the list is the same answer.
+    const done = (await post(revoked, "/revoke", { decisionId })).revoked ||
+      !(await list()).entries.some((e) => e.decisionId === decisionId);
+    if (done) unfinished.delete(decisionId);
+    return done;
+  }
+
   /** The permissions that hold for this run right now, bound to the principal. */
   async function usable(signal?: AbortSignal) {
+    for (const decisionId of unfinished) await end(decisionId);
+    if (unfinished.size) throw new Error("Revoke not finished");
     const at = revokes;
     const got = await list(signal);
     if (at !== revokes) throw new Error("Revoked meanwhile");
@@ -199,12 +216,10 @@ export function sitePermissionsClient(deps: {
       const at = revokes;
       const single = once.get(target.decisionId);
       if (single) {
-        // One read: taking the answer is its server check. The binding was
-        // compared with the server's current principal just before.
-        if (single.taken || single.origin !== target.origin || single.actionHash !== target.actionHash) return false;
-        const status = await answer(target.decisionId, signal);
-        single.taken = true;
-        return status === "claimed" && at === revokes;
+        // The binding was compared with the server's current principal just before.
+        if (single.state !== "granted" || single.origin !== target.origin || single.actionHash !== target.actionHash) return false;
+        single.state = "over";
+        return true;
       }
       const grant = grants.get(target.decisionId);
       if (!grant || grant.origin !== target.origin || grant.check.actionHash !== target.actionHash ||
@@ -224,16 +239,11 @@ export function sitePermissionsClient(deps: {
       if (single) {
         // Nothing is saved for one read. Never used here again; an unanswered
         // question still ends by itself on the server, so do not call it revoked.
-        const done = single.taken;
-        single.taken = true;
+        const done = single.state !== "asked";
+        single.state = "over";
         return done;
       }
-      revokes++;
-      grants = new Map();
-      const { decisionId } = actor;
-      if ((await post(revoked, "/revoke", { decisionId })).revoked) return true;
-      // `true` is said only once. Gone from the list is the same answer.
-      return !(await list()).entries.some((e) => e.decisionId === decisionId);
+      return end(actor.decisionId);
     },
   };
 
@@ -263,12 +273,22 @@ export function sitePermissionsClient(deps: {
       const reply = surface === "phone"
         ? asked.parse(await deps.phoneRequest?.(body, signal))
         : await post(asked, "/request", body, signal);
-      if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, taken: false });
+      if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, state: "asked" });
       return reply.asked;
     },
-    /** For "task" and "always". The answer to "once" is taken by its one read. */
+    /** Waits for the answer and takes it. Open the reader after it, so that the page of that moment is read. */
     async claim(decisionId: string, signal: AbortSignal): Promise<boolean> {
-      return !once.has(decisionId) && (await answer(decisionId, signal)) === "claimed";
+      const single = once.get(decisionId);
+      if (single && single.state !== "asked") return false;
+      const status = await answer(decisionId, signal);
+      if (single) {
+        if (single.state !== "asked") return false; // ended here meanwhile
+        single.state = status === "claimed" ? "granted" : "over";
+        return status === "claimed";
+      }
+      if (status !== "used") return status === "claimed";
+      // Taken before, for example by a claim whose reply was lost: the list knows.
+      return (await list(signal)).entries.some((e) => e.decisionId === decisionId);
     },
     /** Source of listTrustedSites. */
     snapshot: (what: What) => async (): Promise<unknown> => {

@@ -19,15 +19,15 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
 `openSitePermissions(invoke, client)` joins the parts and is null while `bv.flags.siteRead` is not `1`.
 
 - **Ask and take the answer.** `ask` sends the site, the duration and where to ask; the server fills in every
-  authority value. `claim` waits for the answer of a "task" or "always" question. A "once" question has no
-  saved permission: its one read waits for the answer and takes it.
+  authority value. `claim` waits for the answer and takes it; open the reader after that, so that the page of
+  that moment is read. A "once" question has no saved permission: its taken answer is good for one read.
 - **Phone questions** need the pairing handle, which only the native process holds. They go through the
   injected `phoneRequest`; without it nothing is asked.
 - **A permission is used only for this run's principal.** One given under another role, revision, agent or run
   stays in `held()` so that it can be ended, and is not used.
 - **One revoke ends all saved permissions of the person** on the server, so all are dropped here as well.
-  A revoke the server never took is repeated at the next start; it is finished once `/list` no longer holds it.
-  That repeat also ends permissions given since.
+  A revoke the server did not confirm is repeated before anything saved is used, and at the next start; it is
+  finished once `/list` no longer holds it. That repeat also ends permissions given since.
 
 ## What the native side guarantees
 

@@ -101,6 +101,7 @@ export function createSiteReadHost(deps: {
 
   return {
     current: (signal) => deps.document.current(signal),
+    isRevoked: (actor) => isRevoked(revocationKey(actor)),
 
     async checkAndRead(target, signal) {
       const k = revocationKey(target);

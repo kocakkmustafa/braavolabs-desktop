@@ -179,7 +179,12 @@ it("finishes a revoke after a restart that the server never took", async () => {
   p.state.revokeFails = true;
   expect(await (await first.reader(mine.decisionId, "dom")).revoke()).toBe(false);
   await vi.waitFor(() => expect([...disk]).toEqual([mine.decisionId]));
-  expect((await open(p, native(disk))).revokesFinished).toBe(false);
+  const again = await open(p, native(disk));
+  expect(again.revokesFinished).toBe(false);
+  // Shown as ending, not as active, also by a client that did not make the revoke.
+  const other = clientOf(p);
+  other.finishRevokes = async () => false;
+  expect(await (await open(p, native(disk), other)).sites("dom")).toMatchObject([{ revocationPending: true }]);
   p.state.revokeFails = false;
   expect((await open(p, native(disk))).revokesFinished).toBe(true);
   expect(p.state.entries).toEqual([]);
@@ -188,6 +193,29 @@ it("finishes a revoke after a restart that the server never took", async () => {
   const before = p.count("/revoke");
   expect((await open(p, native(disk))).revokesFinished).toBe(true);
   expect(p.count("/revoke")).toBe(before);
+});
+
+it("uses nothing saved until a failed revoke is confirmed", async () => {
+  const [a, b] = [saved(), saved()];
+  const p = platform([a, b]);
+  const sites = await open(p);
+  const [first, second] = [await sites.reader(a.decisionId, "dom"), await sites.reader(b.decisionId, "dom")];
+  p.state.revokeFails = true;
+  expect(await first.revoke()).toBe(false);
+  expect(await second.read(dom)).toBeNull();
+  await expect(sites.reader(b.decisionId, "dom")).rejects.toBeDefined();
+  p.state.revokeFails = false;
+  expect(await sites.sites("dom")).toEqual([]);
+  expect(p.state.entries).toEqual([]);
+});
+
+it("finds a permission whose claim answer was lost", async () => {
+  const mine = saved();
+  const p = platform([mine]);
+  p.state.answers = ["used", "used"];
+  const sites = await open(p);
+  expect(await sites.claim(mine.decisionId, signal())).toBe(true);
+  expect(await sites.claim("gone", signal())).toBe(false);
 });
 
 it("says a repeated revoke is done only when the full list no longer holds it", async () => {
@@ -210,8 +238,10 @@ it("asks for one read, waits for the answer and uses it once", async () => {
   const sites = await open(p);
   expect(await sites.ask({ origin, duration: "once", surface: "desktop" })).toEqual(question);
   expect(p.first("/request")).toEqual({ context, origin, duration: "once", surface: "desktop" });
-  expect(await sites.claim(question.decisionId, signal())).toBe(false);
   const reader = await sites.reader(question.decisionId, "dom");
+  expect(await reader.read(dom)).toBeNull(); // not answered yet
+  expect(p.count("/claim")).toBe(0);
+  expect(await sites.claim(question.decisionId, signal())).toBe(true);
   expect(await reader.read(dom)).toBe("page");
   expect(await reader.read(dom)).toBeNull();
   expect(p.count("/claim")).toBe(3);
@@ -225,6 +255,7 @@ it("a refused read gives nothing, and waiting ends with the signal", async () =>
   p.state.answers = ["refused"];
   const sites = await open(p);
   await sites.ask({ origin, duration: "once", surface: "desktop" });
+  expect(await sites.claim(decisionId, signal())).toBe(false);
   expect(await (await sites.reader(decisionId, "dom")).read(dom)).toBeNull();
   p.state.answers = Array(10_000).fill("pending");
   const stop = new AbortController();
