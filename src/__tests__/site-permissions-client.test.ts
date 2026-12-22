@@ -195,6 +195,82 @@ it("finishes a revoke after a restart that the server never took", async () => {
   expect(p.count("/revoke")).toBe(before);
 });
 
+it("ends a held permission of another role, agent or run, also over a restart", async () => {
+  for (const over of [
+    { runId: "other" },
+    { agentId: "b" },
+    { companyId: "c2" },
+    { check: { ...check, role: "ADMIN" } },
+    { check: null },
+    { verified: false },
+  ]) {
+    const [foreign, mine] = [saved(over), saved()];
+    const p = platform([foreign, mine]);
+    const disk = new Set<string>();
+    const sites = await open(p, native(disk));
+    expect((await sites.held()).map((e) => e.decisionId)).toContain(foreign.decisionId);
+    await expect(sites.reader(foreign.decisionId, "dom")).rejects.toThrow("No permission");
+    // The server does not answer: not called ended, and nothing saved is used meanwhile.
+    p.state.revokeFails = true;
+    expect(await sites.end(foreign.decisionId)).toBe(false);
+    await vi.waitFor(() => expect([...disk]).toEqual([foreign.decisionId]));
+    await expect(sites.reader(mine.decisionId, "dom")).rejects.toBeDefined();
+    p.state.revokeFails = false;
+    expect((await open(p, native(disk))).revokesFinished).toBe(true);
+    expect(p.state.entries).toEqual([]);
+    // Confirmed at once when the server answers.
+    const next = saved(over);
+    p.state.entries = [next];
+    const again = await open(p, native(disk));
+    expect(await again.end(next.decisionId)).toBe(true);
+    expect(await again.held()).toEqual([]);
+    expect(p.state.calls.filter((c) => c.path === "/revoke").at(-1)?.body).toEqual({ decisionId: next.decisionId });
+  }
+});
+
+it("does not promise an end that was neither confirmed nor saved", async () => {
+  const foreign = saved({ runId: "other" });
+  const p = platform([foreign]);
+  const ok = native();
+  const full = vi.fn(async (cmd: string, args?: Record<string, any>) => {
+    if (cmd === "site_read_revoke") throw new Error("disk full");
+    return ok(cmd, args);
+  });
+  const sites = await open(p, full as never);
+  p.state.revokeFails = true;
+  await expect(sites.end(foreign.decisionId)).rejects.toThrow("disk full");
+  p.state.revokeFails = false;
+  expect(await sites.end(foreign.decisionId)).toBe(true); // confirmed by the server is enough
+});
+
+it("ends a permission while the saved ends cannot be read, and reads no page", async () => {
+  for (const from of ["start", "later"]) {
+    const [foreign, mine] = [saved({ runId: "other" }), saved()];
+    const p = platform([foreign, mine]);
+    const disk = new Set<string>();
+    const ok = native(disk);
+    let broken = from === "start";
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, any>) => {
+      if (broken && cmd === "site_read_revocations") throw new Error("saved revocations cannot be read");
+      return ok(cmd, args);
+    });
+    const sites = await open(p, invoke as never);
+    expect(sites.revokesFinished).toBe(from === "later");
+    broken = true;
+    await expect(sites.reader(mine.decisionId, "dom")).rejects.toThrow("cannot be read");
+    p.state.revokeFails = true;
+    expect(await sites.end(foreign.decisionId)).toBe(false);
+    expect([...disk]).toEqual([foreign.decisionId]);
+    p.state.revokeFails = false;
+    expect(await sites.end(foreign.decisionId)).toBe(true);
+    expect(p.state.entries).toEqual([]);
+    // Readable again: compared before the first use.
+    p.state.entries = [mine];
+    broken = false;
+    expect(await (await sites.reader(mine.decisionId, "dom")).read(dom)).toBe("page");
+  }
+});
+
 it("uses nothing saved until a failed revoke is confirmed", async () => {
   const [a, b] = [saved(), saved()];
   const p = platform([a, b]);

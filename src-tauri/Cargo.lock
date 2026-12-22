@@ -206,6 +206,7 @@ dependencies = [
  "libc",
  "objc2-app-kit",
  "objc2-foundation",
+ "png",
  "portable-pty",
  "reqwest",
  "ring",
