@@ -646,6 +646,8 @@
   "inbox.cost.default": "Default BYOK",
   "inbox.cost.fallback": "Fallback BYOK",
   "inbox.cost.tenant": "Tenant",
+  "inbox.cost.member": "Member",
+  "inbox.cost.memberKey": "Member's own key",
   "inbox.title": "Inbox",
   "inbox.close": "Close",
   "inbox.approve": "Approve",

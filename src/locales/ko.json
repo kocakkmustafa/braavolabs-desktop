@@ -671,6 +671,8 @@
   "inbox.cost.default": "기본 BYOK",
   "inbox.cost.fallback": "예비 BYOK",
   "inbox.cost.tenant": "테넌트",
+  "inbox.cost.member": "구성원",
+  "inbox.cost.memberKey": "구성원 본인 키",
   "inbox.title": "받은 편지함",
   "inbox.close": "닫기",
   "inbox.approve": "승인",

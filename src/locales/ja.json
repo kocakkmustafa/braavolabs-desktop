@@ -646,6 +646,8 @@
   "inbox.cost.default": "既定のBYOK",
   "inbox.cost.fallback": "予備のBYOK",
   "inbox.cost.tenant": "テナント",
+  "inbox.cost.member": "メンバー",
+  "inbox.cost.memberKey": "メンバー自身のキー",
   "inbox.title": "受信トレイ",
   "inbox.close": "閉じる",
   "inbox.approve": "承認",

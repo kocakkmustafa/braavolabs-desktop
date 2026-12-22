@@ -671,6 +671,8 @@
   "inbox.cost.default": "BYOK predefinita",
   "inbox.cost.fallback": "BYOK di riserva",
   "inbox.cost.tenant": "Organizzazione",
+  "inbox.cost.member": "Membro",
+  "inbox.cost.memberKey": "Chiave personale del membro",
   "inbox.title": "Posta in arrivo",
   "inbox.close": "Chiudi",
   "inbox.approve": "Approva",

@@ -646,6 +646,8 @@
   "inbox.cost.default": "BYOK افتراضي",
   "inbox.cost.fallback": "BYOK احتياطي",
   "inbox.cost.tenant": "المؤسسة",
+  "inbox.cost.member": "العضو",
+  "inbox.cost.memberKey": "مفتاح العضو الخاص",
   "inbox.title": "صندوق الوارد",
   "inbox.close": "إغلاق",
   "inbox.approve": "موافقة",
