@@ -180,6 +180,8 @@ describe("sign-in follows the MAL-10 table", () => {
       const j = JSON.parse(readFileSync(join(dir, f), "utf8"));
       expect(j["laneB.signIn.subscription"], f).toBeTruthy();
       expect(j["laneB.signIn.ownKey"], f).toContain("{keys}");
+      expect(j["laneB.signIn.ownKey"], f).toContain("braavo local"); // a local model is its own command
+      expect(j["laneB.signIn.keptKey"], f).toContain("{file}");
     }
   });
 });

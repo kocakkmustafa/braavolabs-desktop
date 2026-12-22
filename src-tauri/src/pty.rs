@@ -298,13 +298,13 @@ pub fn prepare_codex_home(own: &Path, person: &[PathBuf]) -> Result<PathBuf, Str
     own.canonicalize().map_err(|e| e.to_string())
 }
 
-/// No PTY session works in a codex home: the person's (its login would be writable), the CLI's (a hook planted there
+/// No PTY session and no governed command works in a codex home: the person's (its login would be writable), the CLI's (a hook planted there
 /// runs outside the sandbox at the next `braavo spawn codex`), the desktop's, or a folder that holds one of them.
 pub fn check_pty_cwd(cwd: &Path, home: &Path, person: &[PathBuf]) -> Result<(), String> {
     let cli = home.join(".braavo").join(CLI_CODEX_HOME_NAME);
     let own = codex_own_home(home);
     if person.iter().chain([&cli, &own]).any(|p| overlap(cwd, p)) {
-        return Err("a codex settings folder cannot be the working directory of a session".into());
+        return Err("a codex settings folder cannot be the working directory of a session or a command".into());
     }
     Ok(())
 }

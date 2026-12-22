@@ -77,6 +77,12 @@ export interface VendorSpec {
   keyEnv: readonly string[];
 }
 
+/**
+ * MAL-10: where codex itself keeps the key its interactive screen asked for, when `braavo spawn codex` started it (the
+ * command this app shows). Only named to the person, who deletes it for a new key; never opened here.
+ */
+export const CODEX_KEPT_KEY = "~/.braavo/codex-home/auth.json";
+
 export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
   claude: {
     bin: "claude",

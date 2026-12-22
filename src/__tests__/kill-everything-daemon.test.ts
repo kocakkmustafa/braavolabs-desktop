@@ -412,17 +412,17 @@ it("passes hard Stop to dispatch and tells the phone about uncertain Compare bef
 // EK4-03: the REAL renderLaneBSection of ui.ts, with the real vendor table of spawn.ts: the card follows MAL-10.
 describe("Lane-B card sign-in text (EK4-03)", () => {
   async function card(vendor: "claude" | "codex") {
-    const { VENDOR_SPECS, spawnFallbackMessage } = await import("../spawn");
+    const { CODEX_KEPT_KEY, VENDOR_SPECS, spawnFallbackMessage } = await import("../spawn");
     const f = approvalRace();
     await f.result;
     const texts: string[] = [];
     const node = () => ({ style: {}, append() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {} });
     Object.assign(f.ctx, {
-      VENDOR_SPECS, spawnFallbackMessage, SPAWN_VENDORS: ["claude", "codex"], ltr: (x: unknown) => x,
+      CODEX_KEPT_KEY, VENDOR_SPECS, spawnFallbackMessage, SPAWN_VENDORS: ["claude", "codex"], ltr: (x: unknown) => x,
       buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
       el: (_tag: string, _cls?: string, text?: string) => { if (text) texts.push(text); return node(); },
     });
-    const t = (key: string, vars?: Record<string, string>) => (vars?.keys ? `${key}:${vars.keys}` : key);
+    const t = (key: string, vars?: Record<string, string>) => (vars ? `${key}:${Object.values(vars).join()}` : key);
     const spawn = { probeAll: async () => [{ vendor: vendor, installed: true, risk: VENDOR_SPECS[vendor].risk }] };
     uiFunction("renderLaneBSection", f.ctx)({ ...f.deps, t, spawn }, () => true);
     await vi.waitFor(() => expect(texts.some(x => x.startsWith("laneB.signIn."))).toBe(true));
@@ -432,12 +432,16 @@ describe("Lane-B card sign-in text (EK4-03)", () => {
   it("offers a subscription sign-in for claude only", async () => {
     const texts = await card("claude");
     expect(texts).toContain("laneB.signIn.subscription");
-    expect(texts.some(x => x.startsWith("laneB.signIn.ownKey"))).toBe(false);
+    expect(texts.some(x => /^laneB\.signIn\.(ownKey|keptKey)/.test(x))).toBe(false);
   });
 
   it("tells codex needs the customer's own key and never calls it safe", async () => {
     const texts = await card("codex");
     expect(texts).toContain("laneB.signIn.ownKey:OPENAI_API_KEY / CODEX_API_KEY");
+    // the kept key and the file to delete stand on the card before the command is copied
+    const kept = texts.indexOf("laneB.signIn.keptKey:~/.braavo/codex-home/auth.json");
+    expect(kept).toBeGreaterThan(-1);
+    expect(kept).toBeLessThan(texts.indexOf("laneB.copy"));
     expect(texts).not.toContain("laneB.signIn.subscription");
     expect(texts.join(" ")).not.toMatch(/SAFE|lowest risk|ToS risk/);
   });

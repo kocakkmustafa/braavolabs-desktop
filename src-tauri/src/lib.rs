@@ -2026,6 +2026,18 @@ fn governed_command_blocking(
     if !workdir_allowed(&cwd_path, &allow) {
         return Err("working directory is not in the allowlist".into());
     }
+    // MAL-10: as for a session: a file left in a codex settings folder would be obeyed at the next codex start.
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let person_homes = pty::person_codex_homes(&home, std::env::var("CODEX_HOME").ok());
+    let audit_codex_cwd = || {
+        if let Ok(mut gate) = gov.0.lock() {
+            audit_append(&app, &mut gate, "command.run", "-", "deny", "MAL-10: command cwd in a codex settings folder blocked", ts);
+        }
+    };
+    if let Err(e) = pty::check_pty_cwd(&cwd_path, &home, &person_homes) {
+        audit_codex_cwd();
+        return Err(e);
+    }
 
     // 3. Build the least-privilege OS sandbox for THIS cwd. resolve_policy
     //    realpath-resolves every root (BR-003: symlinks + firmlinks) so a write
@@ -2043,6 +2055,11 @@ fn governed_command_blocking(
             return Err(e);
         }
     };
+    // The folder the sandbox really grants, not only the name that was checked above.
+    if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {
+        audit_codex_cwd();
+        return Err(e);
+    }
     let sandbox_summary = sandbox::describe_sandbox(&resolved);
     let wrapped = match sandbox::wrap_command(&argv, &resolved) {
         Ok(w) => w,
@@ -7218,5 +7235,98 @@ mod browser_real_host_tests {
         let loader = live(&src[s..s + src[s..].find("\n}").unwrap()]);
         let lines: Vec<&str> = loader.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).collect();
         assert_eq!(lines, ["load_browser_policy_from(app.path().home_dir().ok().as_deref())"], "loader body is exactly the file read");
+    }
+}
+
+#[cfg(test)]
+mod codex_wiring_tests {
+    //! MAL-10: `pty_spawn` and `governed_command` need a running app, so their calls into `pty.rs` (whose behaviour is
+    //! tested there) are pinned in the source: each check is there, returns its refusal, and stands in the right place.
+
+    /// The code of one function without line comments and without white space.
+    fn body(sig: &str) -> String {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let s = src.find(sig).unwrap_or_else(|| panic!("{sig} missing"));
+        let code = &src[s..s + src[s..].find("\n}").unwrap()];
+        assert!(!code.contains("/*"), "no block comments in the pinned wiring");
+        let live: Vec<&str> = code.lines().map(|l| l.find("//").map_or(l, |i| &l[..i])).collect();
+        live.join("\n").split_whitespace().collect()
+    }
+
+    /// Every step occurs exactly once, in this order. `true` marks a refusal: the block behind the step returns an
+    /// error.
+    fn check(code: &str, steps: &[(String, bool)]) -> Result<(), String> {
+        let mut from = 0;
+        for (step, refuses) in steps {
+            if code.matches(step.as_str()).count() != 1 {
+                return Err(format!("`{step}` must stand there once"));
+            }
+            let at = code.find(step.as_str()).unwrap();
+            if at < from {
+                return Err(format!("`{step}` stands too early"));
+            }
+            from = at + step.len();
+            if *refuses && !code[from..].split('}').next().unwrap().contains("returnErr(") {
+                return Err(format!("`{step}` must refuse"));
+            }
+        }
+        Ok(())
+    }
+
+    fn in_order(sig: &str, steps: &[(&str, bool)]) {
+        let code = body(sig);
+        let steps: Vec<(String, bool)> = steps.iter().map(|(s, r)| (s.split_whitespace().collect(), *r)).collect();
+        check(&code, &steps).unwrap_or_else(|e| panic!("{sig}: {e}"));
+        // Each line taken out once, and each refusal turned into nothing, must be seen.
+        for (step, refuses) in &steps {
+            assert!(check(&code.replace(step.as_str(), ""), &steps).is_err(), "{sig}: `{step}` can be taken out unseen");
+            if *refuses {
+                let (before, after) = code.split_once(step.as_str()).unwrap();
+                let silent = format!("{before}{step}{}", after.replacen("returnErr(", "let_=(", 1));
+                assert!(check(&silent, &steps).is_err(), "{sig}: `{step}` can stop refusing unseen");
+            }
+        }
+    }
+
+    #[test]
+    fn pty_spawn_keeps_every_codex_check_in_its_place() {
+        in_order(
+            "\nfn pty_spawn(",
+            &[
+                ("let own_key_env = match pty::own_key_route(&vendor, &|k| std::env::var(k).ok()) {", true),
+                ("if vendor == \"codex\" && pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {", true),
+                ("let person_homes = pty::person_codex_homes(&home, std::env::var(\"CODEX_HOME\").ok());", false),
+                ("if let Err(e) = pty::check_pty_cwd(std::path::Path::new(&cwd), &home, &person_homes) {", true),
+                ("let own_home = pty::codex_own_home(&home); let is_codex = vendor == \"codex\"; if is_codex { if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {", true),
+                // the approval is spent only after the checks above
+                ("try_consume_token(&mut gate, &token, \"pty.spawn\", &binding)", false),
+                ("is_codex.then(|| pty::prepare_codex_home(&own_home, &person_homes)).transpose()", false),
+                ("codex_home.clone().or_else(|| pty::vendor_state_dir(&vendor, &home))", false),
+                ("match pty::codex_program(&bin_path, &person_homes) {", false),
+                ("if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {", true),
+                ("argv.extend(pty::forced_login_args(&vendor)); argv.extend(norm_args.clone().unwrap_or_default());", false),
+                ("pty::guard_session(&mut w, &resolved.write_roots)?;", false),
+                ("pty::guard_codex_session(&mut w, h, &resolved.write_roots[0], bin_path.parent().unwrap_or(h))?;", false),
+                ("env.push((\"CODEX_HOME\".to_string(), h.to_string_lossy().into_owned()));", false),
+                ("env.extend(own_key_env); if is_codex { if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {", true),
+                ("pty::open_pty_child(&wrapped, &cwd_path, &env, 80, 24)?", false),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_governed_command_never_works_in_a_codex_home() {
+        in_order(
+            "\nfn governed_command_blocking(",
+            &[
+                ("let person_homes = pty::person_codex_homes(&home, std::env::var(\"CODEX_HOME\").ok());", false),
+                ("if let Err(e) = pty::check_pty_cwd(&cwd_path, &home, &person_homes) {", true),
+                ("let resolved = match sandbox::resolve_policy(&policy) {", false),
+                ("if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {", true),
+                ("sandbox::wrap_command(&argv, &resolved)", false),
+                ("try_consume_token(&mut gate, &token, \"command.run\", &detail.binding(\"command.run\"))", false),
+                ("cmd.spawn()", false),
+            ],
+        );
     }
 }

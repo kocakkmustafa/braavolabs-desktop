@@ -88,6 +88,7 @@ import {
 import type { KeyVault } from "./keyvault";
 import {
   SPAWN_VENDORS,
+  CODEX_KEPT_KEY,
   VENDOR_SPECS,
   buildLaunchCommand,
   spawnFallbackMessage,
@@ -3876,6 +3877,8 @@ function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
           : t("laneB.signIn.ownKey", { keys: spec.keyEnv.join(" / ") }),
       ),
     );
+    // MAL-10: codex goes on using the key it once asked for; said here, before the person starts it.
+    if (status.vendor === "codex") row.append(el("div", "laneb-signin", t("laneB.signIn.keptKey", { file: CODEX_KEPT_KEY })));
 
     if (status.installed) {
       const plan = buildLaunchCommand(status.vendor);
