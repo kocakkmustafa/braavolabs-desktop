@@ -38,14 +38,14 @@ export async function pickKnowledgeDocuments(show: ShowPicker | null): Promise<K
   try { handles = await show() } catch { return [] } // cancel (AbortError) or no permission
   const readers: KnowledgeReader[] = []
   for (const handle of Array.isArray(handles) ? handles : []) {
-    if (readers.length >= MAX_PICKED_DOCUMENTS) break
-    if (handle?.kind !== 'file') continue
+    // Frees the host's file token (native grant); the webview's own handle needs nothing.
+    const release = () => { try { handle?.release?.() } catch { /* already gone */ } }
+    if (readers.length >= MAX_PICKED_DOCUMENTS || handle?.kind !== 'file') { release(); continue }
     try {
       const reader = selectKnowledgeDocument(handle)
-      // A revoked reader frees the host's file token (native grant); the OS handle needs nothing.
-      reader.signal.addEventListener('abort', () => { try { handle.release?.() } catch { /* already gone */ } }, { once: true })
+      reader.signal.addEventListener('abort', release, { once: true })
       readers.push(reader)
-    } catch { /* unsupported name */ }
+    } catch { release() } // unsupported name
   }
   return readers
 }

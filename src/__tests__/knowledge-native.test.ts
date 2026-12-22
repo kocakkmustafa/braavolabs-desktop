@@ -29,9 +29,26 @@ describe('tauri native knowledge picker', () => {
     expect(await readers[0].read()).toBe('alpha\nbeta')
     // The webview only ever names a token, never a path.
     expect(h.calls.map(([c, a]) => [c, Object.keys((a as object) ?? {})])).toEqual([
-      ['knowledge_pick_files', []],
+      ['knowledge_pick_files', ['keep']],
       ['knowledge_read_file', ['token']],
     ])
+    readers[0].revoke()
+  })
+
+  it('names only the tokens still in use at each pick; a reloaded page names none', async () => {
+    const keeps = (h: ReturnType<typeof host>) =>
+      h.calls.filter(([c]) => c === 'knowledge_pick_files').map(([, a]) => (a as { keep: string[] }).keep)
+    const h = host({ k1: 'a', k2: 'b' }, [{ token: 'k1', name: 'a.txt' }, { token: 'k2', name: 'b.txt' }])
+    vi.resetModules()
+    const page = await import('../knowledge-picker')
+    const [first] = await page.pickKnowledgeDocuments(page.nativeShowPicker(h.scope))
+    first.revoke()
+    await page.pickKnowledgeDocuments(page.nativeShowPicker(h.scope))
+    expect(keeps(h)).toEqual([[], ['k2']])
+    vi.resetModules() // the reload: fresh module state
+    const reloaded = await import('../knowledge-picker')
+    await reloaded.pickKnowledgeDocuments(reloaded.nativeShowPicker(h.scope))
+    expect(keeps(h)[2]).toEqual([])
   })
 
   it('drops malformed entries and unsupported names; caps at four', async () => {
@@ -41,8 +58,10 @@ describe('tauri native knowledge picker', () => {
       { token: 't3', name: 'c.pdf' }, null, { token: 't4', name: 'd.md' }, { token: 't5', name: 'e.md' },
       { token: 't6', name: 'f.md' }, { token: 't7', name: 'g.md' },
     ]
-    const readers = await pickKnowledgeDocuments(tauriShowPicker(host(files, picked).scope))
-    expect(readers).toHaveLength(4) // t1, t4, t5, t6; t7 is over the cap
+    const h = host(files, picked)
+    const readers = await pickKnowledgeDocuments(tauriShowPicker(h.scope))
+    expect(readers).toHaveLength(4) // t1, t4, t5, t6; t7 is over the cap and its token goes back
+    expect(h.calls.filter(([c]) => c === 'knowledge_release_file')).toEqual([['knowledge_release_file', { token: 't7' }]])
   })
 
   it('cancel, host error or a non-list answer yields no reader', async () => {
