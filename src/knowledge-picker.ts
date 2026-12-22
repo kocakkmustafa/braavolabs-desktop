@@ -1,15 +1,27 @@
 // BRA-532 (SOH-11) native document picker for trusted knowledge selection.
 // The user picks individual files in the OS dialog; only those picked handles
 // become readers (#185 selectKnowledgeDocument). Nothing is enumerated, no path
-// is read or stored, and a directory handle is refused (folder traversal is out
-// of scope). The picker must run from a user gesture; callers pass it in.
+// is read or stored, and a directory handle is refused. A whole folder goes only
+// through the Tauri host: it lists the names directly in the folder the user
+// picked, and the files the user ticks become the same single-file handles.
+// A picker must run from a user gesture; callers pass it in.
 import { selectKnowledgeDocument } from './knowledge-source'
-import { tauriShowPicker } from './knowledge-native'
+import { tauriFolderPicker, tauriShowPicker } from './knowledge-native'
 
 export const MAX_PICKED_DOCUMENTS = 4
 
 export type PickedHandle = Parameters<typeof selectKnowledgeDocument>[0] & { kind: string; release?: () => void }
 export type ShowPicker = () => Promise<readonly PickedHandle[]>
+/** A folder the user picked: names only. `choose` or `close` ends the list. */
+export type PickedFolder = {
+  files: readonly string[]
+  /** The folder may hold further files that are not listed. */
+  more: boolean
+  choose: (names: readonly string[]) => Promise<readonly PickedHandle[]>
+  close: () => void
+}
+/** Null when the user cancels; rejects when the folder cannot be read. */
+export type FolderPicker = () => Promise<PickedFolder | null>
 export type KnowledgeReader = ReturnType<typeof selectKnowledgeDocument>
 
 const OPTIONS = {
@@ -22,6 +34,9 @@ const OPTIONS = {
 export function nativeShowPicker(scope: object = globalThis): ShowPicker | null {
   return tauriShowPicker(scope) ?? webviewShowPicker(scope)
 }
+
+/** The host's folder dialog, or null outside the Tauri webview (no fallback). */
+export const nativeFolderPicker = (scope: object = globalThis): FolderPicker | null => tauriFolderPicker(scope)
 
 /** The webview's own open-file dialog, or null where it does not exist. */
 export function webviewShowPicker(scope: object = globalThis): ShowPicker | null {

@@ -49,6 +49,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
   let owner: SessionSnapshot | null = null
   let disposed = false
   let pending = 0
+  let limited = false
   // Checked synchronously right before every send (same tick as apiFetch's own
   // session capture), so content read for one session never goes out under
   // another. A flag turned off or a disposed host revokes everything for good.
@@ -89,15 +90,15 @@ export function createKnowledgeSelectionHost(o: Opts) {
     picked.delete(documentId)
   }
 
-  /** Opens the native picker and grants only the files the user picked. */
-  async function selectDocuments(): Promise<{ documentId: string }[]> {
+  /** Opens the native picker (or takes the files ticked in a folder) and grants only the files the user picked. */
+  async function selectDocuments(show: ShowPicker | null = o.showPicker): Promise<{ documentId: string }[]> {
     if (disposed || !enabled()) return []
     // A new sign-in is a new user action: the old session's readers end, then a fresh owner is captured.
     if (owner && !isCurrentSession(o.cfg, owner)) { revokeAll(); owner = null }
     owner ??= captureSession(o.cfg)
     if (!alive()) { revokeAll(); return [] }
     const mine = owner // a dialog opened under one session never grants under the next
-    const readers = await pickKnowledgeDocuments(o.showPicker)
+    const readers = await pickKnowledgeDocuments(show)
     for (const reader of readers) opening.add(reader)
     const out: { documentId: string }[] = []
     for (const reader of readers) {
@@ -134,6 +135,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
 
   /** Answers from one picked document. Null on any refusal; never revives. */
   async function answer(documentId: string, query: string): Promise<unknown | null> {
+    limited = false
     const reader = picked.get(documentId)
     if (!reader || !UUID.test(documentId) || !query.trim() || query.length > 256) return null
     if (!alive()) return null
@@ -145,7 +147,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
       return await call(`/memory/knowledge/selections/${documentId}/answer`, 'POST', { companyId: o.companyId, query, content })
     } catch (e) {
       // A rate limit is neither a miss nor a revocation: keep the selection.
-      if (e instanceof ApiError && e.status === 429) return null
+      if (e instanceof ApiError && e.status === 429) { limited = true; return null }
       // A 404 is a miss and a revocation alike (the server cannot tell them
       // apart for us); any failure ends this selection locally and asks the
       // server to free its slot too, so no orphan holds the per-user cap.
@@ -168,5 +170,11 @@ export function createKnowledgeSelectionHost(o: Opts) {
     await Promise.all([...cleanups])
   }
 
-  return { selectDocuments, answer, revoke, dispose, size: () => picked.size, ids: () => [...picked.keys()] }
+  return {
+    selectDocuments, answer, revoke, dispose, size: () => picked.size, ids: () => [...picked.keys()],
+    /** File name for the screen only; it is never sent. */
+    name: (documentId: string) => picked.get(documentId)?.name ?? '',
+    /** The last answer was refused by the rate limit, not a miss. */
+    limited: () => limited,
+  }
 }
