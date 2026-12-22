@@ -671,6 +671,8 @@
   "inbox.cost.default": "डिफ़ॉल्ट BYOK",
   "inbox.cost.fallback": "वैकल्पिक BYOK",
   "inbox.cost.tenant": "संगठन",
+  "inbox.cost.member": "सदस्य",
+  "inbox.cost.memberKey": "सदस्य की अपनी कुंजी",
   "inbox.title": "इनबॉक्स",
   "inbox.close": "बंद करें",
   "inbox.approve": "स्वीकृत करें",

@@ -671,6 +671,8 @@
   "inbox.cost.default": "BYOK utama",
   "inbox.cost.fallback": "BYOK cadangan",
   "inbox.cost.tenant": "Organisasi",
+  "inbox.cost.member": "Anggota",
+  "inbox.cost.memberKey": "Kunci milik anggota",
   "inbox.title": "Kotak masuk",
   "inbox.close": "Tutup",
   "inbox.approve": "Setujui",
