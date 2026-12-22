@@ -2283,6 +2283,13 @@ fn pty_spawn(
         }
     };
 
+    // The Linux sandbox wrapper (bwrap --clearenv) drops the child env, so the own key would never reach the
+    // program and it would ask for a login itself: fail closed for the key route there.
+    if cfg!(target_os = "linux") && !own_key_env.is_empty() {
+        audit_pty("deny", "MAL-10: own-key route not supported by the Linux PTY sandbox");
+        return Err("codex with your own API key is not supported in the Linux terminal sandbox yet".into());
+    }
+
     // (b) HOST-AUTHORITATIVE cap — BEFORE the token is spent, so a full host never
     //     burns an approval it can't honour (the TS pre-check is only a UI
     //     throttle). No token is touched on this path.
