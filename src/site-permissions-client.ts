@@ -1,0 +1,327 @@
+// BRA-474 ONY-06 d. OFF (`bv.flags.siteRead`, and the server answers 404). The
+// authenticated transport of site-read-host.ts: platform
+// /api/v1/site-permissions/v1 through apiFetch, so the token stays in the host.
+// It asks for a permission, takes the answer, and supplies the server check, the
+// revoke, the current binding and the list of site-read.ts. Every authority
+// value comes from the server; only `what` (page text or address) is chosen
+// here. The server ends ALL saved permissions of a user with one revoke, so this
+// client drops all of them too and lists again.
+import { z } from "zod";
+import { apiFetch, captureSession, isCurrentSession, type RequestOpts } from "./client";
+import type { Config } from "./config";
+import { listTrustedSites, type SiteReadHost, siteReader } from "./site-read";
+import { createSiteReadHost, type SiteTrustTransport } from "./site-read-host";
+import { type CurrentBinding, nativeSiteReadPorts } from "./site-read-native";
+
+type Target = Parameters<SiteReadHost["checkAndRead"]>[0];
+type What = Target["what"];
+type Invoke = Parameters<typeof nativeSiteReadPorts>[0];
+
+export const SITE_READ_FLAG_KEY = "bv.flags.siteRead";
+const flagOn = () => {
+  try {
+    return globalThis.localStorage?.getItem(SITE_READ_FLAG_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,200}$/);
+const planVersion = z.int().positive().max(2147483647);
+const role = z.enum(["OWNER", "ADMIN", "MEMBER"]);
+const time = z.int().positive().max(8640000000000000);
+const hash = z.string().regex(/^v1:[a-f0-9]{64}$/);
+const principal = z.strictObject({
+  tenantId: id,
+  userId: id,
+  companyId: id,
+  agentId: id,
+  runId: id,
+  planVersion,
+  role,
+  authorizationRevision: id,
+  policyRevision: id,
+});
+/** What the grant was given under. `/check` must repeat it exactly. */
+const kept = z.object({
+  runId: id,
+  planVersion,
+  role,
+  authorizationRevision: id,
+  policyRevision: id,
+  baseline: z.string(),
+  restriction: z.string(),
+  mode: z.string(),
+  costMicros: z.int(),
+  thresholdMicros: z.int(),
+  actionHash: hash,
+});
+const base = { decisionId: id, duration: z.enum(["task", "always"]), surface: z.enum(["desktop", "cli", "phone"]), expiresAt: time };
+const entry = z.discriminatedUnion("verified", [
+  z.object({
+    ...base,
+    verified: z.literal(true),
+    origin: z.string(),
+    toolName: z.literal("browser.read"),
+    companyId: id,
+    agentId: id,
+    runId: id.nullable(),
+    check: kept.nullable(),
+  }),
+  z.object({ ...base, verified: z.literal(false) }),
+]);
+type Entry = z.infer<typeof entry>;
+const page = z.object({
+  principal: principal.nullable(),
+  entries: z.array(entry),
+  truncated: z.boolean(),
+  next: id.nullable(),
+});
+const allowed = z.object({ allowed: z.boolean() });
+const revoked = z.object({ revoked: z.boolean() });
+const asked = z.object({
+  asked: z
+    .object({ decisionId: id, actionHash: hash, expiresAt: time, phoneApprovalId: id.optional() })
+    .nullable(),
+});
+const answered = z.object({ status: z.enum(["pending", "claimed", "refused", "used"]) });
+
+export interface SiteContext {
+  companyId: string;
+  agentId: string;
+  runId: string;
+  planVersion: number;
+}
+export type SiteQuestion = { origin: string; duration: "once" | "task" | "always"; surface: "desktop" | "phone" };
+export type Asked = NonNullable<z.infer<typeof asked>["asked"]>;
+
+/** Not an authority: a page of 200 each, so 50 pages hold far more than a person can grant. */
+const MAX_PAGES = 50;
+const POLL_MS = 2000;
+
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("Request aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+  });
+
+export function sitePermissionsClient(deps: {
+  cfg: Config;
+  /** The signed-in person. An answer about anyone else is refused. */
+  user: { tenantId: string; userId: string };
+  context: SiteContext;
+  /**
+   * Sends a phone question to `/request`. The pairing handle and the phone of
+   * this computer are held natively, never in the webview, so this port adds
+   * both. Without it a phone question is not asked.
+   */
+  phoneRequest?: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+  request?: Pick<RequestOpts, "fetchImpl" | "save">;
+  pollMs?: number;
+}) {
+  const { cfg, user, context } = deps;
+  const session = captureSession(cfg);
+  const once = new Map<string, Asked & { origin: string; taken: boolean }>();
+  let grants = new Map<string, Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> }>();
+  // Rises with every revoke: an answer given before it is not used after it.
+  let revokes = 0;
+
+  async function post<T>(schema: z.ZodType<T>, path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
+    const reply = await apiFetch(`/site-permissions/v1${path}`, { ...deps.request, cfg, method: "POST", body, signal });
+    if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
+    return schema.parse(reply);
+  }
+
+  /** Every page, or an error: a part of the list must not look like all of it. */
+  async function list(signal?: AbortSignal) {
+    const entries: Entry[] = [];
+    let who: z.infer<typeof principal> | null = null;
+    let after: string | undefined;
+    for (let n = 0; n < MAX_PAGES; n++) {
+      const got = await post(page, "/list", { context, ...(after ? { after } : {}) }, signal);
+      if (got.principal && (got.principal.tenantId !== user.tenantId || got.principal.userId !== user.userId ||
+          (Object.keys(context) as (keyof SiteContext)[]).some((k) => got.principal?.[k] !== context[k])))
+        throw new Error("Unexpected principal");
+      // Revisions that moved between two pages do not make one list.
+      if (n > 0 && JSON.stringify(got.principal) !== JSON.stringify(who)) throw new Error("List changed");
+      who = got.principal;
+      entries.push(...got.entries);
+      if (!got.truncated) return { principal: who, entries };
+      if (!got.next || got.next === after) throw new Error("List incomplete");
+      after = got.next;
+    }
+    throw new Error("List incomplete");
+  }
+
+  /** The permissions that hold for this run right now, bound to the principal. */
+  async function usable(signal?: AbortSignal) {
+    const at = revokes;
+    const got = await list(signal);
+    if (at !== revokes) throw new Error("Revoked meanwhile");
+    const who = got.principal;
+    const next: typeof grants = new Map();
+    for (const e of got.entries) {
+      if (!who || !e.verified || !e.check || e.companyId !== who.companyId || e.agentId !== who.agentId ||
+          (e.runId !== null && e.runId !== who.runId) || (e.duration === "always") !== (e.runId === null) ||
+          e.check.planVersion !== who.planVersion || e.check.role !== who.role ||
+          e.check.authorizationRevision !== who.authorizationRevision || e.check.policyRevision !== who.policyRevision)
+        continue;
+      next.set(e.decisionId, { ...e, check: e.check });
+    }
+    grants = next;
+    return { principal: who, entries: got.entries };
+  }
+
+  const bind = (who: z.infer<typeof principal>, g: { decisionId: string; origin: string; expiresAt: number }, actionHash: string, what: What) =>
+    ({ ...who, decisionId: g.decisionId, actionHash, toolName: "browser.read" as const, origin: g.origin, expiresAt: g.expiresAt, what });
+
+  /** Waits for the person's answer. "claimed" is said once per question. */
+  async function answer(decisionId: string, signal: AbortSignal) {
+    for (;;) {
+      const { status } = await post(answered, "/claim", { decisionId }, signal);
+      if (status !== "pending") return status;
+      await pause(deps.pollMs ?? POLL_MS, signal);
+    }
+  }
+
+  const transport: SiteTrustTransport = {
+    async check(target, signal) {
+      if (target.tenantId !== user.tenantId || target.userId !== user.userId) return false;
+      const at = revokes;
+      const single = once.get(target.decisionId);
+      if (single) {
+        // One read: taking the answer is its server check. The binding was
+        // compared with the server's current principal just before.
+        if (single.taken || single.origin !== target.origin || single.actionHash !== target.actionHash) return false;
+        const status = await answer(target.decisionId, signal);
+        single.taken = true;
+        return status === "claimed" && at === revokes;
+      }
+      const grant = grants.get(target.decisionId);
+      if (!grant || grant.origin !== target.origin || grant.check.actionHash !== target.actionHash ||
+          grant.expiresAt !== target.expiresAt) return false;
+      const { baseline, restriction, mode, costMicros, thresholdMicros } = grant.check;
+      const { companyId, agentId, runId, planVersion, role, authorizationRevision, policyRevision, toolName, origin } = target;
+      const reply = await post(allowed, "/check", {
+        decisionId: target.decisionId,
+        authority: { companyId, agentId, runId, planVersion, role, authorizationRevision, policyRevision, toolName, origin,
+          baseline, restriction, mode, costMicros, thresholdMicros },
+      }, signal);
+      return reply.allowed && at === revokes;
+    },
+    async revoke(actor) {
+      if (actor.tenantId !== user.tenantId || actor.userId !== user.userId) return false;
+      const single = once.get(actor.decisionId);
+      if (single) {
+        // Nothing is saved for one read. Never used here again; an unanswered
+        // question still ends by itself on the server, so do not call it revoked.
+        const done = single.taken;
+        single.taken = true;
+        return done;
+      }
+      revokes++;
+      grants = new Map();
+      const { decisionId } = actor;
+      if ((await post(revoked, "/revoke", { decisionId })).revoked) return true;
+      // `true` is said only once. Gone from the list is the same answer.
+      return !(await list()).entries.some((e) => e.decisionId === decisionId);
+    },
+  };
+
+  const binding = (decisionId: string, what: What): CurrentBinding => async (signal) => {
+    const single = once.get(decisionId);
+    if (single) {
+      const who = (await list(signal)).principal;
+      if (!who) throw new Error("No permission");
+      return bind(who, single, single.actionHash, what);
+    }
+    const { principal: who } = await usable(signal);
+    const grant = grants.get(decisionId);
+    if (!who || !grant) throw new Error("No permission");
+    return bind(who, grant, grant.check.actionHash, what);
+  };
+
+  return {
+    user,
+    transport,
+    binding,
+    /** Null: the server refused and nobody was asked. */
+    async ask(question: SiteQuestion, signal?: AbortSignal): Promise<Asked | null> {
+      const { origin, duration, surface } = question;
+      const body = { context, origin, duration, surface };
+      if (surface === "phone" && (!deps.phoneRequest || duration === "always")) return null;
+      if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
+      const reply = surface === "phone"
+        ? asked.parse(await deps.phoneRequest?.(body, signal))
+        : await post(asked, "/request", body, signal);
+      if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, taken: false });
+      return reply.asked;
+    },
+    /** For "task" and "always". The answer to "once" is taken by its one read. */
+    async claim(decisionId: string, signal: AbortSignal): Promise<boolean> {
+      return !once.has(decisionId) && (await answer(decisionId, signal)) === "claimed";
+    },
+    /** Source of listTrustedSites. */
+    snapshot: (what: What) => async (): Promise<unknown> => {
+      const { principal: who } = await usable();
+      return who && {
+        principals: [who],
+        grants: [...grants.values()].map((g) => bind(who, g, g.check.actionHash, what)),
+      };
+    },
+    /** Everything the person can end, also what cannot be used by this run or not be verified. */
+    held: async () => (await list()).entries,
+    /**
+     * After a start: a revocation that is saved on this computer but that the
+     * server never took. True when the server holds none of them any more.
+     */
+    async finishRevokes(saved: readonly string[]): Promise<boolean> {
+      const open = (await list()).entries.find((e) => saved.includes(e.decisionId));
+      return !open || transport.revoke({ ...user, decisionId: open.decisionId });
+    },
+  };
+}
+export type SitePermissionsClient = ReturnType<typeof sitePermissionsClient>;
+
+/**
+ * The parts joined: server transport, pinned document, saved revocations and
+ * audit. Null while the switch is off. The native half refuses on its own
+ * (`ENABLED` in src-tauri/src/site_read.rs).
+ */
+export async function openSitePermissions(invoke: Invoke, client: SitePermissionsClient, on: () => boolean = flagOn) {
+  if (!on()) return null;
+  const hostFor = async (binding: CurrentBinding) =>
+    createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding)) });
+  const saved = await invoke("site_read_revocations", client.user);
+  if (!Array.isArray(saved) || saved.some((v) => typeof v !== "string")) throw new Error("saved revocations unavailable");
+  // Not fatal: what is saved here is refused here anyway, and the next start tries again.
+  const revokesFinished = await client.finishRevokes(saved as string[]).catch(() => false);
+  return {
+    revokesFinished,
+    ask: client.ask,
+    claim: client.claim,
+    held: client.held,
+    /** The reader of one permission of this run. Rejects when it does not hold now. */
+    async reader(decisionId: string, what: What) {
+      const binding = client.binding(decisionId, what);
+      const host = await hostFor(binding);
+      return siteReader(await binding(new AbortController().signal), host);
+    },
+    /** Null when the list could not be read. */
+    async sites(what: What) {
+      const host = await hostFor(async () => {
+        throw new Error("list only");
+      });
+      return listTrustedSites({ snapshot: client.snapshot(what) }, host);
+    },
+  };
+}

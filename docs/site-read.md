@@ -2,7 +2,7 @@
 
 A user can allow an agent to read one HTTPS site for a while ("task" or "always") instead of approving
 each read. The permission lives on the platform (`packages/api/src/modules/approval/site-permission-api.md`).
-This page describes the desktop side. Nothing calls it, and the native switch is off.
+This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is unset and the native switch is off.
 
 ## Pieces
 
@@ -10,8 +10,24 @@ This page describes the desktop side. Nothing calls it, and the native switch is
 |---|---|
 | Rules for one claimed permission | `src/site-read.ts` |
 | Host: server check, revocation, audit order | `src/site-read-host.ts` |
+| Server transport, question, answer and list | `src/site-permissions-client.ts` |
 | Tauri ports for that host | `src/site-read-native.ts` |
 | Pinned document, saved revocations, ledger lines | `src-tauri/src/site_read.rs` |
+
+## What the client does
+
+`openSitePermissions(invoke, client)` joins the parts and is null while `bv.flags.siteRead` is not `1`.
+
+- **Ask and take the answer.** `ask` sends the site, the duration and where to ask; the server fills in every
+  authority value. `claim` waits for the answer of a "task" or "always" question. A "once" question has no
+  saved permission: its one read waits for the answer and takes it.
+- **Phone questions** need the pairing handle, which only the native process holds. They go through the
+  injected `phoneRequest`; without it nothing is asked.
+- **A permission is used only for this run's principal.** One given under another role, revision, agent or run
+  stays in `held()` so that it can be ended, and is not used.
+- **One revoke ends all saved permissions of the person** on the server, so all are dropped here as well.
+  A revoke the server never took is repeated at the next start; it is finished once `/list` no longer holds it.
+  That repeat also ends permissions given since.
 
 ## What the native side guarantees
 
@@ -44,12 +60,10 @@ The page script itself (`READ_JS`) is not covered by CI: the Rust tests use a sc
 1. The server check must run in the native process, with the user's own session (`POST .../check`). The
    webview's word is not enough: these commands need no approval token. `NoServerCheck` refuses everything.
    `/check` needs `baseline`, `restriction`, `mode`, `costMicros` and `thresholdMicros` from the `/list`
-   entry; `Target` does not carry them yet.
+   entry; `Target` does not carry them, the webview client keeps them beside it.
 2. `site_read_document` answers without a permission and without a ledger line. Tie it to a checked
    permission first: otherwise the webview can ask which site is open.
-3. Wire `/list`, `/check` and `/revoke` to `SiteTrustTransport` and `CurrentBinding`, and retry a failed
-   server revoke after a restart. `/revoke` says `true` only once: a retry is confirmed by `/list` no
-   longer holding the entry.
+3. A native sender for the phone question (`phoneRequest`) and for the signed decision made on this computer.
 4. The UI, and a click-through on a real computer.
 
 A page can still place text of another site in its own document. Origin pinning cannot see that.

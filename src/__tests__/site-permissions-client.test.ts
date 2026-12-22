@@ -1,0 +1,269 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { openSitePermissions, SITE_READ_FLAG_KEY, sitePermissionsClient } from "../site-permissions-client";
+
+const user = { tenantId: "t", userId: "u" };
+const context = { companyId: "c", agentId: "a", runId: "r", planVersion: 1 };
+const principal = { ...user, ...context, role: "MEMBER", authorizationRevision: "role1", policyRevision: "42" };
+const origin = "https://example.org";
+const dom = { op: "read", what: "dom" } as const;
+const actionHash = "v1:" + "a".repeat(64);
+let n = 0;
+
+const check = {
+  runId: "r",
+  planVersion: 1,
+  role: "MEMBER",
+  authorizationRevision: "role1",
+  policyRevision: "42",
+  baseline: "inherit",
+  restriction: "inherit",
+  mode: "auto",
+  costMicros: 0,
+  thresholdMicros: 1,
+  actionHash,
+};
+const saved = (over: Record<string, unknown> = {}): Record<string, any> => ({
+  decisionId: `d${++n}`,
+  duration: "task",
+  surface: "desktop",
+  expiresAt: Date.now() + 600_000,
+  verified: true,
+  origin,
+  toolName: "browser.read",
+  companyId: "c",
+  agentId: "a",
+  runId: "r",
+  check,
+  ...over,
+});
+const reply = (value: unknown, status = 200) => ({
+  ok: status < 300,
+  status,
+  statusText: "",
+  headers: new Map(),
+  json: async () => value,
+});
+
+/** A small stand-in for the platform route: one revoke ends all. */
+function platform(entries: Record<string, any>[] = []) {
+  const state = {
+    entries,
+    principal: principal as Record<string, unknown> | null,
+    allowed: true,
+    pageSize: 200,
+    answers: [] as string[],
+    asked: null as unknown,
+    revokeFails: false,
+    calls: [] as { path: string; body: any }[],
+  };
+  const fetchImpl = vi.fn(async (url: string, init: any): Promise<any> => {
+    const path = new URL(url).pathname.replace("/api/v1/site-permissions/v1", "");
+    const body = JSON.parse(init.body);
+    state.calls.push({ path, body });
+    const has = state.entries.some((e) => e.decisionId === body.decisionId);
+    if (path === "/list") {
+      const from = body.after ? state.entries.findIndex((e) => e.decisionId === body.after) + 1 : 0;
+      const part = state.entries.slice(from, from + state.pageSize);
+      const truncated = from + part.length < state.entries.length;
+      return reply({
+        policyRevision: "42",
+        principal: state.principal,
+        entries: part,
+        truncated,
+        next: truncated ? part[part.length - 1]?.decisionId : null,
+      });
+    }
+    if (path === "/check") return reply({ allowed: state.allowed && has, policyRevision: "42" });
+    if (path === "/revoke") {
+      if (state.revokeFails) return reply({ error: "down" }, 503);
+      if (has) state.entries = [];
+      return reply({ revoked: has, policyRevision: "42" });
+    }
+    if (path === "/request") return reply({ asked: state.asked });
+    if (path === "/claim") return reply({ status: state.answers.shift() ?? "used" });
+    return reply({ error: "Not found" }, 404);
+  });
+  const count = (path: string) => state.calls.filter((c) => c.path === path).length;
+  const first = (path: string) => state.calls.find((c) => c.path === path)?.body;
+  return { state, fetchImpl, count, first };
+}
+
+function native(disk = new Set<string>()) {
+  return vi.fn(async (cmd: string, args?: Record<string, any>) => {
+    if (cmd === "site_read_revocations") return [...disk];
+    if (cmd === "site_read_document") return "TOP:L1";
+    if (cmd === "site_read_page") return "page";
+    if (cmd === "site_read_revoke") disk.add(args?.actor.decisionId);
+    return null;
+  });
+}
+const cfg = () => ({ apiUrl: "https://example.test/api/v1", token: "synthetic" });
+const clientOf = (p: ReturnType<typeof platform>, over: Record<string, unknown> = {}) =>
+  sitePermissionsClient({ cfg: cfg(), user, context, pollMs: 1, request: { fetchImpl: p.fetchImpl }, ...over });
+const open = async (p: ReturnType<typeof platform>, invoke = native(), client = clientOf(p)) => {
+  const sites = await openSitePermissions(invoke, client, () => true);
+  if (!sites) throw new Error("closed");
+  return sites;
+};
+const signal = () => new AbortController().signal;
+
+beforeEach(() => vi.unstubAllGlobals());
+
+it("does nothing while the switch is off", async () => {
+  const p = platform([saved()]);
+  const invoke = native();
+  expect(await openSitePermissions(invoke, clientOf(p))).toBeNull();
+  vi.stubGlobal("localStorage", { getItem: () => "0" });
+  expect(await openSitePermissions(invoke, clientOf(p))).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(p.fetchImpl).not.toHaveBeenCalled();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => (k === SITE_READ_FLAG_KEY ? "1" : null) });
+  expect(await openSitePermissions(invoke, clientOf(p))).not.toBeNull();
+});
+
+it("reads with a saved permission and sends exactly the bound check", async () => {
+  const mine = saved();
+  const p = platform([mine]);
+  const reader = await (await open(p)).reader(mine.decisionId, "dom");
+  expect(await reader.read(dom)).toBe("page");
+  const { actionHash: _, ...echo } = check;
+  expect(p.first("/check")).toEqual({
+    decisionId: mine.decisionId,
+    authority: { ...echo, companyId: "c", agentId: "a", toolName: "browser.read", origin },
+  });
+  p.state.allowed = false;
+  expect(await reader.read(dom)).toBeNull();
+});
+
+it("uses an always permission under this run, and none of another run, agent, role or revision", async () => {
+  const always = saved({ duration: "always", runId: null, check: { ...check, runId: "older" } });
+  const p = platform([
+    always,
+    saved({ runId: "other" }),
+    saved({ agentId: "b" }),
+    saved({ check: null }),
+    saved({ runId: null }),
+    saved({ check: { ...check, role: "ADMIN" } }),
+    saved({ check: { ...check, policyRevision: "41" } }),
+    { decisionId: `d${++n}`, duration: "task", surface: "cli", expiresAt: Date.now() + 1000, verified: false },
+  ]);
+  const sites = await open(p);
+  expect(await sites.sites("dom")).toHaveLength(1);
+  expect(await sites.held()).toHaveLength(8);
+  expect(await (await sites.reader(always.decisionId, "dom")).read(dom)).toBe("page");
+  expect(p.first("/check").authority.runId).toBe("r");
+  await expect(sites.reader(p.state.entries[1]?.decisionId, "dom")).rejects.toThrow("No permission");
+});
+
+it("one revoke drops every permission here too, and the answer of a check on its way", async () => {
+  const [a, b] = [saved(), saved()];
+  const p = platform([a, b]);
+  const client = clientOf(p);
+  const sites = await open(p, native(), client);
+  const other = await sites.reader(b.decisionId, "dom");
+  const listed = await sites.sites("dom");
+  const target = { ...(await client.binding(b.decisionId, "dom")(signal())), documentId: "TOP:L1" } as never;
+  const onItsWay = client.transport.check(target, signal());
+  expect(await listed?.[0]?.revoke()).toBe(true);
+  expect(await onItsWay).toBe(false);
+  expect(await client.transport.check(target, signal())).toBe(false);
+  expect(await other.read(dom)).toBeNull();
+  expect(await sites.sites("dom")).toEqual([]);
+});
+
+it("finishes a revoke after a restart that the server never took", async () => {
+  const mine = saved();
+  const p = platform([mine]);
+  const disk = new Set<string>();
+  const first = await open(p, native(disk));
+  p.state.revokeFails = true;
+  expect(await (await first.reader(mine.decisionId, "dom")).revoke()).toBe(false);
+  await vi.waitFor(() => expect([...disk]).toEqual([mine.decisionId]));
+  expect((await open(p, native(disk))).revokesFinished).toBe(false);
+  p.state.revokeFails = false;
+  expect((await open(p, native(disk))).revokesFinished).toBe(true);
+  expect(p.state.entries).toEqual([]);
+  // Nothing of ours is held: no second revoke, a newer permission stays.
+  p.state.entries = [saved()];
+  const before = p.count("/revoke");
+  expect((await open(p, native(disk))).revokesFinished).toBe(true);
+  expect(p.count("/revoke")).toBe(before);
+});
+
+it("says a repeated revoke is done only when the full list no longer holds it", async () => {
+  const p = platform([saved(), saved(), saved()]);
+  p.state.pageSize = 1;
+  const client = clientOf(p);
+  const last = p.state.entries[2]?.decisionId;
+  expect(await client.held()).toHaveLength(3);
+  expect(await client.transport.revoke({ ...user, decisionId: "gone" })).toBe(true);
+  p.fetchImpl.mockImplementationOnce(async () => reply({ revoked: false }));
+  expect(await client.transport.revoke({ ...user, decisionId: last })).toBe(false);
+  expect(await client.transport.revoke({ ...user, userId: "x", decisionId: last })).toBe(false);
+});
+
+it("asks for one read, waits for the answer and uses it once", async () => {
+  const p = platform();
+  const question = { decisionId: `d${++n}`, actionHash, expiresAt: Date.now() + 600_000 };
+  p.state.asked = question;
+  p.state.answers = ["pending", "pending", "claimed"];
+  const sites = await open(p);
+  expect(await sites.ask({ origin, duration: "once", surface: "desktop" })).toEqual(question);
+  expect(p.first("/request")).toEqual({ context, origin, duration: "once", surface: "desktop" });
+  expect(await sites.claim(question.decisionId, signal())).toBe(false);
+  const reader = await sites.reader(question.decisionId, "dom");
+  expect(await reader.read(dom)).toBe("page");
+  expect(await reader.read(dom)).toBeNull();
+  expect(p.count("/claim")).toBe(3);
+  expect(p.count("/check")).toBe(0);
+});
+
+it("a refused read gives nothing, and waiting ends with the signal", async () => {
+  const p = platform();
+  const decisionId = `d${++n}`;
+  p.state.asked = { decisionId, actionHash, expiresAt: Date.now() + 600_000 };
+  p.state.answers = ["refused"];
+  const sites = await open(p);
+  await sites.ask({ origin, duration: "once", surface: "desktop" });
+  expect(await (await sites.reader(decisionId, "dom")).read(dom)).toBeNull();
+  p.state.answers = Array(10_000).fill("pending");
+  const stop = new AbortController();
+  const waiting = sites.claim("d-other", stop.signal);
+  setTimeout(() => stop.abort(), 20);
+  await expect(waiting).rejects.toBeDefined();
+});
+
+it("asks the phone only through the native port, never for always", async () => {
+  const p = platform();
+  const phone = { origin, duration: "task", surface: "phone" } as const;
+  expect(await clientOf(p).ask(phone)).toBeNull();
+  const asked = { decisionId: "d", actionHash, expiresAt: Date.now() + 1000, phoneApprovalId: "p16_x" };
+  const phoneRequest = vi.fn(async () => ({ asked }));
+  const client = clientOf(p, { phoneRequest });
+  expect(await client.ask({ ...phone, duration: "always" })).toBeNull();
+  expect(phoneRequest).not.toHaveBeenCalled();
+  expect(await client.ask(phone)).toEqual(asked);
+  expect(phoneRequest).toHaveBeenCalledWith({ context, ...phone }, undefined);
+  expect(p.fetchImpl).not.toHaveBeenCalled();
+});
+
+it("refuses another person's or run's answer, an ended run and another session", async () => {
+  const mine = saved();
+  for (const wrong of [
+    { ...principal, userId: "x" },
+    { ...principal, runId: "x" },
+  ]) {
+    const p = platform([mine]);
+    p.state.principal = wrong;
+    await expect(clientOf(p).held()).rejects.toThrow("Unexpected principal");
+  }
+  const ended = platform([mine]);
+  ended.state.principal = null;
+  expect(await (await open(ended)).sites("dom")).toBeNull();
+  const own = cfg();
+  const p = platform([mine]);
+  const client = sitePermissionsClient({ cfg: own, user, context, request: { fetchImpl: p.fetchImpl } });
+  own.token = "someone else";
+  await expect(client.held()).rejects.toThrow("Session changed");
+  expect(p.fetchImpl).not.toHaveBeenCalled();
+});
