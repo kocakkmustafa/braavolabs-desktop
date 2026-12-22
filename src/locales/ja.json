@@ -253,6 +253,8 @@
   "laneB.copied": "コピー済み ✓",
   "laneB.launchHint": "対話セッションはターミナルで次を実行してください：",
   "laneB.notFound": "{bin}が見つかりません",
+  "laneB.signIn.subscription": "サインイン：ご自身のサブスクリプションを公式プログラム経由で利用します。",
+  "laneB.signIn.ownKey": "この CLI ではサブスクリプションでのサインインは利用できません。ご自身の API キー（{keys}）を設定するかローカルモデルを使ってから、コマンドを実行してください。",
   "mcp.title": "MCPサーバー",
   "mcp.empty": "MCPサーバーはありません。追加するとツールを確認・呼び出しできます。",
   "mcp.listFailed": "MCP サーバー一覧を読み込めませんでした。",

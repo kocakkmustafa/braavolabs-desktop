@@ -253,6 +253,8 @@
   "laneB.copied": "Copiato ✓",
   "laneB.launchHint": "Esegui nel terminale per una sessione interattiva:",
   "laneB.notFound": "{bin} non trovato",
+  "laneB.signIn.subscription": "Accesso: il tuo abbonamento, tramite il programma ufficiale.",
+  "laneB.signIn.ownKey": "Qui non c’è l’accesso con abbonamento per questa CLI. Imposta la tua chiave API ({keys}) o usa un modello locale, poi esegui il comando.",
   "mcp.title": "Server MCP",
   "mcp.empty": "Nessun server MCP. Aggiungine uno per esplorare e chiamare i suoi strumenti.",
   "mcp.listFailed": "Impossibile caricare l’elenco dei server MCP.",

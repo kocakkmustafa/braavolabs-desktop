@@ -67,6 +67,14 @@ export interface VendorSpec {
   fallback: string;
   /** Args used only to read a version string for the probe. */
   versionArgs: string[];
+  /**
+   * MAL-10 / EK4-03: which sign-in the Braavolabs CLI allows for this vendor (mirror of the CLI's SURFACE_RULES for
+   * `braavo spawn <vendor>`, docs/subscription-policy.md in the CLI repo). "subscription": the customer's own
+   * subscription through the official program. "own-key": the CLI refuses without the customer's own API key.
+   */
+  signIn: "subscription" | "own-key";
+  /** The customer's own key variables (names only), shown when signIn is "own-key". */
+  keyEnv: readonly string[];
 }
 
 export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
@@ -75,12 +83,16 @@ export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
     risk: "ToS risk: SAFE — volatile (policy can shift; runs your own authenticated CLI)",
     fallback: 'braavo direct anthropic "<question>"',
     versionArgs: ["--version"],
+    signIn: "subscription",
+    keyEnv: ["ANTHROPIC_API_KEY"],
   },
   codex: {
     bin: "codex",
-    risk: "ToS risk: SAFE — lowest risk (runs your own authenticated CLI)",
+    risk: "ToS risk: no subscription sign-in is permitted here (own API key or local model only)",
     fallback: 'braavo direct openai "<question>"',
     versionArgs: ["--version"],
+    signIn: "own-key",
+    keyEnv: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   },
 };
 

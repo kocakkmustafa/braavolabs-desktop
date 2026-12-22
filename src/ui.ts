@@ -86,6 +86,7 @@ import {
 import type { KeyVault } from "./keyvault";
 import {
   SPAWN_VENDORS,
+  VENDOR_SPECS,
   buildLaunchCommand,
   spawnFallbackMessage,
   spawnRiskNote,
@@ -3848,6 +3849,17 @@ function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
     if (status.version) row.append(el("div", "laneb-version mono", status.version));
     // ToS-risk note — plain text, painted steel (rule f).
     row.append(el("div", "laneb-risk", status.risk));
+    // EK4-03: the sign-in route follows the MAL-10 table (spawn.ts VENDOR_SPECS), never a blanket "signed in".
+    const spec = VENDOR_SPECS[status.vendor];
+    row.append(
+      el(
+        "div",
+        "laneb-signin",
+        spec.signIn === "subscription"
+          ? t("laneB.signIn.subscription")
+          : t("laneB.signIn.ownKey", { keys: spec.keyEnv.join(" / ") }),
+      ),
+    );
 
     if (status.installed) {
       const plan = buildLaunchCommand(status.vendor);

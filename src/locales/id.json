@@ -253,6 +253,8 @@
   "laneB.copied": "Disalin ✓",
   "laneB.launchHint": "Jalankan di terminal untuk sesi interaktif:",
   "laneB.notFound": "{bin} tidak ditemukan",
+  "laneB.signIn.subscription": "Masuk: langganan Anda sendiri, melalui program resmi.",
+  "laneB.signIn.ownKey": "Tidak ada masuk dengan langganan untuk CLI ini di sini. Atur kunci API Anda sendiri ({keys}) atau gunakan model lokal, lalu jalankan perintahnya.",
   "mcp.title": "Server MCP",
   "mcp.empty": "Belum ada server MCP. Tambahkan untuk melihat dan memanggil alatnya.",
   "mcp.listFailed": "Daftar server MCP tidak dapat dimuat.",

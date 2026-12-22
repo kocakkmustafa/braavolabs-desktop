@@ -253,6 +253,8 @@
   "laneB.copied": "已复制 ✓",
   "laneB.launchHint": "请在终端中运行以开始交互式会话：",
   "laneB.notFound": "未找到 {bin}",
+  "laneB.signIn.subscription": "登录：通过官方程序使用您自己的订阅。",
+  "laneB.signIn.ownKey": "此处该 CLI 不支持订阅登录。请先设置您自己的 API 密钥（{keys}）或使用本地模型，再运行该命令。",
   "mcp.title": "MCP 服务器",
   "mcp.empty": "没有 MCP 服务器。请添加服务器以浏览和调用其工具。",
   "mcp.listFailed": "无法加载 MCP 服务器列表。",

@@ -329,6 +329,7 @@ describe("workspace approval lifetime", () => {
     Object.assign(f.ctx, {
       navigator: { clipboard: { writeText } }, ltr: (x: unknown) => x,
       buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
+      VENDOR_SPECS: { fixture: { signIn: "subscription", keyEnv: [] } },
       el: () => ({ style: {}, append() {}, setAttribute() {}, removeAttribute() {}, addEventListener(_: string, handler: () => void) { click = handler; } }),
     });
     const spawn = { probeAll: async () => [{ vendor: "fixture", installed: true }] };
@@ -401,4 +402,38 @@ it("passes hard Stop to dispatch and tells the phone about uncertain Compare bef
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(true);
   expect(await result).toMatchObject({ compare: "unknown", relay: "stopped" });
   expect(order.slice(-2)).toEqual(["phone:WARNING stop:warn", "relay"]);
+});
+
+// EK4-03: the REAL renderLaneBSection of ui.ts, with the real vendor table of spawn.ts: the card follows MAL-10.
+describe("Lane-B card sign-in text (EK4-03)", () => {
+  async function card(vendor: "claude" | "codex") {
+    const { VENDOR_SPECS, spawnFallbackMessage } = await import("../spawn");
+    const f = approvalRace();
+    await f.result;
+    const texts: string[] = [];
+    const node = () => ({ style: {}, append() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {} });
+    Object.assign(f.ctx, {
+      VENDOR_SPECS, spawnFallbackMessage, SPAWN_VENDORS: ["claude", "codex"], ltr: (x: unknown) => x,
+      buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
+      el: (_tag: string, _cls?: string, text?: string) => { if (text) texts.push(text); return node(); },
+    });
+    const t = (key: string, vars?: Record<string, string>) => (vars?.keys ? `${key}:${vars.keys}` : key);
+    const spawn = { probeAll: async () => [{ vendor: vendor, installed: true, risk: VENDOR_SPECS[vendor].risk }] };
+    uiFunction("renderLaneBSection", f.ctx)({ ...f.deps, t, spawn }, () => true);
+    await vi.waitFor(() => expect(texts).toContain(VENDOR_SPECS[vendor].risk));
+    return texts;
+  }
+
+  it("offers a subscription sign-in for claude only", async () => {
+    const texts = await card("claude");
+    expect(texts).toContain("laneB.signIn.subscription");
+    expect(texts.some(x => x.startsWith("laneB.signIn.ownKey"))).toBe(false);
+  });
+
+  it("tells codex needs the customer's own key and never calls it safe", async () => {
+    const texts = await card("codex");
+    expect(texts).toContain("laneB.signIn.ownKey:OPENAI_API_KEY / CODEX_API_KEY");
+    expect(texts).not.toContain("laneB.signIn.subscription");
+    expect(texts.join(" ")).not.toMatch(/SAFE|lowest risk/);
+  });
 });

@@ -253,6 +253,8 @@
   "laneB.copied": "Copié ✓",
   "laneB.launchHint": "Exécutez dans votre terminal pour une session interactive :",
   "laneB.notFound": "{bin} introuvable",
+  "laneB.signIn.subscription": "Connexion : votre propre abonnement, via le programme officiel.",
+  "laneB.signIn.ownKey": "Pas de connexion par abonnement pour cette CLI ici. Définissez votre propre clé d’API ({keys}) ou utilisez un modèle local, puis exécutez la commande.",
   "mcp.title": "Serveurs MCP",
   "mcp.empty": "Aucun serveur MCP. Ajoutez-en un pour consulter et appeler ses outils.",
   "mcp.listFailed": "Impossible de charger la liste des serveurs MCP.",

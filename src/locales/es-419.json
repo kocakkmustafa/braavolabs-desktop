@@ -253,6 +253,8 @@
   "laneB.copied": "Copiado ✓",
   "laneB.launchHint": "Ejecuta en tu terminal para iniciar una sesión interactiva:",
   "laneB.notFound": "No se encontró {bin}",
+  "laneB.signIn.subscription": "Inicio de sesión: tu propia suscripción, a través del programa oficial.",
+  "laneB.signIn.ownKey": "Aquí no hay inicio de sesión con suscripción para esta CLI. Define tu propia clave de API ({keys}) o usa un modelo local y luego ejecuta el comando.",
   "mcp.title": "Servidores MCP",
   "mcp.empty": "No hay servidores MCP. Agrega uno para ver y usar sus herramientas.",
   "mcp.listFailed": "No se pudo cargar la lista de servidores MCP.",
