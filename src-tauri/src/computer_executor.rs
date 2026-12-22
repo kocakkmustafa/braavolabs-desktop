@@ -123,6 +123,7 @@ enum Phase {
     Waiting,
     Held(Box<Held>),
     /// The one attempt was begun: Stop no longer ends the reporting.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
     Running(Box<Work>),
     Over,
 }
@@ -457,6 +458,7 @@ impl ExecutorState {
 
     /// Record how the attempt ended and return the settlement still to be sent. `None`: it is not
     /// known whether the input happened (or it was too late), and the effect stays unknown.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
     pub fn finish(&self, folder: &Path, effect_id: &str, outcome: &str) -> Option<impl Future<Output = Settled> + Send + 'static> {
         let turn = self.current()?;
         let work = {
@@ -536,6 +538,7 @@ impl Record {
     fn sealed(&self) -> [Value; 5] {
         [json!(self.effect_id), json!(self.effect_hash), json!(self.assignment_id), json!(self.connection_id), json!([self.outcome, self.result_hash])]
     }
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
     fn save(&self, folder: &Path) -> std::io::Result<()> {
         let dir = folder.join(SETTLEMENTS);
         fs::create_dir_all(&dir)?;

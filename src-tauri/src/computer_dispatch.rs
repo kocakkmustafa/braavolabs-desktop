@@ -65,6 +65,7 @@ impl Work {
     pub fn effect_id(&self) -> &str {
         &self.effect_id
     }
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
     pub fn effect_hash(&self) -> &str {
         &self.effect_hash
     }
