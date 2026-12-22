@@ -13,12 +13,14 @@
 //     request (each external screenshot asks), and an external request never
 //     widens the local grant;
 //   - one external request in flight at a time;
-//   - the in-app approval summary and the audit line name the external source (the native dialog does not, see docs);
+//   - the source goes to the host in the gate detail and in the dispatch, so the native dialog can name it and an
+//     external screenshot does not open the host's read grant. A host that does not say it does both is refused;
+//   - the in-app approval summary and the audit line name the external source;
 //   - the caller gets pixels only for a screenshot it asked for, nothing else.
 import { z } from "zod";
 import type { GateFn } from "./browser";
 import {
-  governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp,
+  computerActionToGate, governedComputer, type ComputerAction, type ComputerResult, type TargetApp,
 } from "./computer";
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -37,7 +39,9 @@ const action = z.discriminatedUnion("op", [
 ]);
 
 // A label is shown to the user in the approval dialog: printable, short, no bidi or control characters.
-const label = z.string().min(1).max(48).regex(/^[A-Za-z0-9._:@/-]+(?: [A-Za-z0-9._:@/-]+)*$/);
+// Nothing the audit log would redact as a key (a run of 32 or more, or `sk-`), so the log always names the source.
+const label = z.string().min(1).max(48).regex(/^[A-Za-z0-9._:@/-]+(?: [A-Za-z0-9._:@/-]+)*$/)
+  .refine(s => s.split(/[^A-Za-z0-9_-]+/).every(run => run.length < 32 && !run.startsWith("sk-")));
 
 export const externalComputerRequest = z.strictObject({
   version: z.literal("external-computer.v1"),
@@ -50,13 +54,32 @@ export const externalComputerRequest = z.strictObject({
 });
 export type ExternalComputerRequest = z.infer<typeof externalComputerRequest>;
 
+export type ExternalSource = ExternalComputerRequest["source"];
+
 export type ExternalRefusal =
-  | "off" | "malformed" | "stale" | "replayed" | "busy" | "no-session" | "wrong-session"
+  | "off" | "host-unready" | "malformed" | "stale" | "replayed" | "busy" | "no-session" | "wrong-session"
   | "app-not-allowed" | "blocked" | "denied";
 
 export type ExternalOutcome =
   | { ok: true; requestId: string; result: ComputerResult }
   | { ok: false; requestId: string | null; code: ExternalRefusal; reason: string };
+
+/** Like ComputerDriver, but never without a token and always with the source. */
+export interface ExternalComputerDriver {
+  dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string, source: ExternalSource): Promise<ComputerResult>;
+}
+
+/** The host command for an already-gated external action: the same fields the gate bound, plus the source. */
+export function externalComputerDriver(invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>): ExternalComputerDriver {
+  return {
+    async dispatch(action, app, sessionId, token, source) {
+      const { detail } = computerActionToGate(action, app, sessionId);
+      // `supervised` makes the host keep the capture, so a later click can be checked against it.
+      const input = { ...(action.op === "screenshot" ? { supervised: true } : {}), op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value, externalSource: source };
+      return (await invoke("computer_dispatch", { token, input, ts: Date.now() })) as ComputerResult;
+    },
+  };
+}
 
 export interface ExternalDeps {
   /** Feature flag. Default OFF at every call site until a later item wires it. */
@@ -66,7 +89,10 @@ export interface ExternalDeps {
   session: () => { id: string; active: boolean; allowApps: readonly string[] } | null;
   /** The same gate the pane uses: classify, ask the user, hand back an unconsumed one-time token. */
   gate: GateFn;
-  driver: ComputerDriver;
+  driver: ExternalComputerDriver;
+  /** `externalSource` of the host's computer_status: true only when this host names the source in the native dialog,
+   * binds it into the token and keeps external reads out of its read grant. Older hosts drop the field silently. */
+  hostNamesSource: () => boolean;
   /** Audit line: the source and the reason or action type, never typed text or key values. */
   audit: (line: string) => void;
 }
@@ -103,17 +129,30 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     if (local.id !== req.sessionId) return refuse(req.requestId, "wrong-session", "request is for another session", who);
     if (!local.allowApps.includes(req.app.bundleId)) return refuse(req.requestId, "app-not-allowed", "the user has not allowed this app", who);
 
+    if (deps.hostNamesSource() !== true) return refuse(req.requestId, "host-unready", "this app version cannot show where the request comes from", who);
+
     const app: TargetApp = { bundleId: req.app.bundleId };
     const act = req.action as ComputerAction;
     // Never the local grant: an external screenshot always asks, and its approval is not kept.
     const session = { id: local.id, readGranted: false };
-    const gate: GateFn = (kind, detail) => deps.gate(kind, { ...detail, summary: `[external ${who}] ${detail.summary ?? kind}` });
+    const gate: GateFn = (kind, detail) => deps.gate(kind, { ...detail, externalSource: { ...req.source }, summary: `[external ${who}] ${detail.summary ?? kind}` });
+
+    // The timeout is for the user's answer only. A later answer was already reported as refused, so it must not act;
+    // once the action started, its own result is reported, never "timed out".
+    let waiting = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const driver = {
+      dispatch: async (a: ComputerAction, target: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> => {
+        if (!token || !waiting) return { ok: false };
+        clearTimeout(timer);
+        return deps.driver.dispatch(a, target, sessionId, token, { ...req.source });
+      },
+    };
 
     busy = true;
     try {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<{ ok: false; reason: string }>(r => { timer = setTimeout(() => r({ ok: false, reason: "timed out waiting for the user" }), DECISION_TIMEOUT_MS); });
-      const out = await Promise.race([governedComputer(act, app, session, gate, deps.driver), timeout]).finally(() => clearTimeout(timer));
+      const timeout = new Promise<{ ok: false; reason: string }>(r => { timer = setTimeout(() => { waiting = false; r({ ok: false, reason: "timed out waiting for the user" }); }, DECISION_TIMEOUT_MS); });
+      const out = await Promise.race([governedComputer(act, app, session, gate, driver), timeout]).finally(() => clearTimeout(timer));
       if (!out.ok) {
         cooldownUntil = deps.now() + COOLDOWN_MS;
         const blocked = /cannot be controlled|Braavo browser|finance or identity|never sent|needs the target app/.test(out.reason);

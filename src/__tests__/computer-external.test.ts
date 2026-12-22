@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createExternalComputerIntake, type ExternalDeps } from "../computer-external";
-import type { ComputerAction, ComputerDriver } from "../computer";
+import { createExternalComputerIntake, externalComputerDriver, type ExternalComputerDriver, type ExternalDeps, type ExternalSource } from "../computer-external";
+import type { ComputerAction } from "../computer";
 import { createMemoryGovernance, type ActionDetail } from "../governance";
 
 const NOW = 1_800_000_000_000;
@@ -12,14 +12,15 @@ const base = (over: Record<string, unknown> = {}) => ({
 
 function setup(over: Partial<ExternalDeps> = {}) {
   const calls: Array<{ op: string; token: string | null }> = [];
-  const driver: ComputerDriver = { dispatch: vi.fn(async (a: ComputerAction, _app, _s, token) => { calls.push({ op: a.op, token }); return { ok: true, png: "iVBOR", width: 1, height: 1 }; }) };
+  const sources: ExternalSource[] = [];
+  const driver: ExternalComputerDriver = { dispatch: vi.fn(async (a: ComputerAction, _app, _s, token, source) => { calls.push({ op: a.op, token }); sources.push(source); return { ok: true, png: "iVBOR", width: 1, height: 1 }; }) };
   const gate = vi.fn(async (_k: string, _d: unknown) => ({ ok: true as const, token: "tok" }));
   const audit = vi.fn();
   const deps: ExternalDeps = {
     enabled: true, now: () => NOW, session: () => ({ id: "cs_1", active: true, allowApps: ["com.apple.Notes"] }),
-    gate, driver, audit, ...over,
+    gate, driver, audit, hostNamesSource: () => true, ...over,
   };
-  return { handle: createExternalComputerIntake(deps), calls, gate, audit, driver };
+  return { handle: createExternalComputerIntake(deps), calls, sources, gate, audit, driver };
 }
 
 describe("external computer intake", () => {
@@ -45,6 +46,7 @@ describe("external computer intake", () => {
     const s = setup();
     for (const bad of [
       { ...base(), extra: 1 }, base({ action: { op: "shell", cmd: "ls" } }), base({ action: { op: "type", text: "x" } }), base({ action: { op: "key", keys: "cmd+space" } }), base({ action: { op: "scroll", x: 1, y: 1, dx: 1, dy: 1 } }), base({ action: { op: "click", x: 1, y: 2 } }), base({ app: { bundleId: "com.apple.Notes", name: "Notes" } }), base({ source: { kind: "sdk", label: "a\u3164b" } }),
+      ...["a".repeat(49), "a".repeat(32), "sk-agent", "a  b", " a", "a\nb", ""].map(label => base({ source: { kind: "sdk", label } })), base({ source: { kind: "pane", label: "a" } }),
       base({ source: { kind: "sdk", label: "ev\u202Eil" } }), base({ action: { op: "click", x: 1.5, y: 2 } }), null, "x",
     ]) expect(await s.handle(bad)).toMatchObject({ ok: false, code: "malformed" });
     expect(s.gate).not.toHaveBeenCalled();
@@ -107,7 +109,7 @@ describe("external computer intake", () => {
   });
 
   it("a failed action is not reported as success", async () => {
-    const driver: ComputerDriver = { dispatch: vi.fn(async () => ({ ok: false, error: "frontmost app changed" })) };
+    const driver: ExternalComputerDriver = { dispatch: vi.fn(async () => ({ ok: false, error: "frontmost app changed" })) };
     const s = setup({ driver });
     expect(await s.handle(base())).toMatchObject({ ok: false, code: "denied" });
   });
@@ -132,27 +134,120 @@ describe("external computer intake", () => {
   });
 
   it("returns only screenshot pixels and sizes, never driver extras", async () => {
-    const driver: ComputerDriver = { dispatch: vi.fn(async () => ({ ok: true, png: "p", error: "e", scale: 2 })) };
+    const driver: ExternalComputerDriver = { dispatch: vi.fn(async () => ({ ok: true, png: "p", error: "e", scale: 2 })) };
     const s = setup({ driver });
     const out = await s.handle(base({ action: { op: "screenshot" } }));
     expect(out.ok && (out.result as { scale?: number; error?: string }).scale).toBeUndefined();
     expect(out.ok && (out.result as { error?: string }).error).toBeUndefined();
   });
 
+  it("tells the gate and the host the same source", async () => {
+    const s = setup();
+    await s.handle(base());
+    await s.handle(base({ requestId: "r2", action: { op: "screenshot" } }));
+    const source = { kind: "sdk", label: "Agent SDK" };
+    expect(s.gate.mock.calls.map(c => (c[1] as ActionDetail).externalSource)).toEqual([source, source]);
+    expect(s.sources).toEqual([source, source]);
+  });
+
+  it("refuses before asking when the host does not say it names the source", async () => {
+    for (const hostNamesSource of [() => false, () => undefined as unknown as boolean, () => "true" as unknown as boolean]) {
+      const s = setup({ hostNamesSource });
+      expect(await s.handle(base())).toMatchObject({ ok: false, code: "host-unready" });
+      expect(s.gate).not.toHaveBeenCalled();
+      expect(s.calls).toEqual([]);
+    }
+  });
+
+  it("sends the host the bound fields plus the source, and asks it to keep a screenshot", async () => {
+    const invoke = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => ({ ok: true }));
+    const s = setup({ driver: externalComputerDriver(invoke) });
+    await s.handle(base());
+    await s.handle(base({ requestId: "r2", action: { op: "screenshot" } }));
+    const externalSource = { kind: "sdk", label: "Agent SDK" };
+    expect(invoke.mock.calls.map(c => [c[0], c[1]?.token, c[1]?.input])).toEqual([
+      ["computer_dispatch", "tok", { op: "click", app: "com.apple.Notes", sessionId: "cs_1", x: 1, y: 2, value: "3", externalSource }],
+      ["computer_dispatch", "tok", { supervised: true, op: "screenshot", app: "com.apple.Notes", sessionId: "cs_1", x: undefined, y: undefined, value: undefined, externalSource }],
+    ]);
+  });
+
+  it("never dispatches without a token", async () => {
+    const s = setup({ gate: vi.fn(async () => ({ ok: true as const, token: "" })) });
+    expect(await s.handle(base())).toMatchObject({ ok: false, code: "denied" });
+    expect(s.calls).toEqual([]);
+  });
+
+  it("an action approved in time reports its own result, also when it ends after the timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      let approve: (v: { ok: true; token: string }) => void = () => {};
+      let finish: (v: { ok: true }) => void = () => {};
+      const dispatch = vi.fn(() => new Promise<{ ok: true }>(r => { finish = r; }));
+      const s = setup({ driver: { dispatch }, gate: vi.fn(() => new Promise(r => { approve = r as typeof approve; })) as never });
+      const settled = vi.fn();
+      const out = s.handle(base()).then(r => { settled(); return r; });
+      await vi.advanceTimersByTimeAsync(119_500);
+      approve({ ok: true, token: "tok" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(settled).not.toHaveBeenCalled();
+      expect(await s.handle(base({ requestId: "r2" }))).toMatchObject({ code: "busy" });
+      finish({ ok: true });
+      expect(await out).toMatchObject({ ok: true });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("audit lines name the source and the action, and nothing the request typed or saw", async () => {
+    const s = setup();
+    await s.handle(base({ action: { op: "screenshot" } }));
+    await s.handle(base({ requestId: "r2", sessionId: "cs_other" }));
+    expect(s.audit.mock.calls).toEqual([
+      ["external computer request ran: screenshot in com.apple.Notes (sdk:Agent SDK)"],
+      ["external computer request refused: wrong-session (sdk:Agent SDK)"],
+    ]);
+  });
+
+  it("an approval that arrives after the timeout does nothing", async () => {
+    vi.useFakeTimers();
+    try {
+      let approve: (v: { ok: true; token: string }) => void = () => {};
+      const s = setup({ gate: vi.fn(() => new Promise(r => { approve = r as typeof approve; })) as never });
+      const out = s.handle(base());
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await out).toMatchObject({ ok: false, reason: "timed out waiting for the user" });
+      approve({ ok: true, token: "late" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.calls).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("an approval for an external request is not spendable as a pane action or by another source", async () => {
+    const gov = createMemoryGovernance();
+    const pane: ActionDetail = { app: "com.apple.Notes", selector: "cs_1" };
+    const external: ActionDetail = { ...pane, externalSource: { kind: "sdk", label: "Agent SDK" } };
+    const mint = async (d: ActionDetail) => (await gov.approve((await gov.request("computer.read", d)).actionId)).token;
+    expect(await gov.consume(await mint(external), "computer.read", pane)).toBe(false);
+    expect(await gov.consume(await mint(pane), "computer.read", external)).toBe(false);
+    expect(await gov.consume(await mint(external), "computer.read", { ...external, externalSource: { kind: "mcp", label: "Agent SDK" } })).toBe(false);
+    expect(await gov.consume(await mint(external), "computer.read", external)).toBe(true);
+  });
+
   it("with real governance the token is bound to the exact action and spends once", async () => {
     const gov = createMemoryGovernance();
-    let seen: { kind: string; detail: Record<string, unknown> } | undefined;
+    let seen: { kind: string; detail: Record<string, unknown>; token: string } | undefined;
     const gate = async (kind: string, detail: ActionDetail) => {
       const r = await gov.request(kind as never, detail);
       const { token } = await gov.approve(r.actionId);
-      seen = { kind, detail: detail as Record<string, unknown> };
+      seen = { kind, detail: detail as Record<string, unknown>, token };
       return { ok: true as const, token };
     };
     const s = setup({ gate });
     await s.handle(base());
     expect(seen).toMatchObject({ kind: "computer.interact", detail: { app: "com.apple.Notes", x: 1, y: 2, value: "3", interactKind: "click" } });
     const other = { ...seen!.detail, x: 99 };
-    expect(await gov.consume("not-the-token", seen!.kind as never, seen!.detail as never)).toBe(false);
-    expect(await gov.consume("tok", seen!.kind as never, other as never)).toBe(false);
+    expect(await gov.consume(seen!.token, seen!.kind as never, other as never)).toBe(false);
+    await s.handle(base({ requestId: "r2" }));
+    expect(await gov.consume(seen!.token, seen!.kind as never, seen!.detail as never)).toBe(true);
+    expect(await gov.consume(seen!.token, seen!.kind as never, seen!.detail as never)).toBe(false);
   });
 });

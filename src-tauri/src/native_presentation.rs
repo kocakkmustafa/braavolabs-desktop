@@ -24,13 +24,18 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
         "Provider" | "Vendor" => Some(["Provider", "Sağlayıcı", "Proveedor", "Provedor", "Anbieter", "Fournisseur", "プロバイダー", "المزوّد", "Fornitore", "공급업체", "Penyedia", "Dostawca", "प्रदाता", "提供商"]),
         "Path" => Some(["Path", "Yol", "Ruta", "Caminho", "Pfad", "Chemin", "パス", "المسار", "Percorso", "경로", "Jalur", "Ścieżka", "पथ", "路径"]),
         "mcp_scope" => Some(["Local OS process, inherited environment snapshot and ordinary filesystem/network access; this is not a sandbox or a verified cloud account. Single use; expires in 120 seconds.", "Yerel işletim sistemi işlemi; devralınmış ortam anlık görüntüsü ve normal dosya/ağ erişimi. Sandbox veya doğrulanmış bulut hesabı değildir. Tek kullanım; 120 saniyede sona erer.", "Proceso local del sistema, entorno heredado congelado y acceso normal a archivos y red; no es un entorno aislado ni una cuenta de nube verificada. Un solo uso; vence en 120 segundos.", "Processo local do sistema, ambiente herdado congelado e acesso normal a arquivos e rede; não é um sandbox nem uma conta de nuvem verificada. Uso único; expira em 120 segundos.", "Lokaler Betriebssystemprozess mit eingefrorener geerbter Umgebung und normalem Datei-/Netzwerkzugriff; keine Sandbox und kein verifiziertes Cloudkonto. Einmalig; läuft nach 120 Sekunden ab.", "Processus local avec environnement hérité figé et accès normal aux fichiers et au réseau ; ni bac à sable ni compte cloud vérifié. Usage unique ; expire dans 120 secondes.", "ローカルOSプロセスです。継承環境のスナップショットと通常のファイル・ネットワークアクセスを使用します。サンドボックスや確認済みクラウドアカウントではありません。1回限り、120秒で失効します。", "عملية محلية للنظام مع لقطة ثابتة للبيئة الموروثة والوصول المعتاد للملفات والشبكة؛ ليست بيئة معزولة أو حساب سحابي موثّق. استخدام واحد وتنتهي خلال 120 ثانية.", "Processo locale del sistema operativo, con istantanea dell'ambiente ereditato e normale accesso a file e rete; non è una sandbox né un account cloud verificato. Monouso; scade dopo 120 secondi.", "로컬 OS 프로세스로, 상속된 환경의 스냅샷과 일반 파일 및 네트워크 접근 권한을 사용합니다. 샌드박스나 확인된 클라우드 계정이 아닙니다. 일회용이며 120초 후 만료됩니다.", "Proses OS lokal dengan snapshot lingkungan yang diwarisi serta akses file dan jaringan biasa; bukan sandbox atau akun cloud terverifikasi. Sekali pakai; kedaluwarsa dalam 120 detik.", "Lokalny proces systemu z migawką odziedziczonego środowiska i zwykłym dostępem do plików oraz sieci; nie jest to sandbox ani zweryfikowane konto w chmurze. Jednorazowe; wygasa po 120 sekundach.", "स्थानीय OS प्रक्रिया, विरासत में मिले परिवेश के स्नैपशॉट और सामान्य फ़ाइल व नेटवर्क पहुँच के साथ; यह sandbox या सत्यापित क्लाउड खाता नहीं है। एक बार उपयोग; 120 सेकंड में समाप्त।", "本地操作系统进程，使用继承环境的快照及常规文件和网络访问权限；并非沙箱或已验证的云账户。仅限单次使用，120 秒后失效。"]),
+        "external_request" => Some(["Request from outside this app, not from your own computer-control pane.", "İstek bu uygulamanın dışından geliyor, kendi bilgisayar kontrolü panelinizden değil.", "La solicitud viene de fuera de esta app, no de tu propio panel de control del equipo.", "O pedido vem de fora deste app, não do seu próprio painel de controle do computador.", "Die Anfrage kommt von außerhalb dieser App, nicht aus Ihrem eigenen Bereich für die Computersteuerung.", "La demande vient de l’extérieur de cette app, pas de votre propre panneau de contrôle de l’ordinateur.", "このリクエストはアプリの外部からのもので、ご自身のコンピューター操作パネルからではありません。", "هذا الطلب من خارج التطبيق، وليس من لوحة التحكم في الحاسوب الخاصة بك.", "La richiesta arriva dall’esterno di questa app, non dal tuo pannello di controllo del computer.", "이 요청은 앱 외부에서 온 것이며, 사용자의 컴퓨터 제어 패널에서 온 것이 아닙니다.", "Permintaan ini berasal dari luar aplikasi, bukan dari panel kontrol komputer Anda sendiri.", "Żądanie pochodzi spoza tej aplikacji, a nie z Twojego panelu sterowania komputerem.", "यह अनुरोध इस ऐप के बाहर से आया है, आपके अपने कंप्यूटर नियंत्रण पैनल से नहीं।", "此请求来自应用外部，而不是来自您自己的电脑控制面板。"]),
+        "external_read_once" => Some(["This approval covers one screenshot only.", "Bu onay yalnızca tek bir ekran görüntüsü içindir.", "Esta aprobación cubre solo una captura de pantalla.", "Esta aprovação vale para apenas uma captura de tela.", "Diese Zustimmung gilt nur für einen einzigen Screenshot.", "Cette approbation couvre une seule capture d’écran.", "この承認は 1 回のスクリーンショットのみに有効です。", "تسري هذه الموافقة على لقطة شاشة واحدة فقط.", "Questa approvazione vale per una sola schermata.", "이 승인은 스크린샷 한 장에만 적용됩니다.", "Persetujuan ini hanya berlaku untuk satu tangkapan layar.", "Ta zgoda obejmuje tylko jeden zrzut ekranu.", "यह अनुमोदन केवल एक स्क्रीनशॉट के लिए है।", "此批准仅适用于一张截图。"]),
+        "Claimed source" => Some(["Claimed source", "Beyan edilen kaynak", "Origen declarado", "Origem declarada", "Angegebene Quelle", "Source déclarée", "申告された送信元", "المصدر المُعلن", "Origine dichiarata", "주장된 출처", "Sumber yang diklaim", "Deklarowane źródło", "बताया गया स्रोत", "声称的来源"]),
         _ => None,
     };
     translations.map(|values| values[index(locale)]).unwrap_or(key)
 }
 pub fn body(locale: &str, enforced: &str) -> String {
     enforced.lines().map(|line| {
-        if line == message("en", "mcp_scope") { return message(locale, "mcp_scope").to_string(); }
+        if let Some(key) = ["mcp_scope", "external_request", "external_read_once"].into_iter().find(|key| line == message("en", key)) {
+            return message(locale, key).to_string();
+        }
         if let Some((label, value)) = line.split_once(": ") {
             // Only labels change. The complete JSON-quoted effective values do not.
             format!("{}: {}", message(locale, label), value)
@@ -48,6 +53,16 @@ pub fn body(locale: &str, enforced: &str) -> String {
             assert!(message(locale, "mcp_scope").contains("120"));
             let input = "Arguments: {\"value\":\"Allow: ABC \\n 日本語\"}";
             assert!(body(locale, input).ends_with("{\"value\":\"Allow: ABC \\n 日本語\"}"));
+        }
+    }
+    #[test] fn external_request_lines_are_translated_in_every_locale() {
+        let input = format!("{}\nClaimed source: SDK / Allow: x\n{}", message("en", "external_request"), message("en", "external_read_once"));
+        let mut seen = std::collections::HashSet::new();
+        for locale in LOCALES {
+            let out = body(locale, &input);
+            assert_eq!(out.lines().count(), 3);
+            assert!(out.lines().nth(1).unwrap().ends_with(": SDK / Allow: x"), "{out}");
+            assert!(out.lines().all(|line| seen.insert(line.to_string())), "{locale} repeats another locale: {out}");
         }
     }
     #[test] fn unknown_locale_uses_english_and_unknown_labels_remain_verbatim() {

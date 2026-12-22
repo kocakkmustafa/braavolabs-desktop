@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const SESSION_MAX_ACTIONS: u32 = 50;
 pub const SESSION_MAX_SECS: u64 = 15 * 60;
@@ -107,6 +107,63 @@ pub fn settings_anchor(pane: &str) -> &'static str {
     }
 }
 
+// ── external request source (BIL-11) ────────────────────────────────────────
+
+/// Where a request from outside the user's own pane says it comes from. The name is the caller's
+/// claim, never proof of identity: it only makes the request look different and keeps its reads
+/// apart. `deny_unknown_fields` and `valid` keep it to one short printable line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(test), allow(dead_code))] // OFF: the dispatch command does not pass a source yet
+pub enum SourceKind {
+    Sdk,
+    Relay,
+    Mcp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalSource {
+    pub kind: SourceKind,
+    pub label: String,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
+impl ExternalSource {
+    /// Same rule as `label` in src/computer-external.ts: 1 to 48 ASCII characters, single spaces,
+    /// and nothing the audit log would redact as a key.
+    pub fn valid(&self) -> bool {
+        (1..=48).contains(&self.label.len())
+            && self.label.split(' ').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b)))
+            && self.label.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').all(|run| run.len() < 32 && !run.starts_with("sk-"))
+    }
+    /// What an external request may ask for. The rest has no fresh-preview proof (same list as the intake).
+    pub fn may(op: &str) -> bool {
+        matches!(op, "screenshot" | "click")
+    }
+    /// Part of the token binding: an approval for one source is not spendable by another or by the pane.
+    pub fn binding(&self) -> String {
+        format!("external|{:?}|{:?}", self.kind, self.label)
+    }
+    /// The lines the native approval dialog shows ABOVE the action, so it never looks like a pane
+    /// approval. Labels are translated by native_presentation.
+    pub fn dialog_lines(&self, is_read: bool) -> Vec<String> {
+        let kind = match self.kind {
+            SourceKind::Sdk => "SDK",
+            SourceKind::Relay => "Relay",
+            SourceKind::Mcp => "MCP",
+        };
+        let mut lines = vec![
+            crate::native_presentation::message("en", "external_request").to_string(),
+            format!("Claimed source: {kind} \"{}\"", self.label),
+        ];
+        if is_read {
+            lines.push(crate::native_presentation::message("en", "external_read_once").to_string());
+        }
+        lines
+    }
+}
+
 // ── session ─────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
@@ -154,6 +211,9 @@ pub struct Session {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
     pub preview: Option<Preview>,
+    /// Who asked for the last successful screenshot; None is the user's own pane. Its preview and
+    /// window serve that source only.
+    capture_source: Option<ExternalSource>,
 }
 
 #[derive(Serialize, Clone)]
@@ -170,17 +230,24 @@ pub struct SessionView {
 
 impl Session {
     pub fn new(id: String) -> Self {
-        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None, preview: None }
+        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None, preview: None, capture_source: None }
     }
     // A supervised click consumes exactly one successful capture, including
     // on failure to focus or validate the window. No implicit retry.
     #[cfg(any(test, target_os = "macos"))]
     pub fn take_preview(&mut self, app: &str, revision: Option<&str>) -> Result<Preview, String> {
+        self.take_preview_for(app, revision, None)
+    }
+    /// As `take_preview`, for a click asked by `source`. The pane needs its session read grant. An
+    /// external source needs its own latest capture, which was approved by itself.
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn take_preview_for(&mut self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<Preview, String> {
         let Some(frame) = self.preview.as_ref() else {
             return Err("capture a fresh preview".into());
         };
         if frame.captured.elapsed() >= Duration::from_secs(60) || frame.app != app
-            || revision != Some(self.actions.to_string().as_str()) || self.shot_window.is_none() || !self.read_granted {
+            || revision != Some(self.actions.to_string().as_str()) || self.shot_window.is_none()
+            || self.capture_source.as_ref() != source || (source.is_none() && !self.read_granted) {
             return Err("preview changed".into());
         }
         self.preview.take().ok_or_else(|| "preview changed".into())
@@ -195,13 +262,30 @@ impl Session {
     /// bound to an older image.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
     pub fn record_action(&mut self, is_read: bool, ok: bool, window: Option<u32>) {
+        self.record_action_for(is_read, ok, window, None);
+    }
+    /// As `record_action`, for an action asked by `source`. An approved external screenshot is one
+    /// read: it never opens the session read grant, for the pane or for anyone else.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn record_action_for(&mut self, is_read: bool, ok: bool, window: Option<u32>, source: Option<&ExternalSource>) {
         self.actions += 1;
         if is_read {
             self.bind_screenshot(if ok { window } else { None });
-            if ok {
+            self.capture_source = if ok { source.cloned() } else { None };
+            if ok && source.is_none() {
                 self.read_granted = true;
             }
         }
+    }
+    /// May this screenshot run without its own token? Only the pane, after its own approved read.
+    #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
+    pub fn read_open_for(&self, source: Option<&ExternalSource>) -> bool {
+        source.is_none() && self.read_granted
+    }
+    /// The window a click or scroll of `source` is bound to: only one that source captured itself.
+    #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
+    pub fn shot_window_for(&self, source: Option<&ExternalSource>) -> Option<u32> {
+        if self.capture_source.as_ref() == source { self.shot_window } else { None }
     }
     /// Why the session cannot take another action, or None.
     pub fn exhausted(&self) -> Option<&'static str> {
@@ -1426,6 +1510,99 @@ mod tests {
         let mut t = Session::new("cs_f".into());
         t.record_action(true, false, None);
         assert_eq!((t.actions, t.read_granted, t.shot_window), (1, false, None));
+    }
+
+    fn sdk(label: &str) -> ExternalSource {
+        ExternalSource { kind: SourceKind::Sdk, label: label.into() }
+    }
+    fn shot() -> Option<Preview> {
+        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a") })
+    }
+
+    #[test]
+    fn an_external_screenshot_never_opens_the_read_grant() {
+        let agent = sdk("Agent SDK");
+        let mut s = Session::new("cs_x".into());
+        s.record_action_for(true, true, Some(2), Some(&agent));
+        assert_eq!((s.actions, s.read_granted, s.view().read_granted), (1, false, false));
+        assert!(!s.read_open_for(None) && !s.read_open_for(Some(&agent)));
+        // The pane's own approved read opens it for the pane only, and an external one does not close it.
+        s.record_action(true, true, Some(2));
+        assert!(s.read_open_for(None) && !s.read_open_for(Some(&agent)));
+        s.record_action_for(true, true, Some(2), Some(&agent));
+        assert!(s.read_open_for(None));
+    }
+
+    #[test]
+    fn a_capture_serves_only_the_source_that_asked_for_it() {
+        let (agent, other) = (sdk("Agent SDK"), sdk("Other"));
+        let relay = ExternalSource { kind: SourceKind::Relay, label: "Agent SDK".into() };
+        let mut s = Session::new("cs_y".into());
+        s.record_action(true, true, Some(1)); // the pane holds the read grant all along
+        s.record_action_for(true, true, Some(2), Some(&agent));
+        s.preview = shot();
+        for wrong in [None, Some(&other), Some(&relay)] {
+            assert_eq!(s.take_preview_for("notes", Some("2"), wrong).err().as_deref(), Some("preview changed"));
+            assert_eq!(s.shot_window_for(wrong), None);
+        }
+        assert_eq!(s.shot_window_for(Some(&agent)), Some(2));
+        assert!(s.take_preview_for("notes", Some("1"), Some(&agent)).is_err());
+        assert!(s.take_preview_for("notes", Some("2"), Some(&agent)).is_ok());
+        assert!(s.take_preview_for("notes", Some("2"), Some(&agent)).is_err(), "one click per capture");
+        // The pane's capture is not usable by an external request.
+        s.record_action(true, true, Some(3));
+        s.preview = shot();
+        assert!(s.take_preview_for("notes", Some("3"), Some(&agent)).is_err());
+        assert_eq!((s.shot_window_for(Some(&agent)), s.shot_window_for(None)), (None, Some(3)));
+        assert!(s.take_preview("notes", Some("3")).is_ok());
+        // A failed external screenshot leaves nothing to click on.
+        s.record_action_for(true, false, Some(4), Some(&agent));
+        assert_eq!((s.shot_window_for(Some(&agent)), s.shot_window_for(None)), (None, None));
+    }
+
+    #[test]
+    fn an_external_click_works_without_the_pane_read_grant() {
+        let agent = sdk("Agent SDK");
+        let mut s = Session::new("cs_z".into());
+        s.record_action_for(true, true, Some(2), Some(&agent));
+        s.preview = shot();
+        assert!(s.take_preview("notes", Some("1")).is_err());
+        assert!(s.take_preview_for("notes", Some("1"), Some(&agent)).is_ok());
+        assert!(!s.read_granted);
+    }
+
+    #[test]
+    fn external_source_is_one_short_printable_line() {
+        for ok in ["Agent SDK", "a", "org/tool:1.2@x-y_z", &"a".repeat(31), &format!("{} {}", "a".repeat(31), "b".repeat(16))] {
+            assert!(sdk(ok).valid(), "{ok}");
+        }
+        for bad in ["", " a", "a ", "a  b", "a\nb", "a\tb", "ev\u{202E}il", "ş", "a\"b", "sk-agent", &"a".repeat(32), &format!("{} {}", "a".repeat(31), "b".repeat(17))] {
+            assert!(!sdk(bad).valid(), "{bad:?}");
+        }
+        let parse = |s: &str| serde_json::from_str::<ExternalSource>(s);
+        for (text, kind, shown) in [("sdk", SourceKind::Sdk, "SDK"), ("relay", SourceKind::Relay, "Relay"), ("mcp", SourceKind::Mcp, "MCP")] {
+            let source = parse(&format!(r#"{{"kind":"{text}","label":"Agent SDK"}}"#)).unwrap();
+            assert_eq!(source, ExternalSource { kind, label: "Agent SDK".into() });
+            assert_eq!(source.dialog_lines(false)[1], format!("Claimed source: {shown} \"Agent SDK\""));
+        }
+        assert!(["screenshot", "click"].into_iter().all(ExternalSource::may));
+        assert!(!["type", "key", "scroll", "double_click", "right_click", ""].into_iter().any(ExternalSource::may));
+        for bad in [r#"{"kind":"pane","label":"a"}"#, r#"{"kind":"SDK","label":"a"}"#, r#"{"label":"a"}"#, r#"{"kind":"sdk"}"#, r#"{"kind":"sdk","label":"a","trusted":true}"#, r#""sdk""#] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_dialog_names_the_external_source_and_the_binding_tells_sources_apart() {
+        let agent = sdk("Agent SDK");
+        let read = agent.dialog_lines(true);
+        assert_eq!(read, ["Request from outside this app, not from your own computer-control pane.", "Claimed source: SDK \"Agent SDK\"", "This approval covers one screenshot only."]);
+        assert_eq!(agent.dialog_lines(false), read[..2]);
+        let tr = crate::native_presentation::body("tr", &read.join("\n"));
+        assert!(tr.ends_with("yalnızca tek bir ekran görüntüsü içindir.") && tr.contains("Beyan edilen kaynak: SDK \"Agent SDK\""), "{tr}");
+        let relay = ExternalSource { kind: SourceKind::Relay, ..agent.clone() };
+        assert_ne!(agent.binding(), relay.binding());
+        assert_ne!(agent.binding(), sdk("Agent").binding());
     }
 
     #[test]
