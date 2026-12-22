@@ -209,6 +209,30 @@ it("uses nothing saved until a failed revoke is confirmed", async () => {
   expect(p.state.entries).toEqual([]);
 });
 
+it("uses nothing saved while the revokes of an earlier start could not be compared", async () => {
+  const [a, b] = [saved(), saved()];
+  const p = platform([a, b]);
+  p.fetchImpl.mockImplementationOnce(async () => reply({ error: "down" }, 503));
+  const sites = await open(p, native(new Set([a.decisionId])));
+  expect(sites.revokesFinished).toBe(false);
+  await expect(sites.reader(b.decisionId, "dom")).rejects.toBeDefined();
+  expect(p.state.entries).toEqual([]);
+});
+
+it("an answer for one read ends when the role or a revision changes after it", async () => {
+  for (const change of [{ policyRevision: "43" }, { role: "ADMIN" }]) {
+    const p = platform();
+    const decisionId = `d${++n}`;
+    p.state.asked = { decisionId, actionHash, expiresAt: Date.now() + 600_000 };
+    p.state.answers = ["claimed"];
+    const sites = await open(p);
+    await sites.ask({ origin, duration: "once", surface: "desktop" });
+    expect(await sites.claim(decisionId, signal())).toBe(true);
+    p.state.principal = { ...principal, ...change };
+    await expect(sites.reader(decisionId, "dom")).rejects.toThrow("No permission");
+  }
+});
+
 it("finds a permission whose claim answer was lost", async () => {
   const mine = saved();
   const p = platform([mine]);

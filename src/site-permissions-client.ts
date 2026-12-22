@@ -130,12 +130,15 @@ export function sitePermissionsClient(deps: {
   const { cfg, user, context } = deps;
   const session = captureSession(cfg);
   // "once" has no saved permission: its taken answer is the server's word for one read.
-  const once = new Map<string, Asked & { origin: string; state: "asked" | "granted" | "over" }>();
+  // It holds only under the principal it was asked for (the server takes no answer under another one).
+  const once = new Map<string, Asked & { origin: string; who: string; state: "asked" | "granted" | "over" }>();
   let grants = new Map<string, Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> }>();
   // Rises with every revoke: an answer given before it is not used after it.
   let revokes = 0;
   // Revokes the server did not confirm. Nothing saved is used before they are done.
   const unfinished = new Set<string>();
+  // Saved revocations of an earlier start that were not compared with the server's list yet.
+  let unchecked: readonly string[] = [];
 
   async function post<T>(schema: z.ZodType<T>, path: string, body: unknown, signal?: AbortSignal): Promise<T> {
     if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
@@ -177,8 +180,18 @@ export function sitePermissionsClient(deps: {
     return done;
   }
 
+  /** Ends what an earlier start revoked and the server still holds. */
+  async function settle(saved: readonly string[]): Promise<boolean> {
+    unchecked = saved;
+    const open = (await list()).entries.find((e) => saved.includes(e.decisionId));
+    if (open) unfinished.add(open.decisionId);
+    unchecked = [];
+    return !open || end(open.decisionId);
+  }
+
   /** The permissions that hold for this run right now, bound to the principal. */
   async function usable(signal?: AbortSignal) {
+    if (unchecked.length) await settle(unchecked);
     for (const decisionId of unfinished) await end(decisionId);
     if (unfinished.size) throw new Error("Revoke not finished");
     const at = revokes;
@@ -251,7 +264,7 @@ export function sitePermissionsClient(deps: {
     const single = once.get(decisionId);
     if (single) {
       const who = (await list(signal)).principal;
-      if (!who) throw new Error("No permission");
+      if (!who || JSON.stringify(who) !== single.who) throw new Error("No permission");
       return bind(who, single, single.actionHash, what);
     }
     const { principal: who } = await usable(signal);
@@ -270,10 +283,12 @@ export function sitePermissionsClient(deps: {
       const body = { context, origin, duration, surface };
       if (surface === "phone" && (!deps.phoneRequest || duration === "always")) return null;
       if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
+      // Read before asking: a change after this makes the answer unusable, never wider.
+      const who = duration === "once" ? JSON.stringify((await list(signal)).principal) : "";
       const reply = surface === "phone"
         ? asked.parse(await deps.phoneRequest?.(body, signal))
         : await post(asked, "/request", body, signal);
-      if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, state: "asked" });
+      if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, who, state: "asked" });
       return reply.asked;
     },
     /** Waits for the answer and takes it. Open the reader after it, so that the page of that moment is read. */
@@ -304,10 +319,7 @@ export function sitePermissionsClient(deps: {
      * After a start: a revocation that is saved on this computer but that the
      * server never took. True when the server holds none of them any more.
      */
-    async finishRevokes(saved: readonly string[]): Promise<boolean> {
-      const open = (await list()).entries.find((e) => saved.includes(e.decisionId));
-      return !open || transport.revoke({ ...user, decisionId: open.decisionId });
-    },
+    finishRevokes: settle,
   };
 }
 export type SitePermissionsClient = ReturnType<typeof sitePermissionsClient>;
@@ -323,7 +335,7 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
     createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding)) });
   const saved = await invoke("site_read_revocations", client.user);
   if (!Array.isArray(saved) || saved.some((v) => typeof v !== "string")) throw new Error("saved revocations unavailable");
-  // Not fatal: what is saved here is refused here anyway, and the next start tries again.
+  // Not fatal: nothing saved is used before it is done, and every use tries again.
   const revokesFinished = await client.finishRevokes(saved as string[]).catch(() => false);
   return {
     revokesFinished,

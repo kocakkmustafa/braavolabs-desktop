@@ -20,7 +20,8 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
 
 - **Ask and take the answer.** `ask` sends the site, the duration and where to ask; the server fills in every
   authority value. `claim` waits for the answer and takes it; open the reader after that, so that the page of
-  that moment is read. A "once" question has no saved permission: its taken answer is good for one read.
+  that moment is read. A "once" question has no saved permission: its taken answer is good for one read,
+  under the role and revisions it was asked for.
 - **Phone questions** need the pairing handle, which only the native process holds. They go through the
   injected `phoneRequest`; without it nothing is asked.
 - **A permission is used only for this run's principal.** One given under another role, revision, agent or run
