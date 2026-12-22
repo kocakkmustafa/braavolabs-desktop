@@ -2,6 +2,7 @@
 // It lists what the server offers, starts one step when the user says so, and says honestly how it
 // ended. It decides nothing: the claim, the phone's grant and every check are native.
 import type { Refusal, StepRef } from "./computer-dispatch";
+import { renderStepReview, type StepReview } from "./computer-step-review";
 import type { Translator } from "./i18n";
 
 const OPS = ["click", "type", "key", "scroll"] as const;
@@ -20,6 +21,8 @@ export interface StepProgress {
   /** The phone approved: from here on Stop may come too late. */
   released?: () => void;
   refused?: (why: Refusal) => void;
+  /** The phone was asked for exactly this. Returning means it is on the screen. */
+  show?: (review: StepReview) => void;
   /** The attempt ended before any input. */
   nothingSent?: () => void;
 }
@@ -62,6 +65,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   const root = el("div", "cc-work");
   const list = el("div", "cc-work-list");
   const status = el("p", "cp-sub"); status.setAttribute("role", "status");
+  const reading = el("div", "cc-work-reading"); // what the phone was asked, only while a step runs
   let steps: WaitingStep[] | undefined;
   let running: AbortController | undefined;
   let working = false; // a list or a forget is on its way
@@ -124,9 +128,14 @@ export function createWorkScreen(deps: WorkScreenDeps) {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
         nothingSent: () => { untouched = true; },
+        show: (review) => {
+          if (disposed || running !== mine) throw new Error("no screen");
+          reading.replaceChildren(renderStepReview(t, review));
+        },
       });
     } catch { /* nobody can say how far it came */ }
     running = undefined;
+    reading.replaceChildren(); // it may be private
     steps = steps?.filter(s => s !== step); // never start the same offer twice from one list
     if (disposed) return;
     cancel.hidden = true;
@@ -160,7 +169,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   const actions = el("div", "cp-inline");
   actions.append(check, cancel, forget);
-  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
+  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, reading, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
   render();
   return {
     element: root,
@@ -169,6 +178,6 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     update: () => { if (!disposed) render(); },
     /** Stop, handoff or the end of the session. */
     stop: () => running?.abort(),
-    dispose: () => { disposed = true; running?.abort(); },
+    dispose: () => { disposed = true; reading.replaceChildren(); running?.abort(); },
   };
 }

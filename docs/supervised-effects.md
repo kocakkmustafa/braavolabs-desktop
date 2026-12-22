@@ -23,6 +23,14 @@ version 1 of either is refused.
    sent. It then holds the work. `computer-dispatch.ts` gets a copy to build the ticket from; the webview
    can neither supply work nor report an outcome, and `/executor/...` writes and the work read are refused
    for it in `api_proxy.rs`.
+   For a text, keys or a scroll native first reads where the input would go (`computer_review.rs`: app, window,
+   focused field), before the claim. No window, a field the app does not name (for a text), a password field or
+   a name too long to show whole: nothing is claimed, and the screen says which. The server puts that place next
+   to the exact text into the grant the phone signs and sends the same review back; native compares it with its
+   own reading and sends it to the main window (`computer-step-review`). The start screen shows it while the
+   phone is asked (`computer-step-review.ts`), whole, with a mark for every character that shows nothing
+   (`visible-text.ts`, the same file as in the mobile app). What was not shown is not done: native refuses work
+   that is not the shown review, and the webview drops work whose review it could not draw.
 3. `computer_dispatch.rs` decides. It accepts the work only when all of this holds:
    - a dispatch key is pinned in this build and the proof names its `kid`;
    - the ES256 signature verifies over the text built from our own tenant and user;
@@ -96,10 +104,17 @@ Run the second form after every change of the contract on either side. The CI of
   moved, so it counts as unknown and is not settled: the owner has to abandon it.
 - The picture is redacted, so two captures that differ only in small details have the same hash. The click is
   bound to them more tightly by the exact comparison of the screen with native's own preview.
-- Only a click has a review on the phone. The execution grant shows no text, so the platform refuses text, key
-  and scroll until they have a review of their own; this app would carry them out only with a signed dispatch.
-- A key is refused when the field in front is a password field. When macOS cannot say which field is in
-  front, a signed key still goes through, because it was approved for that app.
+- A text, keys and a scroll are approved by the execution grant itself, which shows them (platform
+  `execution-grant.md`, "Readable review"); a click has its own approval with the picture.
+- The place is read again before the first key and must be equal; between the parts of a text the window and the
+  field must be the same (the title may change while typing). A text that moves the focus itself, for example
+  with a Tab, stops there, and its outcome is not known.
+- When the answer with the review is lost, this Mac never showed it. The work is then refused here even after a
+  yes on the phone, and the effect stays unknown until the owner abandons it.
+- A phone with an older app is given no review and can only say no. This Mac cannot see that; the start screen
+  says to update the app when the phone shows nothing.
+- Nothing is typed or pressed while a password field has the focus. When macOS cannot say which field has the
+  focus, a key can still be approved: the review then says that the app names no field.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
   nothing is clicked and the step is settled as failed.
 

@@ -1013,7 +1013,7 @@ describe("one supervised computer turn (synthetic only)", () => {
         if (native === "stopped") active.abort();
         return { computerId: work.computerId, connectionId: "link", startWithinMs: 15_000, work };
       }
-      return cmd === "computer_effect_apply" ? { approvalId: work.step.input.approvalId, actionHash: work.step.input.actionHash, applied: true, outcome: "applied" } : undefined;
+      return cmd === "computer_effect_apply" ? { approvalId: work.grant.approvalId, actionHash: `v1:${work.effectHash}`, applied: true, outcome: "applied" } : undefined;
     } });
     await pane.refresh();
     expect(await pane.applyDispatch(app.bundleId, STEP, active.signal)).toBe(want);
@@ -1059,14 +1059,18 @@ describe("one supervised computer turn (synthetic only)", () => {
     const work = structuredClone(vector.work);
     work.step.input.app = other.bundleId;
     const calls: string[] = [];
+    // Native tells the main window what the phone was asked, before it hands anything over.
+    let tell: (e: { payload: unknown }) => void = () => undefined;
+    vi.stubGlobal("__TAURI__", { event: { listen: async (_name: string, on: typeof tell) => { tell = on; return () => { tell = () => undefined; }; } } });
     const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd) => {
       if (cmd === "computer_status") return structuredClone(f.state);
       if (cmd !== "computer_executor_recover") calls.push(cmd);
+      if (cmd === "computer_executor_next") tell({ payload: { kind: "computer.input.v1", app: other.bundleId, op: "type", value: "Milk\nBread", x: null, y: null, target: { appName: "Mail", windowId: 3, windowTitle: "New message", field: { role: "text area", label: "Body" } } } });
       const special = over(cmd);
       if (special !== undefined) return special;
       if (cmd === "computer_executor_offers") return [{ runId: "r", stepId: "s", task: "Send the note", step: "Type it", app: other.bundleId, op: "type" }];
       if (cmd === "computer_executor_next") return { computerId: work.computerId, connectionId: "link", startWithinMs: 15_000, work };
-      return cmd === "computer_effect_apply" ? { approvalId: work.step.input.approvalId, actionHash: work.step.input.actionHash, applied: true, outcome: "applied" } : undefined;
+      return cmd === "computer_effect_apply" ? { approvalId: work.grant.approvalId, actionHash: `v1:${work.effectHash}`, applied: true, outcome: "applied" } : undefined;
     } });
     await pane.refresh();
     const root = pane.element as unknown as NodeStub;
@@ -1098,11 +1102,14 @@ describe("one supervised computer turn (synthetic only)", () => {
     await w.shows("Type a text in Mail.");
     w.press("Start on this Mac");
     await w.shows("Waiting for your approval on the phone.");
+    await wait(() => expect(w.calls).toContain("computer_executor_next"));
+    for (const part of ["Milk", "↵", "Bread", "New message", "Body"]) await w.shows(part);
     void w.pane.stop();
     expect(w.calls).toContain("computer_executor_stop");
     answer.resolve({ computerId: "c", connectionId: "link", startWithinMs: 15_000, work: {} });
     await w.shows("Stopped. Nothing was done on this Mac.");
     expect(w.calls).not.toContain("computer_effect_arm");
+    await expect(w.shows("Bread")).rejects.toThrow(); // it may be private: gone with the wait
     w.end();
   });
   it("the choice of an app for a step leaves one session timer, not two", async () => {

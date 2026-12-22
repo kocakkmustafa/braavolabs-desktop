@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Refusal } from "../computer-dispatch";
+import { renderStepReview } from "../computer-step-review";
 import { createWorkScreen, waitingSteps, type StepProgress, type StepResult } from "../computer-work";
-import { makeT } from "../i18n";
+import { LOCALES, makeT } from "../i18n";
 
 class NodeStub {
   children: NodeStub[] = [];
@@ -145,6 +146,61 @@ describe("how a step ends", () => {
     await f.says("waiting");
     await f.work.refresh();
     expect(f.invoke).toHaveBeenCalledOnce();
+  });
+});
+
+describe("what is read before a text, keys or a scroll", () => {
+  const review = { kind: "computer.input.v1" as const, app: offer.app, op: "type" as const, value: "Milk \n\u202eBread", x: null, y: null,
+    target: { appName: "Notes", windowId: 3, windowTitle: "Shopping\u200b list", field: { role: "text area", label: "Note" } } };
+  type Drawn = NodeStub & { dir?: string };
+  const words = (node: NodeStub): string => node.textContent + node.children.map(words).join("");
+  const draw = (over: object = {}, locale: Parameters<typeof makeT>[0] = "en") => renderStepReview(makeT(locale), { ...review, ...over }) as unknown as NodeStub;
+
+  it("shows the whole text with its invisible characters, and where it goes", () => {
+    const root = draw({ value: `${"word ".repeat(1600)}end\u00a0` });
+    expect(words(root)).toContain(`${"word ".repeat(1600)}end[U+00A0]`);
+    const marks = draw().all().filter(n => n.className === "cc-mark") as Drawn[];
+    expect(marks.map(n => n.textContent)).toEqual(["␣", "↵", "[U+202E]", "[U+200B]", "␣"]);
+    expect(marks.every(n => n.tag === "bdi" && n.dir === "ltr")).toBe(true);
+    for (const part of ["Notes", "Shopping", "Note", "text area", t("computer.work.reviewMarks"), t("computer.work.reviewUpdate")]) expect(words(draw())).toContain(part);
+    expect(words(draw({ value: "plain", target: { ...review.target, windowTitle: "List" } }))).not.toContain(t("computer.work.reviewMarks"));
+  });
+  it("lets a text choose its own direction, and reads keys left to right", () => {
+    const box = (over: object) => (draw(over).all() as Drawn[]).find(n => n.className === "cc-exact mono")!.dir;
+    expect([box({}), box({ op: "key", value: "cmd+s" })]).toEqual(["auto", "ltr"]);
+  });
+  it("says a scroll in words, and says so when a window or field has no name", () => {
+    const scroll = words(draw({ op: "scroll", value: "0,300", x: 4, y: 5, target: { appName: "", windowId: 3, windowTitle: "", field: null } }));
+    for (const part of ["Down 300 px", "4, 5", offer.app, t("computer.work.reviewNoTitle")]) expect(scroll).toContain(part);
+    expect(words(draw({ op: "key", value: "tab", target: { ...review.target, field: null } }))).toContain(t("computer.work.reviewNoField"));
+  });
+  it.each([...LOCALES])("has all its words in %s", locale => {
+    const l = makeT(locale);
+    for (const over of [{}, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
+      expect(words(draw(over, locale))).not.toContain("computer.work.");
+    }
+    for (const key of ["noWindow", "noField", "password", "tooLong", "unshown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+  });
+  it("is on the screen while the step waits, and gone when it ends", async () => {
+    let end!: (r: StepResult) => void;
+    let show!: NonNullable<StepProgress["show"]>;
+    const f = screen({ start: (p) => { show = p.show!; return new Promise(r => { end = r; }); } });
+    await f.listed();
+    f.press("start");
+    await f.says("waiting");
+    show(review);
+    expect(words(f.root)).toContain("Bread");
+    end("applied");
+    await f.says("done");
+    expect(words(f.root)).not.toContain("Bread");
+    expect(() => show(review)).toThrow(); // late: nobody waits for it any more
+    expect(words(f.root)).not.toContain("Bread");
+  });
+  it.each(["noWindow", "noField", "password", "tooLong", "unshown"] as const)("says why a step that could not be read was not done: %s", async (why) => {
+    const f = screen({ start: (p) => { p.refused?.(why); return "denied"; } });
+    await f.listed();
+    f.press("start");
+    await f.says(why, { app: "Notes" });
   });
 });
 

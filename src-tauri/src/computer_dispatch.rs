@@ -69,6 +69,11 @@ impl Work {
     pub fn effect_hash(&self) -> &str {
         &self.effect_hash
     }
+    /// Whether the step is, to the character, what the person read.
+    pub fn is_read(&self, review: &crate::computer_review::Review) -> bool {
+        let s = &self.step.input;
+        s.app == review.app && s.op == review.op && s.value.as_ref() == Some(&review.value) && (s.x, s.y) == (review.x, review.y)
+    }
     pub fn start_within_ms(&self) -> Option<u64> {
         self.grant.as_ref().map(|g| g.start_within_ms)
     }
@@ -121,9 +126,10 @@ struct Step {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StepInput {
-    action_hash: String,
+    /// Of the click's own approval. Null for a text, keys and a scroll: they are read in the grant.
+    action_hash: Option<String>,
     app: String,
-    approval_id: String,
+    approval_id: Option<String>,
     kind: String,
     op: String,
     png_sha256: Option<String>,
@@ -152,7 +158,9 @@ impl StepInput {
         };
         self.kind == "computer.effect" && self.v == Some(VERSION) && self.png_sha256.is_some() == click && self.png_sha256.as_deref().map_or(true, is_sha256)
             && on_screen(self.x) && on_screen(self.y) && !value.is_empty() && fits
-            && (1..=200).contains(&self.approval_id.encode_utf16().count()) && self.action_hash.strip_prefix("v1:").is_some_and(is_sha256)
+            && self.approval_id.is_some() == click && self.action_hash.is_some() == click
+            && self.approval_id.as_ref().map_or(true, |id| (1..=200).contains(&id.encode_utf16().count()))
+            && self.action_hash.as_ref().map_or(true, |hash| hash.strip_prefix("v1:").is_some_and(is_sha256))
             && (1..=200).contains(&self.app.len()) && self.app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
     }
 }
@@ -264,7 +272,10 @@ pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_
         return Err("the dispatch expired");
     }
     let s = &work.step.input;
-    let same = s.kind == "computer.effect" && s.approval_id == input.approval_id && s.action_hash == input.action_hash && s.app == input.app
+    // A text, keys and a scroll are approved by the signed grant itself, for this very effect.
+    let effect_hash = format!("v1:{}", work.effect_hash);
+    let approval = s.approval_id.as_ref().or(work.grant.as_ref().map(|g| &g.approval_id));
+    let same = s.kind == "computer.effect" && approval == Some(&input.approval_id) && s.action_hash.as_ref().unwrap_or(&effect_hash) == &input.action_hash && s.app == input.app
         && s.op == input.op && s.x == input.x && s.y == input.y && s.value == input.value;
     if !same {
         return Err("the effect differs from the signed dispatch");
@@ -386,7 +397,8 @@ pub(crate) mod tests {
     }
 
     fn step_input(i: &EffectInput) -> Value {
-        json!({ "kind": "computer.effect", "approvalId": i.approval_id, "actionHash": i.action_hash, "app": i.app, "op": i.op, "x": i.x, "y": i.y, "value": i.value,
+        let click = i.op == "click";
+        json!({ "kind": "computer.effect", "approvalId": click.then_some(&i.approval_id), "actionHash": click.then_some(&i.action_hash), "app": i.app, "op": i.op, "x": i.x, "y": i.y, "value": i.value,
             "v": 2, "pngSha256": (i.op == "click").then(|| PICTURE.to_owned()) })
     }
 
@@ -410,7 +422,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn effect() -> EffectInput {
-        EffectInput { approval_id: "ap1".into(), action_hash: format!("v1:{}", "a".repeat(64)), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None }
+        EffectInput { approval_id: "ap1".into(), action_hash: format!("v1:{}", "a".repeat(64)), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None, place: None }
     }
 
     fn check(key: &TestKey, input: &EffectInput, now: u64) -> Result<Accepted, &'static str> {
@@ -515,6 +527,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_text_is_approved_by_the_signed_grant_of_this_effect_only() {
+        let key = TestKey::new();
+        let typing = EffectInput { approval_id: "p16_1".into(), action_hash: format!("v1:{}", "b".repeat(64)), op: "type".into(), x: None, y: None, value: Some("hi\n".into()), ..effect() };
+        let work = signed(&key, &me(), &typing, NOW, |_| ());
+        let ask = |edit: fn(&mut EffectInput)| {
+            let mut i = EffectInput { dispatch: Some(work.clone()), ..typing.clone() };
+            edit(&mut i);
+            check(&key, &i, NOW).map(|a| a.png_sha256)
+        };
+        assert_eq!(ask(|_| ()), Ok(None));
+        let edits: [fn(&mut EffectInput); 4] = [|i| i.approval_id = "ap1".into(), |i| i.action_hash = format!("v1:{}", "a".repeat(64)), |i| i.value = Some("hi".into()), |i| i.value = Some("hi\r\n".into())];
+        for edit in edits {
+            assert_eq!(ask(edit).unwrap_err(), "the effect differs from the signed dispatch");
+        }
+        let review = crate::computer_review::Review { kind: crate::computer_review::KIND.into(), app: typing.app.clone(), op: "type".into(), value: "hi\n".into(), x: None, y: None, target: crate::computer_review::tests::note() };
+        assert!(work.is_read(&review));
+        assert!(!work.is_read(&crate::computer_review::Review { value: "hi".into(), ..review.clone() }));
+        assert!(!work.is_read(&crate::computer_review::Review { x: Some(1), ..review }));
+    }
+
+    #[test]
     fn the_window_is_short_and_only_ever_shrinks() {
         let key = TestKey::new();
         let with = |issued: u64, ttl: u64, edit: fn(&mut Value)| {
@@ -560,7 +593,9 @@ pub(crate) mod tests {
         let run = |raw: &Value| -> Result<Accepted, String> {
             let work: Work = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
             let s = work.step.input.clone();
-            let input = EffectInput { approval_id: s.approval_id, action_hash: s.action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
+            let approval_id = s.approval_id.unwrap_or_else(|| raw["grant"]["approvalId"].as_str().unwrap().into());
+            let action_hash = s.action_hash.unwrap_or_else(|| format!("v1:{}", raw["effectHash"].as_str().unwrap()));
+            let input = EffectInput { place: None, approval_id, action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
             verify(&[pin], Some(&me()), &input, v["nowMs"].as_u64().unwrap()).map_err(String::from)
         };
         let accepted = v["accepted"].as_array().unwrap();
@@ -574,7 +609,7 @@ pub(crate) mod tests {
             assert_eq!(json!(got.png_sha256), case["work"]["step"]["input"]["pngSha256"]);
         }
         let refused = v["refused"].as_array().unwrap();
-        assert_eq!(refused.len(), 27);
+        assert_eq!(refused.len(), 29);
         for case in refused {
             assert!(run(&case["work"]).is_err(), "{}", case["name"]);
         }
@@ -582,7 +617,7 @@ pub(crate) mod tests {
         assert_eq!(why("the old proof"), OTHER_VERSION);
         assert_eq!(why("signed as version 1 but called version 2"), "bad dispatch signature");
         assert_eq!(why("signed old step input"), OLD_STEP);
-        for name in ["signed click without a picture", "signed scroll without a point", "signed typing without a text"] {
+        for name in ["signed typing that names another approval", "signed click without its approval", "signed click without a picture", "signed scroll without a point", "signed typing without a text"] {
             assert_eq!(why(name), OLD_STEP);
         }
         assert_eq!(why("another picture"), "the step differs from the signed dispatch");
@@ -594,7 +629,10 @@ pub(crate) mod tests {
     fn a_step_this_app_cannot_carry_out_is_refused_even_when_signed() {
         let key = TestKey::new();
         let allowed = |op: &str, x: Option<i64>, value: &str| {
-            let step = EffectInput { op: op.into(), x, y: x, value: Some(value.into()), ..effect() };
+            let mut step = EffectInput { op: op.into(), x, y: x, value: Some(value.into()), ..effect() };
+            if op != "click" {
+                (step.approval_id, step.action_hash) = ("p16_1".into(), format!("v1:{}", "b".repeat(64)));
+            }
             let work = signed(&key, &me(), &step, NOW, |_| ());
             check(&key, &EffectInput { dispatch: Some(work), ..step }, NOW).map(|_| ())
         };

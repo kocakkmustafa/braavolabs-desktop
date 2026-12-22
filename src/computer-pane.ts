@@ -665,7 +665,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     // The phone may take minutes, so the wait comes before the turn and its 60 s. The turn checks
     // the whole pane again.
     waiting = true;
-    const released = await effects.next(control, step, signal, progress.refused).finally(() => { waiting = false; });
+    const released = await effects.next(control, step, signal, progress.refused, progress.show).finally(() => { waiting = false; });
     if (!released) return "denied" as const;
     const go = !signal.aborted && current();
     if (go) progress.released?.();

@@ -2463,6 +2463,10 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .login-advanced > summary { color: var(--text-3); border-radius: var(--r-chip); }
 .login-advanced > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .cc-perm { border: 0; background: var(--surface-card); border-radius: var(--r-card); padding: var(--space-3) var(--space-4); }
+/* BIL-02 e: the exact text a person reads. Never cut and never in a scroll box of its own. */
+.cc-exact { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; text-align: start; margin-bottom: var(--space-2); }
+.cc-exact[dir="ltr"] { unicode-bidi: isolate; }
+.cc-mark { color: var(--run); background: var(--run-soft); border-radius: 3px; padding: 0 2px; }
 .cc-ok { color: var(--done); font-size: var(--fs-caption); }
 .cc-ok::before { content: "✓ "; }
 .cc-missing { color: var(--run); font-size: var(--fs-caption); }

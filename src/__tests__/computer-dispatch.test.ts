@@ -7,7 +7,8 @@ import { createHandoff } from "../computer-handoff";
 // The platform's own vector of a typed text. Its window is widened here: only the shape counts in the webview.
 const typed = vectors.accepted.find((c) => c.name.startsWith("type"))!.work;
 const vector = { work: { ...typed, proof: { ...typed.proof, expiresAtMs: typed.proof.issuedAtMs + 60_000 } } };
-const { approvalId, actionHash } = typed.step.input;
+// A text is approved by the grant that shows it.
+const [approvalId, actionHash] = [typed.grant.approvalId, `v1:${typed.effectHash}`];
 const now = vector.work.proof.issuedAtMs + 1000;
 const at = { controlId: "ctl", bundleId: "com.apple.Notes", now, received: now };
 type Work = Record<string, unknown> & { step: { input: Record<string, unknown> } };
@@ -45,6 +46,16 @@ describe("ticketFor", () => {
     ["an already settled effect", (w) => { w.status = "settled"; }],
     ["an expired proof", (w) => { w.proof = { ...vector.work.proof, expiresAtMs: now }; }],
   ])("refuses %s", (_name, edit) => expect(ticketFor(released(work(edit)), at)).toBeNull());
+  it("takes the approval of a click from the click, and of the rest from the grant that shows them", () => {
+    const signed = (op: string) => vectors.accepted.find((c) => c.work.step.input.op === op)!.work;
+    const click = signed("click"), key = signed("key");
+    const at2 = { ...at, now: vectors.nowMs, received: vectors.nowMs };
+    expect(ticketFor(released(click), at2)).toMatchObject({ approvalId: click.step.input.approvalId, original: { actionHash: click.step.input.actionHash } });
+    expect(ticketFor(released(key), at2)).toMatchObject({ approvalId: key.grant.approvalId, original: { actionHash: `v1:${key.effectHash}` } });
+    expect(ticketFor(released({ ...click, step: { input: { ...click.step.input, approvalId: null, actionHash: null } } }), at2)).toBeNull();
+    expect(ticketFor(released(work((w) => { w.step.input.approvalId = "p16_own"; w.step.input.actionHash = "v1:x"; })), at)).toBeNull();
+    expect(ticketFor(released(work((w) => { delete w.grant; })), at)).toBeNull();
+  });
   it("reads every vector the platform signs", () => {
     for (const { name, work: w } of vectors.accepted) {
       expect(ticketFor(released(w), { ...at, now: vectors.nowMs, received: vectors.nowMs })?.effect.op, name).toBe(w.step.input.op);
@@ -75,8 +86,8 @@ describe("the native port", () => {
   it("says why nothing was released, and only for a text native really has", async () => {
     // The production part of every native file that can refuse a step.
     const dir = new URL("../../src-tauri/src/", import.meta.url);
-    const files = ["computer_dispatch.rs", "computer_executor.rs", "api_proxy/owner/enroll.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
-    const native = files.map((f) => readFileSync(new URL(f, dir), "utf8").split("#[cfg(test)]\nmod ")[0]).join("\n");
+    const files = ["computer_dispatch.rs", "computer_executor.rs", "computer_review.rs", "api_proxy/owner/enroll.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
+    const native = files.map((f) => readFileSync(new URL(f, dir), "utf8").split(/#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod /)[0]).join("\n");
     for (const [words, why] of REFUSALS) {
       expect(native, words).toContain(`"${words}"`);
       const refused = vi.fn();
@@ -85,6 +96,48 @@ describe("the native port", () => {
     }
     expect(refusalOf(new Error("bad dispatch signature"))).toBe("refused");
     expect(refusalOf("not stopped")).toBe("refused");
+  });
+  const review = { kind: "computer.input.v1", app: STEP.app, op: "type", value: "Milk", x: null, y: null, target: { appName: "Notes", windowId: 3, windowTitle: "List", field: { role: "text area", label: "" } } };
+  const typing = { ...STEP, op: "type" };
+  /** Native tells the window what the phone was asked, then hands the work over. */
+  const reading = (events: unknown[]) => {
+    const names: string[] = [], quiet = vi.fn(), shown = vi.fn(), refused = vi.fn();
+    let on: (e: { payload: unknown }) => void = () => undefined;
+    const port = nativeDispatchPort(async (cmd) => {
+      names.push(cmd);
+      if (cmd === "computer_executor_next") { for (const payload of events) on({ payload }); return released(); }
+      return undefined;
+    }, async (_name, handler) => { on = handler; return quiet; });
+    return { names, quiet, shown, refused, next: (show: ((r: unknown) => void) | undefined = shown) => port.next("ctl", typing, signal().signal, refused, show) };
+  };
+  it("shows once what the phone was asked, and only then passes the work on", async () => {
+    const f = reading([review, { ...review, value: "Beer" }]);
+    expect(await f.next()).toMatchObject({ connectionId: "link" });
+    expect(f.shown.mock.calls).toEqual([[review]]);
+    expect(f.quiet).toHaveBeenCalledOnce();
+    expect(f.refused).not.toHaveBeenCalled();
+  });
+  it.each<[string, unknown[]]>([
+    ["nothing came", []], ["another app", [{ ...review, app: "a.b" }]], ["another kind", [{ ...review, op: "key" }]],
+    ["a part it does not know", [{ ...review, cut: 5 }]], ["no text", [{ ...review, value: "" }]], ["another version", [{ ...review, kind: "computer.input.v2" }]],
+  ])("drops the work of a text it could not show: %s", async (_name, events) => {
+    const f = reading(events);
+    expect(await f.next()).toBeNull();
+    expect(f.names).toEqual(["computer_executor_next", "computer_executor_stop"]);
+    expect(f.refused.mock.calls).toEqual([["unshown"]]);
+    expect(f.quiet).toHaveBeenCalledOnce();
+  });
+  it("drops the work when the screen could not draw it", async () => {
+    const f = reading([review]);
+    await expect(f.next(() => { throw new Error("no screen"); })).resolves.toBeNull();
+    expect(f.names).toContain("computer_executor_stop");
+  });
+  it("claims nothing for a text when this window hears no events or has no place to show it", async () => {
+    const invoke = vi.fn(), refused = vi.fn();
+    expect(await nativeDispatchPort(invoke).next("ctl", typing, signal().signal, refused, vi.fn())).toBeNull();
+    expect(await nativeDispatchPort(invoke, async () => () => undefined).next("ctl", typing, signal().signal, refused)).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(refused.mock.calls).toEqual([["unshown"], ["unshown"]]);
   });
   it("stops native when the wait is cancelled, and does not start when it already was", async () => {
     const cancel = signal();

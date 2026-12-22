@@ -7,6 +7,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use super::*;
 use crate::computer_dispatch::tests::{effect, signed, TestKey, EFFECT, NOW};
+use crate::computer_review::{self as review, tests::note};
 use key::Owner;
 
 mod whole_path;
@@ -76,6 +77,13 @@ struct Book {
     edit: Box<dyn Fn(&mut Value) + Send>,
     settled: Option<(String, String)>,
     abandoned: bool,
+    /// Where an input would go now, as the system says.
+    place: Result<Place, &'static str>,
+    /// Changes the review in the answer to an ask. `None`: the answer has none.
+    reviewed: Box<dyn Fn(Review) -> Option<Review> + Send>,
+    /// What the user here was shown, and whether it could be.
+    shown: Vec<Review>,
+    can_show: bool,
 }
 
 struct Server {
@@ -254,8 +262,9 @@ impl Port for Server {
             }
         })
     }
-    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> Later<'a, Ask> {
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a Place>) -> Later<'a, Ask> {
         assert_eq!(assignment, ASSIGNMENT);
+        let now = self.wall_ms();
         let mut b = lock(&self.book);
         assert!(dispatch::is_uuid(request));
         b.asks += 1;
@@ -274,9 +283,25 @@ impl Port for Server {
         if b.ask == Ask::Unknown {
             return Box::pin(std::future::pending()); // arrived, but no reply ever comes
         }
-        b.granted |= b.ask == Ask::Sent && b.yes;
-        let out = b.ask;
+        b.granted |= matches!(b.ask, Ask::Sent(_)) && b.yes;
+        let mut out = b.ask.clone();
+        // The server builds the review from its own step and the place it was sent.
+        if let (Ask::Sent(sent), Some(place)) = (&mut out, place) {
+            let me = Executor { tenant_id: String::new(), user_id: String::new(), computer_id: String::new(), claimed: vec![] };
+            let work = serde_json::to_value(signed(&self.key, &me, &effect(), now, &b.edit)).unwrap();
+            let step = &work["step"]["input"];
+            let review = json!({ "kind": review::KIND, "app": step["app"], "op": step["op"], "value": step["value"], "x": step["x"], "y": step["y"], "target": place });
+            *sent = (b.reviewed)(serde_json::from_value(review).unwrap());
+        }
         Box::pin(async move { out })
+    }
+    fn place(&self, _app: &str, op: &str) -> Result<Place, &'static str> {
+        lock(&self.book).place.clone().and_then(|p| Place { field: p.field.filter(|_| op != "scroll"), ..p }.fits(op))
+    }
+    fn show(&self, review: &Review) -> bool {
+        let mut b = lock(&self.book);
+        b.shown.push(review.clone());
+        b.can_show
     }
     fn live(&self) -> bool {
         self.live.load(SeqCst)
@@ -294,6 +319,9 @@ fn chosen() -> Chosen {
     Chosen { run_id: RUN.into(), step_id: STEP.into(), app: "com.apple.Notes".into(), op: "click".into(), step: "Write".into() }
 }
 
+/// A line end, a tab and a character nobody sees.
+const TEXT: &str = "Merhaba\r\n\tson\u{200b}";
+
 struct Desk {
     server: Arc<Server>,
     state: ExecutorState,
@@ -305,7 +333,8 @@ impl Desk {
     fn new() -> Self {
         let book = Book {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
-            ask: Ask::Sent, asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
+            place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
+            ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
         let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
         Desk { server: Arc::new(server), state: Default::default(), store: Default::default(), dir: tempfile::tempdir().unwrap() }
@@ -318,12 +347,16 @@ impl Desk {
     }
     /// The work is typing, which may wait for the phone longer than a click.
     async fn typing(&self) -> Result<Released, &'static str> {
-        lock(&self.server.book).edit = Box::new(|w| {
-            for (field, value) in [("op", json!("type")), ("x", Value::Null), ("y", Value::Null), ("pngSha256", Value::Null)] {
+        self.other_than_a_click("type", TEXT, None);
+        self.start(Chosen { op: "type".into(), ..chosen() }).await
+    }
+    /// The step is a text, keys or a scroll: read in the grant, with no approval of its own.
+    fn other_than_a_click(&self, op: &'static str, value: &'static str, at: Option<i64>) {
+        lock(&self.server.book).edit = Box::new(move |w| {
+            for (field, value) in [("op", json!(op)), ("value", json!(value)), ("x", json!(at)), ("y", json!(at)), ("pngSha256", Value::Null), ("approvalId", Value::Null), ("actionHash", Value::Null)] {
                 w["step"]["input"][field] = value;
             }
         });
-        self.start(Chosen { op: "type".into(), ..chosen() }).await
     }
     fn spend(&self) -> Result<(), String> {
         dispatch::spend_once(&self.dir.path().join(EFFECTS), EFFECT)
@@ -527,11 +560,12 @@ fn without_a_phone_to_ask_nothing_is_claimed() {
 
 #[test]
 fn work_other_than_the_shown_step_is_never_held() {
-    let others = [Chosen { app: "com.apple.Mail".into(), ..chosen() }, Chosen { op: "key".into(), ..chosen() }, Chosen { step: "Write twice".into(), ..chosen() }];
-    for other in others {
+    let other_step = "the work is not the step that was shown";
+    let others = [(Chosen { app: "com.apple.Mail".into(), ..chosen() }, other_step), (Chosen { op: "key".into(), ..chosen() }, review::UNSHOWN), (Chosen { step: "Write twice".into(), ..chosen() }, other_step)];
+    for (other, why) in others {
         run(|| async {
             let d = Desk::new();
-            assert_eq!(d.start(other).await.unwrap_err(), "the work is not the step that was shown");
+            assert_eq!(d.start(other).await.unwrap_err(), why);
             assert!(d.state.held().is_none() && d.begin().is_err());
             assert_eq!(d.server.count("settle"), 0);
         });
@@ -545,6 +579,67 @@ fn work_other_than_the_shown_step_is_never_held() {
 }
 
 #[test]
+fn a_text_is_released_only_after_it_was_read_here() {
+    run(|| async {
+        let d = Desk::new();
+        d.typing().await.unwrap();
+        let b = lock(&d.server.book);
+        assert_eq!(b.shown.len(), 1);
+        assert_eq!((b.shown[0].value.as_str(), &b.shown[0].target), (TEXT, &note()));
+        drop(b);
+        let (_, _, place, _) = d.state.held().unwrap();
+        assert_eq!(place, Some(note()));
+    });
+    // Every way the text could not be read here, or is another one than was read.
+    type Change = fn(&mut Book);
+    let cases: [(&str, Change, &str); 7] = [
+        ("no review in the answer", |b| b.reviewed = Box::new(|_| None), review::UNSHOWN),
+        ("another place", |b| b.reviewed = Box::new(|r| Some(Review { target: Place { window_id: 9, ..r.target.clone() }, ..r })), review::UNSHOWN),
+        ("another app", |b| b.reviewed = Box::new(|r| Some(Review { app: "com.apple.Mail".into(), ..r })), review::UNSHOWN),
+        ("another kind", |b| b.reviewed = Box::new(|r| Some(Review { op: "key".into(), ..r })), review::UNSHOWN),
+        ("no screen", |b| b.can_show = false, review::UNSHOWN),
+        ("other line ends", |b| b.reviewed = Box::new(|r| Some(Review { value: r.value.replace('\r', ""), ..r })), "the work is not the step that was shown"),
+        ("without the character nobody sees", |b| b.reviewed = Box::new(|r| Some(Review { value: r.value.replace('\u{200b}', ""), ..r })), "the work is not the step that was shown"),
+    ];
+    for (name, change, why) in cases {
+        run(|| async {
+            let d = Desk::new();
+            change(&mut lock(&d.server.book));
+            assert_eq!(d.typing().await.unwrap_err(), why, "{name}");
+            assert!(d.state.held().is_none() && d.begin().is_err() && d.server.count("settle") == 0, "{name}");
+        });
+    }
+}
+
+#[test]
+fn a_text_with_nowhere_to_go_claims_nothing() {
+    for why in [review::NO_WINDOW, review::NO_FIELD, review::PASSWORD, review::TOO_LONG] {
+        run(|| async {
+            let d = Desk::new();
+            lock(&d.server.book).place = Err(why);
+            assert_eq!(d.typing().await.unwrap_err(), why);
+            assert_eq!((d.server.count("claim"), lock(&d.server.book).asks), (0, 0), "the attempt is still free");
+            // A click has its picture and asks for no place.
+            assert!(Desk::new().next().await.is_ok());
+        });
+    }
+}
+
+#[test]
+fn a_yes_after_a_lost_answer_does_not_type_what_nobody_saw_here() {
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).ask = Ask::Unknown;
+        let turn = d.typing();
+        tokio::pin!(turn);
+        assert!(tokio::time::timeout(Duration::from_secs(20), &mut turn).await.is_err());
+        lock(&d.server.book).granted = true; // the phone got it and said yes
+        assert_eq!(turn.await.unwrap_err(), review::UNSHOWN);
+        assert!(lock(&d.server.book).shown.is_empty() && d.begin().is_err());
+    });
+}
+
+#[test]
 fn an_ask_that_did_not_arrive_is_repeated_a_sent_one_never() {
     run(|| async {
         let d = Desk::new();
@@ -553,7 +648,7 @@ fn an_ask_that_did_not_arrive_is_repeated_a_sent_one_never() {
         tokio::pin!(turn);
         assert!(tokio::time::timeout(Duration::from_secs(12), &mut turn).await.is_err());
         assert!(lock(&d.server.book).asks >= 2);
-        lock(&d.server.book).ask = Ask::Sent;
+        lock(&d.server.book).ask = Ask::Sent(None);
         assert!(turn.await.is_ok());
     });
 }
@@ -757,8 +852,9 @@ fn an_effect_begins_once_whatever_is_repeated() {
         assert_eq!(d.next().await.unwrap_err(), BUSY);
         d.begin().unwrap();
         assert_eq!(d.begin().unwrap_err(), "this effect was already attempted");
-        // The refused repeat does not silence the attempt that runs.
+        // The refused repeat neither stops nor silences the attempt that runs: a text goes on.
         d.state.give_up();
+        assert_eq!(d.state.may_go_on(), Ok(()));
         assert_eq!(d.next().await.unwrap_err(), BUSY);
         assert_eq!(d.finish("applied").await, Some(Settled::Confirmed));
         assert_eq!(d.finish("applied").await, None);

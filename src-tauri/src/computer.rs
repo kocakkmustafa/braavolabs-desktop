@@ -366,6 +366,9 @@ pub struct EffectPermit {
     /// The picture the phone approved (signed in the step). Set for a click, and only there.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
     pub png_sha256: Option<String>,
+    /// Where the person was shown that a text, keys or a scroll go. Set for those, and only there.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
+    pub place: Option<crate::computer_review::Place>,
     pub expires: Instant,
     /// The same end on the wall clock, which also counts while the Mac sleeps.
     pub expires_wall_ms: u64,
@@ -788,7 +791,7 @@ pub mod host {
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::window::{
         copy_window_info, kCGNullWindowID, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
-        kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds, kCGWindowAlpha, kCGWindowSharingState,
+        kCGWindowListOptionIncludingWindow, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds, kCGWindowAlpha, kCGWindowSharingState,
     };
     use super::{authorize_point, capture_args, pick_window, window_from_raw, PrivateTemp, RawWindow, ScreenRect, WindowInfo};
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
@@ -803,6 +806,8 @@ pub mod host {
         fn AXIsProcessTrusted() -> u8;
         fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
         fn AXUIElementCreateSystemWide() -> CFTypeRef;
+        fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+        fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut std::ffi::c_void) -> u8;
         fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
     }
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -930,6 +935,62 @@ pub mod host {
             CFRelease(focused);
             Some(secure)
         }
+    }
+
+    /// An attribute that is no text, released when dropped.
+    fn ax_value(el: CFTypeRef, name: &str) -> Option<CFType> {
+        let mut v: CFTypeRef = std::ptr::null();
+        let err = unsafe { AXUIElementCopyAttributeValue(el, CFString::new(name).as_concrete_TypeRef(), &mut v) };
+        (err == 0 && !v.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(v) })
+    }
+
+    /// Two numbers of an AXValue: a point (kind 1) or a size (kind 2).
+    fn ax_pair(el: CFTypeRef, name: &str, kind: u32) -> Option<(f64, f64)> {
+        let v = ax_value(el, name)?;
+        let mut out = [0f64; 2];
+        (unsafe { AXValueGetValue(v.as_CFTypeRef(), kind, out.as_mut_ptr().cast()) } != 0).then_some((out[0], out[1]))
+    }
+
+    /// Role and label of the element that has the focus in the app of `window`, which need not be in
+    /// front. `None`: the app names no field. An error for a password field, and when the focus is
+    /// in another window than the one a person is shown.
+    pub fn focused_field(window: &WindowInfo) -> Result<Option<(String, String)>, &'static str> {
+        use crate::computer_review::{NO_WINDOW, PASSWORD};
+        if !accessibility_granted() {
+            return Ok(None);
+        }
+        let app = unsafe { AXUIElementCreateApplication(window.owner_pid) };
+        if app.is_null() {
+            return Ok(None);
+        }
+        let app = unsafe { CFType::wrap_under_create_rule(app) };
+        let Some(focused) = ax_value(app.as_CFTypeRef(), "AXFocusedUIElement") else { return Ok(None) };
+        let el = focused.as_CFTypeRef();
+        let role = ax_string(el, "AXRole").unwrap_or_default();
+        if role == "AXSecureTextField" || ax_string(el, "AXSubrole").as_deref() == Some("AXSecureTextField") {
+            return Err(PASSWORD);
+        }
+        if role.is_empty() || role == "AXWindow" || role == "AXApplication" {
+            return Ok(None);
+        }
+        let Some(inside) = ax_value(el, "AXWindow") else { return Ok(None) };
+        let (at, size) = (ax_pair(inside.as_CFTypeRef(), "AXPosition", 1), ax_pair(inside.as_CFTypeRef(), "AXSize", 2));
+        let near = |a: Option<(f64, f64)>, b: (f64, f64)| a.is_some_and(|a| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0);
+        if !near(at, (window.x, window.y)) || !near(size, (window.width, window.height)) {
+            return Err(NO_WINDOW);
+        }
+        let named = |name: &str| ax_string(el, name).filter(|t| !t.trim().is_empty());
+        let label = named("AXTitle").or_else(|| named("AXDescription")).or_else(|| named("AXPlaceholderValue")).unwrap_or_default();
+        Ok(Some((named("AXRoleDescription").unwrap_or(role), label)))
+    }
+
+    /// The title of one window as the system knows it; empty when it has none.
+    pub fn window_title(id: u32) -> String {
+        let Some(list) = copy_window_info(kCGWindowListOptionIncludingWindow, id) else { return String::new() };
+        list.iter().next().and_then(|item| {
+            let d: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
+            d.find(unsafe { CFString::wrap_under_get_rule(kCGWindowName) }).and_then(|v| v.downcast::<CFString>()).map(|t| t.to_string())
+        }).unwrap_or_default()
     }
 
     /// Process ids of the running app with this bundle id.
@@ -1126,7 +1187,7 @@ mod tests {
     use super::*;
 
     fn permit(secs: u64) -> EffectPermit {
-        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
+        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, place: None, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
     }
 
     #[test]
