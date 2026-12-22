@@ -2273,6 +2273,16 @@ fn pty_spawn(
         return Err("PTY cwd in a system/secrets directory blocked".into());
     }
 
+    // MAL-10 / EK4-03: the sign-in route, also BEFORE the token is spent (a refusal never burns an approval).
+    // codex needs the customer's own key; that variable is passed to the child (its env is otherwise cleared).
+    let own_key_env = match pty::own_key_route(&vendor, &|k| std::env::var(k).ok()) {
+        Ok(e) => e,
+        Err(msg) => {
+            audit_pty("deny", "MAL-10: no subscription sign-in for this vendor without the customer's own key");
+            return Err(msg);
+        }
+    };
+
     // (b) HOST-AUTHORITATIVE cap — BEFORE the token is spent, so a full host never
     //     burns an approval it can't honour (the TS pre-check is only a UI
     //     throttle). No token is touched on this path.
@@ -2371,11 +2381,12 @@ fn pty_spawn(
         path_val.push(':');
         path_val.push_str(&parent.to_string_lossy());
     }
-    let env = vec![
+    let mut env = vec![
         ("HOME".to_string(), home_str),
         ("PATH".to_string(), path_val),
         ("TERM".to_string(), "xterm-256color".to_string()),
     ];
+    env.extend(own_key_env); // MAL-10: the customer's own key variable, only where the table requires it
 
     // (f) Open the PTY (default 80×24) and spawn the sandbox-wrapped vendor argv.
     let (session_id, reader) = {

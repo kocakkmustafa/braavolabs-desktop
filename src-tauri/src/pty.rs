@@ -137,6 +137,33 @@ fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
     let _ = child.wait();
 }
 
+/// MAL-10 / EK4-03: the sign-in route of a vendor program, mirroring the CLI's `subscriptionGate` (docs/subscription-policy.md
+/// in the CLI repo). Only the plain `claude` program may use the customer's own subscription. `codex` is refused unless
+/// the customer's own API key variable is set and non-empty in the host environment; that one variable (its name and
+/// value) is then handed to the child, because the child env is otherwise cleared. The value is never audited or
+/// printed. The fail-closed default is a refusal: an unknown vendor never reaches here (checked by the caller).
+pub fn own_key_route(
+    vendor: &str,
+    host_env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    match vendor {
+        "claude" => Ok(Vec::new()),
+        "codex" => {
+            for k in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+                if let Some(v) = host_env(k) {
+                    if !v.trim().is_empty() {
+                        return Ok(vec![(k.to_string(), v)]);
+                    }
+                }
+            }
+            Err("codex: subscription sign-in is not available in Braavolabs; use your own API key \
+                 (set OPENAI_API_KEY or CODEX_API_KEY in the environment Braavolabs starts from) or a local model"
+                .into())
+        }
+        _ => Err(format!("unknown PTY vendor: {vendor}")),
+    }
+}
+
 /// The pre-consume admission decision, split out so the "cap is enforced BEFORE
 /// the token is spent" ordering is unit-testable without a live gate/AppHandle.
 /// A poisoned-lock caller passes `usize::MAX` (fail-closed → refuse).
@@ -449,6 +476,39 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    // ── MAL-10 / EK4-03: the sign-in route gate ──
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn claude_may_use_its_own_subscription_without_a_key() {
+        assert_eq!(own_key_route("claude", &env_of(&[])), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn codex_without_the_customers_own_key_is_refused() {
+        let e = own_key_route("codex", &env_of(&[])).unwrap_err();
+        assert!(e.contains("OPENAI_API_KEY") && e.contains("subscription sign-in is not available"));
+        // empty / blank values are not a key; another provider's key proves nothing
+        assert!(own_key_route("codex", &env_of(&[("OPENAI_API_KEY", "   "), ("CODEX_API_KEY", "")])).is_err());
+        assert!(own_key_route("codex", &env_of(&[("ANTHROPIC_API_KEY", "x"), ("GEMINI_API_KEY", "x")])).is_err());
+    }
+
+    #[test]
+    fn codex_with_the_own_key_passes_exactly_that_variable_and_never_names_the_value() {
+        let r = own_key_route("codex", &env_of(&[("CODEX_API_KEY", "k-test"), ("PATH", "/x")])).unwrap();
+        assert_eq!(r, vec![("CODEX_API_KEY".to_string(), "k-test".to_string())]);
+        let r = own_key_route("codex", &env_of(&[("OPENAI_API_KEY", "first"), ("CODEX_API_KEY", "second")])).unwrap();
+        assert_eq!(r, vec![("OPENAI_API_KEY".to_string(), "first".to_string())]);
+        assert!(!own_key_route("codex", &env_of(&[])).unwrap_err().contains("k-test"));
+    }
+
+    #[test]
+    fn an_unknown_vendor_is_refused() {
+        assert!(own_key_route("gemini", &env_of(&[("GEMINI_API_KEY", "x")])).is_err());
+    }
 
     fn unique_tmpdir() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
