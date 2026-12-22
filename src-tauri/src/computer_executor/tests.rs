@@ -523,7 +523,8 @@ fn a_lost_lease_ends_the_turn_and_a_lost_reply_does_not() {
 
 #[test]
 fn work_that_is_not_exactly_ours_is_never_held() {
-    let cases: [(&str, fn(&mut Value)); 7] = [
+    type Tamper = fn(&mut Value);
+    let cases: [(&str, Tamper); 7] = [
         ("the dispatch is for another attempt", |w| w["attempt"] = json!("2025-12-22T00:09:00.000Z")),
         ("the dispatch is for another attempt", |w| w["runId"] = json!("run_2")),
         ("the dispatch is for another computer", |w| w["computerId"] = json!("11111111-1111-8111-8111-111111111111")),

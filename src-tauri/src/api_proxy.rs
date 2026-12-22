@@ -1429,7 +1429,7 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     }
     // Enrollment, claims, reports, released work and settlements belong to the native executor client.
     let mut parts = norm.split('/').filter(|part| !part.is_empty());
-    if parts.next() == Some("executor") && (method != Method::GET || parts.last() == Some("effect")) {
+    if parts.next() == Some("executor") && (method != Method::GET || parts.next_back() == Some("effect")) {
         return Err("The computer executor is native".into());
     }
     Ok(Prepared { pairing_id, dir: dir.to_path_buf(), base, url, method, norm, epoch })
