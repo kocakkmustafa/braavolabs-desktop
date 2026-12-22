@@ -87,7 +87,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         const data = await apiFetch(`/runs/${encodeURIComponent(id)}`, {
           cfg, save, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
         });
-        if (!disposed && isCurrentSession(cfg, owner)) { text = read(data); extras = runReceiptExtras(id, data, t); }
+        if (!disposed && isCurrentSession(cfg, owner)) { text = read(data); if (text !== null) extras = runReceiptExtras(id, data, t); }
       } catch { /* No fallback to estimated run or step costs. */ }
       if (!disposed && isCurrentSession(cfg, owner)) detail.textContent = [text ?? t("receipt.failed"), extras].filter(Boolean).join("\n");
       button.disabled = false;

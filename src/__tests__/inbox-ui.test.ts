@@ -235,15 +235,16 @@ it("appends coverage and match to the run receipt only with the RUN_RECEIPT_USAG
   const agent = { agentId: "a", calls: 1, microUsd: "17", models };
   const settled = { version: "job-agent-cost.v1", runId: "r", status: "matched", totalMicroUsd: "17", calls: 1, agents: [agent], models };
   const receiptUsage = { version: "run-receipts.v1", operation: "replace", runId: "r", session: null, status: "partial",
-    pending: 1, cancelled: 0, revision: 3, settled, coverage: cov, match: { version: "run-receipt-match.v1", status: "pending",
-      settledMicroUsd: "17", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null, agents: [] } };
+    pending: 0, cancelled: 0, revision: 2, settled, coverage: cov, match: { version: "run-receipt-match.v1", status: "matched",
+      settledMicroUsd: "17", runRecordedMicroUsd: "17", unassignedMicroUsd: "0", stepsOverRunMicroUsd: "0",
+      agents: [{ agentId: "a", settledMicroUsd: "17", recordedMicroUsd: "17", outsideMicroUsd: "0", shortMicroUsd: "0", matched: true }] } };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/runs/r")) return res(200, { id: "r", receiptUsage });
     if (url.includes("/runs?")) return res(200, { runs: [{ id: "r" }] });
     return res(200, []);
   }));
   const base = "USD 0.000017\n• a  USD 0.000017\n    ↳ m  USD 0.000017";
-  for (const [flag, expected] of [[undefined, base], ["1", base + "\n" + t("receipt.coverage.covered") + "\n" + t("receipt.match.pending")]] as const) {
+  for (const [flag, expected] of [[undefined, base], ["1", base + "\n" + t("receipt.coverage.covered") + "\n" + t("receipt.match.matched") + "\n• a · settled USD 0.000017 · recorded USD 0.000017"]] as const) {
     vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.runReceiptUsage" ? flag ?? null : null) });
     const host = stubDom();
     mountInbox(host as any, cfg(), t, undefined, true).open();

@@ -41,6 +41,8 @@ export function parseRunCoverage(x: unknown): RunCoverage | null {
     if (!row(t) || !count(t.inputTokens) || !count(t.outputTokens)) return null;
     unpricedTokens = { inputTokens: t.inputTokens, outputTokens: t.outputTokens };
   }
+  // Outside cost is unknown while any hold is open (contract).
+  if (x.pending > 0 && x.outsideMicroUsd !== null) return null;
   // A covered run has nothing outside the receipts: anything else is not a covered run.
   if (x.covered && (x.pending !== 0 || x.unpricedCalls !== 0 || x.toolCharges !== 0 || x.outsideMicroUsd !== "0")) return null;
   return { heldCalls: x.heldCalls, pending: x.pending, unpricedCalls: x.unpricedCalls, unpricedTokens,
@@ -85,6 +87,11 @@ export function parseRunMatch(x: unknown): RunMatch | null {
         !maybeMoney(a.recordedMicroUsd) || !maybeMoney(a.outsideMicroUsd) || !maybeMoney(a.shortMicroUsd) ||
         typeof a.matched !== "boolean") return null;
     seen.add(a.agentId);
+    if (a.recordedMicroUsd !== null && a.outsideMicroUsd !== null && a.shortMicroUsd !== null) {
+      const diff = BigInt(a.recordedMicroUsd) - BigInt(a.settledMicroUsd);
+      if (diff !== BigInt(a.outsideMicroUsd) - BigInt(a.shortMicroUsd) ||
+          a.matched !== (a.outsideMicroUsd === "0" && a.shortMicroUsd === "0")) return null;
+    }
     if (a.recordedMicroUsd === null || a.outsideMicroUsd === null || a.shortMicroUsd === null) { allNumbers = false; continue; }
     agents.push({ agentId: a.agentId, settledMicroUsd: a.settledMicroUsd, recordedMicroUsd: a.recordedMicroUsd,
       outsideMicroUsd: a.outsideMicroUsd, shortMicroUsd: a.shortMicroUsd, matched: a.matched });
@@ -154,7 +161,19 @@ export function runReceiptExtras(runId: string, detail: unknown, t: Translator, 
   const usage = row(detail) && detail.id === runId && row(detail.receiptUsage) &&
     detail.receiptUsage.version === "run-receipts.v1" && detail.receiptUsage.runId === runId ? detail.receiptUsage : null;
   if (!usage) return "";
-  return [...coverageLines(parseRunCoverage(usage.coverage), t), ...matchLines(parseRunMatch(usage.match), t)].join("\n");
+  // The blocks must agree with the snapshot around them, or they read as unavailable.
+  const settled = usage.settled;
+  const settledCalls = settled === null ? 0 : row(settled) && count(settled.calls) ? settled.calls : null;
+  const settledTotal = settled === null ? "0" : row(settled) && money(settled.totalMicroUsd) ? settled.totalMicroUsd : null;
+  const open = count(usage.pending) ? usage.pending : null;
+  const cancelled = count(usage.cancelled) ? usage.cancelled : null;
+  let coverage = parseRunCoverage(usage.coverage);
+  if (coverage && (open === null || cancelled === null || settledCalls === null ||
+      coverage.pending !== open || coverage.heldCalls !== open + cancelled + settledCalls)) coverage = null;
+  let match = parseRunMatch(usage.match);
+  if (match && (settledTotal === null || open === null ||
+      ("agents" in match ? match.settledMicroUsd !== settledTotal || open > 0 : false))) match = null;
+  return [...coverageLines(coverage, t), ...matchLines(match, t)].join("\n");
 }
 
 /** Session lookup: the listed-runs coverage block (never a session total). */
