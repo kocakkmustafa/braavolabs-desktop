@@ -1,6 +1,7 @@
 //! The macOS side of computer_external.rs: who may ask, the socket, and the requests open now.
 
 use crate::computer::ExternalSource;
+use futures_util::future::{select, Either};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -258,7 +259,7 @@ impl ExternalState {
         };
         request.insert("source".into(), json!({ "kind": record.kind, "label": record.label }));
         let Ok(id) = random(16) else { return malformed() };
-        let (answer, mut answered) = oneshot::channel();
+        let (answer, answered) = oneshot::channel();
         hold(&self.0.calls).insert(id.clone(), Call { source: record.id.clone(), who, answer });
         // Between the read of the list and the line above the access may have been removed, or all of it closed.
         let still = hold(&self.0.server).is_some() && read(file).is_ok_and(|all| all.contains(&record));
@@ -268,19 +269,15 @@ impl ExternalState {
         }
         let mut more = [0u8; 1];
         // Closing the connection, or sending anything more, takes the request back.
-        let (out, over) = tokio::select! {
-            biased;
-            out = &mut answered => match out {
-                Ok(value) => return Some(value),
-                Err(_) => (Some(refusal("off", "external computer control is off")), true),
-            },
-            _ = reader.read(&mut more) => (None, true),
-            _ = tokio::time::sleep(CALL_MAX) => (Some(refusal("denied", "timed out waiting for the user")), true),
+        let left = Box::pin(reader.read(&mut more));
+        let out = match tokio::time::timeout(CALL_MAX, select(answered, left)).await {
+            Ok(Either::Left((Ok(value), _))) => return Some(value),
+            Ok(Either::Left((Err(_), _))) => Some(refusal("off", "external computer control is off")),
+            Ok(Either::Right(_)) => None,
+            Err(_) => Some(refusal("denied", "timed out waiting for the user")),
         };
         hold(&self.0.calls).remove(&id);
-        if over {
-            emit("computer-external-gone", json!({ "callId": id }));
-        }
+        emit("computer-external-gone", json!({ "callId": id }));
         out
     }
 }
