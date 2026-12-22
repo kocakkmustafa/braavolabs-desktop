@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { nativeShowPicker, pickKnowledgeDocuments } from '../knowledge-picker'
-import { tauriShowPicker } from '../knowledge-native'
+import { nativeFolderPicker, nativeShowPicker, pickKnowledgeDocuments } from '../knowledge-picker'
+import { tauriFolderPicker, tauriShowPicker } from '../knowledge-native'
 
 function host(files: Record<string, string>, picked: unknown) {
   const calls: Array<[string, unknown]> = []
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     calls.push([cmd, args])
-    if (cmd === 'knowledge_pick_files') return picked
+    if (cmd === 'knowledge_pick_files') return { files: picked, refused: 0 }
     if (cmd === 'knowledge_read_file') return files[String(args?.token)] ?? Promise.reject(new Error('gone'))
     return undefined
   })
@@ -93,4 +93,58 @@ describe('tauri native knowledge picker', () => {
     const [reader] = await pickKnowledgeDocuments(tauriShowPicker(h.scope))
     expect(await reader.read()).toBeNull()
   })
+})
+
+describe('tauri native folder picker', () => {
+  function folderHost(list: unknown, chosen: unknown = []) {
+    const calls: Array<[string, unknown]> = []
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      calls.push([cmd, args])
+      if (cmd === 'knowledge_open_folder') return list
+      if (cmd === 'knowledge_choose_files') return { files: chosen, refused: 0 }
+      if (cmd === 'knowledge_read_file') return `text of ${String(args?.token)}`
+      return undefined
+    })
+    return { scope: { __TAURI__: { core: { invoke } } }, calls }
+  }
+
+  it('is absent outside the Tauri webview, null on cancel, an error on a malformed answer', async () => {
+    expect(tauriFolderPicker({})).toBeNull()
+    expect(await tauriFolderPicker(folderHost(null).scope)!()).toBeNull()
+    await expect(tauriFolderPicker(folderHost({ files: ['a.md'] }).scope)!()).rejects.toThrow()
+    await expect(tauriFolderPicker(folderHost({ token: 'f1', files: 'a.md' }).scope)!()).rejects.toThrow()
+  })
+
+  it('shows names only and turns the ticked ones into token readers, once', async () => {
+    const h = folderHost({ token: 'f1', files: ['a.md', '../x.md', 7, 'b.txt'], more: true }, [{ token: 't1', name: 'b.txt' }])
+    const folder = (await tauriFolderPicker(h.scope)!())!
+    expect(folder.files).toEqual(['a.md', 'b.txt'])
+    expect(folder.more).toBe(true)
+    const [reader] = await pickKnowledgeDocuments(() => folder.choose(['b.txt']))
+    expect(reader.name).toBe('b.txt')
+    expect(await reader.read()).toBe('text of t1')
+    expect(await folder.choose(['a.md'])).toEqual([])
+    folder.close() // already ended: nothing to release
+    expect(h.calls.map(([c, a]) => [c, a])).toEqual([
+      ['knowledge_open_folder', { keep: expect.any(Array) }],
+      ['knowledge_choose_files', { token: 'f1', names: ['b.txt'] }],
+      ['knowledge_read_file', { token: 't1' }],
+    ])
+    reader.revoke()
+  })
+
+  it('closing the list releases it at the host, once', async () => {
+    const h = folderHost({ token: 'f1', files: ['a.md'], more: false })
+    const folder = (await tauriFolderPicker(h.scope)!())!
+    folder.close(); folder.close()
+    expect(await folder.choose(['a.md'])).toEqual([])
+    expect(h.calls.slice(1)).toEqual([['knowledge_release_file', { token: 'f1' }]])
+  })
+})
+
+it('passes on how many files the host refused, for a pick and for ticked files', async () => {
+  const invoke = async (cmd: string) => cmd === 'knowledge_open_folder' ? { token: 'f', files: ['a.md'], more: false } : { files: [], refused: 2 }
+  const scope = { __TAURI__: { core: { invoke } } }
+  expect((await nativeShowPicker(scope)!()).refused).toBe(2)
+  expect((await (await nativeFolderPicker(scope)!())!.choose(['a.md'])).refused).toBe(2)
 })
