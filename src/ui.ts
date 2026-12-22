@@ -3848,9 +3848,10 @@ function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
 
     if (status.version) row.append(el("div", "laneb-version mono", status.version));
     // ToS-risk note — plain text, painted steel (rule f).
-    row.append(el("div", "laneb-risk", status.risk));
     // EK4-03: the sign-in route follows the MAL-10 table (spawn.ts VENDOR_SPECS), never a blanket "signed in".
     const spec = VENDOR_SPECS[status.vendor];
+    // The English risk note only where it is true; the own-key route has its translated line below.
+    if (spec.signIn === "subscription") row.append(el("div", "laneb-risk", status.risk));
     row.append(
       el(
         "div",

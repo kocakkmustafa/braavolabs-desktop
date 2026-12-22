@@ -420,7 +420,7 @@ describe("Lane-B card sign-in text (EK4-03)", () => {
     const t = (key: string, vars?: Record<string, string>) => (vars?.keys ? `${key}:${vars.keys}` : key);
     const spawn = { probeAll: async () => [{ vendor: vendor, installed: true, risk: VENDOR_SPECS[vendor].risk }] };
     uiFunction("renderLaneBSection", f.ctx)({ ...f.deps, t, spawn }, () => true);
-    await vi.waitFor(() => expect(texts).toContain(VENDOR_SPECS[vendor].risk));
+    await vi.waitFor(() => expect(texts.some(x => x.startsWith("laneB.signIn."))).toBe(true));
     return texts;
   }
 
@@ -434,6 +434,6 @@ describe("Lane-B card sign-in text (EK4-03)", () => {
     const texts = await card("codex");
     expect(texts).toContain("laneB.signIn.ownKey:OPENAI_API_KEY / CODEX_API_KEY");
     expect(texts).not.toContain("laneB.signIn.subscription");
-    expect(texts.join(" ")).not.toMatch(/SAFE|lowest risk/);
+    expect(texts.join(" ")).not.toMatch(/SAFE|lowest risk|ToS risk/);
   });
 });
