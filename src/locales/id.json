@@ -1086,5 +1086,7 @@
   "receipt.match.stepsOver": "Langkah mencatat lebih dari eksekusi: {amount}",
   "receipt.match.unavailable": "Pencocokan tidak tersedia",
   "bundlePolicy.revision": "Revisi kebijakan {revision}",
-  "bundlePolicy.changed": "Kebijakan bersama telah berubah. Revisi yang diharapkan {expected}, revisi saat ini {revision}. Baca lagi sebelum mengandalkannya."
+  "bundlePolicy.changed": "Kebijakan bersama telah berubah. Revisi yang diharapkan {expected}, revisi saat ini {revision}. Baca lagi sebelum mengandalkannya.",
+  "login.adultsOnly": "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
+  "login.errClosed": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu. Untuk melakukannya, masuk di app.braavolabs.com."
 }

@@ -1086,5 +1086,7 @@
   "receipt.match.stepsOver": "चरण रन से ज़्यादा दर्ज करते हैं: {amount}",
   "receipt.match.unavailable": "मिलान उपलब्ध नहीं",
   "bundlePolicy.revision": "नीति संशोधन {revision}",
-  "bundlePolicy.changed": "साझा नीति बदल गई है। अपेक्षित संशोधन {expected}, वर्तमान संशोधन {revision}। इस पर भरोसा करने से पहले इसे फिर से पढ़ें।"
+  "bundlePolicy.changed": "साझा नीति बदल गई है। अपेक्षित संशोधन {expected}, वर्तमान संशोधन {revision}। इस पर भरोसा करने से पहले इसे फिर से पढ़ें।",
+  "login.adultsOnly": "Braavolabs केवल 18 वर्ष और उससे अधिक उम्र के लोगों के लिए है।",
+  "login.errClosed": "यह खाता बंद है क्योंकि Braavolabs केवल 18 वर्ष और उससे अधिक उम्र के लोगों के लिए है। आप अब भी अपना डेटा डाउनलोड कर सकते हैं और अपना खाता हटा सकते हैं। इसके लिए app.braavolabs.com पर साइन इन करें।"
 }

@@ -1086,5 +1086,7 @@
   "receipt.match.stepsOver": "I passaggi registrano più dell’esecuzione: {amount}",
   "receipt.match.unavailable": "Corrispondenza non disponibile",
   "bundlePolicy.revision": "Revisione della policy {revision}",
-  "bundlePolicy.changed": "La policy condivisa è cambiata. Revisione attesa {expected}, revisione attuale {revision}. Rileggila prima di farci affidamento."
+  "bundlePolicy.changed": "La policy condivisa è cambiata. Revisione attesa {expected}, revisione attuale {revision}. Rileggila prima di farci affidamento.",
+  "login.adultsOnly": "Braavolabs è riservato a chi ha almeno 18 anni.",
+  "login.errClosed": "Questo account è chiuso perché Braavolabs è riservato a chi ha almeno 18 anni. Puoi ancora scaricare i tuoi dati ed eliminare il tuo account. Per farlo, accedi su app.braavolabs.com."
 }

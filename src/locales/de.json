@@ -1061,5 +1061,7 @@
   "receipt.match.stepsOver": "Schritte erfassen mehr als der Lauf: {amount}",
   "receipt.match.unavailable": "Abgleich nicht verfügbar",
   "bundlePolicy.revision": "Richtlinienrevision {revision}",
-  "bundlePolicy.changed": "Die gemeinsame Richtlinie hat sich geändert. Erwartete Revision {expected}, aktuelle Revision {revision}. Lesen Sie sie erneut, bevor Sie sich darauf verlassen."
+  "bundlePolicy.changed": "Die gemeinsame Richtlinie hat sich geändert. Erwartete Revision {expected}, aktuelle Revision {revision}. Lesen Sie sie erneut, bevor Sie sich darauf verlassen.",
+  "login.adultsOnly": "Braavolabs ist nur für Personen ab 18 Jahren.",
+  "login.errClosed": "Dieses Konto ist geschlossen, weil Braavolabs nur für Personen ab 18 Jahren ist. Du kannst deine Daten weiterhin herunterladen und dein Konto löschen. Melde dich dafür auf app.braavolabs.com an."
 }

@@ -27,10 +27,13 @@ import { parseCompareSelectionOptions, type CompareSelectionOptions, type ModelS
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Stable server code, when the answer carried one. */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -260,9 +263,9 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   }
 
   if (!res.ok) {
-    const b = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+    const b = (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: unknown };
     assertSession(cfg, owner);
-    throw new ApiError(res.status, b.error ?? b.message ?? res.statusText);
+    throw new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);
   }
   if (opts.stream) return res;
   opts.onHeaders?.(res.headers);

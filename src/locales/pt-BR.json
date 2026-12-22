@@ -1061,5 +1061,7 @@
   "receipt.match.stepsOver": "As etapas registram mais que a execução: {amount}",
   "receipt.match.unavailable": "Conferência indisponível",
   "bundlePolicy.revision": "Revisão da política {revision}",
-  "bundlePolicy.changed": "A política compartilhada mudou. Revisão esperada {expected}, revisão atual {revision}. Leia novamente antes de confiar nela."
+  "bundlePolicy.changed": "A política compartilhada mudou. Revisão esperada {expected}, revisão atual {revision}. Leia novamente antes de confiar nela.",
+  "login.adultsOnly": "O Braavolabs é apenas para pessoas com 18 anos ou mais.",
+  "login.errClosed": "Esta conta foi encerrada porque o Braavolabs é apenas para pessoas com 18 anos ou mais. Você ainda pode baixar seus dados e excluir sua conta. Para isso, entre em app.braavolabs.com."
 }

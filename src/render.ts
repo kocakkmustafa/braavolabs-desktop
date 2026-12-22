@@ -186,7 +186,7 @@ export function toCompareView(session: any): CompareView {
 // ── login error mapping (raw-mode banner) ────────────────────────────────────
 
 export interface LoginErrorView {
-  kind: "network" | "invalid" | "locked" | "rate_limited" | "unavailable" | "unknown";
+  kind: "network" | "invalid" | "locked" | "rate_limited" | "unavailable" | "closed" | "unknown";
   message: string;
 }
 
@@ -200,6 +200,9 @@ export function toLoginError(raw: { status: number; body?: any }): LoginErrorVie
   const serverMsg = String(raw.body?.error ?? raw.body?.message ?? "");
   if (raw.status === 0) {
     return { kind: "network", message: "Authentication service could not be reached" };
+  }
+  if (raw.body?.code === "ACCOUNT_CLOSED") {
+    return { kind: "closed", message: serverMsg };
   }
   if (raw.status === 401) {
     return { kind: "invalid", message: serverMsg || "Invalid email or password" };

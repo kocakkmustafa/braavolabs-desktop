@@ -1086,5 +1086,7 @@
   "receipt.match.stepsOver": "步骤记录多于运行：{amount}",
   "receipt.match.unavailable": "核对结果不可用",
   "bundlePolicy.revision": "策略修订版 {revision}",
-  "bundlePolicy.changed": "共享策略已更改。预期修订版 {expected}，当前修订版 {revision}。请重新读取后再依赖它。"
+  "bundlePolicy.changed": "共享策略已更改。预期修订版 {expected}，当前修订版 {revision}。请重新读取后再依赖它。",
+  "login.adultsOnly": "Braavolabs 仅面向年满 18 周岁的用户。",
+  "login.errClosed": "此账户已关闭，因为 Braavolabs 仅面向年满 18 周岁的用户。你仍可以下载自己的数据并删除账户。请在 app.braavolabs.com 登录后操作。"
 }

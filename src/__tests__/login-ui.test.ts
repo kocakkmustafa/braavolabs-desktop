@@ -357,3 +357,26 @@ it("shows a sanitized storage failure and accepts a fresh sign-in", async () => 
   f.submit();
   await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
 });
+
+for (const locale of LOCALES) it(`${locale} states the 18-and-over rule and tells a closed account what stays open`, async () => {
+  const f = fixture(locale); const t = makeT(locale);
+  expect(f.nodes.find(node => node.className === "login-rule")?.textContent).toBe(t("login.adultsOnly"));
+  f.login.mockRejectedValue(new ApiError(403, "server sentence", "ACCOUNT_CLOSED"));
+  f.submit();
+  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
+  expect(f.error.textContent).toBe(t("login.errClosed"));
+  expect(f.error.textContent).toContain("app.braavolabs.com");
+  for (const key of ["login.adultsOnly", "login.errClosed"]) {
+    expect(t(key)).toContain("18");
+    if (locale !== "en") expect(t(key)).not.toBe(makeT("en")(key));
+  }
+  expect(f.cfg.token).toBeUndefined(); expect(f.persist).not.toHaveBeenCalled(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+});
+
+it("another refusal of a sign-in keeps the general message", async () => {
+  const f = fixture();
+  f.login.mockRejectedValue(new ApiError(403, "server sentence", "OTHER"));
+  f.submit();
+  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
+  expect(f.error.textContent).toBe(makeT("en")("login.errUnknown"));
+});

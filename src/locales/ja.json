@@ -1061,5 +1061,7 @@
   "receipt.match.stepsOver": "ステップの記録が実行より多い: {amount}",
   "receipt.match.unavailable": "照合結果を取得できません",
   "bundlePolicy.revision": "ポリシーのリビジョン {revision}",
-  "bundlePolicy.changed": "共有ポリシーが変更されました。想定リビジョン {expected}、現在のリビジョン {revision}。利用する前にもう一度読み込んでください。"
+  "bundlePolicy.changed": "共有ポリシーが変更されました。想定リビジョン {expected}、現在のリビジョン {revision}。利用する前にもう一度読み込んでください。",
+  "login.adultsOnly": "Braavolabsは18歳以上の方のみを対象としています。",
+  "login.errClosed": "Braavolabsは18歳以上の方のみを対象としているため、このアカウントは閉鎖されました。データのダウンロードとアカウントの削除は引き続き行えます。app.braavolabs.com でサインインして行ってください。"
 }

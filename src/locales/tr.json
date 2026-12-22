@@ -1061,5 +1061,7 @@
   "receipt.match.stepsOver": "Adımlar çalıştırmadan fazla kaydediyor: {amount}",
   "receipt.match.unavailable": "Eşleşme bilgisi yok",
   "bundlePolicy.revision": "Politika sürümü {revision}",
-  "bundlePolicy.changed": "Ortak politika değişti. Beklenen sürüm {expected}, güncel sürüm {revision}. Güvenmeden önce yeniden okuyun."
+  "bundlePolicy.changed": "Ortak politika değişti. Beklenen sürüm {expected}, güncel sürüm {revision}. Güvenmeden önce yeniden okuyun.",
+  "login.adultsOnly": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
+  "login.errClosed": "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerini indirebilir ve hesabını silebilirsin. Bunun için app.braavolabs.com adresinden giriş yap."
 }
