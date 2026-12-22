@@ -6030,6 +6030,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             secure_store_clear,
             knowledge_files::knowledge_pick_files,
+            knowledge_files::knowledge_open_folder,
+            knowledge_files::knowledge_choose_files,
             knowledge_files::knowledge_read_file,
             knowledge_files::knowledge_release_file,
             api_proxy::auth_session,
