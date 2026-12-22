@@ -1,0 +1,312 @@
+//! The macOS side of computer_external.rs: who may ask, the socket, and the requests open now.
+
+use crate::computer::ExternalSource;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::oneshot;
+
+/// The longest request line. The longest text the native dialog can show whole is far below.
+const LINE_MAX: u64 = 64 * 1024;
+const LINE_WAIT: Duration = Duration::from_secs(5);
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// As long as a control session: nothing can still be allowed after that.
+const CALL_MAX: Duration = Duration::from_secs(crate::computer::SESSION_MAX_SECS);
+const WRONG_TOKEN_PAUSE: Duration = Duration::from_secs(1);
+const CONNECTIONS: usize = 4;
+const SOURCES: usize = 16;
+
+/// One program the user let ask. The token itself is never stored.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    id: String,
+    kind: String,
+    label: String,
+    token_sha256: String,
+}
+
+impl Record {
+    fn source(&self) -> Option<ExternalSource> {
+        source(&self.kind, &self.label)
+    }
+}
+
+/// What the pane shows of it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SourceView {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+}
+
+/// Shown once, right after it was made.
+#[derive(Serialize)]
+pub struct Added {
+    pub source: SourceView,
+    pub token: String,
+    pub socket: String,
+}
+
+fn source(kind: &str, label: &str) -> Option<ExternalSource> {
+    serde_json::from_value::<ExternalSource>(json!({ "kind": kind, "label": label })).ok().filter(ExternalSource::valid)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn random(bytes: usize) -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    let mut out = vec![0u8; bytes];
+    ring::rand::SystemRandom::new().fill(&mut out).map_err(|_| "no random numbers")?;
+    Ok(hex(&out))
+}
+
+fn digest(token: &str) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+}
+
+/// Beside computer.json, the other setting of this feature.
+pub fn sources_file(home: &Path) -> PathBuf {
+    home.join(".braavo").join("computer-sources.json")
+}
+
+/// Missing reads as empty. Unreadable is an error: saving over it would drop somebody's access.
+fn read(file: &Path) -> Result<Vec<Record>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(_) => return Err("the list of outside programs cannot be read".into()),
+    };
+    let all: Vec<Record> = serde_json::from_str(&text).map_err(|_| "the list of outside programs cannot be read")?;
+    Ok(all)
+}
+
+fn write(file: &Path, all: &[Record]) -> Result<(), String> {
+    let failed = |_| "the list of outside programs cannot be saved".to_string();
+    let dir = file.parent().ok_or("no home folder")?;
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    // 0600 from its first byte, and never half a list.
+    let mut next = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    next.write_all(serde_json::to_string(all).map_err(|e| e.to_string())?.as_bytes()).map_err(failed)?;
+    next.as_file().sync_all().map_err(failed)?;
+    next.persist(file).map_err(|e| failed(e.error))?;
+    Ok(())
+}
+
+struct Call {
+    source: String,
+    who: ExternalSource,
+    answer: oneshot::Sender<Value>,
+}
+
+/// Hands an event to the main window. False when there is none.
+type Emit = Arc<dyn Fn(&str, Value) -> bool + Send + Sync>;
+
+#[derive(Default)]
+struct Shared {
+    calls: Mutex<HashMap<String, Call>>,
+    /// One writer of the list at a time.
+    list: Mutex<()>,
+    server: Mutex<Option<Server>>,
+}
+
+struct Server {
+    task: tokio::task::JoinHandle<()>,
+    socket: PathBuf,
+}
+
+#[derive(Clone, Default)]
+pub struct ExternalState(Arc<Shared>);
+
+fn hold<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn refusal(code: &str, reason: &str) -> Value {
+    json!({ "ok": false, "requestId": null, "code": code, "reason": reason })
+}
+
+impl ExternalState {
+    pub fn list(&self, file: &Path) -> Result<Vec<SourceView>, String> {
+        Ok(read(file)?.into_iter().map(|r| SourceView { id: r.id, kind: r.kind, label: r.label }).collect())
+    }
+
+    pub fn add(&self, file: &Path, home: &Path, kind: &str, label: &str) -> Result<Added, String> {
+        let _one = hold(&self.0.list);
+        source(kind, label).ok_or("invalid name")?;
+        let mut all = read(file)?;
+        if all.len() >= SOURCES {
+            return Err("too many outside programs".into());
+        }
+        // Two programs with one name could not be told apart in the dialog or the log.
+        if all.iter().any(|r| r.kind == kind && r.label.eq_ignore_ascii_case(label)) {
+            return Err("name in use".into());
+        }
+        let token = format!("bvx_{}", random(32)?);
+        let record = Record { id: random(8)?, kind: kind.into(), label: label.into(), token_sha256: digest(&token) };
+        let source = SourceView { id: record.id.clone(), kind: record.kind.clone(), label: record.label.clone() };
+        all.push(record);
+        write(file, &all)?;
+        Ok(Added { source, token, socket: socket(home).to_string_lossy().into_owned() })
+    }
+
+    /// Its token stops working, and what it is asking for right now is over.
+    pub fn remove(&self, file: &Path, id: &str) -> Result<(), String> {
+        let _one = hold(&self.0.list);
+        let mut all = read(file)?;
+        all.retain(|r| r.id != id);
+        write(file, &all)?;
+        hold(&self.0.calls).retain(|_, call| call.source != id);
+        Ok(())
+    }
+
+    /// This source has a request open right now. The gate and the dispatch ask, so the webview
+    /// cannot make a source up, and an approval that comes after the caller left does nothing.
+    pub fn serves(&self, who: &ExternalSource) -> bool {
+        hold(&self.0.calls).values().any(|call| call.who == *who)
+    }
+
+    pub fn answer(&self, call: &str, outcome: Value) -> bool {
+        hold(&self.0.calls).remove(call).is_some_and(|c| c.answer.send(outcome).is_ok())
+    }
+
+    /// Needs a tokio runtime around it.
+    pub fn listen(&self, file: PathBuf, home: &Path, emit: Emit) -> Result<(), String> {
+        let mut server = hold(&self.0.server);
+        if server.as_ref().is_some_and(|s| !s.task.is_finished()) {
+            return Ok(());
+        }
+        let socket = socket(home);
+        let listener = bind(&socket)?;
+        let state = self.clone();
+        let task = tokio::spawn(async move {
+            let places = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                };
+                let Ok(place) = places.clone().try_acquire_owned() else { continue };
+                let (state, file, emit) = (state.clone(), file.clone(), emit.clone());
+                tokio::spawn(async move {
+                    let mut stream = stream;
+                    let _ = state.serve(&mut stream, &file, &emit).await;
+                    drop(place);
+                });
+            }
+        });
+        *server = Some(Server { task, socket });
+        Ok(())
+    }
+
+    /// Nothing new comes in, and what is open is over.
+    pub fn close(&self) {
+        if let Some(server) = hold(&self.0.server).take() {
+            server.task.abort();
+            let _ = std::fs::remove_file(&server.socket);
+        }
+        hold(&self.0.calls).clear();
+    }
+
+    async fn serve(&self, stream: &mut UnixStream, file: &Path, emit: &Emit) -> std::io::Result<()> {
+        // The folder keeps other users out already.
+        if stream.peer_cred()?.uid() != unsafe { libc::geteuid() } {
+            return Ok(());
+        }
+        let (read_half, mut write_half) = stream.split();
+        let mut reader = BufReader::new(read_half);
+        let mut line = Vec::new();
+        let whole = tokio::time::timeout(LINE_WAIT, (&mut reader).take(LINE_MAX).read_until(b'\n', &mut line)).await;
+        let answer = match whole {
+            Ok(Ok(_)) if line.last() == Some(&b'\n') => self.ask(&line, &mut reader, file, emit).await,
+            _ => Some(refusal("malformed", "one request line is needed")),
+        };
+        let Some(answer) = answer else { return Ok(()) }; // nobody is there any more
+        let mut text = serde_json::to_vec(&answer)?;
+        text.push(b'\n');
+        tokio::time::timeout(ANSWER_WAIT, write_half.write_all(&text)).await??;
+        Ok(())
+    }
+
+    /// None: the caller left before there was an answer.
+    async fn ask(&self, line: &[u8], reader: &mut BufReader<tokio::net::unix::ReadHalf<'_>>, file: &Path, emit: &Emit) -> Option<Value> {
+        let malformed = || Some(refusal("malformed", "request is not a valid external computer request"));
+        let Ok(Value::Object(mut request)) = serde_json::from_slice::<Value>(line) else { return malformed() };
+        let token = request.remove("token");
+        // Only this side says who is asking.
+        if request.contains_key("source") {
+            return malformed();
+        }
+        let known = token.as_ref().and_then(Value::as_str).map(digest);
+        let record = read(file).unwrap_or_default().into_iter().find(|r| Some(&r.token_sha256) == known.as_ref());
+        let Some((record, who)) = record.and_then(|r| r.source().map(|who| (r, who))) else {
+            tokio::time::sleep(WRONG_TOKEN_PAUSE).await;
+            return Some(refusal("unauthorized", "this program has no access to computer control"));
+        };
+        request.insert("source".into(), json!({ "kind": record.kind, "label": record.label }));
+        let Ok(id) = random(16) else { return malformed() };
+        let (answer, mut answered) = oneshot::channel();
+        hold(&self.0.calls).insert(id.clone(), Call { source: record.id.clone(), who, answer });
+        // Between the read of the list and the line above the access may have been removed, or all of it closed.
+        let still = hold(&self.0.server).is_some() && read(file).is_ok_and(|all| all.contains(&record));
+        if !still || !emit("computer-external-request", json!({ "callId": id, "request": request })) {
+            hold(&self.0.calls).remove(&id);
+            return Some(refusal("off", "external computer control is off"));
+        }
+        let mut more = [0u8; 1];
+        // Closing the connection, or sending anything more, takes the request back.
+        let (out, over) = tokio::select! {
+            biased;
+            out = &mut answered => match out {
+                Ok(value) => return Some(value),
+                Err(_) => (Some(refusal("off", "external computer control is off")), true),
+            },
+            _ = reader.read(&mut more) => (None, true),
+            _ = tokio::time::sleep(CALL_MAX) => (Some(refusal("denied", "timed out waiting for the user")), true),
+        };
+        hold(&self.0.calls).remove(&id);
+        if over {
+            emit("computer-external-gone", json!({ "callId": id }));
+        }
+        out
+    }
+}
+
+/// Its own folder, 0700, so the socket is never open to others, not even while it is made.
+fn socket(home: &Path) -> PathBuf {
+    home.join(".braavo").join("computer-external").join("ask.sock")
+}
+
+fn bind(socket: &Path) -> Result<UnixListener, String> {
+    let failed = |_| "outside programs cannot be served on this Mac".to_string();
+    let dir = socket.parent().ok_or("no home folder")?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(failed)?;
+    let found = std::fs::symlink_metadata(dir).map_err(failed)?;
+    if !found.is_dir() || found.uid() != unsafe { libc::geteuid() } {
+        return Err("outside programs cannot be served on this Mac".into());
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    if let Ok(old) = std::fs::symlink_metadata(socket) {
+        if !old.file_type().is_socket() {
+            return Err("outside programs cannot be served on this Mac".into());
+        }
+        // A second copy of the app must not take the place of the one that answers.
+        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return Err("another copy of Braavolabs serves outside programs".into());
+        }
+        std::fs::remove_file(socket).map_err(failed)?;
+    }
+    UnixListener::bind(socket).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests;
