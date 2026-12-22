@@ -149,10 +149,11 @@ pub fn own_key_route(
     match vendor {
         "claude" => Ok(Vec::new()),
         "codex" => {
-            for k in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+            for k in ["CODEX_API_KEY", "OPENAI_API_KEY"] {
                 if let Some(v) = host_env(k) {
                     if !v.trim().is_empty() {
-                        return Ok(vec![(k.to_string(), v)]);
+                        // handed over under the name codex reads first: CODEX_API_KEY, in this process only
+                        return Ok(vec![("CODEX_API_KEY".to_string(), v)]);
                     }
                 }
             }
@@ -162,6 +163,24 @@ pub fn own_key_route(
         }
         _ => Err(format!("unknown PTY vendor: {vendor}")),
     }
+}
+
+/// MAL-10: the folder codex gets as its own `CODEX_HOME`. With the forced API login codex logs out a saved ChatGPT
+/// login it finds in its home, so the person's own `~/.codex` is never used: nothing of it is read, copied, changed or
+/// deleted. The same folder the CLI uses (`~/.braavo/codex-home`).
+pub fn codex_own_home(home: &Path) -> PathBuf {
+    home.join(".braavo").join("codex-home")
+}
+
+/// Create `dir` (and parents) with private rights (0700 on unix).
+pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// MAL-10: the program's own setting that forces the API-key login (`forced_login_method = "api"`, present in
@@ -516,7 +535,9 @@ mod tests {
         let r = own_key_route("codex", &env_of(&[("CODEX_API_KEY", "k-test"), ("PATH", "/x")])).unwrap();
         assert_eq!(r, vec![("CODEX_API_KEY".to_string(), "k-test".to_string())]);
         let r = own_key_route("codex", &env_of(&[("OPENAI_API_KEY", "first"), ("CODEX_API_KEY", "second")])).unwrap();
-        assert_eq!(r, vec![("OPENAI_API_KEY".to_string(), "first".to_string())]);
+        assert_eq!(r, vec![("CODEX_API_KEY".to_string(), "second".to_string())]);
+        let r = own_key_route("codex", &env_of(&[("OPENAI_API_KEY", "only")])).unwrap();
+        assert_eq!(r, vec![("CODEX_API_KEY".to_string(), "only".to_string())]);
         assert!(!own_key_route("codex", &env_of(&[])).unwrap_err().contains("k-test"));
     }
 
@@ -531,6 +552,26 @@ mod tests {
         assert!(overrides_login_method(&["-c".into(), "forced_login_method=\"chatgpt\"".into()]));
         assert!(overrides_login_method(&["--config=Forced_Login_Method=chatgpt".into()]));
         assert!(!overrides_login_method(&["--model".into(), "o3".into()]));
+    }
+
+    #[test]
+    fn codex_gets_its_own_private_home_under_braavo_never_the_persons_codex_dir() {
+        let base = unique_tmpdir();
+        let own = codex_own_home(&base);
+        assert_eq!(own, base.join(".braavo").join("codex-home"));
+        assert!(!own.starts_with(base.join(".codex")));
+        ensure_private_dir(&own).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // a made-up saved login in the person's home is not touched by creating the own home
+        let person = base.join(".codex");
+        fs::create_dir_all(&person).unwrap();
+        fs::write(person.join("auth.json"), b"made-up").unwrap();
+        ensure_private_dir(&own).unwrap();
+        assert_eq!(fs::read(person.join("auth.json")).unwrap(), b"made-up");
     }
 
     #[test]

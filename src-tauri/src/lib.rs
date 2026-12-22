@@ -2356,7 +2356,19 @@ fn pty_spawn(
             return Err(e.to_string());
         }
     };
-    let vendor_dir = pty::vendor_state_dir(&vendor, &home);
+    // MAL-10: codex works in its own private home, never in the person's ~/.codex (the forced API login would log out
+    // a saved ChatGPT login there). The sandbox grants that own home instead of the person's vendor dir.
+    let codex_home = if vendor == "codex" { Some(pty::codex_own_home(&home)) } else { None };
+    if let Some(h) = &codex_home {
+        if let Err(e) = pty::ensure_private_dir(h) {
+            audit_pty("error", "pty: codex own home could not be created");
+            return Err(e);
+        }
+    }
+    let vendor_dir = match &codex_home {
+        Some(h) => Some(h.clone()),
+        None => pty::vendor_state_dir(&vendor, &home),
+    };
     let mut policy = pty::pty_policy(&cwd_path, vendor_dir.as_deref());
     // The approved binary may live at a neutral prefix OUTSIDE the system read set
     // (~/.local/bin, ~/.bun/bin, ~/.cargo/bin). Grant read on JUST its parent dir
@@ -2373,8 +2385,8 @@ fn pty_spawn(
         }
     };
     let mut argv = vec![bin_path.to_string_lossy().into_owned()];
+    argv.extend(pty::forced_login_args(&vendor)); // MAL-10: the own key is the login; put FIRST so the caller's text stays text
     argv.extend(norm_args.clone().unwrap_or_default());
-    argv.extend(pty::forced_login_args(&vendor)); // MAL-10: the own key is the login, not a saved subscription login
     let wrapped = match sandbox::wrap_command(&argv, &resolved) {
         Ok(w) => w,
         Err(e) => {
@@ -2399,6 +2411,9 @@ fn pty_spawn(
         ("PATH".to_string(), path_val),
         ("TERM".to_string(), "xterm-256color".to_string()),
     ];
+    if let Some(h) = &codex_home {
+        env.push(("CODEX_HOME".to_string(), h.to_string_lossy().into_owned()));
+    }
     env.extend(own_key_env); // MAL-10: the customer's own key variable, only where the table requires it
 
     // (f) Open the PTY (default 80×24) and spawn the sandbox-wrapped vendor argv.
