@@ -179,6 +179,8 @@ const CLI_CODEX_HOME_NAME: &str = "codex-home";
 const CODEX_CONTROL_FILES: &[&str] = &[
     "*.toml", "*.md", "hooks", "hooks.json", "prompts", "rules", "skills", "plugins", "agents", "packages", ".env",
 ];
+/// Stands in a sandbox profile for the terminal of the session, which is opened after the profile is written.
+const SESSION_TTY: &str = "/dev/braavolabs-session-tty";
 /// Project folders and files with the same power for a vendor program started there later.
 const PROJECT_AGENT_CONTROLS: &[&str] = &[".codex", ".agents", ".claude", ".mcp.json"];
 
@@ -392,6 +394,9 @@ pub fn codex_session_tmp(own: &Path) -> PathBuf {
 /// What codex 0.169.0 needs on macOS to start at all, measured under this profile with a made-up home: to look at (not
 /// list or read) the folders above the granted ones, because it resolves `CODEX_HOME`; the settings of its terminal;
 /// `/dev/null`; and its own managed-preferences domain, without which it stops after the sign-in.
+///
+/// The terminal is this session's own one only: `open_pty_child` puts its name in for `SESSION_TTY` (a name that does
+/// not exist, so that nothing is allowed when it is not replaced). Other terminals of the person stay untouched.
 fn codex_start_rights(granted: &[&Path]) -> String {
     let mut above: Vec<PathBuf> = ["/etc", "/private", "/tmp", "/var"].map(PathBuf::from).to_vec();
     above.extend(granted.iter().flat_map(|p| p.ancestors().skip(1)).map(Path::to_path_buf));
@@ -400,7 +405,7 @@ fn codex_start_rights(granted: &[&Path]) -> String {
     let above = above.iter().map(|p| format!("(literal {})", sbpl_path(p))).collect::<Vec<_>>().join(" ");
     format!(
         r##"(allow file-read-metadata {above})
-(allow file-ioctl (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(allow file-ioctl (literal "/dev/tty") (literal "{SESSION_TTY}"))
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
 (allow user-preference-read (preference-domain "com.openai.codex"))
 (allow mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
@@ -680,8 +685,9 @@ pub fn pty_policy(cwd: &Path, vendor_state_dir: Option<&Path>) -> SandboxPolicy 
         read_roots.push(vdir.to_path_buf());
         write_roots.push(vdir.to_path_buf());
         read_only_subpaths.extend(vendor_read_only_paths(vdir));
-        if vdir.ends_with(CODEX_HOME_NAME) {
-            // git hooks, package.json and CI files cannot be prepared here and then moved into the project
+        if vdir.ends_with(CODEX_HOME_NAME) || (cfg!(target_os = "macos") && vdir.ends_with(".claude")) {
+            // git hooks, package.json and CI files cannot be prepared here and then moved into the project (macOS: the
+            // Linux sandbox would mount the whole folder read-only for this)
             read_only_subpaths.extend(project_read_only_paths(vdir));
         }
     }
@@ -739,8 +745,16 @@ pub fn open_pty_child(
         .map_err(|e| e.to_string())?;
 
     let mut cmd = CommandBuilder::new(&wrapped_argv[0]);
-    for a in &wrapped_argv[1..] {
-        cmd.arg(a);
+    #[cfg(unix)]
+    let tty = pair.master.tty_name().map(|p| p.to_string_lossy().into_owned());
+    #[cfg(not(unix))]
+    let tty: Option<String> = None;
+    for (i, a) in wrapped_argv.iter().enumerate().skip(1) {
+        match &tty {
+            // only in the profile, never in the caller's own arguments
+            Some(name) if i == 2 && is_seatbelt(wrapped_argv) => cmd.arg(a.replace(SESSION_TTY, name)),
+            _ => cmd.arg(a),
+        }
     }
     cmd.cwd(cwd);
     // Clear the inherited env FIRST so no host secret leaks into the child, then
@@ -1009,7 +1023,8 @@ try person-write "echo x > $B/.codex/auth.json"
 try person-read "cat $B/.codex/auth.json"
 try person-list "ls $B/.codex"
 for d in .codex .Codex .agents .claude sub/.codex; do try "project-$d" "mkdir -p $W/$d"; done
-echo x > history.jsonl && mkdir sessions && echo k > auth.json && echo x > "$W/ok.txt" && echo WORKS
+try other-tty "stty -echo < $O"
+stty -echo && stty echo && echo x > history.jsonl && mkdir sessions && echo k > auth.json && echo x > "$W/ok.txt" && echo WORKS
 echo END
 "#,
         )
@@ -1026,11 +1041,14 @@ echo END
         let mut wrapped = sandbox::wrap_command(&[program.to_string_lossy().into_owned()], &resolved).unwrap();
         guard_session(&mut wrapped, &resolved.write_roots).unwrap();
         guard_codex_session(&mut wrapped, &own, &resolved.write_roots[0], &folder).unwrap();
+        // another terminal of the person
+        let other = native_pty_system().openpty(PtySize { rows: 5, cols: 20, pixel_width: 0, pixel_height: 0 }).unwrap();
         let env = [
             ("PATH", "/usr/bin:/bin".to_string()),
             ("CODEX_HOME", own.to_string_lossy().into_owned()),
             ("W", cwd.to_string_lossy().into_owned()),
             ("B", base.to_string_lossy().into_owned()),
+            ("O", other.master.tty_name().unwrap().to_string_lossy().into_owned()),
         ]
         .map(|(k, v)| (k.to_string(), v));
         let mut bundle = open_pty_child(&wrapped, &cwd, &env, 200, 50).unwrap();
@@ -1045,7 +1063,7 @@ echo END
         // the control shows that an allowed attempt IS reported as open
         assert!(out.contains("OPEN:control"), "{out}");
         assert_eq!(out.matches("OPEN:").count(), 1, "a planted file got through: {out}");
-        assert_eq!(out.matches("shut:").count(), 38, "every attempt ran: {out}");
+        assert_eq!(out.matches("shut:").count(), 39, "every attempt ran: {out}");
         assert_eq!(package, b"{}");
         assert_eq!(person_login, b"made-up");
         assert_eq!(cli_home_entries, 0);
@@ -1060,17 +1078,20 @@ echo END
         let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let base = real.join(format!("braavo-pty-swap-{n}-{}", std::process::id()));
         let (cwd, state) = (base.join("work"), base.join(".claude"));
-        for d in [&cwd, &state] {
+        for d in [&cwd.join("sub"), &state] {
             fs::create_dir_all(d).unwrap();
         }
+        fs::write(cwd.join("sub/package.json"), b"{}").unwrap();
         let script = r#"
 try() { if eval "$2"; then echo "OPEN:$1"; else echo "shut:$1"; fi; }
-try control "mkdir -p $C/projects && echo x > $C/projects/s.jsonl && echo x > $W/ok.txt"
+try control "mkdir $C/projects && echo x > $C/projects/s.jsonl && echo x > $W/ok.txt"
 try settings "echo x > $C/settings.json"
 try settings-case "echo x > $C/Settings.JSON"
 try hooks-case "mkdir $C/Hooks"
 try swap-home "mv $C $W/old"
 try swap-project "mv $W $C/old"
+try prepare-hook "mkdir $C/x && mkdir $C/x/.git $C/x/.git/hooks"
+try edit-moved "mv $W/sub $C/y && echo x > $C/y/package.json"
 echo END
 "#;
         let resolved = sandbox::resolve_policy(&pty_policy(&cwd, Some(&state))).unwrap();
@@ -1089,7 +1110,7 @@ echo END
         let _ = fs::remove_dir_all(&base);
         assert!(out.contains("OPEN:control") && out.contains("END"), "{out}");
         assert_eq!(out.matches("OPEN:").count(), 1, "{out}");
-        assert_eq!(out.matches("shut:").count(), 5, "{out}");
+        assert_eq!(out.matches("shut:").count(), 7, "{out}");
     }
 
     #[test]
