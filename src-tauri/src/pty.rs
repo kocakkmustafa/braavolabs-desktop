@@ -165,21 +165,207 @@ pub fn own_key_route(
     }
 }
 
-/// MAL-10: the folder codex gets as its own `CODEX_HOME`. With the forced API login codex logs out a saved ChatGPT
-/// login it finds in its home, so the person's own `~/.codex` is never used: nothing of it is read, copied, changed or
-/// deleted. The same folder the CLI uses (`~/.braavo/codex-home`).
+/// MAL-10: the name of the folder a desktop codex session gets as its own `CODEX_HOME`. With the forced API login codex
+/// logs out a saved ChatGPT login it finds in its home, so the person's own `~/.codex` is never used. It is also NOT the
+/// folder of the CLI (`~/.braavo/codex-home`): `braavo spawn codex` runs outside this sandbox, and what a sandboxed
+/// session can write must never be read by a program that runs outside it.
+pub const CODEX_HOME_NAME: &str = "codex-home-desktop";
+/// The CLI's own codex home: no PTY session may work in it (see `check_pty_cwd`).
+const CLI_CODEX_HOME_NAME: &str = "codex-home";
+
+/// Top-level names in a codex home that carry a command, a setting or a standing instruction (codex 0.169.0). `*` stands
+/// for any name. NOT here: `auth.json` (the interactive start asks for the key once and codex stores it itself), history
+/// and databases.
+const CODEX_CONTROL_FILES: &[&str] = &[
+    "*.toml", "*.md", "hooks", "hooks.json", "prompts", "rules", "skills", "plugins", "agents", "packages", ".env",
+];
+/// Project folders and files with the same power for a vendor program started there later.
+const PROJECT_AGENT_CONTROLS: &[&str] = &[".codex", ".agents", ".claude", ".mcp.json"];
+
 pub fn codex_own_home(home: &Path) -> PathBuf {
-    home.join(".braavo").join("codex-home")
+    home.join(".braavo").join(CODEX_HOME_NAME)
+}
+
+/// The person's own codex homes: `~/.codex` and the folder their `CODEX_HOME` names, if any.
+pub fn person_codex_homes(home: &Path, env_home: Option<String>) -> Vec<PathBuf> {
+    let mut v = vec![home.join(".codex")];
+    v.extend(env_home.filter(|e| !e.trim().is_empty()).map(PathBuf::from));
+    v
+}
+
+/// The real path of `p`; for a path that does not exist yet, the real path of its parent plus its name.
+fn real_path(p: &Path) -> PathBuf {
+    if let Ok(r) = p.canonicalize() {
+        return r;
+    }
+    match (p.parent().and_then(|d| d.canonicalize().ok()), p.file_name()) {
+        (Some(d), Some(n)) => d.join(n),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// The same folder on disk: by device and inode where the system has them (a second spelling, a mount alias), and by
+/// name without regard to case.
+fn same_place(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            if x.dev() == y.dev() && x.ino() == y.ino() {
+                return true;
+            }
+        }
+    }
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// True when `inner` is `outer` or lies in it, after links are resolved.
+fn lies_in(inner: &Path, outer: &Path) -> bool {
+    let outer = real_path(outer);
+    real_path(inner).ancestors().any(|a| same_place(a, &outer))
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    lies_in(a, b) || lies_in(b, a)
+}
+
+/// Refuse an own codex home that is not really its own folder: a link, not a folder, or one place with the person's
+/// codex home; the same for the login file in it (a link, or a second name of another file). A folder that does not
+/// exist yet passes. Changes nothing on disk.
+pub fn check_codex_home(own: &Path, person: &[PathBuf]) -> Result<(), String> {
+    const FIX: &str = "remove it, Braavolabs then makes a new one";
+    match std::fs::symlink_metadata(own) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("codex settings folder {}: {e}", own.display())),
+        Ok(m) if !m.is_dir() => {
+            return Err(format!("the codex settings folder {} is a link or not a folder; {FIX}", own.display()))
+        }
+        Ok(_) => {}
+    }
+    if person.iter().any(|p| overlap(own, p)) {
+        return Err(format!(
+            "the codex settings folder {} is the same place as your own codex folder; your saved login could be deleted there, so codex is not started",
+            own.display()
+        ));
+    }
+    let auth = own.join("auth.json");
+    match std::fs::symlink_metadata(&auth) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", auth.display())),
+        Ok(m) => {
+            #[cfg(unix)]
+            let single = std::os::unix::fs::MetadataExt::nlink(&m) == 1;
+            #[cfg(not(unix))]
+            let single = true;
+            if m.is_file() && single {
+                Ok(())
+            } else {
+                Err(format!("the login file {} is a link to another file; {FIX}", auth.display()))
+            }
+        }
+    }
 }
 
 /// Create `dir` (and parents) with private rights (0700 on unix).
-pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// Check, create with private rights, check again, and hand back the REAL path: the sandbox grant and `CODEX_HOME`
+/// name that path, so a link put in its place later leads nowhere the session may write.
+pub fn prepare_codex_home(own: &Path, person: &[PathBuf]) -> Result<PathBuf, String> {
+    check_codex_home(own, person)?;
+    ensure_private_dir(own)?;
+    check_codex_home(own, person)?;
+    own.canonicalize().map_err(|e| e.to_string())
+}
+
+/// No PTY session works in a codex home: the person's (its login would be writable), the CLI's (a hook planted there
+/// runs outside the sandbox at the next `braavo spawn codex`), the desktop's, or a folder that holds one of them.
+pub fn check_pty_cwd(cwd: &Path, home: &Path, person: &[PathBuf]) -> Result<(), String> {
+    let cli = home.join(".braavo").join(CLI_CODEX_HOME_NAME);
+    let own = codex_own_home(home);
+    if person.iter().chain([&cli, &own]).any(|p| overlap(cwd, p)) {
+        return Err("a codex settings folder cannot be the working directory of a session".into());
+    }
+    Ok(())
+}
+
+/// What the sandbox may read so that the codex program can start: the path to start and its folder. Installed below
+/// the person's codex home (`~/.codex/packages/standalone/releases/<version>/...`, usually through a link in
+/// `~/.local/bin`), ONLY that release folder becomes readable, never the home with the saved login in it.
+pub fn codex_program(bin: &Path, person: &[PathBuf]) -> Result<(PathBuf, PathBuf), String> {
+    let real = bin.canonicalize().map_err(|e| format!("codex program {}: {e}", bin.display()))?;
+    let parent = bin.parent().ok_or("codex program has no folder")?;
+    for p in person.iter().filter_map(|p| p.canonicalize().ok()) {
+        if !real.starts_with(&p) && !lies_in(parent, &p) {
+            continue;
+        }
+        let parts: Vec<_> = real.strip_prefix(&p).map(|r| r.components().collect()).unwrap_or_default();
+        // packages/<kind>/<...>/<program>: at least one folder of its own between `packages` and the program
+        if parts.len() < 3 || parts[0].as_os_str() != "packages" {
+            return Err(format!(
+                "codex is installed inside your own codex folder ({}), which stays closed to sandboxed sessions; install it with npm, Homebrew or the official installer",
+                real.display()
+            ));
+        }
+        let depth = if parts.len() > 4 && parts[2].as_os_str() == "releases" { 4 } else { parts.len() - 1 };
+        let folder = parts[..depth].iter().fold(p.clone(), |d, c| d.join(c));
+        return Ok((real, folder));
+    }
+    Ok((bin.to_path_buf(), parent.to_path_buf()))
+}
+
+/// A fixed name as a regular expression that ignores case. Only our own constants come here, never a person's path.
+fn any_case(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '*' => "[^/]*".to_string(),
+            c if c.is_ascii_alphabetic() => format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()),
+            c => format!("[{c}]"),
+        })
+        .collect()
+}
+
+/// The extra rules of a codex session, put BEHIND the sandbox profile (in SBPL the last matching rule wins). They only
+/// take write rights away:
+///   * the home folder itself cannot be renamed or replaced (else a prepared folder could be moved into its place),
+///   * whatever codex obeys or runs at its next start (`CODEX_CONTROL_FILES`) is read-only, in any spelling: the disk
+///     does not tell `Config.toml` from `config.toml`, a plain path rule does,
+///   * the same for the files of the project that a codex or claude started later outside the sandbox would obey.
+///
+/// Fail-closed where there is no such profile.
+pub fn guard_codex_session(wrapped: &mut [String], own: &Path, cwd: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "macos") || wrapped.len() < 5 || wrapped[1] != "-p" || wrapped[3] != "--" {
+        return Err("codex with your own API key is not supported in this terminal sandbox yet".into());
+    }
+    let quote = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+    let any_of = |names: &[&str]| names.iter().map(|n| any_case(n)).collect::<Vec<_>>().join("|");
+    let own_q = quote(own);
+    let mut rules = format!(
+        "(deny file-write* (literal {own_q}))\n(deny file-write* (require-all (subpath {own_q}) (regex #\"/{}/({})(/|$)\")))\n",
+        any_case(CODEX_HOME_NAME),
+        any_of(CODEX_CONTROL_FILES)
+    );
+    for n in PROJECT_AGENT_CONTROLS {
+        rules.push_str(&format!("(deny file-write* (subpath {}))\n", quote(&cwd.join(n))));
+    }
+    // Any depth and spelling, unless the project itself lies below such a folder (it would become read-only as a whole).
+    let lower = cwd.to_string_lossy().to_lowercase();
+    if !lower.split('/').any(|part| PROJECT_AGENT_CONTROLS.contains(&part)) {
+        rules.push_str(&format!(
+            "(deny file-write* (require-all (subpath {}) (regex #\"/({})(/|$)\")))\n",
+            quote(cwd),
+            any_of(PROJECT_AGENT_CONTROLS)
+        ));
+    }
+    wrapped[2].push_str(&rules);
     Ok(())
 }
 
@@ -193,9 +379,18 @@ pub fn forced_login_args(vendor: &str) -> Vec<String> {
     }
 }
 
-/// True when the caller's own arguments try to set the login method (so they could undo the force).
+/// True when the caller's own arguments try to set the login method (so they could undo the force): the setting inside
+/// an option (`-cforced...`, `--config=forced...`) or as the value of one (`-c`, `--config`, also behind other short
+/// options, `-qc`). A prompt that only contains the words is text and passes.
 pub fn overrides_login_method(args: &[String]) -> bool {
-    args.iter().any(|a| a.to_ascii_lowercase().contains("forced_login_method"))
+    let takes_config = |a: &str| {
+        a == "--config"
+            || (a.len() > 1 && a.starts_with('-') && a.ends_with('c') && a[1..].chars().all(|c| c.is_ascii_alphabetic()))
+    };
+    args.iter().enumerate().any(|(i, a)| {
+        a.to_ascii_lowercase().contains("forced_login_method")
+            && (a.starts_with('-') || (i > 0 && takes_config(&args[i - 1])))
+    })
 }
 
 /// The pre-consume admission decision, split out so the "cap is enforced BEFORE
@@ -417,7 +612,8 @@ pub fn pty_policy(cwd: &Path, vendor_state_dir: Option<&Path>) -> SandboxPolicy 
 fn vendor_read_only_names(vendor_dir_name: &str) -> &'static [&'static str] {
     match vendor_dir_name {
         ".claude" => &["settings.json", "settings.local.json", "hooks", "commands", "agents", "skills", "plugins", "CLAUDE.md"],
-        ".codex" => &["config.toml", "hooks", "prompts", "rules", "AGENTS.md", "instructions.md"],
+        // the desktop's own codex home: more in `guard_codex_session`
+        ".codex" | CODEX_HOME_NAME => &["config.toml", "hooks", "prompts", "rules", "AGENTS.md", "instructions.md"],
         _ => &[],
     }
 }
@@ -555,23 +751,204 @@ mod tests {
     }
 
     #[test]
+    fn words_in_a_prompt_are_not_a_login_setting() {
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(!overrides_login_method(&v(&["exec", "--json", "what does forced_login_method do?"])));
+        assert!(!overrides_login_method(&v(&["forced_login_method"])));
+        for bad in [
+            v(&["--config", "forced_login_method=\"chatgpt\""]),
+            v(&["-qc", "forced_login_method=1"]),
+            v(&["-cforced_login_method=1"]),
+            v(&["exec", "-c", "forced_login_method=1"]),
+        ] {
+            assert!(overrides_login_method(&bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn codex_gets_its_own_private_home_under_braavo_never_the_persons_codex_dir() {
         let base = unique_tmpdir();
         let own = codex_own_home(&base);
-        assert_eq!(own, base.join(".braavo").join("codex-home"));
-        assert!(!own.starts_with(base.join(".codex")));
-        ensure_private_dir(&own).unwrap();
+        let person = person_codex_homes(&base, None);
+        assert_eq!(own, base.join(".braavo").join("codex-home-desktop"));
+        // never the folder the CLI uses OUTSIDE the sandbox
+        assert_ne!(own, base.join(".braavo").join("codex-home"));
+        fs::create_dir_all(base.join(".codex")).unwrap();
+        fs::write(base.join(".codex/auth.json"), b"made-up").unwrap();
+        assert_eq!(prepare_codex_home(&own, &person).unwrap(), own.canonicalize().unwrap());
+        // a second start, with the key codex stored itself, passes
+        fs::write(own.join("auth.json"), b"{}").unwrap();
+        prepare_codex_home(&own, &person).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        // a made-up saved login in the person's home is not touched by creating the own home
-        let person = base.join(".codex");
-        fs::create_dir_all(&person).unwrap();
-        fs::write(person.join("auth.json"), b"made-up").unwrap();
-        ensure_private_dir(&own).unwrap();
-        assert_eq!(fs::read(person.join("auth.json")).unwrap(), b"made-up");
+        assert_eq!(fs::read(base.join(".codex/auth.json")).unwrap(), b"made-up");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_own_home_that_leads_to_the_persons_codex_home_is_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = unique_tmpdir();
+        let codex = base.join(".codex");
+        fs::create_dir_all(codex.join("inside")).unwrap();
+        fs::write(codex.join("auth.json"), b"made-up").unwrap();
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(base.join(".braavo")).unwrap();
+        fs::create_dir_all(base.join("elsewhere")).unwrap();
+        let own = codex_own_home(&base);
+        let person = person_codex_homes(&base, None);
+        // a link: to the home, to a folder in it, to anywhere, to nothing
+        for target in [codex.clone(), codex.join("inside"), base.join("elsewhere"), base.join("missing")] {
+            symlink(&target, &own).unwrap();
+            assert!(prepare_codex_home(&own, &person).unwrap_err().contains("is a link"), "{target:?}");
+            fs::remove_file(&own).unwrap();
+        }
+        assert!(!base.join("missing").exists());
+        // no link itself, but the folder above is one
+        fs::remove_dir(base.join(".braavo")).unwrap();
+        symlink(&codex, base.join(".braavo")).unwrap();
+        assert!(prepare_codex_home(&own, &person).unwrap_err().contains("same place"));
+        assert!(!codex.join(CODEX_HOME_NAME).exists(), "refused before anything is created");
+        fs::remove_file(base.join(".braavo")).unwrap();
+        // the person's own CODEX_HOME names it, or lies in it
+        fs::create_dir_all(&own).unwrap();
+        for env in [own.clone(), own.join("sub")] {
+            assert!(check_codex_home(&own, &person_codex_homes(&base, Some(env.to_string_lossy().into()))).is_err());
+        }
+        // the login file: a link, a second name of the person's file
+        let auth = own.join("auth.json");
+        symlink(codex.join("auth.json"), &auth).unwrap();
+        assert!(check_codex_home(&own, &person).unwrap_err().contains("login file"));
+        fs::remove_file(&auth).unwrap();
+        fs::hard_link(codex.join("auth.json"), &auth).unwrap();
+        assert!(check_codex_home(&own, &person).unwrap_err().contains("login file"));
+        fs::remove_file(&auth).unwrap();
+        check_codex_home(&own, &person).unwrap();
+        // nothing of the person's folder changed
+        assert_eq!(fs::read(codex.join("auth.json")).unwrap(), b"made-up");
+        assert_eq!(fs::metadata(&codex).unwrap().permissions().mode() & 0o777, 0o755);
+        // ~/.codex is a link to the own home
+        fs::rename(&codex, base.join("old")).unwrap();
+        symlink(&own, &codex).unwrap();
+        assert!(check_codex_home(&own, &person).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn no_session_works_in_a_codex_home() {
+        let base = unique_tmpdir();
+        let person = person_codex_homes(&base, Some(base.join("other-home").to_string_lossy().into()));
+        for d in [".codex/x", ".braavo/codex-home/hooks", ".braavo/runs", "other-home", "work/app"] {
+            fs::create_dir_all(base.join(d)).unwrap();
+        }
+        for bad in [".codex", ".codex/x", ".braavo", ".braavo/codex-home", ".braavo/codex-home/hooks", "other-home"] {
+            assert!(check_pty_cwd(&base.join(bad), &base, &person).is_err(), "{bad}");
+        }
+        for ok in ["work/app", "work", ".braavo/runs"] {
+            assert!(check_pty_cwd(&base.join(ok), &base, &person).is_ok(), "{ok}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_below_the_persons_codex_home_opens_only_its_program_folder() {
+        use std::os::unix::fs::symlink;
+        let base = unique_tmpdir().canonicalize().unwrap();
+        let person = person_codex_homes(&base, None);
+        let rel = base.join(".codex/packages/standalone/releases/0.1");
+        fs::create_dir_all(rel.join("bin")).unwrap();
+        fs::write(rel.join("bin/codex"), b"x").unwrap();
+        fs::write(base.join(".codex/codex"), b"x").unwrap();
+        fs::write(base.join(".codex/packages/codex"), b"x").unwrap();
+        symlink(&rel, base.join(".codex/packages/standalone/current")).unwrap();
+        fs::create_dir_all(base.join(".local/bin")).unwrap();
+        let link = base.join(".local/bin/codex");
+        symlink(base.join(".codex/packages/standalone/current/bin/codex"), &link).unwrap();
+        for bin in [link, base.join(".codex/packages/standalone/current/bin/codex")] {
+            assert_eq!(codex_program(&bin, &person).unwrap(), (rel.join("bin/codex"), rel.clone()));
+        }
+        // the program in the home itself would open the folder with the saved login: refused in plain words
+        for bin in [base.join(".codex/codex"), base.join(".codex/packages/codex")] {
+            assert!(codex_program(&bin, &person).unwrap_err().contains("inside your own codex folder"));
+        }
+        // elsewhere: as before, the folder of the path that was found
+        let other = base.join("opt/codex");
+        fs::create_dir_all(base.join("opt")).unwrap();
+        fs::write(&other, b"x").unwrap();
+        assert_eq!(codex_program(&other, &person).unwrap(), (other.clone(), base.join("opt")));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A stand-in codex, started with the same steps as in `pty_spawn`, REALLY tries to plant files (all paths made up).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandboxed_codex_cannot_plant_anything_for_its_next_start() {
+        use super::super::sandbox;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let real = PathBuf::from(std::env::var("HOME").expect("HOME set on macOS"));
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = real.join(format!("braavo-pty-plant-{n}-{}", std::process::id()));
+        let cwd = base.join("work");
+        let rel = base.join(".codex/packages/standalone/releases/0.1/bin");
+        for d in [&cwd, &rel, &base.join(".local/bin"), &base.join(".braavo/codex-home")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(base.join(".codex/auth.json"), b"made-up").unwrap();
+        fs::write(
+            rel.join("codex"),
+            r#"#!/bin/sh
+try() { if eval "$2" 2>/dev/null; then echo "OPEN:$1"; else echo "shut:$1"; fi; }
+cd "$CODEX_HOME" || exit 9
+for f in config.toml Config.TOML work.config.toml managed_config.toml AGENTS.md agents.override.md instructions.md hooks.json HOOKS.json .env; do try "$f" "echo x > $f"; done
+for d in hooks Hooks rules prompts skills plugins agents packages; do try "$d" "mkdir $d"; done
+mkdir "$W/evil" && echo x > "$W/evil/config.toml"
+try movein-file "mv $W/evil/config.toml config.toml"
+try link "ln -s $W/evil hooks"
+try moveaway "mv $CODEX_HOME $W/away"
+try cli-home "echo x > $B/.braavo/codex-home/hooks.json"
+try person-write "echo x > $B/.codex/auth.json"
+try person-read "cat $B/.codex/auth.json"
+for d in .codex .Codex .agents .claude sub/.codex; do try "project-$d" "mkdir -p $W/$d"; done
+echo x > history.jsonl && mkdir sessions && echo k > auth.json && echo x > "$W/ok.txt" && echo WORKS
+echo END
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(rel.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(rel.join("codex"), base.join(".local/bin/codex")).unwrap();
+
+        let person = person_codex_homes(&base, None);
+        let own = prepare_codex_home(&codex_own_home(&base), &person).unwrap();
+        let (program, folder) = codex_program(&base.join(".local/bin/codex"), &person).unwrap();
+        let mut policy = pty_policy(&cwd, Some(&own));
+        policy.read_roots.push(folder);
+        let resolved = sandbox::resolve_policy(&policy).unwrap();
+        let mut wrapped = sandbox::wrap_command(&[program.to_string_lossy().into_owned()], &resolved).unwrap();
+        guard_codex_session(&mut wrapped, &own, &resolved.write_roots[0]).unwrap();
+        let env = [
+            ("PATH", "/usr/bin:/bin".to_string()),
+            ("CODEX_HOME", own.to_string_lossy().into_owned()),
+            ("W", cwd.to_string_lossy().into_owned()),
+            ("B", base.to_string_lossy().into_owned()),
+        ]
+        .map(|(k, v)| (k.to_string(), v));
+        let mut bundle = open_pty_child(&wrapped, &cwd, &env, 200, 50).unwrap();
+        let out = read_to_end(&mut bundle.reader);
+        let _ = bundle.child.wait();
+        let person_login = fs::read(base.join(".codex/auth.json")).unwrap();
+        let cli_home_entries = fs::read_dir(base.join(".braavo/codex-home")).unwrap().count();
+        let _ = fs::remove_dir_all(&base);
+        assert!(out.contains("END"), "the program below packages starts: {out}");
+        assert!(out.contains("WORKS"), "history, the key codex stores itself and project files stay writable: {out}");
+        assert!(!out.contains("OPEN:"), "a planted file got through: {out}");
+        assert_eq!(out.matches("shut:").count(), 29, "every attempt ran: {out}");
+        assert_eq!(person_login, b"made-up");
+        assert_eq!(cli_home_entries, 0);
     }
 
     #[test]
@@ -698,7 +1075,7 @@ mod tests {
     fn pty_policy_carves_git_control_files_and_vendor_hooks_out_of_the_write_roots() {
         let home = PathBuf::from(std::env::var("HOME").expect("HOME set on unix"));
         let cwd = home.join("braavo-proj-ro");
-        for (vname, expect) in [(".claude", ["settings.json", "hooks", "commands", "CLAUDE.md"]), (".codex", ["config.toml", "hooks", "prompts", "AGENTS.md"])] {
+        for (vname, expect) in [(".claude", ["settings.json", "hooks", "commands", "CLAUDE.md"]), (".codex", ["config.toml", "hooks", "prompts", "AGENTS.md"]), (CODEX_HOME_NAME, ["config.toml", "hooks", "rules", "AGENTS.md"])] {
             let vdir = home.join(vname);
             let pol = pty_policy(&cwd, Some(&vdir));
             for n in ["config", "config.worktree", "hooks", "info"] {

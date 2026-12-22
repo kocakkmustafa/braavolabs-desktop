@@ -535,8 +535,14 @@ fn neutral_prefixes(app: &AppHandle, vendor: &str, bin: &str) -> Vec<PathBuf> {
 /// Read a version line from the resolved binary (`<bin> --version`). This reads
 /// ONLY the binary itself — never a token/login file (rule d). A binary present
 /// but without a working `--version` still counts as installed (version None).
-fn read_version(path: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new(path)
+fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
+    let mut cmd = std::process::Command::new(path);
+    // MAL-10: codex writes into its home even for `--version`: give it an empty throwaway one, never the person's.
+    let throwaway = if vendor == "codex" { Some(tempfile::tempdir().ok()?) } else { None };
+    if let Some(dir) = &throwaway {
+        cmd.env("CODEX_HOME", dir.path());
+    }
+    let out = cmd
         .arg("--version")
         .output()
         .ok()?;
@@ -569,7 +575,7 @@ fn spawn_probe(app: AppHandle, vendor: String) -> Result<VendorProbe, String> {
     match resolved {
         None => Ok(VendorProbe { installed: false, path: None, version: None }),
         Some(path) => {
-            let version = read_version(&path);
+            let version = read_version(vendor.trim(), &path);
             Ok(VendorProbe {
                 installed: true,
                 path: Some(path.to_string_lossy().into_owned()),
@@ -2295,6 +2301,26 @@ fn pty_spawn(
         return Err("codex with your own API key is not supported in the Linux terminal sandbox yet".into());
     }
 
+    // MAL-10: where the session may work and which home codex gets. Checked here (nothing is created) so that a refusal
+    // burns no approval, and again right before the start.
+    let home = app.path().home_dir().map_err(|e| {
+        audit_pty("error", "pty: home dir unresolved");
+        e.to_string()
+    })?;
+    let person_homes = pty::person_codex_homes(&home, std::env::var("CODEX_HOME").ok());
+    if let Err(e) = pty::check_pty_cwd(std::path::Path::new(&cwd), &home, &person_homes) {
+        audit_pty("deny", "MAL-10: PTY cwd in a codex settings folder blocked");
+        return Err(e);
+    }
+    let own_home = pty::codex_own_home(&home);
+    let is_codex = vendor == "codex";
+    if is_codex {
+        if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {
+            audit_pty("deny", "MAL-10: codex own home is not its own folder");
+            return Err(e);
+        }
+    }
+
     // (b) HOST-AUTHORITATIVE cap — BEFORE the token is spent, so a full host never
     //     burns an approval it can't honour (the TS pre-check is only a UI
     //     throttle). No token is touched on this path.
@@ -2349,34 +2375,37 @@ fn pty_spawn(
     //     network ON + write to the vendor state dir). resolve → validate → wrap,
     //     FAIL-CLOSED: a resolution/validation failure or missing launcher refuses
     //     the run (a vendor CLI is never spawned bare/unsandboxed).
-    let home = match app.path().home_dir() {
+    // MAL-10: codex works in its own private home, never in the person's ~/.codex (the forced API login would log out
+    // a saved ChatGPT login there). The sandbox grants the REAL path of that home instead of the person's vendor dir.
+    let codex_home = match is_codex.then(|| pty::prepare_codex_home(&own_home, &person_homes)).transpose() {
         Ok(h) => h,
         Err(e) => {
-            audit_pty("error", "pty: home dir unresolved");
-            return Err(e.to_string());
-        }
-    };
-    // MAL-10: codex works in its own private home, never in the person's ~/.codex (the forced API login would log out
-    // a saved ChatGPT login there). The sandbox grants that own home instead of the person's vendor dir.
-    let codex_home = if vendor == "codex" { Some(pty::codex_own_home(&home)) } else { None };
-    if let Some(h) = &codex_home {
-        if let Err(e) = pty::ensure_private_dir(h) {
-            audit_pty("error", "pty: codex own home could not be created");
+            audit_pty("error", "pty: codex own home refused");
             return Err(e);
         }
-    }
-    let vendor_dir = match &codex_home {
-        Some(h) => Some(h.clone()),
-        None => pty::vendor_state_dir(&vendor, &home),
     };
+    let vendor_dir = codex_home.clone().or_else(|| pty::vendor_state_dir(&vendor, &home));
     let mut policy = pty::pty_policy(&cwd_path, vendor_dir.as_deref());
     // The approved binary may live at a neutral prefix OUTSIDE the system read set
     // (~/.local/bin, ~/.bun/bin, ~/.cargo/bin). Grant read on JUST its parent dir
     // so the sandbox can exec it — process-exec needs file-read on the binary
-    // path; without this a CLI installed under $HOME could not launch.
-    if let Some(parent) = bin_path.parent() {
-        policy.read_roots.push(parent.to_path_buf());
-    }
+    // path; without this a CLI installed under $HOME could not launch. For a codex
+    // installed below ~/.codex/packages that is its release folder only (MAL-10).
+    let bin_path = if is_codex {
+        match pty::codex_program(&bin_path, &person_homes) {
+            Ok((program, folder)) => {
+                policy.read_roots.push(folder);
+                program
+            }
+            Err(e) => {
+                audit_pty("error", "pty: codex program folder refused");
+                return Err(e);
+            }
+        }
+    } else {
+        policy.read_roots.extend(bin_path.parent().map(PathBuf::from));
+        bin_path
+    };
     let resolved = match sandbox::resolve_policy(&policy) {
         Ok(r) => r,
         Err(e) => {
@@ -2387,7 +2416,13 @@ fn pty_spawn(
     let mut argv = vec![bin_path.to_string_lossy().into_owned()];
     argv.extend(pty::forced_login_args(&vendor)); // MAL-10: the own key is the login; put FIRST so the caller's text stays text
     argv.extend(norm_args.clone().unwrap_or_default());
-    let wrapped = match sandbox::wrap_command(&argv, &resolved) {
+    // MAL-10: what a codex session could plant for a later start is read-only (rules behind the profile).
+    let wrapped = match sandbox::wrap_command(&argv, &resolved).and_then(|mut w| {
+        if let Some(h) = &codex_home {
+            pty::guard_codex_session(&mut w, h, &resolved.write_roots[0])?;
+        }
+        Ok(w)
+    }) {
         Ok(w) => w,
         Err(e) => {
             audit_pty("error", "pty: sandbox wrap refused");
@@ -2415,6 +2450,14 @@ fn pty_spawn(
         env.push(("CODEX_HOME".to_string(), h.to_string_lossy().into_owned()));
     }
     env.extend(own_key_env); // MAL-10: the customer's own key variable, only where the table requires it
+
+    // MAL-10: once more right before the start; a link put there since then is not in the sandbox grant either.
+    if is_codex {
+        if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {
+            audit_pty("error", "pty: codex own home changed before the start");
+            return Err(e);
+        }
+    }
 
     // (f) Open the PTY (default 80×24) and spawn the sandbox-wrapped vendor argv.
     let (session_id, reader) = {
