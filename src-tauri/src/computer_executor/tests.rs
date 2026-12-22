@@ -406,6 +406,8 @@ fn only_the_wanted_step_and_only_the_offered_attempt_is_claimed() {
         let d = Desk::new();
         assert_eq!(d.step("step_2").await.unwrap_err(), "this step is not offered to a computer");
         assert_eq!(d.step("../x").await.unwrap_err(), "bad step");
+        let odd = Wanted { run_id: "run_1&stepId=x", step_id: STEP, since: 0 };
+        assert_eq!(d.state.acquire(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), odd).await.unwrap_err(), "bad step");
         assert_eq!(d.server.count("claim"), 0);
         // The session moved on after the offer was read: same attempt, current revision.
         d.server.fault("claim", Status(409));
