@@ -1,14 +1,14 @@
 //! BIL-02 c: the trusted verifier of the platform's signed dispatch for one supervised effect.
 //!
 //! Contract: platform `packages/api/src/modules/run/executor-contract.md`, "Dispatch proof" and
-//! "BIL-02 signed-spend verifier (desktop)". The webview hands over the work answer it received;
-//! nothing in it is believed until the ES256 signature verifies with a dispatch key pinned in
+//! "BIL-02 signed-spend verifier (desktop)". Nothing in the server's work answer is believed until the ES256 signature verifies with a dispatch key pinned in
 //! this build and every signed name is this computer's own. The phone approval is not trusted
 //! directly: the server releases the work only after it was spent, so the pinned key is the one
 //! trust anchor. A refusal here means: do nothing and do not settle.
 //!
-//! OFF: no dispatch key exists yet and no executor client enrolls this computer, so
-//! [`PINNED`] is empty, [`own_executor`] is `None`, and every dispatch is refused.
+//! The work comes from the native executor client (computer_executor.rs), which read and timed it.
+//!
+//! OFF: no dispatch key exists yet, so [`PINNED`] is empty and every dispatch is refused.
 
 use std::fs;
 use std::io::Write;
@@ -35,7 +35,6 @@ pub struct Pin<'a> {
 pub const PINNED: &[Pin<'static>] = &[];
 
 /// Who this computer is to the platform: its enrollment and the assignments it claimed itself.
-#[allow(dead_code)] // filled by the desktop executor client, which is not built; built only by tests
 pub struct Executor {
     pub tenant_id: String,
     pub user_id: String,
@@ -43,15 +42,9 @@ pub struct Executor {
     pub claimed: Vec<String>,
 }
 
-/// This computer's own enrollment. It must come from native state written by the executor client
-/// (enroll, claim), never from the webview. That client does not exist yet.
-pub fn own_executor() -> Option<Executor> {
-    None
-}
-
-/// The `GET /assignments/:id/effect` answer. Fields that are not signed are not read, except
-/// `grant.startWithinMs`, which can only shorten the permit.
-#[derive(Deserialize, Clone)]
+/// The `GET /assignments/:id/effect` answer. Fields that are not signed are not read, except the
+/// grant: it must be there, and `startWithinMs` can only shorten the permit.
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Work {
     status: String,
@@ -68,13 +61,28 @@ pub struct Work {
     grant: Option<Grant>,
 }
 
-#[derive(Deserialize, Clone)]
+impl Work {
+    pub fn effect_id(&self) -> &str {
+        &self.effect_id
+    }
+    pub fn effect_hash(&self) -> &str {
+        &self.effect_hash
+    }
+    pub fn start_within_ms(&self) -> Option<u64> {
+        self.grant.as_ref().map(|g| g.start_within_ms)
+    }
+    pub fn is_attempt(&self, run: &str, step: &str, attempt: &str, session: &str) -> bool {
+        self.run_id == run && self.step_id == step && self.attempt == attempt && self.session_id == session
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Grant {
     start_within_ms: u64,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Proof {
     alg: String,
@@ -88,7 +96,7 @@ struct Proof {
 // The two structs below serialize to the contract's canonical JSON (sorted keys, no whitespace):
 // keep their fields in alphabetical order of the JSON names. A step the
 // server signed without one of the nulls, or with an extra key, has another digest or fails to parse.
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Step {
     input: StepInput,
@@ -96,7 +104,7 @@ struct Step {
     step_index: i64,
 }
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StepInput {
     action_hash: String,
@@ -132,7 +140,7 @@ fn statement(me: &Executor, w: &Work, p: &Proof) -> String {
     .to_string()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -143,18 +151,19 @@ fn point(text: &str) -> Option<Vec<u8>> {
     (0..130).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
-fn is_uuid(s: &str) -> bool {
+pub fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) })
 }
 
-/// Accept `input` only when the attached dispatch is signed by a pinned key for exactly this
-/// computer, claim, approval, action, app, op, point and value, and is still fresh.
-pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_ms: u64) -> Result<Accepted, &'static str> {
+pub const NO_PIN: &str = "no platform dispatch key is pinned in this build";
+pub const NO_GRANT: &str = "the dispatch carries no phone grant";
+
+/// Is this work signed by a pinned key for exactly this computer, claim and step, and still fresh?
+/// Returns the milliseconds left (0 = expired). Says nothing about what the step does.
+pub fn authentic(pins: &[Pin<'_>], me: &Executor, work: &Work, now_ms: u64) -> Result<u64, &'static str> {
     if pins.is_empty() {
-        return Err("no platform dispatch key is pinned in this build");
+        return Err(NO_PIN);
     }
-    let me = me.ok_or("this computer is not enrolled")?;
-    let work = input.dispatch.as_ref().ok_or("no signed dispatch")?;
     let proof = work.proof.as_ref().ok_or("the dispatch is not signed")?;
     let pin = pins.iter().find(|p| p.kid == proof.kid).ok_or("unknown dispatch key")?;
     let key = point(pin.public_key).ok_or("the pinned dispatch key is malformed")?;
@@ -164,7 +173,7 @@ pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_
         // Also the answer for another tenant or user: the text is built from our own.
         return Err("bad dispatch signature");
     }
-    // Signed by the platform from here on. Is it for us, now, and for this exact effect?
+    // Signed by the platform from here on. Is it for us, and now?
     if work.computer_id != me.computer_id {
         return Err("the dispatch is for another computer");
     }
@@ -178,12 +187,23 @@ pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_
     if window.is_none() || proof.issued_at_ms > now_ms.saturating_add(FUTURE_SKEW_MS) {
         return Err("the dispatch window is invalid");
     }
-    let left = proof.expires_at_ms.saturating_sub(now_ms).min(PROOF_TTL_MS).min(input.ttl_ms).min(work.grant.as_ref().map_or(u64::MAX, |g| g.start_within_ms));
-    if left == 0 {
-        return Err("the dispatch expired");
-    }
     if canonical(&work.step).map(|c| hex(&Sha256::digest(c.as_bytes()))).as_ref() != Some(&proof.step_digest) {
         return Err("the step differs from the signed dispatch");
+    }
+    Ok(proof.expires_at_ms.saturating_sub(now_ms).min(PROOF_TTL_MS))
+}
+
+/// Accept `input` only when the attached dispatch is authentic, released under a consumed phone
+/// grant, and names exactly this approval, action, app, op, point and value.
+pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_ms: u64) -> Result<Accepted, &'static str> {
+    if pins.is_empty() {
+        return Err(NO_PIN);
+    }
+    let me = me.ok_or("no released work on this computer")?;
+    let work = input.dispatch.as_ref().ok_or("no signed dispatch")?;
+    let left = authentic(pins, me, work, now_ms)?.min(input.ttl_ms).min(work.start_within_ms().ok_or(NO_GRANT)?);
+    if left == 0 {
+        return Err("the dispatch expired");
     }
     let s = &work.step.input;
     let same = s.kind == "computer.effect" && s.approval_id == input.approval_id && s.action_hash == input.action_hash && s.app == input.app
@@ -210,6 +230,10 @@ pub struct Deadline {
 impl Deadline {
     pub fn after(at: Instant, wall_ms: u64, ttl_ms: u64) -> Self {
         Deadline { at: at + Duration::from_millis(ttl_ms), wall_ms: wall_ms.saturating_add(ttl_ms) }
+    }
+    /// What is left, on whichever clock is further along.
+    pub fn left_ms(&self, now: Instant, wall_ms: u64) -> u64 {
+        (self.at.saturating_duration_since(now).as_millis() as u64).min(self.wall_ms.saturating_sub(wall_ms))
     }
     pub fn passed(&self) -> bool {
         Instant::now() >= self.at || wall_ms() >= self.wall_ms
@@ -240,6 +264,11 @@ pub fn outcome(begun: bool, native: Option<&str>, finished: bool) -> &'static st
         Some(EXPIRED) => "denied",
         Some(_) => "failed",
     }
+}
+
+/// Whether `effect_id` was ever attempted here. In doubt: yes.
+pub fn was_attempted(dir: &Path, effect_id: &str) -> bool {
+    !is_uuid(effect_id) || dir.join(effect_id).try_exists().unwrap_or(true)
 }
 
 /// Record `effect_id` as attempted, durably and before the first input event. One file per id,
@@ -305,6 +334,7 @@ pub(crate) mod tests {
         let mut v = json!({ "status": "unknown", "effectId": EFFECT, "effectHash": "b".repeat(64), "assignmentId": CLAIM, "computerId": COMPUTER,
             "runId": "run_1", "stepId": "step_1", "attempt": "2025-12-22T00:00:00.000Z", "sessionId": "44444444-4444-4444-8444-444444444444",
             "step": { "stepIndex": 2, "name": "Write", "input": step_input(input) },
+            "grant": { "approvalId": "pex_1", "startBy": "2025-12-22T00:01:00.000Z", "startWithinMs": 60_000 },
             "proof": { "alg": "ES256", "kid": "test-1", "stepDigest": "", "issuedAtMs": issued, "expiresAtMs": issued + 60_000, "signature": "" } });
         edit(&mut v);
         let mut work: Work = serde_json::from_value(v).unwrap();
@@ -332,7 +362,7 @@ pub(crate) mod tests {
         assert_eq!(check(&key, &input, NOW + 1).unwrap(), Accepted { effect_id: EFFECT.into(), ttl_ms: 59_999 });
 
         assert_eq!(verify(&[], Some(&me()), &input, NOW).unwrap_err(), "no platform dispatch key is pinned in this build");
-        assert_eq!(verify(&[key.pin()], None, &input, NOW).unwrap_err(), "this computer is not enrolled");
+        assert_eq!(verify(&[key.pin()], None, &input, NOW).unwrap_err(), "no released work on this computer");
         assert_eq!(verify(&[Pin { kid: "other", ..key.pin() }], Some(&me()), &input, NOW).unwrap_err(), "unknown dispatch key");
         assert_eq!(check(&TestKey::new(), &input, NOW).unwrap_err(), "bad dispatch signature");
         for bad in ["", "04", &key.2.to_uppercase(), &key.2[2..]] {
@@ -438,6 +468,7 @@ pub(crate) mod tests {
         assert!(check(&key, &with(NOW, 0, |_| ()), NOW).is_err());
         assert_eq!(check(&key, &with(NOW, 60_000, |v| v["grant"] = json!({ "startWithinMs": 900 })), NOW).unwrap().ttl_ms, 900);
         assert!(check(&key, &with(NOW, 60_000, |v| v["grant"] = json!({ "startWithinMs": 0 })), NOW).is_err());
+        assert_eq!(check(&key, &with(NOW, 60_000, |v| v["grant"] = Value::Null), NOW).unwrap_err(), NO_GRANT);
         for long in [60_001u64, 0] {
             let mut i = effect();
             i.dispatch = Some(signed(&key, &me(), &effect(), NOW, |v| v["proof"]["expiresAtMs"] = (NOW + long).into()));
@@ -458,7 +489,8 @@ pub(crate) mod tests {
     #[test]
     fn matches_the_platform_vector() {
         let v: Value = serde_json::from_str(include_str!("../../src/__tests__/fixtures/dispatch-proof.json")).unwrap();
-        let work: Work = serde_json::from_value(v["work"].clone()).unwrap();
+        let mut work: Work = serde_json::from_value(v["work"].clone()).unwrap();
+        work.grant = Some(Grant { start_within_ms: 60_000 }); // unsigned, so not part of the vector
         assert_eq!(canonical(&work.step).unwrap(), v["canonical"].as_str().unwrap());
         assert_eq!(statement(&me(), &work, work.proof.as_ref().unwrap()), v["statement"].as_str().unwrap());
         let s = work.step.input.clone();
@@ -474,7 +506,6 @@ pub(crate) mod tests {
     #[test]
     fn nothing_is_trusted_in_this_build() {
         assert!(PINNED.is_empty());
-        assert!(own_executor().is_none());
     }
 
     #[test]

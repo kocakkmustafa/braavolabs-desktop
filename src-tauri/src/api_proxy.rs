@@ -1306,6 +1306,66 @@ pub async fn owner_pairing(
     }).await.ok_or_else(|| "Pairing unavailable".into())
 }
 
+// ── Desktop executor client (BIL-02 d) ───────────────────────────────────────
+
+const EXECUTOR: &str = "/executor/v1";
+
+/// The signed-in session one executor turn belongs to. Holds no credential: every request goes
+/// through the gate and is refused once this session has ended.
+pub(crate) struct NativeSession {
+    epoch: u64,
+    base: Url,
+}
+
+/// The account of the stored session and the API it is locked to. `None` = not signed in.
+pub(crate) fn native_session(state: &ApiState, dir: &Path, backend: &dyn SecretBackend) -> Option<(crate::computer_executor::key::Owner, NativeSession)> {
+    // Before the credentials are read: a login that lands after this makes the session stale.
+    let epoch = state.current_epoch();
+    let base = parse_base(&read_locked_base(dir).ok()??).ok()?;
+    let (user, tenant) = claims_of(&gate::session(dir, backend).ok()?.placeholder?)?;
+    let id = |s: Option<String>| s.filter(|s| (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    let owner = crate::computer_executor::key::Owner { api: base.as_str().trim_end_matches('/').to_owned(), tenant_id: id(tenant)?, user_id: id(user)? };
+    Some((owner, NativeSession { epoch, base }))
+}
+
+impl ApiState {
+    pub(crate) fn holds(&self, session: &NativeSession) -> bool {
+        self.current_epoch() == session.epoch
+    }
+}
+
+/// One request below `/executor/v1` with the owner's bearer, refreshed once on a 401 like every
+/// other call. `None` = no answer. A 204 has a null body; so does an unreadable one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
+    let method = Method::from_bytes(method.as_bytes()).ok()?;
+    let url = resolve_url(&session.base, &format!("{EXECUTOR}{path}")).ok()?;
+    let norm = normalized_api_path(&session.base, &url);
+    let p = Prepared { pairing_id: None, dir: dir.to_owned(), base: session.base.clone(), url, method, norm, epoch: session.epoch };
+    let out = || Outgoing { pairing: None, method: p.method.clone(), url: p.url.clone(), body, sse: false, timeout: limit };
+    let before = Masker::snapshot(dir, backend).ok()?;
+    let access = gate::credential_for_send(state, &p, backend, Which::Access).ok()??;
+    let mut resp = gate::send(state, dir, out(), Some(&access), None).await.ok()?;
+    if should_refresh(resp.status(), true, gate::has_refresh(dir, backend).ok()?, &p.norm) {
+        // Never cut short by `limit`: a rotated token that is not stored would sign the user out.
+        if let Ok(Some(fresh)) = refresh(state, &p, backend, Some(&access), gov).await {
+            resp = gate::send(state, dir, out(), Some(&fresh), None).await.ok()?;
+        }
+    }
+    let status = resp.status().as_u16();
+    let raw = gate::read_bounded(resp).await.ok()?;
+    let text = raw.sanitized(&before.union(&Masker::snapshot(dir, backend).ok()?));
+    if state.current_epoch() != session.epoch {
+        return None;
+    }
+    Some((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// Ask the paired phone of this owner session to approve the execution of one assignment's effect.
+pub(crate) async fn executor_ask(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str) -> crate::computer_executor::Ask {
+    owner::enroll::ask_grant(state, dir, backend, session, assignment).await
+}
+
 /// A freshness fence, never a role, bearer or authorization grant.
 #[tauri::command]
 pub fn library_epoch(window: tauri::WebviewWindow, state: State<'_, ApiState>) -> Result<String, String> {
@@ -1365,6 +1425,11 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     if norm.split('/').filter(|part| !part.is_empty()).eq(["auth", "pairing-session"])
         || norm.split('/').find(|part| !part.is_empty()) == Some("device-pairing") {
         return Err("Pairing requires native confirmation".into());
+    }
+    // Enrollment, claims, reports, released work and settlements belong to the native executor client.
+    let mut parts = norm.split('/').filter(|part| !part.is_empty());
+    if parts.next() == Some("executor") && (method != Method::GET || parts.last() == Some("effect")) {
+        return Err("The computer executor is native".into());
     }
     Ok(Prepared { pairing_id, dir: dir.to_path_buf(), base, url, method, norm, epoch })
 }
@@ -1739,6 +1804,7 @@ pub async fn api_stream(
 
 #[cfg(test)]
 mod tests {
+    mod executor;
     pub(super) mod owner_transport;
     use super::*;
 

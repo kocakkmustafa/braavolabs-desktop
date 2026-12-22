@@ -307,6 +307,57 @@ pub(super) async fn recheck(
     flow.until.fetch_min(end, SeqCst);
     flow.current() && flow.bound()
 }
+/// BIL-02 d: ask this owner session's one verified phone for the execution grant of an assignment's
+/// effect (contract `POST /assignments/:id/grant`). Asking grants nothing: the phone decides.
+pub(in crate::api_proxy) async fn ask_grant(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    assignment: &str,
+) -> crate::computer_executor::Ask {
+    use crate::computer_executor::Ask;
+    let found = || {
+        let slot = state.owner.0.lock().ok()?;
+        let lease = slot.as_ref()?;
+        if lease.epoch != session.epoch || lease.base != session.base {
+            return None;
+        }
+        let phase = lease.enrollment.flow()?.phase.lock().ok()?;
+        let Phase::Bound(hash, r) = &*phase else {
+            return None;
+        };
+        let body = json!({"relaySessionId":lease.relay,"surface":"desktop","requestId":crate::computer_executor::random_uuid().ok()?,
+            "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash});
+        Some((lease.id.clone(), body))
+    };
+    let Some((id, body)) = found() else {
+        return Ask::Refused;
+    };
+    let route = format!("{EXECUTOR}/assignments/{assignment}/grant");
+    let permit = Permit {
+        id,
+        issue: false,
+        route: Some(route.clone()),
+    };
+    let Ok(url) = resolve_url(&session.base, &route) else {
+        return Ask::Refused;
+    };
+    let p = Prepared {
+        pairing_id: None,
+        dir: dir.to_owned(),
+        base: session.base.clone(),
+        url,
+        method: Method::POST,
+        norm: route,
+        epoch: session.epoch,
+    };
+    match post_once(state, &p, backend, &body, &permit).await {
+        Some(r) if r.status().is_client_error() => Ask::Refused,
+        // Sent, or it may have been: a second ask could show the owner two prompts.
+        _ => Ask::Sent,
+    }
+}
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Operation {

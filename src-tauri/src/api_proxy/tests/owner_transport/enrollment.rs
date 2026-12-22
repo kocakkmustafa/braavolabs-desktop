@@ -422,3 +422,43 @@ fn verified_review_only_once_after_consent() {
         });
     }
 }
+
+#[test]
+fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
+    use crate::computer_executor::Ask;
+    let (mut s, d, b) = setup();
+    run(async {
+        let at = |epoch| NativeSession { epoch, base: parse_base(BASE).unwrap() };
+        let refused = |_: reqwest::Request| -> reqwest::Response { panic!("nothing may be sent") };
+        // No pairing, and one the phone has not confirmed yet.
+        s.owner_fake = Some(refused);
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Refused);
+        s.owner_fake = Some(responder);
+        review(&s, &d, &b).await;
+        s.owner_fake = Some(refused);
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Refused);
+        s.owner_fake = Some(responder);
+        call(&s, &d, &b, approve()).await.unwrap();
+        call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+        s.owner_fake = Some(refused);
+        assert_eq!(executor_ask(&s, &d, &b, &at(1), "a1").await, Ask::Refused);
+        s.owner_fake = Some(|req| {
+            assert_eq!(req.url().as_str(), format!("{BASE}/executor/v1/assignments/a1/grant"));
+            assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
+            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+            let hash = format!("{:x}", Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes()));
+            assert_eq!(body, json!({"relaySessionId":"relay_one","surface":"desktop","requestId":body["requestId"],"deviceId":"phone","keyId":"key","challengeHash":hash}));
+            assert!(crate::computer_dispatch::is_uuid(body["requestId"].as_str().unwrap()));
+            tauri::http::Response::builder().status(201).body("{}".to_owned()).unwrap().into()
+        });
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Sent);
+        for (status, want) in [(409u16, Ask::Refused), (500, Ask::Sent)] {
+            s.owner_fake = Some(if status == 409 {
+                |_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into()
+            } else {
+                |_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into()
+            });
+            assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, want);
+        }
+    });
+}

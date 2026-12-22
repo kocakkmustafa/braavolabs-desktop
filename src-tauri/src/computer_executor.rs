@@ -1,0 +1,594 @@
+//! BIL-02 d: the desktop executor client. Contract: platform
+//! `packages/api/src/modules/run/executor-contract.md`, "Daemon client duties" and "HTTP transport".
+//!
+//! Everything that carries authority is native: the computer key, the signed statements, the read of
+//! the released work and its clock, the outcome and the signed settlement. The webview only names the
+//! run step the user started here and drives the turn; it never supplies the work or an outcome.
+//!
+//! Rule for every doubt: before the input, do nothing and do not settle; after it may have started,
+//! settle only what is known. An effect id is written to disk before the input
+//! ([`crate::computer_dispatch::spend_once`]) and a lost settlement reply is resolved by resending or
+//! reading back, never by a second input.
+//!
+//! OFF: no dispatch key is pinned, so the commands refuse before they read a key or send anything.
+
+pub mod key;
+
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
+use key::Identity;
+
+pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The answer to one ask for the phone grant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    /// Sent, or it may have been: never ask again for this effect.
+    Sent,
+    /// Nothing reached a phone; it may be asked again.
+    Refused,
+}
+
+/// The network, the clocks and the live control session. Tests bring their own.
+pub trait Port: Send + Sync {
+    /// One request below `/executor/v1`. `None` = no answer.
+    fn call<'a>(&'a self, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Later<'a, Option<(u16, Value)>>;
+    /// Ask the owner's phone for the execution grant of this assignment's effect.
+    fn ask<'a>(&'a self, assignment: &'a str) -> Later<'a, Ask>;
+    /// The same account is signed in and the user's control session still runs.
+    fn live(&self) -> bool;
+    fn wall_ms(&self) -> u64 {
+        dispatch::wall_ms()
+    }
+    fn mono(&self) -> Instant {
+        tokio::time::Instant::now().into_std()
+    }
+}
+
+const NORMAL: Duration = Duration::from_secs(10);
+/// Leaves time for another report within the lease when one stalls.
+const REPORT_LIMIT: Duration = Duration::from_millis(4_500);
+const RETRY: Duration = Duration::from_millis(500);
+const BEATS_APART: u32 = 10; // × RETRY = 5 s
+const LEASE_MS: u64 = 15_000;
+/// How long to wait for the dispatch and the phone. The server's grant ends after 5 min.
+const WAIT: Duration = Duration::from_secs(360);
+
+/// An answer, or `None` when there was none or it proves nothing.
+async fn call(port: &dyn Port, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Option<(u16, Value)> {
+    port.call(method, path, body, limit).await.filter(|(s, _)| *s < 500 && *s != 408 && *s != 429)
+}
+
+fn uuid_text(b: &[u8]) -> String {
+    let h = dispatch::hex(b);
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+pub(crate) fn random_uuid() -> Result<String, &'static str> {
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 16];
+    ring::rand::SystemRandom::new().fill(&mut b).map_err(|_| "no random numbers")?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    Ok(uuid_text(&b))
+}
+
+fn row_id(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Offer {
+    run_id: String,
+    step_id: String,
+    attempt: String,
+    session_id: String,
+    revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offers {
+    offers: Vec<Offer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Claimed {
+    assignment_id: String,
+}
+
+/// Work the server released and native verified, waiting for its one attempt.
+struct Held {
+    work: Work,
+    until: Deadline,
+}
+
+enum Phase {
+    Waiting,
+    Held(Box<Held>),
+    /// The one attempt was begun: Stop no longer ends the reporting.
+    Running(Box<Work>),
+    Over,
+}
+
+/// One claimed step attempt.
+struct Turn {
+    me: Identity,
+    port: Arc<dyn Port>,
+    connection: String,
+    assignment: Mutex<String>,
+    phase: Mutex<Phase>,
+    lost: AtomicBool,
+    /// Stop: the turn belongs to generation `mine` of `generation`.
+    generation: Arc<AtomicU64>,
+    mine: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Turn {
+    fn assignment(&self) -> String {
+        lock(&self.assignment).clone()
+    }
+    fn cancelled(&self) -> bool {
+        self.generation.load(SeqCst) != self.mine || !self.port.live()
+    }
+    /// Why the effect may not begin any more.
+    fn blocked(&self) -> Option<&'static str> {
+        if self.lost.load(SeqCst) {
+            Some("the assignment was lost")
+        } else if self.cancelled() {
+            Some("stopped")
+        } else {
+            None
+        }
+    }
+    /// Whether the assignment is still worth a heartbeat. Work nobody began in time ends here.
+    fn over(&self) -> bool {
+        let mut phase = lock(&self.phase);
+        let end = match &*phase {
+            Phase::Over => true,
+            Phase::Running(_) => false,
+            Phase::Waiting => self.blocked().is_some(),
+            Phase::Held(h) => self.blocked().is_some() || h.until.left_ms(self.port.mono(), self.port.wall_ms()) == 0,
+        };
+        if end {
+            *phase = Phase::Over;
+        }
+        end
+    }
+    fn signed(&self, connection: &str, op: &str, fields: &[Value], mut body: Value) -> Option<Value> {
+        let at = self.port.wall_ms();
+        let mut all = vec![json!(connection)];
+        all.extend_from_slice(fields);
+        all.push(json!(at));
+        let signature = self.me.sign(op, &all)?;
+        let map = body.as_object_mut()?;
+        for (k, v) in [("computerId", json!(self.me.computer_id)), ("keyId", json!(self.me.key_id)), ("connectionId", json!(connection)), ("issuedAtMs", json!(at)), ("signature", json!(signature))] {
+            map.insert(k.into(), v);
+        }
+        Some(body)
+    }
+
+    async fn claim(&self, o: &Offer) -> Option<(u16, Value)> {
+        let fields = [json!(o.run_id), json!(o.step_id), json!(o.attempt), json!(o.session_id), json!(o.revision)];
+        let body = self.signed(&self.connection, "claim", &fields, json!({ "runId": o.run_id, "stepId": o.step_id }))?;
+        call(&*self.port, "POST", "/claims".into(), Some(body), NORMAL).await
+    }
+
+    /// One accepted report, or `false` when the lease is in doubt or lost.
+    async fn beat(&self, sequence: &mut u64, doubt: &mut bool) -> bool {
+        let mut resent = false;
+        loop {
+            let assignment = self.assignment();
+            let Some(body) = self.signed(&self.connection, "report", &[json!(assignment), json!(*sequence), json!("running")],
+                json!({ "assignmentId": assignment, "sequence": *sequence, "event": "running" })) else { return false };
+            // Nothing can run before the first report, so it gets the normal limit.
+            let limit = if *sequence == 1 { NORMAL } else { REPORT_LIMIT };
+            match call(&*self.port, "POST", "/reports".into(), Some(body), limit).await {
+                None => {
+                    *doubt = true;
+                    return false;
+                }
+                Some((200, _)) => {
+                    *sequence += 1;
+                    *doubt = false;
+                    return true;
+                }
+                // A lost race in the server's database is the same 409 as a refusal: send once more.
+                Some((409, _)) if !resent => {
+                    resent = true;
+                    tokio::time::sleep(RETRY).await;
+                }
+                // After a lost reply the server may already hold this sequence.
+                Some((409, _)) if *doubt => {
+                    *doubt = false;
+                    resent = false;
+                    *sequence += 1;
+                }
+                Some(_) => {
+                    self.lost.store(true, SeqCst);
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Acknowledge the claim, then keep the lease alive until the turn is over.
+    async fn start_beating(self: &Arc<Self>) -> Result<(), &'static str> {
+        let (mut sequence, mut doubt) = (1u64, false);
+        for _ in 0..3 {
+            if self.over() || self.beat(&mut sequence, &mut doubt).await || sequence > 1 {
+                break;
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+        if let Some(reason) = self.blocked() {
+            return Err(reason);
+        }
+        if sequence == 1 {
+            return Err("the server did not confirm the assignment");
+        }
+        let turn = self.clone();
+        tokio::spawn(async move {
+            loop {
+                for _ in 0..if doubt { 1 } else { BEATS_APART } {
+                    tokio::time::sleep(RETRY).await;
+                    if turn.over() || turn.lost.load(SeqCst) {
+                        return;
+                    }
+                }
+                turn.beat(&mut sequence, &mut doubt).await;
+            }
+        });
+        Ok(())
+    }
+
+    /// Poll with a fresh signature until the server releases the work under a consumed grant.
+    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer) -> Result<Held, &'static str> {
+        let assignment = self.assignment();
+        let begun = self.port.mono();
+        let (mut asked, mut ask_after) = (false, Duration::from_secs(2));
+        loop {
+            if let Some(reason) = self.blocked() {
+                return Err(reason);
+            }
+            let waited = self.port.mono().saturating_duration_since(begun);
+            if waited > WAIT {
+                return Err("nothing was released in time");
+            }
+            let at = self.port.wall_ms();
+            let signature = self.me.sign("fetch", &[json!(self.connection), json!(assignment), json!(at)]).ok_or("signing failed")?;
+            let path = format!("/assignments/{assignment}/effect?computerId={}&keyId={}&connectionId={}&issuedAtMs={at}&signature={signature}", self.me.computer_id, self.me.key_id, self.connection);
+            // The start window counts from the moment the request was sent.
+            let (sent, sent_wall) = (self.port.mono(), self.port.wall_ms());
+            match call(&*self.port, "GET", path, None, NORMAL).await {
+                Some((200, body)) => {
+                    let work: Work = serde_json::from_value(body).map_err(|_| "the released work could not be read")?;
+                    let me = self.executor();
+                    let proof_ms = dispatch::authentic(pins, &me, &work, self.port.wall_ms())?;
+                    if !work.is_attempt(&offer.run_id, &offer.step_id, &offer.attempt, &offer.session_id) {
+                        return Err("the dispatch is for another attempt");
+                    }
+                    let window = work.start_within_ms().ok_or(dispatch::NO_GRANT)?.min(LEASE_MS);
+                    let until = Deadline::after(sent, sent_wall, window);
+                    if proof_ms == 0 || until.left_ms(self.port.mono(), self.port.wall_ms()) == 0 {
+                        return Err("the dispatch expired");
+                    }
+                    if dispatch::was_attempted(effects, work.effect_id()) {
+                        return Err("this effect was already attempted");
+                    }
+                    return Ok(Held { work, until });
+                }
+                answer @ (None | Some((204, _))) => {
+                    if answer.is_some() && !asked && waited >= ask_after {
+                        asked = self.port.ask(&assignment).await == Ask::Sent;
+                        ask_after = waited + Duration::from_secs(5);
+                    }
+                    tokio::time::sleep(RETRY * 2).await;
+                }
+                Some(_) => return Err("the server refused the read"),
+            }
+        }
+    }
+
+    fn executor(&self) -> Executor {
+        Executor { tenant_id: self.me.owner.tenant_id.clone(), user_id: self.me.owner.user_id.clone(), computer_id: self.me.computer_id.clone(), claimed: vec![self.assignment()] }
+    }
+}
+
+/// What the webview may show and use to drive the turn. Native keeps its own copy of the work.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Released {
+    pub computer_id: String,
+    pub connection_id: String,
+    pub start_within_ms: u64,
+    pub work: Work,
+}
+
+/// The one executor turn of this app, and Stop for it.
+#[derive(Clone, Default)]
+pub struct ExecutorState {
+    turn: Arc<Mutex<Option<Arc<Turn>>>>,
+    generation: Arc<AtomicU64>,
+    busy: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The offered step the user started here.
+pub struct Wanted<'a> {
+    pub run_id: &'a str,
+    pub step_id: &'a str,
+}
+
+impl ExecutorState {
+    fn current(&self) -> Option<Arc<Turn>> {
+        lock(&self.turn).clone()
+    }
+
+    /// Stop waiting and drop released work nobody began. An attempt that has begun is still reported.
+    pub fn stop(&self) {
+        self.generation.fetch_add(1, SeqCst);
+    }
+
+    /// The attempt ended before any input: there is nothing to report and nothing is settled.
+    pub fn give_up(&self) {
+        self.stop();
+        if let Some(turn) = self.current() {
+            let mut phase = lock(&turn.phase);
+            // A second, refused request must not silence an attempt that has begun.
+            if !matches!(&*phase, Phase::Running(_)) {
+                *phase = Phase::Over;
+            }
+        }
+    }
+
+    /// Claim the wanted step and wait for its released work.
+    pub async fn acquire(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path, want: Wanted<'_>) -> Result<Released, &'static str> {
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN); // could never verify: do not take the attempt
+        }
+        if !row_id(want.run_id) || !row_id(want.step_id) {
+            return Err("bad step");
+        }
+        let mine = self.generation.load(SeqCst);
+        let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
+        if self.current().is_some_and(|t| !t.over()) {
+            return Err(BUSY);
+        }
+        let me = key::enroll(backend, &owner, &*port).await?;
+        let turn = Arc::new(Turn { me, port, connection: random_uuid()?, assignment: Default::default(), phase: Mutex::new(Phase::Waiting), lost: AtomicBool::new(false), generation: self.generation.clone(), mine });
+        recover_all(&turn, folder).await;
+        *lock(&self.turn) = Some(turn.clone());
+        let out = Self::run(&turn, pins, folder, want).await;
+        if out.is_err() {
+            *lock(&turn.phase) = Phase::Over;
+        }
+        out
+    }
+
+    async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: Wanted<'_>) -> Result<Released, &'static str> {
+        let mut offer = offered(&*turn.port, &want).await?.ok_or("this step is not offered to a computer")?;
+        let mut answer = None;
+        for tries in 0..3 {
+            if let Some(reason) = turn.blocked() {
+                return Err(reason);
+            }
+            answer = turn.claim(&offer).await;
+            // 409 claimed nothing. The session may only have moved on since the offer was read: sign
+            // the current values, for the same attempt only.
+            if tries == 2 || !matches!(answer, Some((409, _))) {
+                break;
+            }
+            match offered(&*turn.port, &want).await {
+                Ok(Some(next)) if next.attempt == offer.attempt => offer = next,
+                _ => break,
+            }
+        }
+        let (status, body) = answer.ok_or("the claim was not answered")?; // a second claim could only be refused
+        let claimed = (status == 201).then(|| serde_json::from_value::<Claimed>(body).ok()).flatten().filter(|c| dispatch::is_uuid(&c.assignment_id));
+        *lock(&turn.assignment) = claimed.ok_or("the server refused the claim")?.assignment_id;
+        turn.start_beating().await?;
+        let held = turn.release(pins, &folder.join(EFFECTS), &offer).await?;
+        let released = Released { computer_id: turn.me.computer_id.clone(), connection_id: turn.connection.clone(), start_within_ms: held.until.left_ms(turn.port.mono(), turn.port.wall_ms()), work: held.work.clone() };
+        let mut phase = lock(&turn.phase);
+        if !matches!(&*phase, Phase::Waiting) {
+            return Err("stopped"); // the lease is no longer kept alive
+        }
+        *phase = Phase::Held(Box::new(held));
+        Ok(released)
+    }
+
+    /// The held work and what is left of its window, for the native check before arming.
+    pub fn held(&self) -> Option<(Executor, Work, u64)> {
+        let turn = self.current().filter(|t| !t.over())?;
+        let phase = lock(&turn.phase);
+        let Phase::Held(h) = &*phase else { return None };
+        Some((turn.executor(), h.work.clone(), h.until.left_ms(turn.port.mono(), turn.port.wall_ms())))
+    }
+
+    /// Last check of the claim, then `spend` records the effect id. From here on it counts as attempted.
+    pub fn begin(&self, effect_id: &str, spend: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+        let turn = self.current().filter(|t| !t.over()).ok_or("the released work is gone")?;
+        let mut phase = lock(&turn.phase);
+        match std::mem::replace(&mut *phase, Phase::Over) {
+            Phase::Held(h) if h.work.effect_id() == effect_id => {
+                spend()?;
+                *phase = Phase::Running(Box::new(h.work));
+                Ok(())
+            }
+            running @ Phase::Running(_) => {
+                *phase = running;
+                Err("this effect was already attempted".into())
+            }
+            _ => Err("the released work is gone".into()),
+        }
+    }
+
+    /// Record how the attempt ended and return the settlement still to be sent. `None`: it is not
+    /// known whether the input happened (or it was too late), and the effect stays unknown.
+    pub fn finish(&self, folder: &Path, effect_id: &str, outcome: &str) -> Option<impl Future<Output = Settled> + Send + 'static> {
+        let turn = self.current()?;
+        let work = {
+            let mut phase = lock(&turn.phase);
+            let Phase::Running(work) = std::mem::replace(&mut *phase, Phase::Over) else { return None };
+            if work.effect_id() != effect_id || !matches!(outcome, "applied" | "failed") {
+                return None;
+            }
+            *phase = Phase::Running(work.clone()); // the lease is kept until it is settled
+            work
+        };
+        let outcome = if outcome == "applied" { "succeeded" } else { "failed" };
+        let result = json!(["braavo.computer-effect.result", 1, effect_id, work.effect_hash(), outcome]).to_string();
+        let record = Record {
+            effect_id: effect_id.into(), effect_hash: work.effect_hash().into(), assignment_id: turn.assignment(), connection_id: turn.connection.clone(),
+            computer_id: turn.me.computer_id.clone(), outcome: outcome.into(), result_hash: dispatch::hex(&Sha256::digest(result.as_bytes())),
+        };
+        let folder = folder.to_owned();
+        // If the disk fails it is still settled now; after a crash it would stay unknown.
+        let _ = record.save(&folder);
+        Some(async move {
+            let seen = settle(&turn, &record, &folder).await;
+            *lock(&turn.phase) = Phase::Over;
+            seen
+        })
+    }
+
+    /// Send outcomes an earlier run could not deliver. Never runs an effect, never enrolls.
+    pub async fn recover(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<(), &'static str> {
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN);
+        }
+        let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
+        if self.current().is_some_and(|t| !t.over()) {
+            return Err(BUSY);
+        }
+        let Some(me) = key::enrolled(backend, &owner)? else { return Ok(()) };
+        let turn = Turn { me, port, connection: String::new(), assignment: Default::default(), phase: Mutex::new(Phase::Over), lost: AtomicBool::new(false), generation: Default::default(), mine: 0 };
+        recover_all(&turn, folder).await;
+        Ok(())
+    }
+}
+
+const BUSY: &str = "another step is in progress on this computer";
+/// Effect ids that were attempted (computer_dispatch::spend_once), and outcomes not yet confirmed.
+pub const EFFECTS: &str = "computer-effects";
+const SETTLEMENTS: &str = "computer-settlements";
+
+async fn offered(port: &dyn Port, want: &Wanted<'_>) -> Result<Option<Offer>, &'static str> {
+    let (status, body) = call(port, "GET", format!("/offers?runId={}", want.run_id), None, NORMAL).await.ok_or("the server did not answer")?;
+    if status != 200 {
+        return Err("computer execution is not available on this server");
+    }
+    let list: Offers = serde_json::from_value(body).map_err(|_| "the server's answer could not be read")?;
+    Ok(list.offers.into_iter().find(|o| o.run_id == want.run_id && o.step_id == want.step_id))
+}
+
+/// A known outcome on disk until the server confirms it.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    effect_id: String,
+    effect_hash: String,
+    assignment_id: String,
+    connection_id: String,
+    computer_id: String,
+    outcome: String,
+    result_hash: String,
+}
+
+impl Record {
+    fn save(&self, folder: &Path) -> std::io::Result<()> {
+        let dir = folder.join(SETTLEMENTS);
+        fs::create_dir_all(&dir)?;
+        // Whole or not at all: a half-written outcome must not be read after a crash.
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        std::io::Write::write_all(&mut file, &serde_json::to_vec(self)?)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join(format!("{}.json", self.effect_id)))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Settled {
+    Confirmed,
+    /// The server already holds another result, or the owner abandoned the effect.
+    Superseded,
+    /// Not confirmed: kept on disk and sent again later.
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Readback {
+    status: String,
+    effect_id: String,
+    effect_hash: String,
+    assignment_id: String,
+    computer_id: String,
+    outcome: Option<String>,
+    result_hash: Option<String>,
+}
+
+fn read(answer: Option<(u16, Value)>, r: &Record) -> Option<Settled> {
+    let (200, body) = answer? else { return None };
+    let b: Readback = serde_json::from_value(body).ok()?;
+    if b.effect_id != r.effect_id || b.effect_hash != r.effect_hash || b.assignment_id != r.assignment_id || b.computer_id != r.computer_id {
+        return None;
+    }
+    match b.status.as_str() {
+        "settled" if b.outcome.as_ref() == Some(&r.outcome) && b.result_hash.as_ref() == Some(&r.result_hash) => Some(Settled::Confirmed),
+        "settled" | "abandoned" => Some(Settled::Superseded),
+        _ => None,
+    }
+}
+
+/// Resending is safe: the server settles an effect once. The input is never involved.
+async fn settle(turn: &Turn, r: &Record, folder: &Path) -> Settled {
+    for tries in 0..3u32 {
+        tokio::time::sleep(Duration::from_secs(tries.into())).await;
+        let fields = [json!(r.assignment_id), json!(r.effect_id), json!(r.effect_hash), json!(r.outcome), json!(r.result_hash)];
+        let Some(body) = turn.signed(&r.connection_id, "settle", &fields, json!({ "effectId": r.effect_id, "outcome": r.outcome, "resultHash": r.result_hash })) else { break };
+        let mut seen = read(call(&*turn.port, "POST", "/settlements".into(), Some(body), NORMAL).await, r);
+        if seen.is_none() {
+            seen = read(call(&*turn.port, "GET", format!("/effects/{}", r.effect_id), None, NORMAL).await, r);
+        }
+        if let Some(seen) = seen {
+            let _ = fs::remove_file(folder.join(SETTLEMENTS).join(format!("{}.json", r.effect_id)));
+            return seen;
+        }
+    }
+    Settled::Unknown
+}
+
+async fn recover_all(turn: &Turn, folder: &Path) {
+    let Ok(dir) = fs::read_dir(folder.join(SETTLEMENTS)) else { return };
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| dispatch::is_uuid(id)) else { continue };
+        let Some(r) = fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<Record>(&b).ok()) else { continue };
+        // Another account's outcome waits for that account.
+        if r.effect_id == id && r.computer_id == turn.me.computer_id {
+            settle(turn, &r, folder).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

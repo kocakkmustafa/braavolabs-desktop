@@ -9,7 +9,7 @@ import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
-import { createDispatchTurn, type DispatchPort } from "./computer-dispatch";
+import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type StepRef } from "./computer-dispatch";
 import { createComputerReview } from "./computer-review";
 import { browserFramePorts, createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
@@ -616,31 +616,45 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     resetSession();
     raise(null);
   }
-  // No default caller. A fresh supervisor is required after every handoff.
-  function supervise<T extends Ticket, C extends Target>(bundle: string, host: Supervisor<T, C>) {
-    const control = session.id;
-    const current = () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
+  const currentFor = (control: string, bundle: string) =>
+    () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
       !stopFailed && !deps.stopping?.() && !savingApps && !handoffPending && !!state &&
       session.id === control && state.session?.controlId === control && state.session.manual === false &&
       // Native starts with controlId === id. A remounted pane cannot attest a rotation.
       (state.session.id === control || (acknowledged?.sessionId === state.session.id && acknowledged.control === control)) &&
       !suspended.has(state.session.id) && target?.sessionId === control && target.id === bundle &&
       now() < sessionUntil && canRead(state, bundle);
-    return turns.supervise(control, bundle, sessionUntil - now(), current, host).then(result => {
+  // No default caller. A fresh supervisor is required after every handoff.
+  function supervise<T extends Ticket, C extends Target>(bundle: string, host: Supervisor<T, C>) {
+    const control = session.id;
+    return turns.supervise(control, bundle, sessionUntil - now(), currentFor(control, bundle), host).then(result => {
       if (!disposed && result === "stalled") raise("agent");
       else if (!disposed && result === "applied" && stallKind === "agent") raise(null);
       return result;
     });
   }
-  // BIL-02 c: one effect the phone approved and the server signed. OFF by default; needs the flag,
-  // an installed port and, natively, a pinned dispatch key. None of the three exists in the app.
-  function applyDispatch(bundle: string, signal: AbortSignal) {
-    const on = (() => {
-      try { return globalThis.localStorage?.getItem("bv.flags.computerEffect") === "1"; }
-      catch { return false; }
-    })();
-    if (!on || !deps.dispatchPort) return Promise.resolve("denied" as const);
-    return supervise(bundle, createDispatchTurn({ port: deps.dispatchPort, invoke, controlId: session.id, bundleId: bundle, signal, now }));
+  // BIL-02 c, d: one effect the phone approved and the server signed. OFF by default: needs the
+  // flag and, natively, a pinned dispatch key, and no key exists. No button starts it yet.
+  const effectsOn = () => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerEffect") === "1"; }
+    catch { return false; }
+  };
+  const effects = deps.dispatchPort ?? nativeDispatchPort(invoke);
+  // Outcomes an earlier run of the app could not deliver. Never an input.
+  if (effectsOn()) void invoke("computer_executor_recover").catch(() => undefined);
+  async function applyDispatch(bundle: string, step: StepRef, signal: AbortSignal) {
+    const control = session.id;
+    const current = currentFor(control, bundle);
+    if (!effectsOn() || signal.aborted || !current()) return "denied" as const;
+    // The phone may take minutes, so the wait comes before the turn and its 60 s. The turn checks
+    // the whole pane again.
+    const released = await effects.next(control, step, signal);
+    if (!released) return "denied" as const;
+    const result = !signal.aborted && current()
+      ? await supervise(bundle, createDispatchTurn({ released, invoke, controlId: control, bundleId: bundle, signal, now }))
+      : "denied" as const;
+    if (result !== "applied") effects.stop();
+    return result;
   }
   /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
   const frame = { ready: () => frames?.ready() ?? Promise.resolve(), sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
