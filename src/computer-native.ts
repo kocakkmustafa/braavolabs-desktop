@@ -1,6 +1,6 @@
-// Native effect adapter for one platform #720 supervised turn (BIL-02). OFF unless the caller
-// supplies a spend verifier; the desktop installs none yet, so nothing here reaches the host in
-// production. Never expose to a model or to IPC. The renderer never decides an effect: it arms
+// Native effect adapter for one platform #720 supervised turn (BIL-02). OFF: its one caller
+// (computer-dispatch.ts) has no port in the app, and native refuses to arm while no platform
+// dispatch key is pinned. Never expose to a model or to IPC. The renderer never decides an effect: it arms
 // a one-use native permit after the signed spend verified, then asks native to apply it. Native
 // repeats control, window, frame, focus and allow-list checks and returns the settlement that is
 // matched against the phone approval.
@@ -23,6 +23,10 @@ export interface NativeSupervisorDeps<T extends Ticket, C extends Target> {
   verifySpend(ticket: T, target: C, signal: AbortSignal): Promise<Proof | null>;
   /** The exact effect this ticket approved. Null = unsupported, refused. */
   effectFor(ticket: T): NativeEffect | null;
+  /** The server's signed work answer for this ticket. Native verifies it before it arms. */
+  dispatchFor?(ticket: T): unknown;
+  /** What native says about the attempt, once. A lost or foreign answer is "uncertain". */
+  settled?(outcome: "applied" | "failed" | "uncertain"): void;
   /** Native control id the pane holds for this turn. */
   controlId: string;
   signal: AbortSignal;
@@ -43,7 +47,7 @@ export function createNativeSupervisor<T extends Ticket, C extends Target>(deps:
       x: effect.x,
       y: effect.y,
       value: effect.value,
-      ...(ttlMs === undefined ? {} : { ttlMs }),
+      ...(ttlMs === undefined ? {} : { ttlMs, dispatch: deps.dispatchFor?.(ticket) }),
     },
   });
   let released = false;
@@ -91,10 +95,13 @@ export function createNativeSupervisor<T extends Ticket, C extends Target>(deps:
       try {
         out = (await invoke("computer_effect_apply", { ...request(ticket, effect), ts: now() })) as Settlement;
       } catch {
+        // Native refuses before any input with a rejection; it can also be a lost reply.
+        deps.settled?.("uncertain");
         return none;
       }
       // Settlement must name this exact approval and action; anything else is not a receipt.
       const matches = out?.approvalId === ticket.approvalId && out.actionHash === ticket.original.actionHash;
+      deps.settled?.(matches && out.applied === true && out.outcome === "applied" ? "applied" : matches && out.applied === false && out.outcome === "failed" ? "failed" : "uncertain");
       return { ...none, applied: matches && out.applied === true && out.outcome === "applied" && !delivery.aborted };
     },
   };

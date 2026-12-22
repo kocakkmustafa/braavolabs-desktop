@@ -1,7 +1,7 @@
 // Internal seam for one platform #720 turn. Never expose to IPC or a model.
 // #720 owns channel authentication, phone decision and committed spend. Only
 // its post-spend callback may invoke dispatch. The native driver is wired in
-// computer-native.ts behind a flag and a trusted spend verifier (none installed).
+// computer-native.ts behind a flag and the native dispatch check (no key pinned).
 export interface Ticket {
   approvalId: string;
   original: { actionHash: string };

@@ -1,0 +1,502 @@
+//! BIL-02 c: the trusted verifier of the platform's signed dispatch for one supervised effect.
+//!
+//! Contract: platform `packages/api/src/modules/run/executor-contract.md`, "Dispatch proof" and
+//! "BIL-02 signed-spend verifier (desktop)". The webview hands over the work answer it received;
+//! nothing in it is believed until the ES256 signature verifies with a dispatch key pinned in
+//! this build and every signed name is this computer's own. The phone approval is not trusted
+//! directly: the server releases the work only after it was spent, so the pinned key is the one
+//! trust anchor. A refusal here means: do nothing and do not settle.
+//!
+//! OFF: no dispatch key exists yet and no executor client enrolls this computer, so
+//! [`PINNED`] is empty, [`own_executor`] is `None`, and every dispatch is refused.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::EffectInput;
+
+/// A platform dispatch public key: raw uncompressed P-256 point, hex `04…`, named by `kid`.
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // no production pin exists; built only by tests
+pub struct Pin<'a> {
+    pub kid: &'a str,
+    pub public_key: &'a str,
+}
+
+/// The dispatch keys this release trusts. Empty until the founder provisions the platform key.
+/// Never filled from the API, a file, the environment or the webview: that would trust the
+/// channel the proof is meant to check. Rotation keeps the old `kid` for one release.
+pub const PINNED: &[Pin<'static>] = &[];
+
+/// Who this computer is to the platform: its enrollment and the assignments it claimed itself.
+#[allow(dead_code)] // filled by the desktop executor client, which is not built; built only by tests
+pub struct Executor {
+    pub tenant_id: String,
+    pub user_id: String,
+    pub computer_id: String,
+    pub claimed: Vec<String>,
+}
+
+/// This computer's own enrollment. It must come from native state written by the executor client
+/// (enroll, claim), never from the webview. That client does not exist yet.
+pub fn own_executor() -> Option<Executor> {
+    None
+}
+
+/// The `GET /assignments/:id/effect` answer. Fields that are not signed are not read, except
+/// `grant.startWithinMs`, which can only shorten the permit.
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    status: String,
+    effect_id: String,
+    effect_hash: String,
+    assignment_id: String,
+    computer_id: String,
+    run_id: String,
+    step_id: String,
+    attempt: String,
+    session_id: String,
+    step: Step,
+    proof: Option<Proof>,
+    grant: Option<Grant>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Grant {
+    start_within_ms: u64,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Proof {
+    alg: String,
+    kid: String,
+    step_digest: String,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    signature: String,
+}
+
+// The two structs below serialize to the contract's canonical JSON (sorted keys, no whitespace):
+// keep their fields in alphabetical order of the JSON names. A step the
+// server signed without one of the nulls, or with an extra key, has another digest or fails to parse.
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Step {
+    input: StepInput,
+    name: String,
+    step_index: i64,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StepInput {
+    action_hash: String,
+    app: String,
+    approval_id: String,
+    kind: String,
+    op: String,
+    value: Option<String>,
+    x: Option<i64>,
+    y: Option<i64>,
+}
+
+const PROOF_TTL_MS: u64 = 60_000;
+const FUTURE_SKEW_MS: u64 = 5_000;
+
+/// What a verified dispatch allows: one attempt of `effect_id`, begun within `ttl_ms`.
+#[derive(Debug, PartialEq)]
+pub struct Accepted {
+    pub effect_id: String,
+    pub ttl_ms: u64,
+}
+
+fn canonical(step: &Step) -> Option<String> {
+    serde_json::to_string(step).ok()
+}
+
+/// The exact signed text: every value the server signed, in the contract's order.
+fn statement(me: &Executor, w: &Work, p: &Proof) -> String {
+    serde_json::json!([
+        "braavo.executor-dispatch", 1, "ES256", p.kid, me.tenant_id, me.user_id, w.computer_id, w.assignment_id, w.effect_id,
+        w.effect_hash, w.run_id, w.step_id, w.attempt, w.session_id, p.step_digest, p.issued_at_ms, p.expires_at_ms
+    ])
+    .to_string()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn point(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 130 || !text.starts_with("04") || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    (0..130).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && s.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) })
+}
+
+/// Accept `input` only when the attached dispatch is signed by a pinned key for exactly this
+/// computer, claim, approval, action, app, op, point and value, and is still fresh.
+pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_ms: u64) -> Result<Accepted, &'static str> {
+    if pins.is_empty() {
+        return Err("no platform dispatch key is pinned in this build");
+    }
+    let me = me.ok_or("this computer is not enrolled")?;
+    let work = input.dispatch.as_ref().ok_or("no signed dispatch")?;
+    let proof = work.proof.as_ref().ok_or("the dispatch is not signed")?;
+    let pin = pins.iter().find(|p| p.kid == proof.kid).ok_or("unknown dispatch key")?;
+    let key = point(pin.public_key).ok_or("the pinned dispatch key is malformed")?;
+    let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&proof.signature).map_err(|_| "bad dispatch signature")?;
+    let text = statement(me, work, proof);
+    if proof.alg != "ES256" || ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key).verify(text.as_bytes(), &signature).is_err() {
+        // Also the answer for another tenant or user: the text is built from our own.
+        return Err("bad dispatch signature");
+    }
+    // Signed by the platform from here on. Is it for us, now, and for this exact effect?
+    if work.computer_id != me.computer_id {
+        return Err("the dispatch is for another computer");
+    }
+    if !me.claimed.contains(&work.assignment_id) {
+        return Err("the dispatch is for an assignment this computer did not claim");
+    }
+    if work.status != "unknown" || !is_uuid(&work.effect_id) {
+        return Err("bad dispatch");
+    }
+    let window = proof.expires_at_ms.checked_sub(proof.issued_at_ms).filter(|w| (1..=PROOF_TTL_MS).contains(w));
+    if window.is_none() || proof.issued_at_ms > now_ms.saturating_add(FUTURE_SKEW_MS) {
+        return Err("the dispatch window is invalid");
+    }
+    let left = proof.expires_at_ms.saturating_sub(now_ms).min(PROOF_TTL_MS).min(input.ttl_ms).min(work.grant.as_ref().map_or(u64::MAX, |g| g.start_within_ms));
+    if left == 0 {
+        return Err("the dispatch expired");
+    }
+    if canonical(&work.step).map(|c| hex(&Sha256::digest(c.as_bytes()))).as_ref() != Some(&proof.step_digest) {
+        return Err("the step differs from the signed dispatch");
+    }
+    let s = &work.step.input;
+    let same = s.kind == "computer.effect" && s.approval_id == input.approval_id && s.action_hash == input.action_hash && s.app == input.app
+        && s.op == input.op && s.x == input.x && s.y == input.y && s.value == input.value;
+    if !same {
+        return Err("the effect differs from the signed dispatch");
+    }
+    Ok(Accepted { effect_id: work.effect_id.clone(), ttl_ms: left })
+}
+
+pub fn wall_ms() -> u64 {
+    // A clock before 1970 reads as "far future", so every dispatch is expired.
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(u64::MAX - FUTURE_SKEW_MS, |d| d.as_millis() as u64)
+}
+
+/// The permit's own clock check, repeated right before the input event: bringing the app forward
+/// takes time, and an effect must not begin after its window. `None` = not a supervised effect.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn in_time(until: Option<Instant>) -> Result<(), String> {
+    match until {
+        Some(t) if Instant::now() >= t => Err("approval expired".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The honest outcome of a native attempt. `failed` promises that no input was sent, because the
+/// owner may run a failed effect again; everything that could have been sent is `uncertain`.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn outcome(op: &str, native: Option<&str>, finished: bool) -> &'static str {
+    match native {
+        None if finished => "applied",
+        None => "uncertain", // sent, but Stop or a takeover landed before it was recorded
+        Some(_) if matches!(op, "type" | "key") => "uncertain", // may have stopped half way
+        // Creating or posting an event failed: the button may already be down.
+        Some(e) if e.starts_with("native worker ended") || e == "mouse event" || e == "scroll event" => "uncertain",
+        Some(_) => "failed",
+    }
+}
+
+const SPENT_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Record `effect_id` as attempted, durably and before the first input event. One file per id,
+/// created exclusively: a second attempt is refused after a restart and in a second running copy
+/// of the app too. Fails closed when it cannot be written.
+pub fn spend_once(dir: &Path, effect_id: &str) -> Result<(), String> {
+    if !is_uuid(effect_id) {
+        return Err("bad effect id".into());
+    }
+    let unsaved = |_| "the effect could not be recorded; nothing was sent".to_string();
+    fs::create_dir_all(dir).map_err(unsaved)?;
+    // Old ids go: their assignment lease (seconds) ended long ago, so no new proof can name them.
+    for old in fs::read_dir(dir).map_err(unsaved)?.flatten() {
+        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a > SPENT_KEEP) && old.file_name().to_str().is_some_and(is_uuid) {
+            let _ = fs::remove_file(old.path());
+        }
+    }
+    let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(dir.join(effect_id)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err("this effect was already attempted".into()),
+        Err(e) => return Err(unsaved(e)),
+    };
+    file.write_all(b"1").and_then(|()| file.sync_all()).map_err(unsaved)?;
+    #[cfg(unix)]
+    fs::File::open(dir).and_then(|d| d.sync_all()).map_err(unsaved)?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    use serde_json::{json, Value};
+
+    pub(crate) const NOW: u64 = 1_766_361_600_000;
+    pub(crate) const EFFECT: &str = "33333333-3333-4333-8333-333333333333";
+    const COMPUTER: &str = "11111111-1111-8111-8111-111111111111";
+    const CLAIM: &str = "22222222-2222-4222-8222-222222222222";
+
+    /// A dispatch key made for this test run only.
+    pub(crate) struct TestKey(EcdsaKeyPair, ring::rand::SystemRandom, String);
+    impl TestKey {
+        pub(crate) fn new() -> Self {
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+            let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+            let public = hex(pair.public_key().as_ref());
+            TestKey(pair, rng, public)
+        }
+        pub(crate) fn pin(&self) -> Pin<'_> {
+            Pin { kid: "test-1", public_key: &self.2 }
+        }
+        fn sign(&self, text: &str) -> String {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.0.sign(&self.1, text.as_bytes()).unwrap())
+        }
+    }
+
+    pub(crate) fn me() -> Executor {
+        Executor { tenant_id: "tenant_1".into(), user_id: "user_1".into(), computer_id: COMPUTER.into(), claimed: vec![CLAIM.into()] }
+    }
+
+    fn step_input(i: &EffectInput) -> Value {
+        json!({ "kind": "computer.effect", "approvalId": i.approval_id, "actionHash": i.action_hash, "app": i.app, "op": i.op, "x": i.x, "y": i.y, "value": i.value })
+    }
+
+    /// The server's answer for `input`, changed by `edit` before it is signed by `key` for `owner`.
+    pub(crate) fn signed(key: &TestKey, owner: &Executor, input: &EffectInput, issued: u64, edit: impl Fn(&mut Value)) -> Work {
+        let mut v = json!({ "status": "unknown", "effectId": EFFECT, "effectHash": "b".repeat(64), "assignmentId": CLAIM, "computerId": COMPUTER,
+            "runId": "run_1", "stepId": "step_1", "attempt": "2025-12-22T00:00:00.000Z", "sessionId": "44444444-4444-4444-8444-444444444444",
+            "step": { "stepIndex": 2, "name": "Write", "input": step_input(input) },
+            "proof": { "alg": "ES256", "kid": "test-1", "stepDigest": "", "issuedAtMs": issued, "expiresAtMs": issued + 60_000, "signature": "" } });
+        edit(&mut v);
+        let mut work: Work = serde_json::from_value(v).unwrap();
+        let digest = hex(&Sha256::digest(canonical(&work.step).unwrap().as_bytes()));
+        let proof = work.proof.as_mut().unwrap();
+        proof.step_digest = digest;
+        let text = statement(owner, &work, work.proof.as_ref().unwrap());
+        work.proof.as_mut().unwrap().signature = key.sign(&text);
+        work
+    }
+
+    pub(crate) fn effect() -> EffectInput {
+        EffectInput { approval_id: "ap1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None }
+    }
+
+    fn check(key: &TestKey, input: &EffectInput, now: u64) -> Result<Accepted, &'static str> {
+        verify(&[key.pin()], Some(&me()), input, now)
+    }
+
+    #[test]
+    fn accepts_only_what_a_pinned_key_signed_for_this_computer() {
+        let key = TestKey::new();
+        let mut input = effect();
+        input.dispatch = Some(signed(&key, &me(), &effect(), NOW, |_| ()));
+        assert_eq!(check(&key, &input, NOW + 1).unwrap(), Accepted { effect_id: EFFECT.into(), ttl_ms: 59_999 });
+
+        assert_eq!(verify(&[], Some(&me()), &input, NOW).unwrap_err(), "no platform dispatch key is pinned in this build");
+        assert_eq!(verify(&[key.pin()], None, &input, NOW).unwrap_err(), "this computer is not enrolled");
+        assert_eq!(verify(&[Pin { kid: "other", ..key.pin() }], Some(&me()), &input, NOW).unwrap_err(), "unknown dispatch key");
+        assert_eq!(check(&TestKey::new(), &input, NOW).unwrap_err(), "bad dispatch signature");
+        for bad in ["", "04", &key.2.to_uppercase(), &key.2[2..]] {
+            assert!(verify(&[Pin { kid: "test-1", public_key: bad }], Some(&me()), &input, NOW).is_err(), "{bad}");
+        }
+        for (tenant, user) in [("tenant_2", "user_1"), ("tenant_1", "user_2")] {
+            let other = Executor { tenant_id: tenant.into(), user_id: user.into(), ..me() };
+            assert_eq!(verify(&[key.pin()], Some(&other), &input, NOW).unwrap_err(), "bad dispatch signature");
+        }
+        let elsewhere = Executor { computer_id: "11111111-1111-8111-8111-111111111112".into(), ..me() };
+        assert_eq!(verify(&[key.pin()], Some(&elsewhere), &input, NOW).unwrap_err(), "the dispatch is for another computer");
+        let unclaimed = Executor { claimed: vec![], ..me() };
+        assert_eq!(verify(&[key.pin()], Some(&unclaimed), &input, NOW).unwrap_err(), "the dispatch is for an assignment this computer did not claim");
+
+        input.dispatch.as_mut().unwrap().proof.as_mut().unwrap().alg = "none".into();
+        assert_eq!(check(&key, &input, NOW).unwrap_err(), "bad dispatch signature");
+        input.dispatch.as_mut().unwrap().proof = None;
+        assert_eq!(check(&key, &input, NOW).unwrap_err(), "the dispatch is not signed");
+        input.dispatch = None;
+        assert_eq!(check(&key, &input, NOW).unwrap_err(), "no signed dispatch");
+    }
+
+    #[test]
+    fn every_signed_field_is_covered_by_the_signature() {
+        let key = TestKey::new();
+        let edits: [fn(&mut Work); 10] = [
+            |w| w.effect_id = "33333333-3333-4333-8333-333333333334".into(),
+            |w| w.effect_hash = "c".repeat(64),
+            |w| w.assignment_id = "22222222-2222-4222-8222-222222222223".into(),
+            |w| w.run_id.push('x'),
+            |w| w.step_id.push('x'),
+            |w| w.attempt.push('x'),
+            |w| w.session_id.push('x'),
+            |w| w.proof.as_mut().unwrap().issued_at_ms += 1,
+            |w| w.proof.as_mut().unwrap().expires_at_ms -= 1,
+            |w| w.proof.as_mut().unwrap().step_digest = "d".repeat(64),
+        ];
+        for (n, edit) in edits.iter().enumerate() {
+            let mut input = effect();
+            let mut work = signed(&key, &me(), &effect(), NOW, |_| ());
+            edit(&mut work);
+            input.dispatch = Some(work);
+            assert_eq!(check(&key, &input, NOW).unwrap_err(), "bad dispatch signature", "edit {n}");
+        }
+    }
+
+    #[test]
+    fn a_different_effect_or_step_is_refused() {
+        let key = TestKey::new();
+        let work = signed(&key, &me(), &effect(), NOW, |_| ());
+        let edits: [fn(&mut EffectInput); 8] = [
+            |i| i.approval_id = "ap2".into(),
+            |i| i.action_hash = "h2".into(),
+            |i| i.app = "com.apple.Mail".into(),
+            |i| i.op = "scroll".into(),
+            |i| i.x = Some(4),
+            |i| i.y = None,
+            |i| i.value = Some("2".into()),
+            |i| i.value = None,
+        ];
+        for (n, edit) in edits.iter().enumerate() {
+            let mut input = effect();
+            input.dispatch = Some(work.clone());
+            edit(&mut input);
+            assert_eq!(check(&key, &input, NOW).unwrap_err(), "the effect differs from the signed dispatch", "edit {n}");
+        }
+        // The step was swapped along with the request, but the signed digest still names the old one.
+        let mut input = effect();
+        input.value = Some("2".into());
+        let mut swapped = work.clone();
+        swapped.step.input.value = Some("2".into());
+        input.dispatch = Some(swapped);
+        assert_eq!(check(&key, &input, NOW).unwrap_err(), "the step differs from the signed dispatch");
+        // A signed step of another kind never becomes a native effect.
+        let mut input = effect();
+        input.dispatch = Some(signed(&key, &me(), &effect(), NOW, |v| v["step"]["input"]["kind"] = "shell".into()));
+        assert_eq!(check(&key, &input, NOW).unwrap_err(), "the effect differs from the signed dispatch");
+        // An empty value and no value are different approvals.
+        let mut none = effect();
+        none.value = None;
+        let mut input = effect();
+        input.value = Some(String::new());
+        input.dispatch = Some(signed(&key, &me(), &none, NOW, |_| ()));
+        assert!(check(&key, &input, NOW).is_err());
+    }
+
+    #[test]
+    fn the_window_is_short_and_only_ever_shrinks() {
+        let key = TestKey::new();
+        let with = |issued: u64, ttl: u64, edit: fn(&mut Value)| {
+            let mut i = effect();
+            i.ttl_ms = ttl;
+            i.dispatch = Some(signed(&key, &me(), &effect(), issued, edit));
+            i
+        };
+        let plain = with(NOW, 60_000, |_| ());
+        assert_eq!(check(&key, &plain, NOW + 59_999).unwrap().ttl_ms, 1);
+        assert_eq!(check(&key, &plain, NOW + 60_000).unwrap_err(), "the dispatch expired");
+        assert_eq!(check(&key, &plain, u64::MAX - FUTURE_SKEW_MS).unwrap_err(), "the dispatch expired");
+        assert_eq!(check(&key, &plain, NOW - 5_000).unwrap().ttl_ms, 60_000);
+        assert_eq!(check(&key, &plain, NOW - 5_001).unwrap_err(), "the dispatch window is invalid");
+        assert_eq!(check(&key, &with(NOW, 7, |_| ()), NOW).unwrap().ttl_ms, 7);
+        assert!(check(&key, &with(NOW, 0, |_| ()), NOW).is_err());
+        assert_eq!(check(&key, &with(NOW, 60_000, |v| v["grant"] = json!({ "startWithinMs": 900 })), NOW).unwrap().ttl_ms, 900);
+        assert!(check(&key, &with(NOW, 60_000, |v| v["grant"] = json!({ "startWithinMs": 0 })), NOW).is_err());
+        for long in [60_001u64, 0] {
+            let mut i = effect();
+            i.dispatch = Some(signed(&key, &me(), &effect(), NOW, |v| v["proof"]["expiresAtMs"] = (NOW + long).into()));
+            assert_eq!(check(&key, &i, NOW).unwrap_err(), "the dispatch window is invalid");
+        }
+        assert!(in_time(None).is_ok());
+        assert!(in_time(Some(Instant::now() + Duration::from_secs(5))).is_ok());
+        assert!(in_time(Some(Instant::now())).is_err());
+    }
+
+    #[test]
+    fn a_settled_answer_and_a_bad_effect_id_are_refused() {
+        let key = TestKey::new();
+        for edit in [(|v| v["status"] = "settled".into()) as fn(&mut Value), |v| v["effectId"] = "../../x".into()] {
+            let mut i = effect();
+            i.dispatch = Some(signed(&key, &me(), &effect(), NOW, edit));
+            assert_eq!(check(&key, &i, NOW).unwrap_err(), "bad dispatch");
+        }
+    }
+
+    #[test]
+    fn matches_the_platform_vector() {
+        let v: Value = serde_json::from_str(include_str!("../../src/__tests__/fixtures/dispatch-proof.json")).unwrap();
+        let work: Work = serde_json::from_value(v["work"].clone()).unwrap();
+        assert_eq!(canonical(&work.step).unwrap(), v["canonical"].as_str().unwrap());
+        assert_eq!(statement(&me(), &work, work.proof.as_ref().unwrap()), v["statement"].as_str().unwrap());
+        let s = work.step.input.clone();
+        let input = EffectInput { approval_id: s.approval_id, action_hash: s.action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
+        let pin = Pin { kid: "test-1", public_key: v["publicKey"].as_str().unwrap() };
+        assert_eq!(verify(&[pin], Some(&me()), &input, NOW).unwrap().effect_id, EFFECT);
+        // An extra key in the step is refused, not ignored.
+        let mut extra = v["work"].clone();
+        extra["step"]["input"]["selector"] = "x".into();
+        assert!(serde_json::from_value::<Work>(extra).is_err());
+    }
+
+    #[test]
+    fn nothing_is_trusted_in_this_build() {
+        assert!(PINNED.is_empty());
+        assert!(own_executor().is_none());
+    }
+
+    #[test]
+    fn an_effect_is_spent_once_across_restarts_and_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("effects");
+        spend_once(&dir, EFFECT).unwrap();
+        assert_eq!(spend_once(&dir, EFFECT).unwrap_err(), "this effect was already attempted");
+        spend_once(&dir, "33333333-3333-4333-8333-333333333334").unwrap();
+        for bad in ["", "../x", "33333333-3333-4333-8333-33333333333G"] {
+            assert_eq!(spend_once(&dir, bad).unwrap_err(), "bad effect id");
+        }
+        let old = SystemTime::now() - SPENT_KEEP - Duration::from_secs(60);
+        fs::File::options().write(true).open(dir.join(EFFECT)).unwrap().set_modified(old).unwrap();
+        fs::write(dir.join("note.txt"), "keep").unwrap();
+        spend_once(&dir, "33333333-3333-4333-8333-333333333335").unwrap();
+        assert!(!dir.join(EFFECT).exists() && dir.join("33333333-3333-4333-8333-333333333334").exists() && dir.join("note.txt").exists());
+        let blocked = tmp.path().join("file");
+        fs::write(&blocked, "").unwrap();
+        assert!(spend_once(&blocked, EFFECT).is_err());
+    }
+
+    #[test]
+    fn failed_promises_that_nothing_was_sent() {
+        assert_eq!(outcome("click", None, true), "applied");
+        assert_eq!(outcome("click", None, false), "uncertain");
+        assert_eq!(outcome("click", Some("preview changed"), true), "failed");
+        assert_eq!(outcome("scroll", Some("approval expired"), false), "failed");
+        for (op, e) in [("type", "x"), ("key", "x"), ("click", "mouse event"), ("scroll", "scroll event"), ("click", "native worker ended: panic")] {
+            assert_eq!(outcome(op, Some(e), true), "uncertain", "{op} {e}");
+        }
+    }
+}

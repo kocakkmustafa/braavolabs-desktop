@@ -230,12 +230,14 @@ impl Session {
 
 /// Longest a spend proof may wait between arming and the effect.
 pub const PERMIT_MAX_SECS: u64 = 60;
-const SETTLED_KEEP: usize = 256;
+const SETTLED_KEEP: usize = 512; // two ids per effect
 
 /// One approved effect, bound to exactly what the phone approved. Armed only after a trusted
 /// spend verifier accepted the signed one-use spend; consumed by exactly one native attempt.
 #[derive(Clone, Debug)]
 pub struct EffectPermit {
+    /// The server's one-use id of this effect (signed in the dispatch).
+    pub effect_id: String,
     pub approval_id: String,
     pub action_hash: String,
     pub control_id: String,
@@ -274,7 +276,7 @@ impl EffectLedger {
     /// the window is not strictly inside the maximum.
     pub fn arm(&mut self, permit: EffectPermit) -> Result<(), &'static str> {
         let now = Instant::now();
-        if permit.approval_id.is_empty() || permit.action_hash.is_empty() || permit.control_id.is_empty() {
+        if permit.effect_id.is_empty() || permit.approval_id.is_empty() || permit.action_hash.is_empty() || permit.control_id.is_empty() {
             return Err("permit is incomplete");
         }
         if permit.expires <= now || permit.expires > now + Duration::from_secs(PERMIT_MAX_SECS) {
@@ -289,6 +291,9 @@ impl EffectLedger {
         if self.settled.contains(&permit.approval_id) {
             return Err("approval already settled");
         }
+        if self.settled.contains(&permit.effect_id) {
+            return Err("effect already settled");
+        }
         self.permit = Some(permit);
         Ok(())
     }
@@ -299,7 +304,7 @@ impl EffectLedger {
         let p = self.permit.take().ok_or("no approved effect")?;
         let live = p.expires > Instant::now();
         let same = p.control_id == control_id && p.app == app && p.op == op && p.x == x && p.y == y && p.value_digest == value_digest(value);
-        self.mark(&p.approval_id);
+        self.mark(&p);
         if !live {
             return Err("approval expired");
         }
@@ -312,7 +317,7 @@ impl EffectLedger {
     /// Drop any pending permit (Stop, handoff, new session). Marks it settled so it cannot return.
     pub fn retire(&mut self) {
         if let Some(p) = self.permit.take() {
-            self.mark(&p.approval_id);
+            self.mark(&p);
         }
     }
 
@@ -324,11 +329,13 @@ impl EffectLedger {
         }
     }
 
-    fn mark(&mut self, id: &str) {
-        if self.settled.len() >= SETTLED_KEEP {
-            self.settled.remove(0);
+    fn mark(&mut self, p: &EffectPermit) {
+        for id in [&p.approval_id, &p.effect_id] {
+            if self.settled.len() >= SETTLED_KEEP {
+                self.settled.remove(0);
+            }
+            self.settled.push(id.clone());
         }
-        self.settled.push(id.to_string());
     }
 }
 
@@ -987,7 +994,7 @@ mod tests {
     use super::*;
 
     fn permit(secs: u64) -> EffectPermit {
-        EffectPermit { approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), expires: Instant::now() + Duration::from_secs(secs) }
+        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), expires: Instant::now() + Duration::from_secs(secs) }
     }
 
     #[test]
@@ -1006,6 +1013,18 @@ mod tests {
     }
 
     #[test]
+    fn one_effect_id_never_arms_twice_under_another_approval() {
+        let mut l = EffectLedger::default();
+        l.arm(permit(30)).unwrap();
+        l.retire();
+        let mut again = permit(30);
+        again.approval_id = "a2".into();
+        assert_eq!(l.arm(again.clone()).unwrap_err(), "effect already settled");
+        again.effect_id.clear();
+        assert_eq!(l.arm(again).unwrap_err(), "permit is incomplete");
+    }
+
+    #[test]
     fn effect_permit_rejects_bad_windows_pending_and_retire() {
         let mut l = EffectLedger::default();
         assert!(l.arm(permit(0)).is_err());
@@ -1016,6 +1035,7 @@ mod tests {
         l.arm(permit(30)).unwrap();
         let mut other = permit(30);
         other.approval_id = "a2".into();
+        other.effect_id = "e2".into();
         assert_eq!(l.arm(other).unwrap_err(), "another effect is pending");
         l.retire();
         assert!(l.take("c1", "com.apple.Notes", "click", Some(4), Some(5), Some("r1")).is_err());
@@ -1031,6 +1051,7 @@ mod tests {
         l.permit = Some(p);
         let mut next = permit(30);
         next.approval_id = "a2".into();
+        next.effect_id = "e2".into();
         l.arm(next).unwrap();
         l.retire();
         assert_eq!(l.arm(permit(30)).unwrap_err(), "approval already settled");
