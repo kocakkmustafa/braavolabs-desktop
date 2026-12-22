@@ -988,6 +988,7 @@
   "computer.work.gone": "This step no longer waits for a computer. Nothing was done on this Mac. Check for tasks again.",
   "computer.work.unreachable": "The server did not answer. Nothing was done on this Mac. Try again later.",
   "computer.work.busy": "Another step is still in progress on this Mac. Wait a moment and try again.",
+  "computer.work.phone": "No phone is connected to approve this step. Nothing was done on this Mac. Pair your phone first, then start the step again.",
   "computer.work.off": "This version cannot run tasks on this Mac yet.",
   "computer.work.forget": "Forget this Mac",
   "computer.work.forgetNote": "Forgetting closes and removes the key this Mac uses for tasks of your account. Starting a task here again makes a new key.",

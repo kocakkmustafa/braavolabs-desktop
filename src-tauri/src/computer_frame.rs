@@ -5,9 +5,10 @@
 //! So the redaction, the encoding and the hash are native: the webview may carry the picture, but
 //! nothing it says about it counts.
 //!
-//! Redaction: one pixel per block of at least [`MIN_CELL`] pixels, at most [`MAX_COLUMNS`] wide, averaged and cut to 16
-//! levels, so the layout stays visible and text, faces and secrets cannot be read. The raw picture
-//! is decoded row by row and never kept. Encoding: 8-bit RGB, not interlaced, only IHDR, IDAT and
+//! Redaction: one pixel per block of at least `MIN_CELL` points (not pixels: a Retina screen has two
+//! per point), at most `MAX_COLUMNS` wide, averaged and cut to 16 levels. The layout stays visible;
+//! text up to twice a block high (48 points) is not readable. Larger lettering can be guessed. The raw
+//! picture is decoded row by row and never kept. Encoding: 8-bit RGB, not interlaced, only IHDR, IDAT and
 //! IEND. Any error means no picture, and then no click the phone could approve.
 
 use serde::Serialize;
@@ -32,15 +33,16 @@ mod make {
     use sha2::{Digest, Sha256};
 
     const MAX_COLUMNS: usize = 64;
-    const MIN_CELL: usize = 16;
+    const MIN_CELL: f64 = 24.0;
     const MAX_EDGE: usize = 2048;
     const MAX_BYTES: usize = 512 * 1024;
     /// Larger captures are refused, not decoded.
     const MAX_SOURCE_PIXELS: usize = 64_000_000;
 
-    /// The redacted picture of the capture `source` (a PNG). None = it cannot be made.
-    pub fn redacted(source: &[u8]) -> Option<Picture> {
-        let (width, height, rgb) = blocks(source)?;
+    /// The redacted picture of the capture `source` (a PNG) with `scale` pixels per point. None = it
+    /// cannot be made.
+    pub fn redacted(source: &[u8], scale: f64) -> Option<Picture> {
+        let (width, height, rgb) = blocks(source, scale)?;
         let png = encode(width, height, &rgb)?;
         Some(Picture {
             sha256: crate::computer_dispatch::hex(&Sha256::digest(&png)),
@@ -51,7 +53,10 @@ mod make {
     }
 
     /// Block averages as 8-bit RGB. Transparency is ignored: the result is opaque.
-    pub(super) fn blocks(source: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    pub(super) fn blocks(source: &[u8], scale: f64) -> Option<(u32, u32, Vec<u8>)> {
+        if !(0.5..=8.0).contains(&scale) {
+            return None; // no screen: the block size would mean nothing
+        }
         let mut decoder = png::Decoder::new(std::io::Cursor::new(source));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder.read_info().ok()?;
@@ -62,7 +67,7 @@ mod make {
         let samples = reader.output_color_type().0.samples();
         // Gray and gray with alpha carry one value for all three colours.
         let (green, blue) = if samples >= 3 { (1, 2) } else { (0, 0) };
-        let cell = MIN_CELL.max(w.div_ceil(MAX_COLUMNS));
+        let cell = ((MIN_CELL * scale).ceil() as usize).max(w.div_ceil(MAX_COLUMNS));
         let (columns, rows) = (w.div_ceil(cell), h.div_ceil(cell));
         if rows > MAX_EDGE {
             return None;
@@ -119,6 +124,9 @@ pub(crate) mod tests {
     use base64::Engine;
     use sha2::{Digest, Sha256};
 
+    /// Pixels per point that make blocks of 16 pixels, for the arithmetic.
+    const S: f64 = 16.0 / 24.0;
+
     pub(crate) fn capture(w: u32, h: u32, color: png::ColorType, pixel: impl Fn(u32, u32) -> Vec<u8>) -> Vec<u8> {
         let mut out = Vec::new();
         let mut e = png::Encoder::new(&mut out, w, h);
@@ -150,10 +158,41 @@ pub(crate) mod tests {
 
     #[test]
     fn text_is_not_readable_in_the_picture() {
-        let (w, h, rgb) = blocks(&text()).unwrap();
+        let (w, h, rgb) = blocks(&text(), S).unwrap();
         assert_eq!((w, h, rgb.len()), (30, 19, 30 * 19 * 3));
         assert!(rgb.iter().all(|v| v % 17 == 0), "16 levels");
         assert!(*rgb.iter().min().unwrap() > 200, "a thin dark line is no dark pixel");
+    }
+
+    /// Seven-segment digits, `height` points high, on a screen with `scale` pixels per point.
+    fn digit(n: usize, height: f64, scale: f64) -> Vec<u8> {
+        const ON: [u8; 10] = [0b1110111, 0b0100100, 0b1011101, 0b1101101, 0b0101110, 0b1101011, 0b1111011, 0b0100101, 0b1111111, 0b1101111];
+        let (w, h) = (height * 0.55 * scale, height * scale);
+        let pen = h / 9.0;
+        capture((240.0 * scale) as u32, (144.0 * scale) as u32, png::ColorType::Rgb, move |x, y| {
+            let (x, y) = (f64::from(x) - 60.0 * scale, f64::from(y) - 50.0 * scale);
+            let inside = (0.0..w).contains(&x) && (0.0..h).contains(&y);
+            let (top, middle, bottom) = (y < pen, (y - h / 2.0).abs() < pen / 2.0, y > h - pen);
+            let (left, right, upper) = (x < pen, x > w - pen, y < h / 2.0);
+            let lit = [top, left && upper, right && upper, middle, left && !upper, right && !upper, bottom];
+            // Bits, lowest first: top, upper left, upper right, middle, lower left, lower right, bottom.
+            let on = [0, 1, 2, 3, 4, 5, 6].iter().any(|&s| lit[s] && ON[n] >> s & 1 == 1);
+            vec![if inside && on { 0 } else { 255 }; 3]
+        })
+    }
+
+    #[test]
+    fn a_large_code_covers_two_by_three_blocks_at_most_on_every_screen() {
+        for scale in [1.0, 2.0, 3.0] {
+            for n in 0..10 {
+                let (w, _, rgb) = blocks(&digit(n, 35.0, scale), scale).unwrap();
+                assert_eq!(w, 10, "24 points per block at scale {scale}");
+                let touched: Vec<usize> = rgb.chunks(3).enumerate().filter(|(_, p)| p[0] < 255).map(|(i, _)| i).collect();
+                let rows: std::collections::BTreeSet<usize> = touched.iter().map(|i| i / 10).collect();
+                assert!(touched.len() <= 4 && rows.len() <= 2, "{n} at {scale}: {touched:?}");
+            }
+        }
+        assert!([0.0, 0.1, 9.0, f64::NAN, f64::INFINITY].iter().all(|s| blocks(&text(), *s).is_none()));
     }
 
     #[test]
@@ -165,16 +204,16 @@ pub(crate) mod tests {
             (true, false) => vec![if x < 8 { 255 } else { 0 }, 34, 17],
             (false, false) => vec![255, 255, 255],
         });
-        let (w, h, rgb) = blocks(&source).unwrap();
+        let (w, h, rgb) = blocks(&source, S).unwrap();
         assert_eq!((w, h), (2, 2));
         assert_eq!(rgb, [102, 0, 255, 0, 17, 0, 136, 34, 17, 255, 255, 255]);
     }
 
     #[test]
     fn a_wide_capture_has_at_most_64_columns_and_other_colour_types_work() {
-        let (w, h, _) = blocks(&capture(1601, 30, png::ColorType::Rgb, |_, _| vec![1, 2, 3])).unwrap();
+        let (w, h, _) = blocks(&capture(1601, 30, png::ColorType::Rgb, |_, _| vec![1, 2, 3]), S).unwrap();
         assert_eq!((w, h), (62, 2));
-        let (_, _, gray) = blocks(&capture(16, 16, png::ColorType::GrayscaleAlpha, |_, _| vec![170, 0])).unwrap();
+        let (_, _, gray) = blocks(&capture(16, 16, png::ColorType::GrayscaleAlpha, |_, _| vec![170, 0]), S).unwrap();
         assert_eq!(gray, [170, 170, 170], "transparency is ignored");
         // 16 bits per sample, as a wide-gamut screen gives.
         let mut deep = Vec::new();
@@ -184,13 +223,13 @@ pub(crate) mod tests {
         let mut writer = e.write_header().unwrap();
         writer.write_image_data(&[0x88u8, 0x12].repeat(16 * 16 * 4)).unwrap();
         writer.finish().unwrap();
-        assert_eq!(blocks(&deep).unwrap().2, [136, 136, 136]);
+        assert_eq!(blocks(&deep, S).unwrap().2, [136, 136, 136]);
     }
 
     #[test]
     fn the_picture_is_the_strict_png_the_platform_accepts_and_the_hash_is_of_its_bytes() {
         let raw = text();
-        let picture = redacted(&raw).unwrap();
+        let picture = redacted(&raw, S).unwrap();
         let png = base64::engine::general_purpose::STANDARD.decode(&picture.png_base64).unwrap();
         let parts = chunks(&png);
         assert_eq!(parts.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["IHDR", "IDAT", "IEND"]);
@@ -201,25 +240,25 @@ pub(crate) mod tests {
         let mut reader = png::Decoder::new(std::io::Cursor::new(&png)).read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut pixels).unwrap();
-        assert_eq!((picture.width, picture.height, pixels), blocks(&raw).unwrap());
-        assert_eq!(redacted(&raw).unwrap(), picture, "the same capture gives the same hash");
+        assert_eq!((picture.width, picture.height, pixels), blocks(&raw, S).unwrap());
+        assert_eq!(redacted(&raw, S).unwrap(), picture, "the same capture gives the same hash");
     }
 
     #[test]
     fn what_cannot_be_read_whole_gives_no_picture() {
         let raw = text();
         for bad in [&b""[..], b"not a png", &raw[..raw.len() / 2], &raw[..40]] {
-            assert!(redacted(bad).is_none(), "{} bytes", bad.len());
+            assert!(redacted(bad, S).is_none(), "{} bytes", bad.len());
         }
         let mut damaged = raw.clone();
         let middle = damaged.len() / 2;
         damaged[middle] ^= 0xff;
-        assert!(redacted(&damaged).is_none());
+        assert!(redacted(&damaged, S).is_none());
         // The size is refused from the header, before any pixel is read.
         let mut huge = capture(16, 16, png::ColorType::Rgb, |_, _| vec![0; 3]);
         huge[16..20].copy_from_slice(&8001u32.to_be_bytes());
         huge[20..24].copy_from_slice(&8000u32.to_be_bytes());
-        assert!(redacted(&huge).is_none());
+        assert!(redacted(&huge, S).is_none());
     }
 
     #[test]

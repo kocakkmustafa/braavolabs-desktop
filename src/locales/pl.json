@@ -1013,6 +1013,7 @@
   "computer.work.gone": "Ten krok nie czeka już na komputer. Na tym Macu nic nie zrobiono. Sprawdź zadania ponownie.",
   "computer.work.unreachable": "Serwer nie odpowiedział. Na tym Macu nic nie zrobiono. Spróbuj ponownie później.",
   "computer.work.busy": "Na tym Macu trwa jeszcze inny krok. Poczekaj chwilę i spróbuj ponownie.",
+  "computer.work.phone": "Żaden telefon nie jest połączony, aby zatwierdzić ten krok. Na tym Macu nic nie zrobiono. Najpierw sparuj telefon, a potem uruchom krok ponownie.",
   "computer.work.off": "Ta wersja nie może jeszcze wykonywać zadań na tym Macu.",
   "computer.work.forget": "Zapomnij tego Maca",
   "computer.work.forgetNote": "Zapomnienie zamyka i usuwa klucz, którego ten Mac używa do zadań Twojego konta. Ponowne uruchomienie zadania tutaj tworzy nowy klucz.",

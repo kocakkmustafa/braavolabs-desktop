@@ -50,6 +50,10 @@ pub trait Port: Send + Sync {
     fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> Later<'a, Ask>;
     /// The same account is signed in and the user's control session still runs.
     fn live(&self) -> bool;
+    /// A phone is connected that could be asked. Without one a claim would only use the attempt up.
+    fn phone(&self) -> bool {
+        true
+    }
     fn wall_ms(&self) -> u64 {
         dispatch::wall_ms()
     }
@@ -67,6 +71,8 @@ const BEATS_APART: u32 = 10; // × RETRY = 5 s
 const LEASE_MS: u64 = 15_000;
 /// How long to wait for the dispatch and the phone. The server's grant ends after 5 min.
 const WAIT: Duration = Duration::from_secs(360);
+/// A click needs a preview younger than this (`Session::take_preview`): a later yes is no use.
+const CLICK_WAIT: Duration = Duration::from_secs(60);
 
 /// An answer, or `None` when there was none or it proves nothing.
 async fn call(port: &dyn Port, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Option<(u16, Value)> {
@@ -295,7 +301,7 @@ impl Turn {
     }
 
     /// Poll with a fresh signature until the server releases the work under a consumed grant.
-    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer) -> Result<Held, &'static str> {
+    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer, want: &Chosen) -> Result<Held, &'static str> {
         let assignment = self.assignment();
         let begun = self.port.mono();
         let (mut asked, mut ask_after) = (false, Duration::from_secs(2));
@@ -305,7 +311,7 @@ impl Turn {
                 return Err(reason);
             }
             let waited = self.port.mono().saturating_duration_since(begun);
-            if waited > WAIT {
+            if waited > if want.op == "click" { CLICK_WAIT } else { WAIT } {
                 return Err("nothing was released in time");
             }
             let at = self.port.wall_ms();
@@ -320,6 +326,9 @@ impl Turn {
                     let proof_ms = dispatch::authentic(pins, &me, &work, self.port.wall_ms())?;
                     if !work.is_attempt(&offer.run_id, &offer.step_id, &offer.attempt, &offer.session_id) {
                         return Err("the dispatch is for another attempt");
+                    }
+                    if !work.is_shown(&want.app, &want.op, &want.step) {
+                        return Err("the work is not the step that was shown");
                     }
                     let window = work.start_within_ms().ok_or(dispatch::NO_GRANT)?.min(LEASE_MS);
                     let until = Deadline::after(sent, sent_wall, window);
@@ -375,10 +384,19 @@ pub struct ExecutorState {
     recovering: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// The offered step the user started here.
-pub struct Wanted<'a> {
-    pub run_id: &'a str,
-    pub step_id: &'a str,
+/// The offered step the user started here, as the start screen showed it.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Chosen {
+    pub run_id: String,
+    pub step_id: String,
+    pub app: String,
+    pub op: String,
+    pub step: String,
+}
+
+pub struct Wanted {
+    pub chosen: Chosen,
     /// [`ExecutorState::now`] when the user started it: a Stop since then counts.
     pub since: u64,
 }
@@ -410,29 +428,32 @@ impl ExecutorState {
     }
 
     /// Claim the wanted step and wait for its released work.
-    pub async fn acquire(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path, want: Wanted<'_>) -> Result<Released, &'static str> {
+    pub async fn acquire(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path, want: Wanted) -> Result<Released, &'static str> {
         if pins.is_empty() {
             return Err(dispatch::NO_PIN); // could never verify: do not take the attempt
         }
-        if !row_id(want.run_id) || !row_id(want.step_id) {
+        if !row_id(&want.chosen.run_id) || !row_id(&want.chosen.step_id) {
             return Err("bad step");
         }
         let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
         if self.current().is_some_and(|t| !t.over()) {
             return Err(BUSY);
         }
+        if !port.phone() {
+            return Err(NO_PHONE);
+        }
         let me = key::enroll(backend, &owner, &*port).await?;
         let turn = Arc::new(Turn { me, port, connection: random_uuid()?, assignment: Default::default(), phase: Mutex::new(Phase::Waiting), lost: AtomicBool::new(false), generation: self.generation.clone(), mine: want.since });
         *lock(&self.turn) = Some(turn.clone());
-        let out = Self::run(&turn, pins, folder, want).await;
+        let out = Self::run(&turn, pins, folder, &want.chosen).await;
         if out.is_err() {
             *lock(&turn.phase) = Phase::Over;
         }
         out
     }
 
-    async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: Wanted<'_>) -> Result<Released, &'static str> {
-        let mut offer = offered(&*turn.port, &want).await?.ok_or("this step is not offered to a computer")?;
+    async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen) -> Result<Released, &'static str> {
+        let mut offer = offered(&*turn.port, want).await?.ok_or("this step is not offered to a computer")?;
         let mut answer = None;
         for tries in 0..3 {
             if let Some(reason) = turn.blocked() {
@@ -444,7 +465,7 @@ impl ExecutorState {
             if tries == 2 || !matches!(answer, Some((409, _))) {
                 break;
             }
-            match offered(&*turn.port, &want).await {
+            match offered(&*turn.port, want).await {
                 Ok(Some(next)) if next.attempt == offer.attempt => offer = next,
                 _ => break,
             }
@@ -453,7 +474,7 @@ impl ExecutorState {
         let claimed = (status == 201).then(|| serde_json::from_value::<Claimed>(body).ok()).flatten().filter(|c| dispatch::is_uuid(&c.assignment_id));
         *lock(&turn.assignment) = claimed.ok_or("the server refused the claim")?.assignment_id;
         turn.start_beating().await?;
-        let held = turn.release(pins, &folder.join(EFFECTS), &offer).await?;
+        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want).await?;
         let released = Released { computer_id: turn.me.computer_id.clone(), connection_id: turn.connection.clone(), start_within_ms: held.until.left_ms(turn.port.mono(), turn.port.wall_ms()), work: held.work.clone() };
         let mut phase = lock(&turn.phase);
         if !matches!(&*phase, Phase::Waiting) {
@@ -564,20 +585,20 @@ pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<Vec<Wa
     if pins.is_empty() {
         return Err(dispatch::NO_PIN);
     }
-    let short = |s: String| s.chars().take(200).collect::<String>();
     Ok(offers(port, "/offers".into()).await?.into_iter().map(|o| {
         let effect = o.about.effect.filter(|e| matches!(e.op.as_str(), "click" | "type" | "key" | "scroll"));
         let (app, op) = effect.map(|e| (e.app, e.op)).unzip();
-        Waiting { run_id: o.run_id, step_id: o.step_id, task: short(o.about.task), step: short(o.about.step), app, op }
+        Waiting { run_id: o.run_id, step_id: o.step_id, task: dispatch::short(&o.about.task), step: dispatch::short(&o.about.step), app, op }
     }).collect())
 }
 
+const NO_PHONE: &str = "no phone is connected to approve the step";
 const BUSY: &str = "another step is in progress on this computer";
 /// Effect ids that were attempted (computer_dispatch::spend_once), and outcomes not yet confirmed.
 pub const EFFECTS: &str = "computer-effects";
 const SETTLEMENTS: &str = "computer-settlements";
 
-async fn offered(port: &dyn Port, want: &Wanted<'_>) -> Result<Option<Offer>, &'static str> {
+async fn offered(port: &dyn Port, want: &Chosen) -> Result<Option<Offer>, &'static str> {
     Ok(offers(port, format!("/offers?runId={}", want.run_id)).await?.into_iter().find(|o| o.run_id == want.run_id && o.step_id == want.step_id))
 }
 

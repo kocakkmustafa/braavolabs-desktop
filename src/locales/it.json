@@ -1013,6 +1013,7 @@
   "computer.work.gone": "Questo passaggio non attende più un computer. Su questo Mac non è stato fatto nulla. Cerca di nuovo le attività.",
   "computer.work.unreachable": "Il server non ha risposto. Su questo Mac non è stato fatto nulla. Riprova più tardi.",
   "computer.work.busy": "Un altro passaggio è ancora in corso su questo Mac. Attendi un momento e riprova.",
+  "computer.work.phone": "Nessun telefono è collegato per approvare questo passaggio. Su questo Mac non è stato fatto nulla. Associa prima il telefono, poi avvia di nuovo il passaggio.",
   "computer.work.off": "Questa versione non può ancora eseguire attività su questo Mac.",
   "computer.work.forget": "Dimentica questo Mac",
   "computer.work.forgetNote": "Dimenticarlo chiude e rimuove la chiave che questo Mac usa per le attività del tuo account. Avviare di nuovo un’attività qui crea una nuova chiave.",

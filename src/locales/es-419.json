@@ -988,6 +988,7 @@
   "computer.work.gone": "Este paso ya no espera un equipo. No se hizo nada en este Mac. Vuelve a buscar tareas.",
   "computer.work.unreachable": "El servidor no respondió. No se hizo nada en este Mac. Inténtalo más tarde.",
   "computer.work.busy": "Otro paso sigue en curso en este Mac. Espera un momento e inténtalo de nuevo.",
+  "computer.work.phone": "No hay ningún teléfono conectado para aprobar este paso. No se hizo nada en este Mac. Vincula primero tu teléfono y vuelve a iniciar el paso.",
   "computer.work.off": "Esta versión aún no puede ejecutar tareas en este Mac.",
   "computer.work.forget": "Olvidar este Mac",
   "computer.work.forgetNote": "Al olvidarlo se cierra y elimina la clave que este Mac usa para las tareas de tu cuenta. Si vuelves a iniciar una tarea aquí, se crea una clave nueva.",

@@ -1363,6 +1363,11 @@ pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn Se
 }
 
 /// Ask the paired phone of this owner session to approve the execution of one assignment's effect.
+/// Whether a verified phone of this session can be asked now.
+pub(crate) fn executor_phone(state: &ApiState, session: &NativeSession) -> bool {
+    owner::enroll::phone_ready(state, session)
+}
+
 pub(crate) async fn executor_ask(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str, request: &str) -> crate::computer_executor::Ask {
     owner::enroll::ask_grant(state, dir, backend, session, assignment, request).await
 }

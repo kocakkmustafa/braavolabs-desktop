@@ -24,7 +24,7 @@ export interface ComputerStatus {
   screenRecording: boolean;
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
-  session: { controlId?: string; manual?: boolean; id: string; actions: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
+  session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
 }
 
 /** The host command for an already-gated action: the same fields the gate bound. */
@@ -179,7 +179,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     session.readGranted = false;
     clearPreview();
     raise(null);
+    work?.update();
   };
+  const revisionOf = (s: ComputerStatus["session"]) => s?.revision ?? s?.actions;
   const active = (s: ComputerStatus["session"]) =>
     !!s && s.remainingSecs > 0 && s.actions < s.maxActions;
   const canRead = (s: ComputerStatus, id: string) =>
@@ -336,6 +338,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           session.id = "";
           session.readGranted = false;
           review?.suspend();
+          work?.update();
           let error: string | undefined;
           const stuck = setTimeout(() => { if (!disposed && handoffPending === transfer) raise(manual ? "return" : "take"); }, HANDOFF_STALL_MS);
           try {
@@ -441,7 +444,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (!sameTransfer && lastScope && lastScope !== nextScope) discardPreview();
       lastScope = nextScope;
       const revision = clickTarget?.revision ?? pendingRevision;
-      if (revision !== undefined && revision !== fresh.session?.actions) expirePreview();
+      if (revision !== undefined && revision !== revisionOf(fresh.session)) expirePreview();
       if (!active(fresh.session) || (!sameTransfer && authority(fresh.session) !== (recheckingId || session.id)) || !fresh.supported) {
         resetSession();
       } else if (previewApp && !canRead(fresh, previewApp)) {
@@ -501,7 +504,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const { pointsWidth: width, pointsHeight: height, revision } = out.result;
       if (stepEnabled && (!width || !height || width <= 0 || height <= 0 || !Number.isFinite(width + height)
         || !deadline || now() >= deadline || !Number.isSafeInteger(revision)
-        || !revision || revision !== state.session?.actions)) { expirePreview(); return; }
+        || !revision || revision !== revisionOf(state.session))) { expirePreview(); return; }
       // The redacted copy native made of this capture. Its age counts from before the capture.
       frames?.capture(out.result.picture, deadline - PREVIEW_MS);
       shot.src = `data:image/png;base64,${pendingPng}`;
@@ -540,7 +543,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (!event.isTrusted || !selected || selected !== down || event.button !== 0 || shot.hidden || !shot.complete || !shot.naturalWidth
         || disposed || stopping || stopFailed || deps.stopping?.() || savingApps || handoffPending
         || !session.id || !state || !canRead(state, selected.app.bundleId)
-        || state.session?.actions !== selected.revision || previewApp !== selected.app.bundleId) return;
+        || revisionOf(state.session) !== selected.revision || previewApp !== selected.app.bundleId) return;
       const rect = shot.getBoundingClientRect();
       const x = Math.floor((event.clientX - rect.left) * selected.width / rect.width);
       const y = Math.floor((event.clientY - rect.top) * selected.height / rect.height);
@@ -608,6 +611,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       session.readGranted = false;
       clearPreview();
       review.suspend();
+      work?.update();
     } else {
       if (shot.hidden && !statusFailed) return;
       resetSession();
@@ -682,6 +686,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         clearPreview();
         target = { sessionId: session.id, id: bundle };
         clearTimeout(expiry);
+        // The status is older than its countdown: draw what is left now, never the old rest again.
+        if (state.session) state.session.remainingSecs = Math.max(0, Math.floor((sessionUntil - now()) / 1000));
         renderSession(state);
       }
       return applyDispatch(bundle, step, signal, progress);

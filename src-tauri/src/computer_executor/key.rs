@@ -129,7 +129,8 @@ pub enum Forgotten {
 
 /// Close this account's key on the server and remove it here. First of all it is marked as not
 /// enrolled, the state a lost enrollment leaves too: whatever happens after that, a crash included,
-/// the key signs nothing again and is closed before there is another. Returns the computer it named.
+/// the key signs nothing again and is closed before there is another. Returns the computer it named:
+/// in every case its undelivered outcomes can never be sent.
 pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port) -> Result<(Forgotten, Option<String>), &'static str> {
     let mut record = match load(backend, owner) {
         Ok(Some((record, _))) => record,
@@ -145,7 +146,7 @@ pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port)
     // 409 also means that the server never had it, or closed it before.
     match call(port, "DELETE", format!("/computers/{}", record.computer_id), None, NORMAL).await {
         Some((200 | 409, _)) => remove(backend, owner).map(|()| (Forgotten::Removed, Some(record.computer_id))),
-        _ => Ok((Forgotten::Unconfirmed, None)),
+        _ => Ok((Forgotten::Unconfirmed, Some(record.computer_id))),
     }
 }
 

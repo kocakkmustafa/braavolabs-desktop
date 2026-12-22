@@ -1013,6 +1013,7 @@
   "computer.work.gone": "该步骤已不再等待电脑。此 Mac 上未执行任何操作。请重新检查任务。",
   "computer.work.unreachable": "服务器没有响应。此 Mac 上未执行任何操作。请稍后重试。",
   "computer.work.busy": "此 Mac 上仍有另一个步骤正在进行。请稍候再试。",
+  "computer.work.phone": "没有已连接的手机可批准此步骤。此 Mac 上未执行任何操作。请先配对手机，然后重新启动该步骤。",
   "computer.work.off": "此版本尚不能在此 Mac 上运行任务。",
   "computer.work.forget": "忘记此 Mac",
   "computer.work.forgetNote": "忘记会关闭并删除此 Mac 用于您账户任务的密钥。再次在此启动任务会生成新密钥。",

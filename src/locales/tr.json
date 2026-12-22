@@ -988,6 +988,7 @@
   "computer.work.gone": "Bu adım artık bir bilgisayar beklemiyor. Bu Mac’te hiçbir şey yapılmadı. Görevleri yeniden denetleyin.",
   "computer.work.unreachable": "Sunucu yanıt vermedi. Bu Mac’te hiçbir şey yapılmadı. Daha sonra yeniden deneyin.",
   "computer.work.busy": "Bu Mac’te başka bir adım hâlâ sürüyor. Biraz bekleyip yeniden deneyin.",
+  "computer.work.phone": "Bu adımı onaylayacak bağlı bir telefon yok. Bu Mac’te hiçbir şey yapılmadı. Önce telefonunuzu eşleştirin, ardından adımı yeniden başlatın.",
   "computer.work.off": "Bu sürüm bu Mac’te henüz görev çalıştıramaz.",
   "computer.work.forget": "Bu Mac’i unut",
   "computer.work.forgetNote": "Unutmak, bu Mac’in hesabınızın görevleri için kullandığı anahtarı kapatır ve siler. Burada yeniden görev başlatmak yeni bir anahtar oluşturur.",

@@ -5,7 +5,9 @@ import type { Refusal, StepRef } from "./computer-dispatch";
 import type { Translator } from "./i18n";
 
 const OPS = ["click", "type", "key", "scroll"] as const;
-export interface WaitingStep extends StepRef {
+export interface WaitingStep {
+  runId: string;
+  stepId: string;
   task: string;
   step: string;
   /** Null: a step this app cannot carry out. */
@@ -99,7 +101,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       steps = found;
       if (!found.length) say(t("computer.work.none"));
     } catch (e) {
-      if (!disposed) say(t(`computer.work.${/no platform dispatch key/.test(String(e)) ? "off" : "unreachable"}`), true);
+      if (!disposed) say(t(`computer.work.${/no platform dispatch key|not available on this server/.test(String(e)) ? "off" : "unreachable"}`), true);
     } finally {
       working = false;
       if (!disposed) render();
@@ -107,18 +109,18 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   }
 
   async function run(step: WaitingStep): Promise<void> {
-    if (disposed || working || running || !step.app || deps.appName(step.app) === null) return;
+    if (disposed || working || running || !step.app || !step.op || deps.appName(step.app) === null) return;
     const mine = new AbortController();
     running = mine;
     const app = deps.appName(step.app) ?? step.app;
-    let why: Refusal = "refused";
+    let why = "refused" as Refusal; // set by the callback below
     let untouched = false;
     cancel.hidden = false;
     say(t("computer.work.waiting"));
     render();
     let result: StepResult = "failed";
     try {
-      result = await deps.start(step.app, { runId: step.runId, stepId: step.stepId }, mine.signal, {
+      result = await deps.start(step.app, { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
         nothingSent: () => { untouched = true; },
@@ -131,7 +133,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     render();
     // Only an answer that says so is a success or a refusal. Everything else is unknown.
     if (result === "applied") say(t("computer.work.done"));
-    else if (result === "denied") say(t(`computer.work.${mine.signal.aborted ? "stopped" : why}`), true);
+    else if (result === "denied") say(t(`computer.work.${mine.signal.aborted && why !== "unknown" ? "stopped" : why}`, { app }), true);
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
     else if (result === "unconfirmed" && untouched) say(t("computer.work.refused"), true);
     else say(t("computer.work.unknown", { app }), true);

@@ -26,6 +26,7 @@ class NodeStub {
 const app = { bundleId: "com.example.notes", name: "Notes" };
 const image = { ok: true, png: "synthetic", width: 1, height: 1 };
 const approved = { ok: true, token: "synthetic" } as const;
+const STEP = { runId: "r", stepId: "s", app: app.bundleId, op: "click", step: "Write" };
 function deferred<T>() {
   let resolve!: (t: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -718,6 +719,21 @@ describe("supervised preview step", () => {
     } };
   }
 
+  it("binds a click to the revision of this session, not to a count another session can repeat", async () => {
+    const f = await preview(1);
+    f.state.session!.revision = 900_001;
+    const bound = { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 900_001 };
+    f.dispatch.mockResolvedValueOnce(bound);
+    await f.pane.screenshot(app);
+    expect(f.shot.hidden).toBe(false);
+    // Another revision under the same count: the picture is gone.
+    f.state.session!.revision = 900_002;
+    await f.pane.refresh();
+    expect(f.shot.src).toBeUndefined();
+    const sent = f.dispatch.mock.calls.length;
+    await f.click();
+    expect(f.dispatch).toHaveBeenCalledTimes(sent);
+  });
   it("reviews ordered outcomes across verified handoffs without replay or sensitive payloads", async () => {
     const f = await preview(1, true);
     expect(f.text()).toContain("1 / 1 · Preview shown");
@@ -1000,15 +1016,39 @@ describe("one supervised computer turn (synthetic only)", () => {
       return cmd === "computer_effect_apply" ? { approvalId: work.step.input.approvalId, actionHash: work.step.input.actionHash, applied: true, outcome: "applied" } : undefined;
     } });
     await pane.refresh();
-    expect(await pane.applyDispatch(app.bundleId, { runId: "r", stepId: "s" }, active.signal)).toBe(want);
+    expect(await pane.applyDispatch(app.bundleId, STEP, active.signal)).toBe(want);
     const stop = "computer_executor_stop";
     const then = { released: ["computer_effect_arm", "computer_effect_apply"], refused: [], stopped: [stop, stop] }[native]!;
     expect(calls).toEqual(flag ? ["computer_executor_recover", "computer_executor_recover", "computer_executor_next", ...then] : []);
-    if (flag) expect(asked.mock.calls).toEqual([[{ controlId: "one", runId: "r", stepId: "s" }]]);
+    if (flag) expect(asked.mock.calls).toEqual([[{ controlId: "one", step: STEP }]]);
     pane.dispose();
     f.pane.dispose();
   });
   const wait = async (check: () => void) => { for (let i = 0; i < 50; i++) { await vi.advanceTimersByTimeAsync(0); try { check(); return; } catch { /* not yet */ } } check(); };
+  it("a step started late in a session does not make the session longer", async () => {
+    const answer = deferred<unknown>();
+    const w = await workPane([], cmd => (cmd === "computer_executor_next" ? answer.promise : undefined));
+    w.press("Check for tasks");
+    await w.shows("Type a text in Mail.");
+    const until = Date.now() + 120_000;
+    await vi.advanceTimersByTimeAsync(90_000);
+    w.press("Start on this Mac");
+    await w.shows("Waiting for your approval on the phone.");
+    await vi.advanceTimersByTimeAsync(until - Date.now() - 2_000);
+    expect(w.pane.session.id).toBe("one");
+    await vi.advanceTimersByTimeAsync(2_001);
+    expect(w.pane.session.id).toBe("");
+    w.end();
+  });
+  it("no step can be started once the session ended", async () => {
+    const w = await workPane();
+    w.press("Check for tasks");
+    await w.shows("Type a text in Mail.");
+    expect(w.button("Start on this Mac")!.disabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(120_001);
+    expect(w.button("Start on this Mac")!.disabled).toBe(true);
+    w.end();
+  });
   async function workPane(off: string[] = [], over: (cmd: string) => unknown = () => undefined) {
     const f = await fixture();
     vi.setSystemTime(vector.work.proof.issuedAtMs);
@@ -1087,7 +1127,7 @@ describe("one supervised computer turn (synthetic only)", () => {
       return cmd === "computer_executor_next" ? answer.promise : undefined;
     } });
     await pane.refresh();
-    const step = { runId: "r", stepId: "s" };
+    const step = STEP;
     const pending = pane.applyDispatch(app.bundleId, step, new AbortController().signal);
     expect(await pane.applyDispatch(app.bundleId, step, new AbortController().signal)).toBe("denied");
     pane.dispose();

@@ -78,10 +78,23 @@ pub fn deny_reason(app: Option<&str>, interact_kind: Option<&str>, value: Option
     if let Some(r) = blocked_reason(app, None) {
         return Some(r);
     }
-    if interact_kind == Some("key") && BLOCKED_KEYS.contains(&value.unwrap_or("")) {
+    if interact_kind == Some("key") && key_blocked(value.unwrap_or("")) {
         return Some("launcher or log-out key combination blocked");
     }
     None
+}
+
+/// A combination of [`BLOCKED_KEYS`] in any spelling: order and letter case do not matter.
+fn key_blocked(combo: &str) -> bool {
+    let lower = combo.to_ascii_lowercase();
+    BLOCKED_KEYS.contains(&lower.as_str()) || parse_combo(&lower).is_some_and(|keys| BLOCKED_KEYS.iter().any(|b| parse_combo(b) == Some(keys)))
+}
+
+/// A combination in the one spelling a signed step may use (modifiers in the order cmd, ctrl, alt,
+/// shift, then one key), and not a blocked one.
+pub fn is_signed_combo(combo: &str) -> bool {
+    let key = ["cmd+", "ctrl+", "alt+", "shift+"].iter().fold(combo, |rest, m| rest.strip_prefix(m).unwrap_or(rest));
+    key_code(key).is_some() && !key_blocked(combo)
 }
 
 /// `{"allowApps": [...]}` from ~/.braavo/computer.json; anything malformed reads as empty.
@@ -236,9 +249,18 @@ pub struct SessionView {
     pub max_actions: u32,
     pub remaining_secs: u64,
     pub read_granted: bool,
+    /// What the revision of a capture made now would be, see [`Session::revision`].
+    pub revision: u64,
 }
 
 impl Session {
+    /// The number a phone approval of a click names its capture by. It counts the actions from a
+    /// start that comes from the session id, so a capture of another session, which may show another
+    /// screen, never has the same number. Below 2^53, for the webview and the platform.
+    pub fn revision(&self) -> u64 {
+        let id = ring::digest::digest(&ring::digest::SHA256, self.id.as_bytes());
+        id.as_ref().iter().take(6).fold(0, |n, b| (n << 8) | u64::from(*b)) + u64::from(self.actions)
+    }
     pub fn new(id: String) -> Self {
         Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None, preview: None, capture_source: None }
     }
@@ -256,7 +278,7 @@ impl Session {
             return Err("capture a fresh preview".into());
         };
         if frame.captured.elapsed() >= Duration::from_secs(60) || frame.app != app
-            || revision != Some(self.actions.to_string().as_str()) || self.shot_window.is_none()
+            || revision != Some(self.revision().to_string().as_str()) || self.shot_window.is_none()
             || self.capture_source.as_ref() != source || (source.is_none() && !self.read_granted) {
             return Err("preview changed".into());
         }
@@ -316,6 +338,7 @@ impl Session {
             max_actions: SESSION_MAX_ACTIONS,
             remaining_secs: SESSION_MAX_SECS.saturating_sub(self.started.elapsed().as_secs()),
             read_granted: self.read_granted,
+            revision: self.revision(),
         }
     }
 }
@@ -447,7 +470,6 @@ impl EffectLedger {
 // ── keys ────────────────────────────────────────────────────────────────────
 
 /// macOS virtual key codes (ANSI layout) for the keys an agent may press.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn key_code(name: &str) -> Option<u16> {
     let letters = [
         ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8), ("v", 9), ("b", 11),
@@ -464,7 +486,6 @@ pub fn key_code(name: &str) -> Option<u16> {
 }
 
 /// "cmd+shift+s" → (modifier flags, key code). Modifiers: cmd, ctrl, alt, shift.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn parse_combo(combo: &str) -> Option<(u64, u16)> {
     let mut flags = 0u64;
     let mut key = None;
@@ -880,28 +901,34 @@ pub mod host {
         }
     }
 
-    /// True when the focused element is a password field — or when that cannot be told
-    /// (no Accessibility): typing is refused then (fail-closed).
+    /// True when the focused element is a password field, or without Accessibility. An app that does
+    /// not name its focused element counts as not secure: a person approved this text here. A signed
+    /// effect asks `focused_secure` and refuses that too.
     pub fn focused_is_secure() -> bool {
+        !accessibility_granted() || focused_secure().unwrap_or(false)
+    }
+
+    /// As `focused_is_secure`; `None` when the system does not name the focused element.
+    pub fn focused_secure() -> Option<bool> {
         if !accessibility_granted() {
-            return true;
+            return None;
         }
         unsafe {
             let sys = AXUIElementCreateSystemWide();
             if sys.is_null() {
-                return true;
+                return None;
             }
             let mut focused: CFTypeRef = std::ptr::null();
             let attr = CFString::new("AXFocusedUIElement");
             let err = AXUIElementCopyAttributeValue(sys, attr.as_concrete_TypeRef(), &mut focused);
             CFRelease(sys);
             if err != 0 || focused.is_null() {
-                return false;
+                return None;
             }
             let secure = ax_string(focused, "AXSubrole").as_deref() == Some("AXSecureTextField")
                 || ax_string(focused, "AXRole").as_deref() == Some("AXSecureTextField");
             CFRelease(focused);
-            secure
+            Some(secure)
         }
     }
 
@@ -1100,6 +1127,33 @@ mod tests {
 
     fn permit(secs: u64) -> EffectPermit {
         EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
+    }
+
+    #[test]
+    fn a_blocked_combination_is_blocked_in_every_spelling() {
+        for combo in ["cmd+alt+shift+q", "alt+cmd+shift+q", "shift+alt+cmd+q", "CMD+Q+shift", "space+cmd", "q+ctrl+cmd", "cmd+cmd+space", "cmd+ctrl+power"] {
+            assert!(deny_reason(Some("com.apple.Notes"), Some("key"), Some(combo)).is_some(), "{combo}");
+        }
+        for combo in ["cmd+s", "cmd+q", "escape", "q", "cmd+shift+s"] {
+            assert!(deny_reason(Some("com.apple.Notes"), Some("key"), Some(combo)).is_none(), "{combo}");
+        }
+    }
+
+    #[test]
+    fn a_capture_number_of_one_session_means_nothing_in_the_next() {
+        let (mut one, mut two) = (Session::new("cs_1".into()), Session::new("cs_2".into()));
+        for s in [&mut one, &mut two] {
+            s.record_action(true, true, Some(3));
+        }
+        assert_eq!((one.actions, two.actions), (1, 1));
+        assert!(one.revision() != two.revision() && one.revision() < 1 << 53);
+        let first = one.revision();
+        one.record_action(true, true, Some(3));
+        assert_eq!(one.revision(), first + 1);
+        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), picture: None });
+        assert!(two.take_preview("notes", Some(&first.to_string())).is_err());
+        let own = two.revision().to_string();
+        assert!(two.take_preview("notes", Some(&own)).is_ok());
     }
 
     #[test]
@@ -1551,23 +1605,25 @@ mod tests {
         let (agent, other) = (sdk("Agent SDK"), sdk("Other"));
         let relay = ExternalSource { kind: SourceKind::Relay, label: "Agent SDK".into() };
         let mut s = Session::new("cs_y".into());
+        let base = s.revision();
+        let rev = |n: u64| (base + n).to_string();
         s.record_action(true, true, Some(1)); // the pane holds the read grant all along
         s.record_action_for(true, true, Some(2), Some(&agent));
         s.preview = shot();
         for wrong in [None, Some(&other), Some(&relay)] {
-            assert_eq!(s.take_preview_for("notes", Some("2"), wrong).err().as_deref(), Some("preview changed"));
+            assert_eq!(s.take_preview_for("notes", Some(rev(2).as_str()), wrong).err().as_deref(), Some("preview changed"));
             assert_eq!(s.shot_window_for(wrong), None);
         }
         assert_eq!(s.shot_window_for(Some(&agent)), Some(2));
-        assert!(s.take_preview_for("notes", Some("1"), Some(&agent)).is_err());
-        assert!(s.take_preview_for("notes", Some("2"), Some(&agent)).is_ok());
-        assert!(s.take_preview_for("notes", Some("2"), Some(&agent)).is_err(), "one click per capture");
+        assert!(s.take_preview_for("notes", Some(rev(1).as_str()), Some(&agent)).is_err());
+        assert!(s.take_preview_for("notes", Some(rev(2).as_str()), Some(&agent)).is_ok());
+        assert!(s.take_preview_for("notes", Some(rev(2).as_str()), Some(&agent)).is_err(), "one click per capture");
         // The pane's capture is not usable by an external request.
         s.record_action(true, true, Some(3));
         s.preview = shot();
-        assert!(s.take_preview_for("notes", Some("3"), Some(&agent)).is_err());
+        assert!(s.take_preview_for("notes", Some(rev(3).as_str()), Some(&agent)).is_err());
         assert_eq!((s.shot_window_for(Some(&agent)), s.shot_window_for(None)), (None, Some(3)));
-        assert!(s.take_preview("notes", Some("3")).is_ok());
+        assert!(s.take_preview("notes", Some(rev(3).as_str())).is_ok());
         // A failed external screenshot leaves nothing to click on.
         s.record_action_for(true, false, Some(4), Some(&agent));
         assert_eq!((s.shot_window_for(Some(&agent)), s.shot_window_for(None)), (None, None));
@@ -1577,10 +1633,12 @@ mod tests {
     fn an_external_click_works_without_the_pane_read_grant() {
         let agent = sdk("Agent SDK");
         let mut s = Session::new("cs_z".into());
+        let base = s.revision();
+        let rev = |n: u64| (base + n).to_string();
         s.record_action_for(true, true, Some(2), Some(&agent));
         s.preview = shot();
-        assert!(s.take_preview("notes", Some("1")).is_err());
-        assert!(s.take_preview_for("notes", Some("1"), Some(&agent)).is_ok());
+        assert!(s.take_preview("notes", Some(rev(1).as_str())).is_err());
+        assert!(s.take_preview_for("notes", Some(rev(1).as_str()), Some(&agent)).is_ok());
         assert!(!s.read_granted);
     }
 

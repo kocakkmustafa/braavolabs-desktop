@@ -988,6 +988,7 @@
   "computer.work.gone": "Cette étape n’attend plus d’ordinateur. Rien n’a été fait sur ce Mac. Recherchez à nouveau des tâches.",
   "computer.work.unreachable": "Le serveur n’a pas répondu. Rien n’a été fait sur ce Mac. Réessayez plus tard.",
   "computer.work.busy": "Une autre étape est encore en cours sur ce Mac. Attendez un instant et réessayez.",
+  "computer.work.phone": "Aucun téléphone n’est connecté pour approuver cette étape. Rien n’a été fait sur ce Mac. Associez d’abord votre téléphone, puis relancez l’étape.",
   "computer.work.off": "Cette version ne peut pas encore exécuter de tâches sur ce Mac.",
   "computer.work.forget": "Oublier ce Mac",
   "computer.work.forgetNote": "L’oubli ferme et supprime la clé que ce Mac utilise pour les tâches de votre compte. Relancer une tâche ici crée une nouvelle clé.",

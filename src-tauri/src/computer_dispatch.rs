@@ -72,9 +72,19 @@ impl Work {
     pub fn start_within_ms(&self) -> Option<u64> {
         self.grant.as_ref().map(|g| g.start_within_ms)
     }
+    /// Whether this is the step the user was shown before starting it. The list is not signed, so it is
+    /// compared with what is: app, kind of action and name.
+    pub fn is_shown(&self, app: &str, op: &str, name: &str) -> bool {
+        self.step.input.app == app && self.step.input.op == op && short(&self.step.name) == name
+    }
     pub fn is_attempt(&self, run: &str, step: &str, attempt: &str, session: &str) -> bool {
         self.run_id == run && self.step_id == step && self.attempt == attempt && self.session_id == session
     }
+}
+
+/// The part of a name that the start screen shows.
+pub fn short(name: &str) -> String {
+    name.chars().take(200).collect()
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -125,12 +135,25 @@ struct StepInput {
 }
 
 impl StepInput {
-    /// The form of version 2: a click and a scroll name a point, and only a click names the picture
-    /// the phone showed.
+    /// The form of version 2, the same rules as the platform's `effect-input.ts`: a click and a
+    /// scroll name a point, only a click names the picture the phone showed, and the value is one
+    /// this app can carry out.
     fn well_formed(&self) -> bool {
         let (click, at_point) = (self.op == "click", matches!(self.op.as_str(), "click" | "scroll"));
-        self.v == Some(VERSION) && self.png_sha256.is_some() == click && self.png_sha256.as_deref().is_none_or(is_sha256)
-            && self.x.is_some() == at_point && self.y.is_some() == at_point && self.value.as_deref().is_some_and(|v| !v.is_empty())
+        let on_screen = |n: Option<i64>| n.map_or(!at_point, |n| at_point && (0..=65_535).contains(&n));
+        let value = self.value.as_deref().unwrap_or("");
+        let fits = match self.op.as_str() {
+            // The preview revision the picture was taken under.
+            "click" => value.len() <= 16 && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit()),
+            "type" => value.encode_utf16().count() <= 65_536,
+            "key" => crate::computer::is_signed_combo(value),
+            "scroll" => value.split_once(',').is_some_and(|(x, y)| [x, y].iter().all(|n| n.parse::<i64>().is_ok_and(|v| v.abs() <= 5_000 && v.to_string() == **n))),
+            _ => false,
+        };
+        self.v == Some(VERSION) && self.png_sha256.is_some() == click && self.png_sha256.as_deref().map_or(true, is_sha256)
+            && on_screen(self.x) && on_screen(self.y) && !value.is_empty() && fits
+            && (1..=200).contains(&self.approval_id.encode_utf16().count()) && self.action_hash.strip_prefix("v1:").is_some_and(is_sha256)
+            && (1..=200).contains(&self.app.len()) && self.app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
     }
 }
 
@@ -387,7 +410,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn effect() -> EffectInput {
-        EffectInput { approval_id: "ap1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None }
+        EffectInput { approval_id: "ap1".into(), action_hash: format!("v1:{}", "a".repeat(64)), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None }
     }
 
     fn check(key: &TestKey, input: &EffectInput, now: u64) -> Result<Accepted, &'static str> {
@@ -551,7 +574,7 @@ pub(crate) mod tests {
             assert_eq!(json!(got.png_sha256), case["work"]["step"]["input"]["pngSha256"]);
         }
         let refused = v["refused"].as_array().unwrap();
-        assert_eq!(refused.len(), 20);
+        assert_eq!(refused.len(), 27);
         for case in refused {
             assert!(run(&case["work"]).is_err(), "{}", case["name"]);
         }
@@ -564,6 +587,34 @@ pub(crate) mod tests {
         }
         assert_eq!(why("another picture"), "the step differs from the signed dispatch");
         assert_eq!(why("no grant"), NO_GRANT);
+    }
+
+    /// The rules of the platform's `effect-input.ts`, on both sides of every limit.
+    #[test]
+    fn a_step_this_app_cannot_carry_out_is_refused_even_when_signed() {
+        let key = TestKey::new();
+        let allowed = |op: &str, x: Option<i64>, value: &str| {
+            let step = EffectInput { op: op.into(), x, y: x, value: Some(value.into()), ..effect() };
+            let work = signed(&key, &me(), &step, NOW, |_| ());
+            check(&key, &EffectInput { dispatch: Some(work), ..step }, NOW).map(|_| ())
+        };
+        let long = "a".repeat(65_536);
+        for (op, x, value) in [("click", Some(65_535), "281474976710655"), ("scroll", Some(0), "0,-5000"), ("type", None, long.as_str()), ("type", None, "cmd+space"),
+            ("key", None, "cmd+shift+s"), ("key", None, "cmd+ctrl+alt+shift+f8"), ("key", None, "return"), ("key", None, "-")] {
+            assert_eq!(allowed(op, x, value), Ok(()), "{op} {}", value.len());
+        }
+        let longer = "a".repeat(65_537);
+        for (op, x, value) in [("click", Some(65_536), "1"), ("click", Some(-1), "1"), ("click", None, "1"), ("click", Some(1), "01"), ("click", Some(1), "r1"), ("click", Some(1), "12345678901234567"),
+            ("scroll", None, "0,1"), ("scroll", Some(1), "0,5001"), ("scroll", Some(1), "0,-0"), ("scroll", Some(1), "+1,0"), ("scroll", Some(1), "1"), ("scroll", Some(1), "1,2,3"),
+            ("type", Some(1), "a"), ("type", None, ""), ("type", None, longer.as_str()), ("drag", None, "a"),
+            ("key", None, "shift+cmd+s"), ("key", None, "CMD+s"), ("key", None, "cmd+cmd+s"), ("key", None, "cmd"), ("key", None, "cmd+"), ("key", None, "s+cmd"), ("key", None, "cmd+space"), ("key", None, "cmd+ctrl+q")] {
+            assert_eq!(allowed(op, x, value), Err(OLD_STEP), "{op} {x:?} {}", value.len());
+        }
+        for edit in [(|v| v["step"]["input"]["actionHash"] = "h1".into()) as fn(&mut Value), |v| v["step"]["input"]["app"] = "com apple".into(), |v| v["step"]["input"]["approvalId"] = "".into()] {
+            let mut i = effect();
+            i.dispatch = Some(signed(&key, &me(), &effect(), NOW, edit));
+            assert_eq!(check(&key, &i, NOW).unwrap_err(), OLD_STEP);
+        }
     }
 
     #[test]

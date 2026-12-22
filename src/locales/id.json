@@ -1013,6 +1013,7 @@
   "computer.work.gone": "Langkah ini tidak lagi menunggu komputer. Tidak ada yang dilakukan di Mac ini. Periksa tugas lagi.",
   "computer.work.unreachable": "Server tidak menjawab. Tidak ada yang dilakukan di Mac ini. Coba lagi nanti.",
   "computer.work.busy": "Langkah lain masih berlangsung di Mac ini. Tunggu sebentar lalu coba lagi.",
+  "computer.work.phone": "Tidak ada ponsel yang terhubung untuk menyetujui langkah ini. Tidak ada yang dilakukan di Mac ini. Pasangkan ponsel Anda dulu, lalu mulai lagi langkahnya.",
   "computer.work.off": "Versi ini belum dapat menjalankan tugas di Mac ini.",
   "computer.work.forget": "Lupakan Mac ini",
   "computer.work.forgetNote": "Melupakan akan menutup dan menghapus kunci yang dipakai Mac ini untuk tugas akun Anda. Memulai tugas di sini lagi akan membuat kunci baru.",

@@ -307,6 +307,25 @@ pub(super) async fn recheck(
     flow.until.fetch_min(end, SeqCst);
     flow.current() && flow.bound()
 }
+/// The one verified phone of this owner session, as the body of a grant names it.
+fn bound_phone(state: &ApiState, session: &NativeSession) -> Option<(Arc<()>, Value)> {
+    let slot = state.owner.0.lock().ok()?;
+    let lease = slot.as_ref()?;
+    if lease.epoch != session.epoch || lease.base != session.base {
+        return None;
+    }
+    let phase = lease.enrollment.flow()?.phase.lock().ok()?;
+    let Phase::Bound(hash, r) = &*phase else {
+        return None;
+    };
+    let body = json!({"relaySessionId":lease.relay,"surface":"desktop",
+        "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash});
+    Some((lease.id.clone(), body))
+}
+/// BIL-02 d: whether [`ask_grant`] has a phone to ask now. Sends nothing.
+pub(in crate::api_proxy) fn phone_ready(state: &ApiState, session: &NativeSession) -> bool {
+    bound_phone(state, session).is_some_and(|(id, _)| Permit { id, issue: false, route: None }.current(state))
+}
 /// BIL-02 d: ask this owner session's one verified phone for the execution grant of an assignment's
 /// effect (contract `POST /assignments/:id/grant`). Asking grants nothing: the phone decides.
 pub(in crate::api_proxy) async fn ask_grant(
@@ -318,23 +337,10 @@ pub(in crate::api_proxy) async fn ask_grant(
     request: &str,
 ) -> crate::computer_executor::Ask {
     use crate::computer_executor::Ask;
-    let found = || {
-        let slot = state.owner.0.lock().ok()?;
-        let lease = slot.as_ref()?;
-        if lease.epoch != session.epoch || lease.base != session.base {
-            return None;
-        }
-        let phase = lease.enrollment.flow()?.phase.lock().ok()?;
-        let Phase::Bound(hash, r) = &*phase else {
-            return None;
-        };
-        let body = json!({"relaySessionId":lease.relay,"surface":"desktop","requestId":request,
-            "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash});
-        Some((lease.id.clone(), body))
-    };
-    let Some((id, body)) = found() else {
+    let Some((id, mut body)) = bound_phone(state, session) else {
         return Ask::Refused;
     };
+    body["requestId"] = json!(request);
     let route = format!("{EXECUTOR}/assignments/{assignment}/grant");
     let permit = Permit {
         id,

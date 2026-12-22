@@ -3,7 +3,7 @@
   "dispatchVersion": 2,
   "effectInputVersion": 2,
   "kid": "test-1",
-  "publicKey": "0459f2743286a783634ededa296a109d20a00890798c26d50a214db955b01081d5a6feaa674007461b1afdd555b027062c140a5c51d7c9d3d173e023bf5cc2cf74",
+  "publicKey": "0448239c4d4bf1cf7c2e824fe85e12eba1b1d4aa1cfaa5d715ad7456772cdd56c6fa2f335f318bb245a2b9d7f4e6dedf35bb6e947bd96aa108b4e69a04b15f65e6",
   "actor": {
     "tenantId": "tenant_1",
     "userId": "user_1"
@@ -53,7 +53,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "7uON9-ihHijIQJyiQl-U3TAyupGqBIrgFCzcI_CWFLdV2OsNqD_hat9d5Hg8GI1rQL6rUwHgWhju48A6Hs3NQg"
+          "signature": "Yc9XvWPnrVhe0JxSNzDg59Z97VELxAHAfvvw72T3DMWA-Bli6s2gJhCmpv3K00pefZNjzs-0_SHRVUsEUYEolA"
         }
       }
     },
@@ -100,7 +100,7 @@
           "stepDigest": "d830527231295484314c8ed45b630ee52ffe4ae55fbf4b3b011abfa68ae46373",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "o3QO3Rrw2obQjRZ0TqwKpBPUHzZY_3dZ57928YUEZYNU8sQ72EG22eQR54DH06_XVqMT-cNpWkVgV_OlqDjHGw"
+          "signature": "rUQ3bzp4Aaf7znfNlCip2MfbuBZEg5UieK8TA7GkZIQURQVH5HvRhJ5iOfWUfltZmmUM0xe2Jr6JGap_fNsVhQ"
         }
       }
     },
@@ -147,7 +147,7 @@
           "stepDigest": "a334c297856714a8c9c62d5dcd2bfc51b7c9f3a4e6f87692e89a875e1c1def5d",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "QxFRQQwCL207XuhPqDG1KQRMV9-FUmewSpqfv4co2yVNbgxOnq7iO5kRvhYHq_2rz21uqKMNbvgJr7XLdzXtaQ"
+          "signature": "17awxClJLAAGk1c7XMT6w8tFIfLe4B4sp8NS2n4dmbBPEE8Sh0y0Hj2MJISBrauIjAdgqESG3fW9vrvbp1c91g"
         }
       }
     },
@@ -194,7 +194,7 @@
           "stepDigest": "c4ba3a40b45e868113f601b36f2b6659a8b036f2a9ad2d68539e4231ef2cecf7",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "amUhxLjilR17LH8FSg9_Dz9ZDKCqP3fnT7moGgb8EKTk4PmdfqgZ3U-sml00xuBnQyfcHJaClEUOBaGjBEngiw"
+          "signature": "T_1lBvGruqW48RGoXw3pODUF6iWOsBdUBjNPINJYsH-KdvsqUa4xpWUjARbTzOwIIZnQzsxtR8dmAZF0co00pA"
         }
       }
     }
@@ -240,7 +240,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "tapM0SWx5yHZEOKYO7cOU1xdBYKtnr5-xRVzHEhxpXFGdvQ4UhL2HMlobcUsKQlMG5339gYUBvePyscagMBEUQ"
+          "signature": "v6eyhi1nlb2fqAdoKdSoRJmca1qianHtYUbsL4IYaeK8Mr6QMzWH4dC8Svo-ncSVhYxQUt8iT8KPLHDDQKgPbQ"
         }
       }
     },
@@ -285,7 +285,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "tutCWzMmHMVsA6sLQT83Tv5hg2d-mX33QPM8-i-ARFn6VA_QHLzzL1tGjPAByoUUEKiaznOc9hJ5TTsmtIR7iw"
+          "signature": "A7Vck2GpmobKYOe2H82-tnjh3pmvkRJnnQjiGK6RGfmNS6T9wgj88nB4gIpXFQIvZmAY8l3XI8hqsvOhKVYzNA"
         }
       }
     },
@@ -330,7 +330,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "aTlZ2Wf-HFwzLD2MQwCjmuRJRdI6vcSvXKBhBM0NZpab6KEKM2GXYQ86IfjCTEs3Yz7jiMmGz2IIftJwV6pMtw"
+          "signature": "3jyVcdOJHJVXJW0hkFlWVYodPGY-eQLhmwA9Co_f99nYLcfuc_GJl0TqsItqHpACyU1UM4d-QcPZdIu4LdrNxA"
         }
       }
     },
@@ -374,7 +374,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "T2LfgNtwmA816X9R0aZECOvHqys4cWD0gH3gsnr78HFgVvukYvkC54MxMLIgyhNLzGVnPmhMMtFpEdzvFnw1yQ"
+          "signature": "3OyOPiLhI-4kX1tkZI1LD_0fk-0TLJIGaZXAFCKhE7gq4IZv0I6ufJC3kmXdo7mgRr59fzC7iweNG3UrvKb0yQ"
         }
       }
     },
@@ -419,7 +419,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "TGhrE3T1tyRBxPW_ptwu9WdRKYo69pmCbaeJbWwkL616kDuJyWnSLO4QRxVQ2M5vQMS_izMJNuv5FkLs8OFBOg"
+          "signature": "xbK8RdqCwmurY7X02w_mxjLMcCHYPd3xBchqugw1WW9vHbADa5R2gaHI1O6Kxux59l-D2ab2sGsnUmKCgcVCtg"
         }
       }
     },
@@ -464,7 +464,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "wyR00f1KXPcYpResDwpcRclwpi_VAWwhfVEq5R42C5wWfiznJZxTknmIT5oJyg2k9krsfdE_GkkSFqVGgc7HwA"
+          "signature": "NCS5R6MRvhgERJwwvtlqaf8p8VdCkU1UVzsIUQ3oHU2hX1WMeEIvBGmxd_vHK6yDgK81ZX5cqDpWVIrUY9Onfg"
         }
       }
     },
@@ -509,7 +509,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "F8oZztQ02vXdpC6jngKbLIWpQhK3UUMylOFstM3jbydVoojLzvsyVBZU9RwcU-l595dZx4ztVMfT6Q9sE6b_Mw"
+          "signature": "amEtotHTUZZTjE58Clu9KFH6zzk3O2BmgKxpUdxKbp3-p0XxRxTIZkEakHUc1iH9SpxIa7s5pt7pXp4PLHAl5g"
         }
       }
     },
@@ -549,7 +549,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "-gPgTKTBlmC3e_XAOFPfJQcDQ-oPApJkH37Pk498OwbQIMHjKRXjNCef7S-pVQebU93mSR9MYUFDVTNdg4kz4A"
+          "signature": "cmxxnimRT7cS4Tz92-VMunQWnYbxWFUvnK2Dy3ATBxNN0-KwIJ7609oO_SOzBnl2Z9ITLt2zuQnxodEVD7eCeA"
         }
       }
     },
@@ -594,7 +594,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "TBc1PkPqHnyCCKspYIm_mk_8wUaZJ3_v2XTeamsd_EApuGADiwy4MFll-S0o1zNRRU6vmY_QzRMhSDNqqGfUAw"
+          "signature": "gKwJ7gHbP1NnQHntoTgxWCfnhwxKvMmJBZ8y4cutb_Icvb9SG1oea0h7DSDD4Gj-s0SDfGIpsgeqxpcwzJyU_w"
         }
       }
     },
@@ -639,7 +639,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "xNpLgUEWm4PSSpk_8XHUDpsMtz7eGKpcXO_GdT2Tged7UdRkN-Ke1Ia6E1mT0KcqMuQkIqJa-TdmYTCEZgC4Gw"
+          "signature": "b9ZvWFltg-t6Pp2lrSojIFlJU08jm1cY3-BFmsarv877uBrNJWwPF8T_bgNghQFd7XDyAJXwg8dUIiz4QXs7sg"
         }
       }
     },
@@ -682,7 +682,7 @@
           "stepDigest": "4d31b39d8453a873ce3e88f10e9de9fe52caaf3c3d059dfc260875a786acc8de",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "ex9vsSAn0kgND5tIccZijVc9Dg3Oy7zNe-4H2HythzqK1WZ52T8KrjWmIxdlM72by3cRoheqrr35Z3tBRCCNzg"
+          "signature": "dgga4Cq7eRJ0W29KTl-CoEzG6HDb_9ufgVRwxhWxStrhUYhB6-sowJz-4yUQNKRsn56laohpYVEetjVjiqnbcQ"
         }
       }
     },
@@ -727,7 +727,7 @@
           "stepDigest": "543d29d46b3ec1fdf0129ccc721f88b2ecd7bfdd7d67396f35ec177f12176636",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "PvZkhUoTG9IX6szkiQb7SwcisRmsA14goBXeqkScUoEMX1a8IUZhW7r9tPbF5V8qErmlPuyByIrTNraEH-wgJw"
+          "signature": "Dch4cdSqRl88CpVpj_93Gj9kTtCJIB6XKrc0TBzdzlAJXv2EA1i1khgYlndJ-alYxgU2lxG3JInMZDmktqv7OA"
         }
       }
     },
@@ -772,7 +772,7 @@
           "stepDigest": "afb927ffff48900caa9e73020c3e4281016493d3c37016c6551ce2f71726a33a",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "RePZvNkgiyRp95Ejy7oYNn0tCnAvOKSDc5xTAdUowgS7rVwq6nVo7RL2xvbCxpo7bFPZfvBH2dTLL7kqxb4C3w"
+          "signature": "jy7XDsoBpclBB-rp5wq5aSzbhZNha-NOC82mtbJBDerbvXYSPCb_POZPXTIrVAtT7-awpN647dhc4nBUuxAryg"
         }
       }
     },
@@ -817,7 +817,7 @@
           "stepDigest": "6ff30060c44f6334528973e74520a2217cf4a30e9fc62ded540ab4395ee02ab6",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "HZzJYz32AYYAV23waUeNTg4PwEyuFtUHPfxeusdRfHXyIANql7w47EwhlcbUg4k8IGxzCPBN0OnbaQPoTrwKZQ"
+          "signature": "hRWfOXH3eH9qa6scPs7pVgFOlhnOXDIhvExngM1yGOPkBHg0Rs9PPlmsQEDsumtZyhdgZeqeGJT2I1fWz9U9NQ"
         }
       }
     },
@@ -862,7 +862,7 @@
           "stepDigest": "235b9f01ae3c7351f51cc3e293952dcec7265ff59fe7b89196929347cff59227",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "EzX2eSpmy9nuOMESL5WufP6IQpsUA3FLAOyGD-sEDlf1sEsqyinrPxxsHqscT83Z2FW7aFMZIhLcsjDA7_g8zQ"
+          "signature": "8w72Ve40d9PZCfqpOC7BK0LEhhD3DFYMQoh2CFZkA2gJlKy8ezH_XFuVBNAHXSYsDY_v-3yQTGeK7FDZ7Qo1QQ"
         }
       }
     },
@@ -907,7 +907,322 @@
           "stepDigest": "4367123c7b82a5cc634802e1e1f05eb419ef56eb4c9117ad85f1e3698285dd1a",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "iO4546vMl5U4Gj4ecdi8YpMPibJTW_GbB9tYApPxoffQNAePq0SGCx_nsNnoJLCuPuHEc1Vzb2iPuEWq2EIEcA"
+          "signature": "IbrHBs5s2oFVip45yfnjbaO2HQsfLM10QLb0PGML9hya1RoFen9cMbjJWiQLME0WVOjs1qXr3qSTqc4i5Hx14w"
+        }
+      }
+    },
+    {
+      "name": "signed log out",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "cmd+alt+shift+q",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "4e6680913527b9bb9e2defa897213fc9ff1da0138e1a1da4b9d22c4d10169c34",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "gN8LhTJy29KK-iFJ6EJNzACLgmPHf5oT6PKwtZQrol51r8pYChbtxeT2bt6Jn8KU0g6-_F3n-Q5bdsaBONymmg"
+        }
+      }
+    },
+    {
+      "name": "signed log out in another order",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "alt+cmd+shift+q",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "7df18791a6aa2717408dfbc1d83d3f69a5abaf48217b1a81419f049b7cdaa5c6",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "NxvRuqWkoyJVds52MIaaxsbydp8yBcOYBpaMy2zIVhQ3JCKJujQT0SBvvUn9WqhDHMhj8skKk4AA7zMIU9DoIA"
+        }
+      }
+    },
+    {
+      "name": "signed key nobody knows",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "cmd+launchpad",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "02d9365fcc258daa90fef1ea9976e4893fb726ffd221acef41bf986ee9850348",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "YqGPccmhFHoX21DjrYsWOOdknESu3MaIaT_Fi9Hz31xWB91uxDLdCLdu6srhtRMdk6QWGoL8TdzVmEOqMwymIQ"
+        }
+      }
+    },
+    {
+      "name": "signed scroll farther than 5000",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "scroll",
+            "x": 1,
+            "y": 2,
+            "value": "0,-5001",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "baf4236410b69482622894e13e935cf720662aefd74610dc0973e6109fe77e26",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "oMF7D7SzFH0qtBx6ZRPs3gt3-vcECz8ykajcHd_SoJ1H1U4dxWhhy7lNMAW2SAfhlZq-_tAV80rTOz4WjbwqWA"
+        }
+      }
+    },
+    {
+      "name": "signed scroll that is no pair of numbers",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "scroll",
+            "x": 1,
+            "y": 2,
+            "value": "1",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "b3aca1f9fa2808857fe5c81fe48e844fab5263fc0d948856b2428fbde4c59e82",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "RCIlEJAg9-MBvim0X0erE-NHtcxS46oFV2baTESTdvkyDnGKfj1n-bZi6AyLcfQGfabCIUtbsjy-AlpOP9PfSw"
+        }
+      }
+    },
+    {
+      "name": "signed click without a preview revision",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "a",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "5897a87f6561a26c3e3b82ba71eb559266cc106d6d97fff843dff104ab0594bd",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "aL0VdCATFfX9UOkdhJpkqgeORE10NFdDhDapnMZOcw6AmBrlPMl1a5bLEIjGLGHOyJASHA_ssY9PUhd56HuvBg"
+        }
+      }
+    },
+    {
+      "name": "signed click outside every screen",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 65536,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "4675fd113d1e81be1ce692027c29583f79a629f1620f311bc385482fda17c300",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "jWmBrXV-NLpjLePb4a2Q82HsxSTGaVa5vGc82Y5F_HhAeUE8q8Ca5i1NFPBVxe4gqd5cBrcJGAcsYXZY2Lmmnw"
         }
       }
     },
@@ -952,7 +1267,7 @@
           "stepDigest": "4290fb7c1cf68a2c44c09fe13fbd6481b39114aa7c8e7c2f783bdc068ab52307",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "tX1lPGDAJU3Kws54wvhi6P-zRXVEOo1Ijr2wmpNiPW4z5uGXOyJekAVzvgy1UVnCJm9uNMXhV-gzc5D7S_AoSQ"
+          "signature": "lMk9T1SfBvZGdPAcHd705W9-biH8xGvggOswLQO4SMAhajHZm_WsZZNWPRakOYoBXEIKqAijg8LRTVEA0hS5qw"
         }
       }
     },
@@ -998,7 +1313,7 @@
           "stepDigest": "6815797a704497ce71c3be7852b23bd13bbc4152285dc7b74053c888be6c8257",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361615000,
-          "signature": "Y1D4noGFXscLKJOCRRuIsmsUtvClwqUpbUERiruqQc56wIuTiVOEVs_a1o5lLAAUjqvWuhH4RbwGwVfYyGD94Q"
+          "signature": "l8k5H-xANZF9muc31pHu0xESa8S4El_JeWjfA4R11sy0fyvnumabSTJoQ5ES5Ow-1Ot7E-bp_Yh3OEmQiYo7ZQ"
         }
       }
     },
@@ -1043,7 +1358,7 @@
           "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
           "issuedAtMs": 1766361600000,
           "expiresAtMs": 1766361660001,
-          "signature": "qNBJjOAP4heO8PhZ5gGVXSlccRZ4fDzA1t1HEj6obNV_UOCIxi4HXCy_WzZqdc4fVrxaaSigkDDhWqLS7o2jog"
+          "signature": "Fwyr4mE6oEAISO2Ce1Je_LJ_qZRiuCFJCyrV0MA83XEfZcwRBQyVecj7Rxxrhm9LxIJ96GCJ-nMGx0WzjLH-4g"
         }
       }
     },

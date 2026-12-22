@@ -988,6 +988,7 @@
   "computer.work.gone": "Dieser Schritt wartet nicht mehr auf einen Computer. Auf diesem Mac wurde nichts getan. Suche erneut nach Aufgaben.",
   "computer.work.unreachable": "Der Server hat nicht geantwortet. Auf diesem Mac wurde nichts getan. Versuche es später erneut.",
   "computer.work.busy": "Auf diesem Mac läuft noch ein anderer Schritt. Warte einen Moment und versuche es erneut.",
+  "computer.work.phone": "Es ist kein Telefon verbunden, das diesen Schritt genehmigen kann. Auf diesem Mac wurde nichts getan. Kopple zuerst dein Telefon und starte den Schritt erneut.",
   "computer.work.off": "Diese Version kann auf diesem Mac noch keine Aufgaben ausführen.",
   "computer.work.forget": "Diesen Mac vergessen",
   "computer.work.forgetNote": "Beim Vergessen wird der Schlüssel geschlossen und entfernt, den dieser Mac für Aufgaben deines Kontos nutzt. Startest du hier wieder eine Aufgabe, entsteht ein neuer Schlüssel.",

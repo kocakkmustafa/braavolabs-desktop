@@ -13,9 +13,11 @@ version 1 of either is refused.
    starts one when the user presses the button in an app they allowed. `applyDispatch` then runs one turn:
    it asks native for the work and waits, because the phone may take minutes. While it waits the user can
    stop it. The screen says how it ended: done, refused, declined or out of time, stopped, no longer
-   waiting, no answer, or not known. "Nothing was done" is shown only when native said so.
-2. `computer_executor.rs` is the executor client of the contract. The webview names the step; native does
-   the rest: it enrolls this computer once per server, tenant and user (P-256 key, OS keychain only),
+   waiting, no phone connected, no answer, or not known. "Nothing was done" is shown only when native
+   said so. An effect that was attempted here before is "not known", never "refused".
+2. `computer_executor.rs` is the executor client of the contract. The webview names the step as it was
+   shown (app, kind of action, name); the signed work must be that step, because the list itself is not
+   signed. Native does the rest: it refuses before the claim when no phone can be asked, enrolls this computer once per server, tenant and user (P-256 key, OS keychain only),
    claims the offered attempt, reports every 5 s to keep the 15 s lease, asks the paired phone once for
    the execution grant, polls the signed read, and counts the grant window from the moment that read was
    sent. It then holds the work. `computer-dispatch.ts` gets a copy to build the ticket from; the webview
@@ -27,18 +29,22 @@ version 1 of either is refused.
    - the computer is ours and the assignment is one we claimed;
    - the window is at most 60 s, not expired, and issued at most 5 s ahead of our clock;
    - the phone's execution grant is named in the signed text, with the time it leaves to begin;
+   - the step is one this app can carry out, by the same rules as the platform's: points up to 65535, a
+     scroll of at most 5000 each way, a key in one spelling and not a blocked one;
    - the received step has the signed digest, and approval, action, app, op, point and value of the
      request equal it.
    The permit lasts for the shortest of the proof, the grant and the ticket, never more than 60 s, on
    the monotonic and on the wall clock (the first does not count while the Mac sleeps).
    A click also names the picture the phone showed (`pngSha256`). `computer_frame.rs` makes that picture
-   natively from the supervised capture: block averages in 16 levels, encoded and hashed in one place. The
+   natively from the supervised capture: averages of blocks at least 24 points wide in 16 levels, encoded and hashed in one place. The click's
+   value is the preview revision, which starts at another number in every control session, so an approval
+   for one session's picture cannot fit another session. The
    webview only carries it. The click is refused when the preview native holds has another hash, and,
    as before, when the screen no longer equals that preview.
 4. `computer_effect_apply` takes the permit, records the effect id on disk
    (`computer-effects/<effectId>` in the app's config folder, written before any input) and only then
    acts. A second attempt is refused, also after a restart or from a second copy of the app. The window
-   is checked again right before the input event (for text: before the first character).
+   is checked again right before the input event (for text: before the first character, and that the app is still in front before every part of it).
 5. Native signs the settlement from what it saw: `succeeded`, or `failed` when nothing had begun. When
    something may have been sent, or it was too late, nothing is settled: the effect stays unknown and the
    owner decides. A known outcome is first written to `computer-settlements/<effectId>.json`; a lost reply
@@ -74,7 +80,8 @@ Run the second form after every change of the contract on either side. The CI of
 - On a Mac whose clock is more than 5 s slow, every dispatch looks issued in the future and is refused,
   after its grant was used.
 - The phone can be asked only while this window holds a confirmed pairing (`BRAAVO_G16_OWNER` builds, at
-  most 5 min). Without one the turn waits 6 min for a grant asked for elsewhere and then ends.
+  most 5 min). Without one nothing is claimed and the screen says that no phone is connected. A click waits
+  60 s for the phone, because its preview is no older than that; the others wait 6 min.
 - A sign-in refresh that hangs (up to 2 min) can outlast the 15 s lease; the turn then ends without an
   input, and Stop takes effect only after it.
 - A computer key the owner revoked elsewhere is refused by the server from then on. "Forget this Mac"

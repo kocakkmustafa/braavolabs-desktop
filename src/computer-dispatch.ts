@@ -40,14 +40,18 @@ export interface Released {
   work: unknown;
 }
 
-/** The run step the user started on this computer. */
-export interface StepRef { runId: string; stepId: string }
+/** The run step the user started on this computer, as it was shown. Native refuses signed work that is another. */
+export interface StepRef { runId: string; stepId: string; app: string; op: string; step: string }
 
-/** Why nothing was released, for the user to read. Nothing happened on this computer in any of them. */
-export type Refusal = "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused";
+/** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
+ * here. In all others nothing happened on this computer. */
+export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused";
 // The texts of src-tauri/src/computer_executor.rs and computer_dispatch.rs; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
+  ["computer execution is not available on this server", "off"],
+  ["no phone is connected to approve the step", "phone"],
+  ["this effect was already attempted", "unknown"],
   ["nothing was released in time", "expired"],
   ["the dispatch expired", "expired"],
   ["stopped", "stopped"],
@@ -81,7 +85,7 @@ export function nativeDispatchPort(invoke: Invoke): DispatchPort {
       if (signal.aborted) return null;
       signal.addEventListener("abort", stop, { once: true });
       try {
-        return (await invoke("computer_executor_next", { controlId, runId: step.runId, stepId: step.stepId })) as Released;
+        return (await invoke("computer_executor_next", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step } })) as Released;
       } catch (e) {
         refused?.(refusalOf(e));
         return null; // refused, stopped or not answered: native did nothing on this computer

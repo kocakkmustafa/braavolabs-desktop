@@ -988,6 +988,7 @@
   "computer.work.gone": "Esta etapa não espera mais por um computador. Nada foi feito neste Mac. Verifique as tarefas novamente.",
   "computer.work.unreachable": "O servidor não respondeu. Nada foi feito neste Mac. Tente mais tarde.",
   "computer.work.busy": "Outra etapa ainda está em andamento neste Mac. Aguarde um momento e tente de novo.",
+  "computer.work.phone": "Nenhum celular está conectado para aprovar esta etapa. Nada foi feito neste Mac. Pareie primeiro o celular e depois inicie a etapa de novo.",
   "computer.work.off": "Esta versão ainda não pode executar tarefas neste Mac.",
   "computer.work.forget": "Esquecer este Mac",
   "computer.work.forgetNote": "Esquecer fecha e remove a chave que este Mac usa para as tarefas da sua conta. Iniciar uma tarefa aqui de novo cria uma nova chave.",

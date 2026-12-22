@@ -47,7 +47,7 @@ describe("the list of waiting steps", () => {
     f.press("check");
     await f.says("none");
   });
-  it.each([["no platform dispatch key is pinned in this build", "off"], ["the server did not answer", "unreachable"]])("says why there is no list (%s), and keeps no old one", async (error, key) => {
+  it.each([["no platform dispatch key is pinned in this build", "off"], ["computer execution is not available on this server", "off"], ["the server did not answer", "unreachable"]])("says why there is no list (%s), and keeps no old one", async (error, key) => {
     let fail = false;
     const f = screen({ offers: () => { if (fail) throw error; return [offer]; } });
     await f.listed();
@@ -86,7 +86,7 @@ describe("how a step ends", () => {
     ["an error", () => { throw Error("x"); }, "unknown"],
     ["an attempt that sent nothing", (p) => { p.nothingSent?.(); return "unconfirmed"; }, "refused"],
     ["a failed turn", () => "failed", "unknown"],
-    ...(["off", "expired", "stopped", "gone", "unreachable", "busy", "refused"] as Refusal[]).map((why): [string, Start, string] => [`refused: ${why}`, (p) => { p.refused?.(why); return "denied"; }, why]),
+    ...(["unknown", "phone", "off", "expired", "stopped", "gone", "unreachable", "busy", "refused"] as Refusal[]).map((why): [string, Start, string] => [`refused: ${why}`, (p) => { p.refused?.(why); return "denied"; }, why]),
   ])("%s", async (_name, start, key) => {
     const f = screen({ start });
     await f.listed();
@@ -119,6 +119,20 @@ describe("how a step ends", () => {
     f.press("start");
     f.press("cancel");
     await f.says("stopped");
+  });
+  it("hands over the step as it was shown, for native to compare", async () => {
+    const f = screen();
+    await f.listed();
+    f.press("start");
+    await f.says("done");
+    expect(f.start.mock.calls[0].slice(0, 2)).toEqual([offer.app, { runId: "r", stepId: "s", app: offer.app, op: "type", step: "Type it" }]);
+  });
+  it("an earlier attempt stays unknown even when the wait was stopped", async () => {
+    const f = screen({ start: (p, signal) => new Promise(r => signal.addEventListener("abort", () => { p.refused?.("unknown"); r("denied"); })) });
+    await f.listed();
+    f.press("start");
+    f.press("cancel");
+    await f.says("unknown", { app: "Notes" });
   });
   it("aborts the wait when it goes away, and writes nothing afterwards", async () => {
     let gone = false;

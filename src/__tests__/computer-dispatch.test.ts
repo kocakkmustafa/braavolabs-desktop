@@ -60,16 +60,17 @@ describe("ticketFor", () => {
 });
 
 describe("the native port", () => {
+  const STEP = { runId: "r", stepId: "s", app: "com.apple.Notes", op: "click", step: "Write" };
   const signal = () => new AbortController();
-  it("names only the control session and the step, and passes the answer on", async () => {
+  it("names only the control session and the step as it was shown, and passes the answer on", async () => {
     const answer = released();
     const invoke = vi.fn(async () => answer);
-    expect(await nativeDispatchPort(invoke).next("ctl", { runId: "r", stepId: "s" }, signal().signal)).toBe(answer);
-    expect(invoke.mock.calls).toEqual([["computer_executor_next", { controlId: "ctl", runId: "r", stepId: "s" }]]);
+    expect(await nativeDispatchPort(invoke).next("ctl", STEP, signal().signal)).toBe(answer);
+    expect(invoke.mock.calls).toEqual([["computer_executor_next", { controlId: "ctl", step: STEP }]]);
   });
   it("reads a native refusal as nothing released", async () => {
     const invoke = vi.fn(async () => { throw new Error("no platform dispatch key is pinned in this build"); });
-    expect(await nativeDispatchPort(invoke).next("ctl", { runId: "r", stepId: "s" }, signal().signal)).toBeNull();
+    expect(await nativeDispatchPort(invoke).next("ctl", STEP, signal().signal)).toBeNull();
   });
   it("says why nothing was released, and only for a text native really has", async () => {
     // The production part of every native file that can refuse a step.
@@ -79,7 +80,7 @@ describe("the native port", () => {
     for (const [words, why] of REFUSALS) {
       expect(native, words).toContain(`"${words}"`);
       const refused = vi.fn();
-      await nativeDispatchPort(async () => { throw words; }).next("ctl", { runId: "r", stepId: "s" }, signal().signal, refused);
+      await nativeDispatchPort(async () => { throw words; }).next("ctl", STEP, signal().signal, refused);
       expect(refused.mock.calls).toEqual([[why]]);
     }
     expect(refusalOf(new Error("bad dispatch signature"))).toBe("refused");
@@ -94,10 +95,10 @@ describe("the native port", () => {
       if (cmd === "computer_executor_stop") { end(); return Promise.resolve(); }
       return new Promise((_, no) => { end = () => no(new Error("stopped")); });
     });
-    const pending = port.next("ctl", { runId: "r", stepId: "s" }, cancel.signal);
+    const pending = port.next("ctl", STEP, cancel.signal);
     cancel.abort();
     expect(await pending).toBeNull();
-    expect(await port.next("ctl", { runId: "r", stepId: "s" }, cancel.signal)).toBeNull();
+    expect(await port.next("ctl", STEP, cancel.signal)).toBeNull();
     expect(names).toEqual(["computer_executor_next", "computer_executor_stop"]);
   });
 });
