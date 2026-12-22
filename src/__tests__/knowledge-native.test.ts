@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { nativeShowPicker, pickKnowledgeDocuments } from '../knowledge-picker'
+import { nativeFolderPicker, nativeShowPicker, pickKnowledgeDocuments } from '../knowledge-picker'
 import { tauriFolderPicker, tauriShowPicker } from '../knowledge-native'
 
 function host(files: Record<string, string>, picked: unknown) {
@@ -140,4 +140,11 @@ describe('tauri native folder picker', () => {
     expect(await folder.choose(['a.md'])).toEqual([])
     expect(h.calls.slice(1)).toEqual([['knowledge_release_file', { token: 'f1' }]])
   })
+})
+
+it('passes on how many files the host refused, for a pick and for ticked files', async () => {
+  const invoke = async (cmd: string) => cmd === 'knowledge_open_folder' ? { token: 'f', files: ['a.md'], more: false } : { files: [], refused: 2 }
+  const scope = { __TAURI__: { core: { invoke } } }
+  expect((await nativeShowPicker(scope)!()).refused).toBe(2)
+  expect((await (await nativeFolderPicker(scope)!())!.choose(['a.md'])).refused).toBe(2)
 })

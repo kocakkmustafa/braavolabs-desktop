@@ -52,7 +52,11 @@ export function webviewShowPicker(scope: object = globalThis): ShowPicker | null
 export async function pickKnowledgeDocuments(show: ShowPicker | null, onRefused?: (n: number) => void): Promise<KnowledgeReader[]> {
   if (!show) return []
   let handles: Awaited<ReturnType<ShowPicker>>
-  try { handles = await show() } catch { return [] } // cancel (AbortError) or no permission
+  try { handles = await show() } catch (e) {
+    // Only an AbortError is a cancel; the host ends a stalled drive or an expired folder list with an error.
+    if ((e as { name?: unknown } | null)?.name !== 'AbortError') onRefused?.(1)
+    return []
+  }
   const readers: KnowledgeReader[] = []
   let refused = handles?.refused ?? 0
   for (const handle of Array.isArray(handles) ? handles : []) {

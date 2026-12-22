@@ -79,7 +79,7 @@ export function createKnowledgeControls(o: Opts) {
       const name = el('bdi', 'knowledge-name'); name.textContent = host?.name(id) ?? ''
       const stop = el('button'); stop.type = 'button'; stop.textContent = t('knowledge.remove')
       stop.disabled = busy
-      stop.addEventListener('click', () => { void host?.revoke(id).then(render) })
+      stop.addEventListener('click', () => { void host?.revoke(id).then(render); render() })
       row.append(label, name, stop)
       list.append(row)
     }
@@ -96,7 +96,7 @@ export function createKnowledgeControls(o: Opts) {
     const old = host
     host = null; hostCompany = ''; busy = false
     labels.clear(); counter = 0; answers.replaceChildren()
-    if (old) closing = old.dispose().then(old.settled).catch(() => undefined)
+    if (old) closing = Promise.all([closing, old.dispose().then(old.settled).catch(() => undefined)])
     closeFolder()
     status.textContent = ''
     if (enabled() && !picker()) say('knowledge.unavailable')
@@ -185,12 +185,14 @@ export function createKnowledgeControls(o: Opts) {
       grant(h, () => f.choose(names))
       query.focus() // the button that had the focus is gone
     })
-    close.addEventListener('click', () => { closeFolder(); render(); openFolder.focus() })
+    close.addEventListener('click', () => { closeFolder(); say(); render(); (openFolder.disabled ? query : openFolder).focus() })
     folderBox.append(head, files, use, close)
     folderBox.style.display = ''
     folderBox.tabIndex = -1
-    folderBox.focus() // read out with its title; the next Tab is the first file
-    if (f.more) say('knowledge.folderMore')
+    // Read out with its title; the next Tab is the first file. Not while the user is somewhere else by now.
+    const at = document.activeElement
+    if (!at || at === document.body || at === openFolder) folderBox.focus()
+    say(...(f.more ? ['knowledge.folderMore'] : []))
   }
 
   openFolder.addEventListener('click', () => {

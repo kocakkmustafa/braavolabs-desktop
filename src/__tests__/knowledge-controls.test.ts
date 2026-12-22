@@ -25,7 +25,7 @@ class El {
 const t = makeT('en')
 const cfg = () => ({ apiUrl: 'https://api.test/api/v1', token: 'tok' }) as any
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)) }
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?: (id: string) => number; onDelete?: () => Promise<void>; onGrant?: (body: any) => unknown; onSelect?: () => Promise<void> } = {}) {
   const log: { method: string; path: string; body: any }[] = []
@@ -283,6 +283,10 @@ describe('what the user is told', () => {
     expect(await said({ showPicker: host([], 1) })).toEqual([0, expect.stringMatching(/^At least one file could not be used/)])
     expect(await said({ showPicker: host([handle('özet.md')], 0) })).toEqual([0, expect.stringMatching(/^At least one file could not be used/)])
     expect(await said({ onGrant: () => 429 })).toEqual([0, 'Too many requests in a short time. Wait a minute and try again.'])
+    expect(await said({ showPicker: async () => { throw new Error('file not available') } })).toEqual([0, expect.stringMatching(/^At least one file could not be used/)])
+    expect(await said({ showPicker: async () => { throw new DOMException('x', 'AbortError') } })).toEqual([0, 'No document was selected.'])
+    expect(await said({ showPicker: host(['a', 'b', 'c', 'd', 'e'].map(n => handle(`${n}.md`)), 0) })).toEqual([4, expect.stringMatching(/at most 4 files/i)])
+    expect(await said({ onGrant: () => 404 })).toEqual([0, 'The documents were not accepted for this company. Check the company ID and your access to it.'])
     expect(await said({ onGrant: () => 503 })).toEqual([0, expect.stringMatching(/^At least one request did not go through/)])
     expect(await said({ showPicker: host([], 0) })).toEqual([0, 'No document was selected.'])
     expect(await said({})).toEqual([1, ''])
@@ -331,6 +335,24 @@ describe('what the user is told', () => {
     const order = server.log.map(r => `${r.method} ${r.body?.companyId ?? ''}`)
     expect(order.indexOf('DELETE ')).toBeGreaterThan(0)
     expect(order.indexOf('DELETE ')).toBeLessThan(order.indexOf('POST c2'))
+    expect(c.size()).toBe(1)
+  })
+
+  it('and a new pick waits at most five seconds, also over two company changes', async () => {
+    const { c, root, server, setCompany } = mount({ onDelete: () => new Promise<void>(() => {}) })
+    c.show(true); root.button('Pick documents').click(); await flush()
+    setCompany('c2'); c.invalidate(); setCompany('c3'); c.invalidate()
+    vi.useFakeTimers()
+    root.button('Pick documents').click()
+    await vi.advanceTimersByTimeAsync(4900)
+    root.button('Pick documents').click() // busy: opens nothing
+    setCompany('c4'); c.invalidate()
+    root.button('Pick documents').click()
+    await vi.advanceTimersByTimeAsync(4900)
+    expect(server.log.filter(r => ['c3', 'c4'].includes(r.body?.companyId))).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(server.log.filter(r => r.body?.companyId === 'c4')).toHaveLength(2)
+    expect(server.log.filter(r => r.body?.companyId === 'c3')).toHaveLength(0)
     expect(c.size()).toBe(1)
   })
 

@@ -33,7 +33,7 @@ export function parseCitedAnswer(raw: unknown, documentId: string): CitedAnswer 
 }
 
 /** Why the last pick or question did not work for every file; a plain miss is none of these. */
-export type KnowledgeProblem = 'refused' | 'limited' | 'failed'
+export type KnowledgeProblem = 'refused' | 'limited' | 'denied' | 'failed'
 
 type Opts = {
   cfg: Config
@@ -44,6 +44,7 @@ type Opts = {
   save?: RequestOpts['save']
 }
 
+/** A file that is not used: it cannot be read, or four are already in use. */
 class Unreadable extends Error {}
 
 export function createKnowledgeSelectionHost(o: Opts) {
@@ -74,9 +75,11 @@ export function createKnowledgeSelectionHost(o: Opts) {
   const cleanup = (id: string) =>
     owner && !isCurrentSession(o.cfg, owner) ? Promise.resolve(null) : apiFetch(`/memory/knowledge/selections/${id}`, { cfg: o.cfg, method: 'DELETE', fetchImpl: o.fetchImpl, save: o.save }).catch(() => null)
 
-  /** 429: too many requests; a file that cannot be read; anything else did not go through. */
-  const note = (e: unknown) => problems.add(
-    e instanceof Unreadable ? 'refused' : e instanceof ApiError && e.status === 429 ? 'limited' : 'failed')
+  /** 403/404 on a pick: this user may not use this company (or its id is wrong). Anything unknown did not go through. */
+  const note = (e: unknown) => {
+    const status = e instanceof ApiError ? e.status : 0
+    problems.add(e instanceof Unreadable ? 'refused' : status === 429 ? 'limited' : status === 403 || status === 404 ? 'denied' : 'failed')
+  }
 
   const cleanups = new Set<Promise<unknown>>()
   // Revokes every reader and asks the server to drop its selections (no
@@ -121,7 +124,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
       let documentId: string | null = null
       let reserved = false
       try {
-        if (!alive() || owner !== mine || picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Error('refused')
+        if (!alive() || owner !== mine) throw new Error('refused')
+        if (picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Unreadable()
         pending++
         reserved = true
         const first = await reader.read()
@@ -155,7 +159,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
     problems.clear()
     const reader = picked.get(documentId)
     if (!reader || !UUID.test(documentId) || !query.trim() || query.length > 256) return null
-    if (!alive()) return null
+    if (!alive()) { problems.add('failed'); return null }
     try {
       const content = await reader.read()
       if (content === null) { note(new Unreadable()); await revoke(documentId); return null }
