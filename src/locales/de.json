@@ -646,6 +646,8 @@
   "inbox.cost.default": "Standard-BYOK",
   "inbox.cost.fallback": "Ersatz-BYOK",
   "inbox.cost.tenant": "Mandant",
+  "inbox.cost.member": "Mitglied",
+  "inbox.cost.memberKey": "Eigener Schlüssel des Mitglieds",
   "inbox.title": "Posteingang",
   "inbox.close": "Schließen",
   "inbox.approve": "Genehmigen",

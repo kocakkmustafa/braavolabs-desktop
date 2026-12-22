@@ -646,6 +646,8 @@
   "inbox.cost.default": "BYOK par défaut",
   "inbox.cost.fallback": "BYOK de secours",
   "inbox.cost.tenant": "Organisation",
+  "inbox.cost.member": "Membre",
+  "inbox.cost.memberKey": "Clé personnelle du membre",
   "inbox.title": "Boîte de réception",
   "inbox.close": "Fermer",
   "inbox.approve": "Approuver",

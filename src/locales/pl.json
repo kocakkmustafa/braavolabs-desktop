@@ -671,6 +671,8 @@
   "inbox.cost.default": "Domyślny BYOK",
   "inbox.cost.fallback": "Zapasowy BYOK",
   "inbox.cost.tenant": "Organizacja",
+  "inbox.cost.member": "Członek zespołu",
+  "inbox.cost.memberKey": "Własny klucz członka",
   "inbox.title": "Skrzynka odbiorcza",
   "inbox.close": "Zamknij",
   "inbox.approve": "Zatwierdź",

@@ -646,6 +646,8 @@
   "inbox.cost.default": "Varsayılan BYOK",
   "inbox.cost.fallback": "Yedek BYOK",
   "inbox.cost.tenant": "Kuruluş",
+  "inbox.cost.member": "Üye",
+  "inbox.cost.memberKey": "Üyenin kendi anahtarı",
   "inbox.title": "Gelen kutusu",
   "inbox.close": "Kapat",
   "inbox.approve": "Onayla",
