@@ -1,8 +1,8 @@
-// BIL-02 c: one signed platform dispatch, turned into the ticket and the exact effect of one
-// supervised turn. OFF: the pane runs it only behind its flag and an installed port, and neither
-// exists in the app. Everything here is a shape check. The authority is native: Rust verifies the
-// server's signature over the untouched work answer (src-tauri/src/computer_dispatch.rs) and
-// refuses it when it is foreign, expired, replayed or names another effect.
+// BIL-02 c, d: one signed platform dispatch, turned into the ticket and the exact effect of one
+// supervised turn. OFF: the pane runs it only behind its flag, and native refuses while no dispatch
+// key is pinned. Everything here is a shape check. The authority is native: Rust claims, reads and
+// verifies the server's work (src-tauri/src/computer_executor.rs, computer_dispatch.rs), checks
+// every request against its own copy, and signs the settlement from what it saw itself.
 import { z } from "zod";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { createNativeSupervisor, type Invoke, type NativeEffect } from "./computer-native";
@@ -26,90 +26,101 @@ const workSchema = z.object({
     }),
   }),
   proof: z.object({ expiresAtMs: ms }),
-  grant: z.object({ startWithinMs: z.number().positive() }).optional(),
 });
 
-/** The desktop executor client: claims, signed reads and signed settlements. Not built yet. */
-export interface DispatchPort {
+/** Work native claimed, read and verified for this computer. A copy to drive the turn with. */
+export interface Released {
   computerId: string;
   connectionId: string;
-  /** One read of the work of this computer's own assignment. Null = nothing was released. */
-  next(signal: AbortSignal): Promise<unknown>;
-  /** Signed, once-only. Never called when it is not known whether the input happened. The port
-   * keeps the outcome until the server confirms it (resend or read back): the turn does not wait. */
-  settle(effectId: string, outcome: "succeeded" | "failed"): Promise<void>;
+  /** What is left of the phone's grant. Native measures and enforces it itself. */
+  startWithinMs: number;
+  work: unknown;
+}
+
+/** The run step the user started on this computer. */
+export interface StepRef { runId: string; stepId: string }
+
+/** The desktop executor client. It settles by itself: nothing here reports an outcome. */
+export interface DispatchPort {
+  /** Claim the step and wait for its released work. Null = nothing was released. */
+  next(controlId: string, step: StepRef, signal: AbortSignal): Promise<Released | null>;
+  /** Drop released work nobody will use. An attempt that has begun is still reported. */
+  stop(): void;
+}
+
+export function nativeDispatchPort(invoke: Invoke): DispatchPort {
+  const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
+  return {
+    stop,
+    async next(controlId, step, signal) {
+      if (signal.aborted) return null;
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        return (await invoke("computer_executor_next", { controlId, runId: step.runId, stepId: step.stepId })) as Released;
+      } catch {
+        return null; // refused, stopped or not answered: native did nothing on this computer
+      } finally {
+        signal.removeEventListener("abort", stop);
+      }
+    },
+  };
 }
 
 export interface DispatchTicket extends Ticket {
   effectId: string;
   effect: NativeEffect;
-  /** The server's answer exactly as received; native verifies this, not our reading of it. */
-  work: unknown;
 }
 
 export interface DispatchContext {
   controlId: string;
   bundleId: string;
-  computerId: string;
-  connectionId: string;
-  /** Wall clock now, and how long ago the read was sent on a monotonic clock. */
   now: number;
-  elapsedMs: number;
+  /** When native handed the work over. The windows run from then. */
+  received: number;
 }
 
 /** Null = not a released, signed effect for this computer and app: do nothing. */
-export function ticketFor(work: unknown, at: DispatchContext): DispatchTicket | null {
-  const parsed = workSchema.safeParse(work);
+export function ticketFor(released: Released, at: DispatchContext): DispatchTicket | null {
+  const parsed = workSchema.safeParse(released.work);
   if (!parsed.success) return null;
-  const { effectId, computerId, step: { input }, proof, grant } = parsed.data;
-  if (computerId !== at.computerId || input.app !== at.bundleId) return null;
-  const expiresAtMs = Math.min(proof.expiresAtMs, at.now + 60_000, at.now + (grant?.startWithinMs ?? Infinity) - at.elapsedMs);
+  const { effectId, computerId, step: { input }, proof } = parsed.data;
+  if (computerId !== released.computerId || input.app !== at.bundleId) return null;
+  const expiresAtMs = Math.min(proof.expiresAtMs, at.received + 60_000, at.received + released.startWithinMs);
   if (!(expiresAtMs > at.now)) return null;
   return {
     approvalId: input.approvalId,
     original: { actionHash: input.actionHash },
     step: {
-      computerSessionId: at.controlId, bundleId: at.bundleId, assignment: { connectionId: at.connectionId },
-      // When this turn received the work. The age of a click's picture is checked natively.
+      computerSessionId: at.controlId, bundleId: at.bundleId, assignment: { connectionId: released.connectionId },
+      // Inside the turn: the pane refuses a ticket older than its turn. The age of a click's picture is checked natively.
       capturedAtMs: at.now, expiresAtMs,
     },
     effectId,
     effect: { op: input.op, x: input.x ?? undefined, y: input.y ?? undefined, value: input.value ?? undefined },
-    work,
   };
 }
 
-/** The whole turn: one read, one native check, at most one attempt, at most one settlement. */
+/** The whole turn: one native check and at most one attempt. */
 export function createDispatchTurn(deps: {
-  port: DispatchPort; invoke: Invoke; controlId: string; bundleId: string; signal: AbortSignal;
-  now: () => number; clock?: () => number;
+  released: Released; invoke: Invoke; controlId: string; bundleId: string; signal: AbortSignal; now: () => number;
 }): Supervisor<DispatchTicket, Target> {
-  const { port, controlId, bundleId, now } = deps;
-  const clock = deps.clock ?? (() => performance.now());
-  let effectId = "";
+  const { released, controlId, bundleId, now } = deps;
+  const { connectionId } = released;
+  const received = now();
   const native = createNativeSupervisor<DispatchTicket, Target>({
     invoke: deps.invoke, now, controlId, signal: deps.signal,
     effectFor: (ticket) => ticket.effect,
-    dispatchFor: (ticket) => ticket.work,
-    // No claim of ours: arming fails unless native accepts the signed dispatch.
+    // No claim of ours: arming fails unless native accepts the signed dispatch it holds.
     verifySpend: async (ticket, target) => ({
       confirmed: true, approvalId: ticket.approvalId, actionHash: ticket.original.actionHash, connectionId: target.connectionId,
     }),
-    settled: (outcome) => {
-      // Uncertain stays unknown on the server: the owner decides, nobody repeats it.
-      if (outcome === "uncertain") return;
-      void (async () => port.settle(effectId, outcome === "applied" ? "succeeded" : "failed"))().catch(() => undefined);
-    },
   });
   return {
     ...native,
     async run(turn) {
-      const asked = clock();
-      const work = await port.next(turn.signal);
-      const ticket = ticketFor(work, { controlId, bundleId, computerId: port.computerId, connectionId: port.connectionId, now: now(), elapsedMs: clock() - asked });
+      const ticket = ticketFor(released, { controlId, bundleId, now: now(), received });
       if (!ticket) return { applied: 0 };
-      effectId = ticket.effectId;
-      const target = { computerSessionId: controlId, bundleId, connectionId: port.connectionId };
+      const target = { computerSessionId: controlId, bundleId, connectionId };
       if (!await turn.verifyLocal(ticket, target, turn.signal)) return { applied: 0 };
       return { applied: Number((await turn.dispatch(ticket, turn.signal)).applied) };
     },

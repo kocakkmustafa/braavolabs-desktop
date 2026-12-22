@@ -1,0 +1,156 @@
+//! This computer's executor key (contract "Identity"): one P-256 key per API, tenant and user.
+//! It lives only in the OS keychain. Where there is none, nothing is generated or enrolled.
+//! The private half and the stored record never leave this file.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use ring::signature::{EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::{call, random_uuid, Port, NORMAL};
+use crate::SecretBackend;
+
+/// Whose key it is. From the signed-in session, never from the webview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owner {
+    pub api: String,
+    pub tenant_id: String,
+    pub user_id: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    v: u8,
+    api: String,
+    tenant_id: String,
+    user_id: String,
+    computer_id: String,
+    key_id: String,
+    private_key: String,
+    /// False until the server answered 201: a key in doubt is never used.
+    enrolled: bool,
+}
+
+pub struct Identity {
+    pub owner: Owner,
+    pub computer_id: String,
+    pub key_id: String,
+    pair: EcdsaKeyPair,
+}
+
+impl Identity {
+    fn text(&self, op: &str, fields: &[Value]) -> String {
+        let mut text = vec![json!("braavo.executor"), json!(1), json!("ES256"), json!(op), json!(self.owner.tenant_id), json!(self.owner.user_id), json!(self.computer_id), json!(self.key_id)];
+        text.extend_from_slice(fields);
+        Value::Array(text).to_string()
+    }
+    /// ES256 (raw r||s, base64url) over the contract's exact JSON array.
+    pub fn sign(&self, op: &str, fields: &[Value]) -> Option<String> {
+        let signature = self.pair.sign(&ring::rand::SystemRandom::new(), self.text(op, fields).as_bytes()).ok()?;
+        Some(URL_SAFE_NO_PAD.encode(signature))
+    }
+    /// Whether [`Identity::sign`] of this key made `signature`.
+    pub fn signed(&self, op: &str, fields: &[Value], signature: &str) -> bool {
+        let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else { return false };
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, self.pair.public_key().as_ref()).verify(self.text(op, fields).as_bytes(), &signature).is_ok()
+    }
+}
+
+/// Derived from tenant, user and public key, never chosen (UUID version 8).
+pub fn computer_id_for(owner: &Owner, public_key: &str) -> String {
+    let text = json!(["braavo.executor", 1, "computer-id", owner.tenant_id, owner.user_id, public_key]).to_string();
+    let mut h: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+    h[6] = (h[6] & 0x0f) | 0x80;
+    h[8] = (h[8] & 0x3f) | 0x80;
+    super::uuid_text(&h[..16])
+}
+
+fn public_hex(pair: &EcdsaKeyPair) -> String {
+    crate::computer_dispatch::hex(pair.public_key().as_ref())
+}
+
+fn account(owner: &Owner) -> String {
+    let text = json!([owner.api, owner.tenant_id, owner.user_id]).to_string();
+    format!("executor.key.{}", crate::computer_dispatch::hex(&Sha256::digest(text.as_bytes())))
+}
+
+const NO_STORE: &str = "no safe credential store on this computer";
+const BAD_KEY: &str = "the stored computer key is not valid for this account";
+const UNKNOWN: &str = "the enrollment result is unknown";
+
+fn load(backend: &dyn SecretBackend, owner: &Owner) -> Result<Option<(Record, Identity)>, &'static str> {
+    if !backend.secure() {
+        return Err(NO_STORE);
+    }
+    let Some(text) = backend.get(&account(owner)).map_err(|_| NO_STORE)? else { return Ok(None) };
+    let read = || {
+        let r: Record = serde_json::from_str(&text).ok()?;
+        let der = URL_SAFE_NO_PAD.decode(&r.private_key).ok()?;
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der, &ring::rand::SystemRandom::new()).ok()?;
+        let ours = r.v == 1 && r.api == owner.api && r.tenant_id == owner.tenant_id && r.user_id == owner.user_id
+            && r.computer_id == computer_id_for(owner, &public_hex(&pair));
+        let me = Identity { owner: owner.clone(), computer_id: r.computer_id.clone(), key_id: r.key_id.clone(), pair };
+        ours.then_some((r, me))
+    };
+    read().map(Some).ok_or(BAD_KEY)
+}
+
+fn save(backend: &dyn SecretBackend, owner: &Owner, record: &Record) -> Result<(), &'static str> {
+    let text = serde_json::to_string(record).map_err(|_| NO_STORE)?;
+    backend.set(&account(owner), &text).map_err(|_| NO_STORE)?;
+    if backend.get(&account(owner)).ok().flatten().as_ref() != Some(&text) {
+        return Err(NO_STORE);
+    }
+    Ok(())
+}
+
+/// The enrolled identity of this account, if there is one. Sends and creates nothing.
+pub fn enrolled(backend: &dyn SecretBackend, owner: &Owner) -> Result<Option<Identity>, &'static str> {
+    Ok(load(backend, owner)?.filter(|(r, _)| r.enrolled).map(|(_, me)| me))
+}
+
+/// The enrolled identity, enrolling a new key once when there is none.
+pub async fn enroll(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port) -> Result<Identity, &'static str> {
+    if let Some((record, me)) = load(backend, owner)? {
+        if record.enrolled {
+            return Ok(me);
+        }
+        // An earlier reply was lost, so nobody knows whether this key counts: close it for good.
+        // 409 also means that the server never had it.
+        match call(port, "DELETE", format!("/computers/{}", record.computer_id), None, NORMAL).await {
+            Some((200 | 409, _)) => backend.delete(&account(owner)).map_err(|_| NO_STORE)?,
+            _ => return Err(UNKNOWN),
+        }
+    }
+    let rng = ring::rand::SystemRandom::new();
+    let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(|_| "no key could be made")?;
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.as_ref(), &rng).map_err(|_| "no key could be made")?;
+    let public_key = public_hex(&pair);
+    let me = Identity { owner: owner.clone(), computer_id: computer_id_for(owner, &public_key), key_id: random_uuid()?, pair };
+    let mut record = Record {
+        v: 1, api: owner.api.clone(), tenant_id: owner.tenant_id.clone(), user_id: owner.user_id.clone(), computer_id: me.computer_id.clone(),
+        key_id: me.key_id.clone(), private_key: URL_SAFE_NO_PAD.encode(der.as_ref()), enrolled: false,
+    };
+    // Stored before it is sent, so a lost reply can never leave an enrolled key nobody can close.
+    save(backend, owner, &record)?;
+    let at = port.wall_ms();
+    let signature = me.sign("enroll", &[json!(public_key), json!(at)]).ok_or("signing failed")?;
+    let body = json!({ "computerId": me.computer_id, "keyId": me.key_id, "publicKey": public_key, "issuedAtMs": at, "signature": signature });
+    match call(port, "POST", "/enroll".into(), Some(body), NORMAL).await {
+        Some((201, v)) if v == json!({ "computerId": me.computer_id, "keyId": me.key_id }) => {}
+        Some((400..=499, _)) => {
+            let _ = backend.delete(&account(owner));
+            return Err("the server refused to enroll this computer");
+        }
+        _ => return Err(UNKNOWN),
+    }
+    // Another copy of the app may have enrolled at the same time: the stored key is the one that counts.
+    if load(backend, owner)?.map(|(r, _)| r.computer_id).as_ref() != Some(&me.computer_id) {
+        return Err(UNKNOWN);
+    }
+    record.enrolled = true;
+    save(backend, owner, &record).map_err(|_| UNKNOWN)?;
+    Ok(me)
+}
