@@ -432,16 +432,19 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
         let refused = |_: reqwest::Request| -> reqwest::Response { panic!("nothing may be sent") };
         // No pairing, and one the phone has not confirmed yet.
         s.owner_fake = Some(refused);
+        assert!(!executor_phone(&s, &at(0)));
         assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST).await, Ask::Refused);
         s.owner_fake = Some(responder);
         review(&s, &d, &b).await;
         s.owner_fake = Some(refused);
+        assert!(!executor_phone(&s, &at(0)));
         assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST).await, Ask::Refused);
         s.owner_fake = Some(responder);
         call(&s, &d, &b, approve()).await.unwrap();
         call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
         s.owner_fake = Some(refused);
         assert_eq!(executor_ask(&s, &d, &b, &at(1), "a1", REQUEST).await, Ask::Refused);
+        assert!(executor_phone(&s, &at(0)) && !executor_phone(&s, &at(1)));
         s.owner_fake = Some(|req| {
             assert_eq!(req.url().as_str(), format!("{BASE}/executor/v1/assignments/a1/grant"));
             assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
@@ -451,13 +454,16 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
             tauri::http::Response::builder().status(201).body("{}".to_owned()).unwrap().into()
         });
         assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST).await, Ask::Sent);
-        for (status, want) in [(409u16, Ask::Refused), (500, Ask::Unknown)] {
-            s.owner_fake = Some(if status == 409 {
-                |_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into()
-            } else {
-                |_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into()
+        for (status, want) in [(409u16, Ask::Refused), (408, Ask::Unknown), (429, Ask::Unknown), (500, Ask::Unknown)] {
+            s.owner_fake = Some(match status {
+                409 => |_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into(),
+                408 => |_| tauri::http::Response::builder().status(408).body(String::new()).unwrap().into(),
+                429 => |_| tauri::http::Response::builder().status(429).body(String::new()).unwrap().into(),
+                _ => |_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into(),
             });
             assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST).await, want);
         }
+        call(&s, &d, &b, json!({"op":"cancel"})).await;
+        assert!(!executor_phone(&s, &at(0)), "the pairing ended");
     });
 }

@@ -47,6 +47,8 @@ reqwest = { version = "0.13", features = ["stream"] } # YENI-17: host-side API c
 base64 = "0.22"
 # BIL-02 c: ES256 check of the platform dispatch proof (already in the lockfile through rustls).
 ring = "0.17"
+# BIL-02: decode and re-encode the redacted picture of a supervised capture (already in the lockfile via tauri).
+png = "0.18"
 # BRA-130: WHATWG URL parsing for the browser URL policy (already in the lockfile via tauri).
 url = "2"
 tauri-plugin-updater = "2"

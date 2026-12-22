@@ -9,6 +9,8 @@ use super::*;
 use crate::computer_dispatch::tests::{effect, signed, TestKey, EFFECT, NOW};
 use key::Owner;
 
+mod whole_path;
+
 #[derive(Default)]
 struct Store(Mutex<BTreeMap<String, String>>, bool);
 #[cfg(test)]
@@ -64,9 +66,14 @@ struct Book {
     yes: bool,
     ask: Ask,
     asks: u32,
+    /// Every request id in the order it was sent.
     requests: Vec<String>,
+    /// The ids the server took: each only once.
+    used: Vec<String>,
+    /// Answers to the first asks, which the server never took: a lost one, or refused for another reason.
+    before: Vec<Ask>,
     window: u64,
-    edit: fn(&mut Value),
+    edit: Box<dyn Fn(&mut Value) + Send>,
     settled: Option<(String, String)>,
     abandoned: bool,
 }
@@ -75,6 +82,7 @@ struct Server {
     key: TestKey,
     started: tokio::time::Instant,
     live: AtomicBool,
+    phone: AtomicBool,
     book: Mutex<Book>,
 }
 
@@ -132,7 +140,8 @@ impl Server {
                 Some(_) => (200, Value::Null),
                 None => no,
             },
-            "offers" => (200, json!({ "offers": [{ "runId": v["runId"], "stepId": STEP, "attempt": b.attempt, "sessionId": SESSION, "revision": b.revision }] })),
+            "offers" => (200, json!({ "offers": [{ "runId": v.get("runId").cloned().unwrap_or(json!(RUN)), "stepId": STEP, "attempt": b.attempt, "sessionId": SESSION, "revision": b.revision,
+                "about": { "task": "Weekly notes", "step": "Write", "effect": { "app": "com.apple.Notes", "op": "click" } } }] })),
             "claim" => {
                 let c = v["connectionId"].clone();
                 if b.connection.is_some() || !self.checks(b, "claim", &[c.clone(), json!(RUN), json!(STEP), json!(b.attempt), json!(SESSION), json!(b.revision)], v) {
@@ -159,7 +168,7 @@ impl Server {
                 if left == 0 {
                     return (204, Value::Null);
                 }
-                let (computer, window, edit, attempt) = (b.enrolled.clone().unwrap().0, b.window.min(left), b.edit, b.attempt.clone());
+                let (computer, window, edit, attempt) = (b.enrolled.clone().unwrap().0, b.window.min(left), &b.edit, b.attempt.clone());
                 let me = Executor { tenant_id: "tenant_1".into(), user_id: "user_1".into(), computer_id: String::new(), claimed: vec![] };
                 let work = signed(&self.key, &me, &effect(), now, |w| {
                     w["computerId"] = json!(computer);
@@ -212,6 +221,7 @@ impl Port for Server {
                 "report" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "sequence", "signature"],
                 "fetch" => &["computerId", "connectionId", "issuedAtMs", "keyId", "signature"],
                 "settle" => &["computerId", "connectionId", "effectId", "issuedAtMs", "keyId", "outcome", "resultHash", "signature"],
+                "offers" if v.get("runId").is_none() => &[], // the list for the start screen
                 "offers" => &["runId"],
                 "close" => &["computerId"],
                 _ => &[],
@@ -249,8 +259,15 @@ impl Port for Server {
         let mut b = lock(&self.book);
         assert!(dispatch::is_uuid(request));
         b.asks += 1;
-        let repeat = b.requests.contains(&request.to_owned());
         b.requests.push(request.into());
+        if !b.before.is_empty() {
+            return match b.before.remove(0) {
+                Ask::Unknown => Box::pin(std::future::pending()),
+                other => Box::pin(async move { other }),
+            };
+        }
+        let repeat = b.used.contains(&request.to_owned());
+        b.used.push(request.into());
         if repeat {
             return Box::pin(async { Ask::Refused });
         }
@@ -264,9 +281,17 @@ impl Port for Server {
     fn live(&self) -> bool {
         self.live.load(SeqCst)
     }
+    fn phone(&self) -> bool {
+        self.phone.load(SeqCst)
+    }
     fn wall_ms(&self) -> u64 {
         NOW + self.started.elapsed().as_millis() as u64
     }
+}
+
+/// What the start screen showed for the server's one offer.
+fn chosen() -> Chosen {
+    Chosen { run_id: RUN.into(), step_id: STEP.into(), app: "com.apple.Notes".into(), op: "click".into(), step: "Write".into() }
 }
 
 struct Desk {
@@ -280,16 +305,25 @@ impl Desk {
     fn new() -> Self {
         let book = Book {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
-            ask: Ask::Sent, asks: 0, requests: vec![], window: 60_000, edit: |_| (), settled: None, abandoned: false,
+            ask: Ask::Sent, asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
-        let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), book: Mutex::new(book) };
+        let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
         Desk { server: Arc::new(server), state: Default::default(), store: Default::default(), dir: tempfile::tempdir().unwrap() }
     }
-    async fn step(&self, step_id: &str) -> Result<Released, &'static str> {
-        self.state.acquire(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), self.dir.path(), Wanted { run_id: RUN, step_id, since: self.state.now() }).await
+    async fn start(&self, chosen: Chosen) -> Result<Released, &'static str> {
+        self.state.acquire(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), self.dir.path(), Wanted { chosen, since: self.state.now() }).await
     }
     async fn next(&self) -> Result<Released, &'static str> {
-        self.step(STEP).await
+        self.start(chosen()).await
+    }
+    /// The work is typing, which may wait for the phone longer than a click.
+    async fn typing(&self) -> Result<Released, &'static str> {
+        lock(&self.server.book).edit = Box::new(|w| {
+            for (field, value) in [("op", json!("type")), ("x", Value::Null), ("y", Value::Null), ("pngSha256", Value::Null)] {
+                w["step"]["input"][field] = value;
+            }
+        });
+        self.start(Chosen { op: "type".into(), ..chosen() }).await
     }
     fn spend(&self) -> Result<(), String> {
         dispatch::spend_once(&self.dir.path().join(EFFECTS), EFFECT)
@@ -346,7 +380,7 @@ fn one_step_from_enrollment_to_a_confirmed_settlement() {
 fn without_a_pinned_key_nothing_is_read_or_sent() {
     run(|| async {
         let d = Desk::new();
-        let want = Wanted { run_id: RUN, step_id: STEP, since: 0 };
+        let want = Wanted { chosen: chosen(), since: 0 };
         assert_eq!(d.state.acquire(&[], &d.store, owner(), d.server.clone(), d.dir.path(), want).await.unwrap_err(), dispatch::NO_PIN);
         assert_eq!(d.state.recover(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await.unwrap_err(), dispatch::NO_PIN);
         assert!(d.server.kinds().is_empty() && lock(&d.store.0).is_empty());
@@ -414,10 +448,9 @@ fn a_key_in_doubt_is_closed_before_another_is_enrolled() {
 fn only_the_wanted_step_and_only_the_offered_attempt_is_claimed() {
     run(|| async {
         let d = Desk::new();
-        assert_eq!(d.step("step_2").await.unwrap_err(), "this step is not offered to a computer");
-        assert_eq!(d.step("../x").await.unwrap_err(), "bad step");
-        let odd = Wanted { run_id: "run_1&stepId=x", step_id: STEP, since: 0 };
-        assert_eq!(d.state.acquire(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), odd).await.unwrap_err(), "bad step");
+        assert_eq!(d.start(Chosen { step_id: "step_2".into(), ..chosen() }).await.unwrap_err(), "this step is not offered to a computer");
+        assert_eq!(d.start(Chosen { step_id: "../x".into(), ..chosen() }).await.unwrap_err(), "bad step");
+        assert_eq!(d.start(Chosen { run_id: "run_1&stepId=x".into(), ..chosen() }).await.unwrap_err(), "bad step");
         assert_eq!(d.server.count("claim"), 0);
         // The session moved on after the offer was read: same attempt, current revision.
         d.server.fault("claim", Status(409));
@@ -451,7 +484,7 @@ fn the_lease_is_kept_while_the_phone_decides() {
     run(|| async {
         let d = Desk::new();
         lock(&d.server.book).yes = false;
-        let turn = d.next();
+        let turn = d.typing();
         tokio::pin!(turn);
         assert!(tokio::time::timeout(Duration::from_secs(120), &mut turn).await.is_err());
         assert_eq!(lock(&d.server.book).asks, 1, "one prompt on the phone");
@@ -461,10 +494,53 @@ fn the_lease_is_kept_while_the_phone_decides() {
         // Never granted: it ends by itself, and with it the lease.
         let d = Desk::new();
         lock(&d.server.book).yes = false;
-        assert_eq!(d.next().await.unwrap_err(), "nothing was released in time");
+        assert_eq!(d.typing().await.unwrap_err(), "nothing was released in time");
         let beats = d.server.count("report");
         wait(20_000).await;
         assert_eq!(d.server.count("report"), beats);
+    });
+}
+
+#[test]
+fn a_click_does_not_wait_longer_than_its_preview_lives() {
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).yes = false;
+        let begun = d.server.started.elapsed();
+        assert_eq!(d.next().await.unwrap_err(), "nothing was released in time");
+        let waited = d.server.started.elapsed() - begun;
+        assert!((60..66).contains(&waited.as_secs()), "{waited:?}");
+    });
+}
+
+#[test]
+fn without_a_phone_to_ask_nothing_is_claimed() {
+    run(|| async {
+        let d = Desk::new();
+        d.server.phone.store(false, SeqCst);
+        assert_eq!(d.next().await.unwrap_err(), "no phone is connected to approve the step");
+        assert!(d.server.kinds().is_empty() && lock(&d.store.0).is_empty(), "the attempt is still free");
+        d.server.phone.store(true, SeqCst);
+        assert!(d.next().await.is_ok());
+    });
+}
+
+#[test]
+fn work_other_than_the_shown_step_is_never_held() {
+    let others = [Chosen { app: "com.apple.Mail".into(), ..chosen() }, Chosen { op: "key".into(), ..chosen() }, Chosen { step: "Write twice".into(), ..chosen() }];
+    for other in others {
+        run(|| async {
+            let d = Desk::new();
+            assert_eq!(d.start(other).await.unwrap_err(), "the work is not the step that was shown");
+            assert!(d.state.held().is_none() && d.begin().is_err());
+            assert_eq!(d.server.count("settle"), 0);
+        });
+    }
+    // The screen shows the first 200 characters of a name.
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).edit = Box::new(|w| w["step"]["name"] = json!("é".repeat(300)));
+        assert!(d.start(Chosen { step: "é".repeat(200), ..chosen() }).await.is_ok());
     });
 }
 
@@ -488,13 +564,26 @@ fn an_ask_without_a_reply_never_becomes_a_second_prompt() {
         let d = Desk::new();
         lock(&d.server.book).ask = Ask::Unknown;
         lock(&d.server.book).yes = false;
-        let turn = d.next();
+        let turn = d.typing();
         tokio::pin!(turn);
         assert!(tokio::time::timeout(Duration::from_secs(90), &mut turn).await.is_err());
         let requests = lock(&d.server.book).requests.clone();
-        assert!(requests.len() == 2 && requests[0] == requests[1], "{requests:?}");
+        assert!(requests.len() >= 2 && requests.iter().all(|r| *r == requests[0]), "{requests:?}");
         d.state.stop();
         assert_eq!(turn.await.unwrap_err(), "stopped");
+    });
+}
+
+#[test]
+fn a_refusal_after_a_lost_ask_does_not_end_the_asking() {
+    run(|| async {
+        let d = Desk::new();
+        // The first never arrived, the second was refused for another reason, the third is possible.
+        lock(&d.server.book).before = vec![Ask::Unknown, Ask::Refused];
+        assert!(d.next().await.is_ok());
+        let b = lock(&d.server.book);
+        assert!(b.requests.len() == 3 && b.requests.iter().all(|r| *r == b.requests[0]), "{:?}", b.requests);
+        assert_eq!(b.used.len(), 1, "one prompt on the phone");
     });
 }
 
@@ -536,7 +625,7 @@ fn work_that_is_not_exactly_ours_is_never_held() {
     for (want, edit) in cases {
         run(|| async move {
             let d = Desk::new();
-            lock(&d.server.book).edit = edit;
+            lock(&d.server.book).edit = Box::new(edit);
             assert_eq!(d.next().await.unwrap_err(), want);
             assert!(d.state.held().is_none() && d.begin().is_err());
             assert_eq!(d.server.count("settle"), 0);
@@ -545,7 +634,7 @@ fn work_that_is_not_exactly_ours_is_never_held() {
     run(|| async {
         // Signed by a key this build does not trust.
         let (d, other) = (Desk::new(), TestKey::new());
-        let want = Wanted { run_id: RUN, step_id: STEP, since: 0 };
+        let want = Wanted { chosen: chosen(), since: 0 };
         assert_eq!(d.state.acquire(&[other.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), want).await.unwrap_err(), "bad dispatch signature");
     });
 }
@@ -599,7 +688,7 @@ fn stop_ends_everything_that_has_not_begun() {
         let d = Desk::new();
         let since = d.state.now();
         d.state.stop();
-        let want = Wanted { run_id: RUN, step_id: STEP, since };
+        let want = Wanted { chosen: chosen(), since };
         assert_eq!(d.state.acquire(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), want).await.unwrap_err(), "stopped");
         assert_eq!(d.server.count("claim"), 0);
         // While held.
@@ -621,6 +710,40 @@ fn stop_ends_everything_that_has_not_begun() {
         wait(20_000).await;
         assert_eq!(d.finish("applied").await, Some(Settled::Confirmed));
     });
+}
+
+#[test]
+fn a_running_text_stops_at_its_next_part_when_the_turn_is_gone() {
+    run(|| async {
+        for how in ["nothing", "stop", "signed out or control ended", "assignment lost"] {
+            let d = Desk::new();
+            d.typing().await.unwrap();
+            d.begin().unwrap();
+            assert_eq!(d.state.may_go_on(), Ok(()));
+            if how == "assignment lost" {
+                d.server.fault("report", Status(409));
+                d.server.fault("report", Status(409));
+                wait(6_000).await;
+            }
+            let lost = how == "assignment lost";
+            let parts = std::cell::Cell::new(0);
+            let typed = crate::computer::type_chunks(&"a".repeat(64), || d.state.may_go_on().map_err(String::from), |_| {
+                parts.set(parts.get() + 1);
+                match how {
+                    "stop" => d.state.stop(),
+                    "signed out or control ended" => d.server.live.store(false, SeqCst),
+                    _ => {}
+                }
+                Ok(())
+            });
+            assert_eq!((typed.is_ok(), parts.get()), if how == "nothing" { (true, 4) } else { (false, u32::from(!lost)) }, "{how}");
+        }
+    });
+    // The native action asks before every input, not only before the first.
+    let source = include_str!("../lib.rs");
+    let action = &source[source.find("fn native_action(").unwrap()..];
+    let current = &action[action.find("let current = ||").unwrap()..action.find("current()?;").unwrap()];
+    assert!(current.contains(".may_go_on()?"));
 }
 
 #[test]
@@ -755,13 +878,154 @@ fn an_outcome_of_another_computer_stays_on_disk() {
 fn the_commands_keep_their_order() {
     let lib = include_str!("../lib.rs").replace("\r\n", "\n");
     let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_owned();
-    for (from, to) in [("\nasync fn computer_executor_next(", "\nfn computer_executor_stop("), ("\nasync fn computer_executor_recover(", "\nfn computer_effect_disarm(")] {
+    for (from, to) in [("\nasync fn computer_executor_next(", "\nfn computer_executor_stop("), ("\nasync fn computer_executor_recover(", "\nfn computer_effect_disarm("),
+        ("\nasync fn computer_executor_offers(", "\nasync fn computer_executor_forget("), ("\nasync fn computer_executor_forget(", "\nfn computer_executor_stop(")] {
         let body = part(from, to);
         let pins = body.find("PINNED.is_empty()").unwrap();
         assert!(pins < body.find("make_backend(").unwrap() && pins < body.find("executor_port(").unwrap());
     }
+    // Nothing is sent or removed before the native answer.
+    let forget = part("\nasync fn computer_executor_forget(", "\nfn computer_executor_stop(");
+    assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
     let at = |s: &str| apply.find(s).unwrap_or_else(|| panic!("{s}"));
-    assert!(at("executor.begin(id, spend)") < at("native_action(") && at("computer_dispatch::outcome(") < at("executor.finish(&folder, &permit.effect_id, s.outcome)"));
+    assert!(at("executor.begin(id, spend)") < at("native_action(") && at("computer_dispatch::outcome(") < at("executor.finish(&folder, &effect_id, s.outcome)"));
     assert!(part("\nstruct EffectInput {", "\n}").contains("#[serde(skip)]\n    dispatch:"));
+}
+
+fn stored(d: &Desk) -> Option<Value> {
+    lock(&d.store.0).values().next().map(|t| serde_json::from_str(t).unwrap())
+}
+
+impl Desk {
+    async fn forget(&self) -> Result<key::Forgotten, &'static str> {
+        self.state.forget(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), self.dir.path()).await
+    }
+}
+
+#[test]
+fn a_forgotten_key_is_closed_on_the_server_and_gone_here() {
+    run(|| async {
+        let d = Desk::new();
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Nothing));
+        assert!(d.server.kinds().is_empty(), "nothing to close");
+        let got = d.next().await.unwrap();
+        // Not while a step is in progress, and the key is untouched then.
+        assert_eq!(d.forget().await, Err(BUSY));
+        assert_eq!((d.server.count("close"), stored(&d).unwrap()["enrolled"].clone()), (0, json!(true)));
+        d.state.stop();
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+        assert!(lock(&d.server.book).enrolled.is_none() && stored(&d).is_none());
+        assert!(d.state.current().is_none(), "no copy is left in memory");
+        // Another start is another computer.
+        lock(&d.server.book).connection = None;
+        lock(&d.server.book).sequence = 0;
+        assert_ne!(d.next().await.unwrap().computer_id, got.computer_id);
+    });
+}
+
+#[test]
+fn a_key_the_server_did_not_confirm_is_never_used_again_and_can_be_finished_later() {
+    for fault in [Lost, Dropped, Status(503), Status(401), Status(404), Status(429)] {
+        run(|| async {
+            let d = Desk::new();
+            key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+            d.server.fault("close", fault);
+            assert_eq!(d.forget().await, Ok(key::Forgotten::Unconfirmed));
+            assert_eq!(stored(&d).unwrap()["enrolled"], json!(false));
+            assert!(key::enrolled(&d.store, &owner()).unwrap().is_none(), "it signs nothing any more");
+            assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+            assert!(lock(&d.server.book).enrolled.is_none() && stored(&d).is_none());
+        });
+    }
+}
+
+#[test]
+fn a_crash_while_forgetting_leaves_no_usable_key() {
+    run(|| async {
+        let d = Desk::new();
+        let old = key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        d.server.fault("close", Slow(5_000));
+        // The app ends while the server closes the key.
+        assert!(tokio::time::timeout(Duration::from_secs(1), d.forget()).await.is_err());
+        assert!(key::enrolled(&d.store, &owner()).unwrap().is_none());
+        let next = key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        assert_ne!(next.computer_id, old.computer_id);
+        assert_eq!(d.server.count("close"), 2, "closed for certain before there is another");
+    });
+}
+
+#[test]
+fn a_store_that_does_not_answer_sends_nothing_and_a_damaged_key_can_go() {
+    run(|| async {
+        let d = Desk::new();
+        let plain = Store(Default::default(), true);
+        assert!(d.state.forget(&[d.server.key.pin()], &plain, owner(), d.server.clone(), d.dir.path()).await.is_err());
+        assert!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await.is_err(), "off without a pinned key");
+        assert!(d.server.kinds().is_empty());
+        key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        lock(&d.store.0).values_mut().for_each(|v| *v = "{".into());
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+        assert!(stored(&d).is_none());
+        // Signed out, or another account since the question was asked.
+        key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        d.server.live.store(false, SeqCst);
+        let before = d.server.count("close");
+        assert!(d.forget().await.is_err());
+        assert_eq!((d.server.count("close"), stored(&d).unwrap()["enrolled"].clone()), (before, json!(true)));
+    });
+}
+
+#[test]
+fn forgetting_first_delivers_what_can_be_delivered_and_drops_the_rest() {
+    for delivered in [true, false] {
+        run(|| async {
+            let d = Desk::new();
+            d.next().await.unwrap();
+            d.begin().unwrap();
+            // The outcome is known, but the server cannot be reached.
+            for _ in 0..3 {
+                d.server.fault("settle", Dropped);
+                d.server.fault("readback", Dropped);
+            }
+            assert_eq!(d.finish("applied").await, Some(Settled::Unknown));
+            assert_eq!(d.pending(), 1);
+            if !delivered {
+                d.server.fault("settle", Dropped);
+                d.server.fault("readback", Dropped);
+            }
+            assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+            assert_eq!((lock(&d.server.book).settled.is_some(), d.pending()), (delivered, 0));
+        });
+    }
+    // The server does not confirm that the key is closed: it signs nothing again all the same.
+    run(|| async {
+        let d = Desk::new();
+        d.next().await.unwrap();
+        d.begin().unwrap();
+        for _ in 0..4 {
+            d.server.fault("settle", Dropped);
+            d.server.fault("readback", Dropped);
+        }
+        assert_eq!(d.finish("applied").await, Some(Settled::Unknown));
+        d.server.fault("close", Dropped);
+        assert_eq!((d.forget().await, d.pending()), (Ok(key::Forgotten::Unconfirmed), 0));
+    });
+}
+
+#[test]
+fn the_start_screen_lists_what_waits_and_claims_nothing() {
+    run(|| async {
+        let d = Desk::new();
+        let pins = [d.server.key.pin()];
+        let list = waiting(&pins, &*d.server).await.unwrap();
+        assert_eq!(serde_json::to_value(&list).unwrap(), json!([{ "runId": RUN, "stepId": STEP, "task": "Weekly notes", "step": "Write", "app": "com.apple.Notes", "op": "click" }]));
+        assert_eq!(d.server.kinds(), ["offers"]);
+        assert!(lock(&d.store.0).is_empty(), "no key is made by looking");
+        assert_eq!(waiting(&[], &*d.server).await.unwrap_err(), dispatch::NO_PIN);
+        for (fault, why) in [(Dropped, "the server did not answer"), (Status(404), "computer execution is not available on this server")] {
+            d.server.fault("offers", fault);
+            assert_eq!(waiting(&pins, &*d.server).await.unwrap_err(), why);
+        }
+    });
 }

@@ -22,6 +22,7 @@
  */
 import type { ActionDetail, ActionKind } from "./governance";
 import type { GateFn } from "./browser";
+import type { NativePicture } from "./approval-frame";
 
 export const SESSION_MAX_ACTIONS = 50;
 export const SESSION_MAX_MINUTES = 15;
@@ -106,7 +107,7 @@ export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionI
 
 // ── driver + governed chokepoint ────────────────────────────────────────────
 
-export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; width?: number; height?: number; scale?: number; error?: string }
+export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; picture?: NativePicture; width?: number; height?: number; scale?: number; error?: string }
 
 export interface ComputerDriver {
   /** Run an already-gated action; the host spends the token (screenshots after the first use the session grant). */
