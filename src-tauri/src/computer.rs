@@ -173,6 +173,8 @@ pub struct Preview {
     pub size: (f64, f64),
     pub captured: Instant,
     pub digest: [u8; 32],
+    /// SHA-256 of the redacted picture of this very capture (computer_frame.rs), the one a phone can approve.
+    pub picture: Option<String>,
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -195,6 +197,14 @@ impl Preview {
             Ok(())
         } else {
             Err("preview changed".into())
+        }
+    }
+
+    /// Is this the capture whose picture the phone approved? `approved` comes from the signed step.
+    pub fn is_picture(&self, approved: Option<&str>) -> Result<(), String> {
+        match approved {
+            Some(hash) if self.picture.as_deref() == Some(hash) => Ok(()),
+            _ => Err("preview changed".into()),
         }
     }
 }
@@ -330,6 +340,9 @@ pub struct EffectPermit {
     pub x: Option<i64>,
     pub y: Option<i64>,
     pub value_digest: [u8; 32],
+    /// The picture the phone approved (signed in the step). Set for a click, and only there.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
+    pub png_sha256: Option<String>,
     pub expires: Instant,
     /// The same end on the wall clock, which also counts while the Mac sleeps.
     pub expires_wall_ms: u64,
@@ -1086,7 +1099,7 @@ mod tests {
     use super::*;
 
     fn permit(secs: u64) -> EffectPermit {
-        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
+        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
     }
 
     #[test]
@@ -1516,7 +1529,7 @@ mod tests {
         ExternalSource { kind: SourceKind::Sdk, label: label.into() }
     }
     fn shot() -> Option<Preview> {
-        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a") })
+        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), picture: None })
     }
 
     #[test]

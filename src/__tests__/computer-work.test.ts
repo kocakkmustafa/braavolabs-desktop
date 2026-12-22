@@ -1,0 +1,158 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Refusal } from "../computer-dispatch";
+import { createWorkScreen, waitingSteps, type StepProgress, type StepResult } from "../computer-work";
+import { makeT } from "../i18n";
+
+class NodeStub {
+  children: NodeStub[] = [];
+  handlers = new Map<string, () => void>();
+  disabled = false; hidden = false; className = ""; textContent = ""; type = "";
+  constructor(readonly tag: string) {}
+  append(...nodes: NodeStub[]) { this.children.push(...nodes); }
+  replaceChildren(...nodes: NodeStub[]) { this.children = nodes; }
+  contains(node: NodeStub) { return this.all().includes(node); }
+  setAttribute() {}
+  addEventListener(name: string, fn: () => void) { this.handlers.set(name, fn); }
+  all(): NodeStub[] { return [this, ...this.children.flatMap(n => n.all())]; }
+}
+beforeEach(() => { vi.stubGlobal("document", { createElement: (tag: string) => new NodeStub(tag) }); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
+const t = makeT("en");
+const offer = { runId: "r", stepId: "s", task: "Send the note", step: "Type it", app: "com.example.notes", op: "type" };
+type Start = (progress: StepProgress, signal: AbortSignal) => StepResult | Promise<StepResult>;
+function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null } = {}) {
+  const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_offers" ? (opts.offers ?? (() => [offer]))() : opts.forget?.()));
+  const start = vi.fn(async (_app: string, _step: object, signal: AbortSignal, progress: StepProgress) => (opts.start ?? (() => "applied" as const))(progress, signal));
+  const work = createWorkScreen({ t, invoke, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
+  const root = work.element as unknown as NodeStub;
+  const status = root.children[3];
+  const button = (key: string) => root.all().find(n => n.tag === "button" && n.textContent === t(`computer.work.${key}`))!;
+  const press = (key: string) => button(key).handlers.get("click")!();
+  const says = (key: string, vars?: Record<string, string>) => vi.waitFor(() => expect(status.textContent).toBe(t(`computer.work.${key}`, vars)));
+  const listed = async () => { await work.refresh(); expect(button("start")).toBeDefined(); };
+  return { work, invoke, start, root, status, button, press, says, listed };
+}
+
+describe("the list of waiting steps", () => {
+  it("reads only whole rows, and names an app only for an action it knows", () => {
+    expect(waitingSteps([offer, null, { ...offer, runId: 1 }, { ...offer, task: undefined }, { ...offer, op: "shell" }, { ...offer, app: null }])).toEqual([
+      offer, { ...offer, op: null, app: null }, { ...offer, app: null },
+    ]);
+    expect(() => waitingSteps({ offers: [] })).toThrow();
+  });
+  it("asks nothing by itself and says when nothing waits", async () => {
+    const f = screen({ offers: () => [] });
+    expect(f.invoke).not.toHaveBeenCalled();
+    f.press("check");
+    await f.says("none");
+  });
+  it.each([["no platform dispatch key is pinned in this build", "off"], ["the server did not answer", "unreachable"]])("says why there is no list (%s), and keeps no old one", async (error, key) => {
+    let fail = false;
+    const f = screen({ offers: () => { if (fail) throw error; return [offer]; } });
+    await f.listed();
+    fail = true;
+    await f.work.refresh();
+    await f.says(key);
+    expect(f.button("start")).toBeUndefined();
+  });
+  it("shows what will be done and does not start in an app that is not allowed now", async () => {
+    let name: string | null = null;
+    const f = screen({ name: () => name });
+    await f.listed();
+    expect(f.button("start").disabled).toBe(true);
+    f.press("start");
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.root.all().some(n => n.textContent.includes(t("computer.work.allow")))).toBe(true);
+    name = "Notes";
+    f.work.update();
+    expect(f.button("start").disabled).toBe(false);
+    expect(f.root.all().map(n => n.textContent)).toEqual(expect.arrayContaining(["Send the note", "Type it", "Type a text in Notes."]));
+  });
+  it("never starts a step this version cannot carry out", async () => {
+    const f = screen({ offers: () => [{ ...offer, op: null, app: null }] });
+    await f.listed();
+    expect(f.button("start").disabled).toBe(true);
+    f.press("start");
+    expect(f.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("how a step ends", () => {
+  it.each<[string, Start, string]>([
+    ["applied", () => "applied", "done"],
+    ["not approved in time", () => "stalled", "expired"],
+    ["an answer nobody can read", () => "unconfirmed", "unknown"],
+    ["an error", () => { throw Error("x"); }, "unknown"],
+    ["an attempt that sent nothing", (p) => { p.nothingSent?.(); return "unconfirmed"; }, "refused"],
+    ["a failed turn", () => "failed", "unknown"],
+    ...(["off", "expired", "stopped", "gone", "unreachable", "busy", "refused"] as Refusal[]).map((why): [string, Start, string] => [`refused: ${why}`, (p) => { p.refused?.(why); return "denied"; }, why]),
+  ])("%s", async (_name, start, key) => {
+    const f = screen({ start });
+    await f.listed();
+    f.press("start");
+    await f.says(key, { app: "Notes" });
+    expect(f.button("start")).toBeUndefined(); // never the same offer twice
+    expect(f.button("cancel").hidden).toBe(true);
+  });
+  it("can be stopped only while it waits, and one step runs at a time", async () => {
+    let progress!: StepProgress;
+    let end!: (r: StepResult) => void;
+    const f = screen({ offers: () => [offer, { ...offer, stepId: "s2" }], start: (p) => { progress = p; return new Promise(r => { end = r; }); } });
+    await f.listed();
+    const second = f.root.all().filter(n => n.textContent === t("computer.work.start"))[1];
+    f.press("start");
+    await f.says("waiting");
+    expect(f.button("cancel").hidden).toBe(false);
+    second.handlers.get("click")!();
+    expect(f.start).toHaveBeenCalledOnce();
+    expect(f.button("start").disabled && f.button("forget").disabled && f.button("check").disabled).toBe(true);
+    progress.released!();
+    await f.says("running");
+    expect(f.button("cancel").hidden).toBe(true);
+    end("applied");
+    await f.says("done");
+  });
+  it("Stop waiting aborts the wait and says that nothing was done", async () => {
+    const f = screen({ start: (_p, signal) => new Promise(r => signal.addEventListener("abort", () => r("denied"))) });
+    await f.listed();
+    f.press("start");
+    f.press("cancel");
+    await f.says("stopped");
+  });
+  it("aborts the wait when it goes away, and writes nothing afterwards", async () => {
+    let gone = false;
+    const f = screen({ start: (_p, signal) => new Promise(r => signal.addEventListener("abort", () => { gone = true; r("denied"); })) });
+    await f.listed();
+    f.press("start");
+    await f.says("waiting");
+    f.work.dispose();
+    await vi.waitFor(() => expect(gone).toBe(true));
+    await f.says("waiting");
+    await f.work.refresh();
+    expect(f.invoke).toHaveBeenCalledOnce();
+  });
+});
+
+describe("forget this Mac", () => {
+  it.each<[string, () => unknown, string]>([
+    ["removed", () => "removed", "forgotten"],
+    ["nothing", () => "nothing", "noKey"],
+    ["unconfirmed", () => "unconfirmed", "forgetLater"],
+    ["a refusal while a step runs", () => { throw "another step is in progress on this computer"; }, "busy"],
+    ["no pinned key", () => { throw "no platform dispatch key is pinned in this build"; }, "off"],
+    ["an error", () => { throw "keychain"; }, "forgetFailed"],
+    ["an answer it does not know", () => "yes", "forgetFailed"],
+  ])("%s", async (_name, forget, key) => {
+    const f = screen({ forget });
+    f.press("forget");
+    await f.says(key);
+    expect(f.invoke.mock.calls).toEqual([["computer_executor_forget", { ts: 7 }]]);
+  });
+  it("says nothing when the user declined", async () => {
+    const f = screen({ forget: () => null });
+    f.press("forget");
+    await vi.waitFor(() => expect(f.button("forget").disabled).toBe(false));
+    expect(f.status.textContent).toBe("");
+  });
+});

@@ -42,8 +42,8 @@ pub struct Executor {
     pub claimed: Vec<String>,
 }
 
-/// The `GET /assignments/:id/effect` answer. Fields that are not signed are not read, except the
-/// grant: it must be there, and `startWithinMs` can only shorten the permit.
+/// The `GET /assignments/:id/effect` answer. Fields that are not signed are not read. The grant is
+/// signed since version 2: its approval and how long the effect may still begin.
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Work {
@@ -80,12 +80,15 @@ impl Work {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Grant {
+    approval_id: String,
     start_within_ms: u64,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Proof {
+    /// Missing in version 1.
+    version: Option<u64>,
     alg: String,
     kid: String,
     step_digest: String,
@@ -113,19 +116,36 @@ struct StepInput {
     approval_id: String,
     kind: String,
     op: String,
+    png_sha256: Option<String>,
+    /// Missing in version 1.
+    v: Option<u64>,
     value: Option<String>,
     x: Option<i64>,
     y: Option<i64>,
 }
 
+impl StepInput {
+    /// The form of version 2: a click and a scroll name a point, and only a click names the picture
+    /// the phone showed.
+    fn well_formed(&self) -> bool {
+        let (click, at_point) = (self.op == "click", matches!(self.op.as_str(), "click" | "scroll"));
+        self.v == Some(VERSION) && self.png_sha256.is_some() == click && self.png_sha256.as_deref().is_none_or(is_sha256)
+            && self.x.is_some() == at_point && self.y.is_some() == at_point && self.value.as_deref().is_some_and(|v| !v.is_empty())
+    }
+}
+
+/// Version of the dispatch proof and of the `computer.effect` step input.
+const VERSION: u64 = 2;
 const PROOF_TTL_MS: u64 = 60_000;
 const FUTURE_SKEW_MS: u64 = 5_000;
 
-/// What a verified dispatch allows: one attempt of `effect_id`, begun within `ttl_ms`.
+/// What a verified dispatch allows: one attempt of `effect_id`, begun within `ttl_ms`. For a click
+/// `png_sha256` is the picture the phone approved; the preview kept here must have the same.
 #[derive(Debug, PartialEq)]
 pub struct Accepted {
     pub effect_id: String,
     pub ttl_ms: u64,
+    pub png_sha256: Option<String>,
 }
 
 fn canonical(step: &Step) -> Option<String> {
@@ -133,10 +153,11 @@ fn canonical(step: &Step) -> Option<String> {
 }
 
 /// The exact signed text: every value the server signed, in the contract's order.
-fn statement(me: &Executor, w: &Work, p: &Proof) -> String {
+fn statement(me: &Executor, w: &Work, p: &Proof, g: &Grant) -> String {
     serde_json::json!([
-        "braavo.executor-dispatch", 1, "ES256", p.kid, me.tenant_id, me.user_id, w.computer_id, w.assignment_id, w.effect_id,
-        w.effect_hash, w.run_id, w.step_id, w.attempt, w.session_id, p.step_digest, p.issued_at_ms, p.expires_at_ms
+        "braavo.executor-dispatch", VERSION, "ES256", p.kid, me.tenant_id, me.user_id, w.computer_id, w.assignment_id, w.effect_id,
+        w.effect_hash, w.run_id, w.step_id, w.attempt, w.session_id, p.step_digest, g.approval_id, g.start_within_ms,
+        p.issued_at_ms, p.expires_at_ms
     ])
     .to_string()
 }
@@ -156,6 +177,12 @@ pub fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) })
 }
 
+pub fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub const OTHER_VERSION: &str = "the dispatch has another version than this app understands";
+pub const OLD_STEP: &str = "the step is not a supervised effect in the form this app understands";
 pub const NO_PIN: &str = "no platform dispatch key is pinned in this build";
 pub const NO_GRANT: &str = "the dispatch carries no phone grant";
 
@@ -166,10 +193,14 @@ pub fn authentic(pins: &[Pin<'_>], me: &Executor, work: &Work, now_ms: u64) -> R
         return Err(NO_PIN);
     }
     let proof = work.proof.as_ref().ok_or("the dispatch is not signed")?;
+    if proof.version != Some(VERSION) {
+        return Err(OTHER_VERSION);
+    }
+    let grant = work.grant.as_ref().ok_or(NO_GRANT)?;
     let pin = pins.iter().find(|p| p.kid == proof.kid).ok_or("unknown dispatch key")?;
     let key = point(pin.public_key).ok_or("the pinned dispatch key is malformed")?;
     let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&proof.signature).map_err(|_| "bad dispatch signature")?;
-    let text = statement(me, work, proof);
+    let text = statement(me, work, proof, grant);
     if proof.alg != "ES256" || ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key).verify(text.as_bytes(), &signature).is_err() {
         // Also the answer for another tenant or user: the text is built from our own.
         return Err("bad dispatch signature");
@@ -187,6 +218,9 @@ pub fn authentic(pins: &[Pin<'_>], me: &Executor, work: &Work, now_ms: u64) -> R
     let window = proof.expires_at_ms.checked_sub(proof.issued_at_ms).filter(|w| (1..=PROOF_TTL_MS).contains(w));
     if window.is_none() || proof.issued_at_ms > now_ms.saturating_add(FUTURE_SKEW_MS) {
         return Err("the dispatch window is invalid");
+    }
+    if !work.step.input.well_formed() {
+        return Err(OLD_STEP);
     }
     if canonical(&work.step).map(|c| hex(&Sha256::digest(c.as_bytes()))).as_ref() != Some(&proof.step_digest) {
         return Err("the step differs from the signed dispatch");
@@ -212,7 +246,7 @@ pub fn verify(pins: &[Pin<'_>], me: Option<&Executor>, input: &EffectInput, now_
     if !same {
         return Err("the effect differs from the signed dispatch");
     }
-    Ok(Accepted { effect_id: work.effect_id.clone(), ttl_ms: left })
+    Ok(Accepted { effect_id: work.effect_id.clone(), ttl_ms: left, png_sha256: s.png_sha256.clone() })
 }
 
 pub fn wall_ms() -> u64 {
@@ -301,6 +335,8 @@ pub(crate) mod tests {
 
     pub(crate) const NOW: u64 = 1_766_361_600_000;
     pub(crate) const EFFECT: &str = "33333333-3333-4333-8333-333333333333";
+    /// The picture the phone approved for [`effect`].
+    pub(crate) const PICTURE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     const COMPUTER: &str = "11111111-1111-8111-8111-111111111111";
     const CLAIM: &str = "22222222-2222-4222-8222-222222222222";
 
@@ -327,7 +363,8 @@ pub(crate) mod tests {
     }
 
     fn step_input(i: &EffectInput) -> Value {
-        json!({ "kind": "computer.effect", "approvalId": i.approval_id, "actionHash": i.action_hash, "app": i.app, "op": i.op, "x": i.x, "y": i.y, "value": i.value })
+        json!({ "kind": "computer.effect", "approvalId": i.approval_id, "actionHash": i.action_hash, "app": i.app, "op": i.op, "x": i.x, "y": i.y, "value": i.value,
+            "v": 2, "pngSha256": (i.op == "click").then(|| PICTURE.to_owned()) })
     }
 
     /// The server's answer for `input`, changed by `edit` before it is signed by `key` for `owner`.
@@ -335,14 +372,16 @@ pub(crate) mod tests {
         let mut v = json!({ "status": "unknown", "effectId": EFFECT, "effectHash": "b".repeat(64), "assignmentId": CLAIM, "computerId": COMPUTER,
             "runId": "run_1", "stepId": "step_1", "attempt": "2025-12-22T00:00:00.000Z", "sessionId": "44444444-4444-4444-8444-444444444444",
             "step": { "stepIndex": 2, "name": "Write", "input": step_input(input) },
-            "grant": { "approvalId": "pex_1", "startBy": "2025-12-22T00:01:00.000Z", "startWithinMs": 60_000 },
-            "proof": { "alg": "ES256", "kid": "test-1", "stepDigest": "", "issuedAtMs": issued, "expiresAtMs": issued + 60_000, "signature": "" } });
+            "grant": { "approvalId": "p16_1", "startBy": "2025-12-22T00:01:00.000Z", "startWithinMs": 60_000 },
+            "proof": { "version": 2, "alg": "ES256", "kid": "test-1", "stepDigest": "", "issuedAtMs": issued, "expiresAtMs": issued + 60_000, "signature": "" } });
         edit(&mut v);
         let mut work: Work = serde_json::from_value(v).unwrap();
         let digest = hex(&Sha256::digest(canonical(&work.step).unwrap().as_bytes()));
         let proof = work.proof.as_mut().unwrap();
         proof.step_digest = digest;
-        let text = statement(owner, &work, work.proof.as_ref().unwrap());
+        // A grant taken out by `edit` cannot be signed; the signature is then never looked at.
+        let none = Grant { approval_id: String::new(), start_within_ms: 0 };
+        let text = statement(owner, &work, work.proof.as_ref().unwrap(), work.grant.as_ref().unwrap_or(&none));
         work.proof.as_mut().unwrap().signature = key.sign(&text);
         work
     }
@@ -360,7 +399,7 @@ pub(crate) mod tests {
         let key = TestKey::new();
         let mut input = effect();
         input.dispatch = Some(signed(&key, &me(), &effect(), NOW, |_| ()));
-        assert_eq!(check(&key, &input, NOW + 1).unwrap(), Accepted { effect_id: EFFECT.into(), ttl_ms: 59_999 });
+        assert_eq!(check(&key, &input, NOW + 1).unwrap(), Accepted { effect_id: EFFECT.into(), ttl_ms: 59_999, png_sha256: Some(PICTURE.into()) });
 
         assert_eq!(verify(&[], Some(&me()), &input, NOW).unwrap_err(), "no platform dispatch key is pinned in this build");
         assert_eq!(verify(&[key.pin()], None, &input, NOW).unwrap_err(), "no released work on this computer");
@@ -389,7 +428,7 @@ pub(crate) mod tests {
     #[test]
     fn every_signed_field_is_covered_by_the_signature() {
         let key = TestKey::new();
-        let edits: [fn(&mut Work); 10] = [
+        let edits: [fn(&mut Work); 12] = [
             |w| w.effect_id = "33333333-3333-4333-8333-333333333334".into(),
             |w| w.effect_hash = "c".repeat(64),
             |w| w.assignment_id = "22222222-2222-4222-8222-222222222223".into(),
@@ -397,6 +436,8 @@ pub(crate) mod tests {
             |w| w.step_id.push('x'),
             |w| w.attempt.push('x'),
             |w| w.session_id.push('x'),
+            |w| w.grant.as_mut().unwrap().approval_id.push('x'),
+            |w| w.grant.as_mut().unwrap().start_within_ms += 1,
             |w| w.proof.as_mut().unwrap().issued_at_ms += 1,
             |w| w.proof.as_mut().unwrap().expires_at_ms -= 1,
             |w| w.proof.as_mut().unwrap().step_digest = "d".repeat(64),
@@ -467,8 +508,8 @@ pub(crate) mod tests {
         assert_eq!(check(&key, &plain, NOW - 5_001).unwrap_err(), "the dispatch window is invalid");
         assert_eq!(check(&key, &with(NOW, 7, |_| ()), NOW).unwrap().ttl_ms, 7);
         assert!(check(&key, &with(NOW, 0, |_| ()), NOW).is_err());
-        assert_eq!(check(&key, &with(NOW, 60_000, |v| v["grant"] = json!({ "startWithinMs": 900 })), NOW).unwrap().ttl_ms, 900);
-        assert!(check(&key, &with(NOW, 60_000, |v| v["grant"] = json!({ "startWithinMs": 0 })), NOW).is_err());
+        assert_eq!(check(&key, &with(NOW, 60_000, |v| v["grant"]["startWithinMs"] = 900.into()), NOW).unwrap().ttl_ms, 900);
+        assert!(check(&key, &with(NOW, 60_000, |v| v["grant"]["startWithinMs"] = 0.into()), NOW).is_err());
         assert_eq!(check(&key, &with(NOW, 60_000, |v| v["grant"] = Value::Null), NOW).unwrap_err(), NO_GRANT);
         for long in [60_001u64, 0] {
             let mut i = effect();
@@ -487,21 +528,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// The platform's own file (`packages/api/src/modules/run/__tests__/fixtures`), byte for byte.
     #[test]
-    fn matches_the_platform_vector() {
-        let v: Value = serde_json::from_str(include_str!("../../src/__tests__/fixtures/dispatch-proof.json")).unwrap();
-        let mut work: Work = serde_json::from_value(v["work"].clone()).unwrap();
-        work.grant = Some(Grant { start_within_ms: 60_000 }); // unsigned, so not part of the vector
-        assert_eq!(canonical(&work.step).unwrap(), v["canonical"].as_str().unwrap());
-        assert_eq!(statement(&me(), &work, work.proof.as_ref().unwrap()), v["statement"].as_str().unwrap());
-        let s = work.step.input.clone();
-        let input = EffectInput { approval_id: s.approval_id, action_hash: s.action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
-        let pin = Pin { kid: "test-1", public_key: v["publicKey"].as_str().unwrap() };
-        assert_eq!(verify(&[pin], Some(&me()), &input, NOW).unwrap().effect_id, EFFECT);
-        // An extra key in the step is refused, not ignored.
-        let mut extra = v["work"].clone();
-        extra["step"]["input"]["selector"] = "x".into();
-        assert!(serde_json::from_value::<Work>(extra).is_err());
+    fn matches_the_platform_vectors() {
+        let v: Value = serde_json::from_str(include_str!("../../src/__tests__/fixtures/dispatch-proof.v2.json")).unwrap();
+        let pin = Pin { kid: v["kid"].as_str().unwrap(), public_key: v["publicKey"].as_str().unwrap() };
+        // The way of a real answer: read, checked, then asked for exactly what it says.
+        let run = |raw: &Value| -> Result<Accepted, String> {
+            let work: Work = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+            let s = work.step.input.clone();
+            let input = EffectInput { approval_id: s.approval_id, action_hash: s.action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
+            verify(&[pin], Some(&me()), &input, v["nowMs"].as_u64().unwrap()).map_err(String::from)
+        };
+        let accepted = v["accepted"].as_array().unwrap();
+        assert_eq!(accepted.len(), 4);
+        for case in accepted {
+            let work: Work = serde_json::from_value(case["work"].clone()).unwrap();
+            assert_eq!(canonical(&work.step).unwrap(), case["canonical"].as_str().unwrap());
+            assert_eq!(statement(&me(), &work, work.proof.as_ref().unwrap(), work.grant.as_ref().unwrap()), case["statement"].as_str().unwrap());
+            let got = run(&case["work"]).unwrap();
+            assert_eq!((got.effect_id.as_str(), got.ttl_ms), (EFFECT, 15_000));
+            assert_eq!(json!(got.png_sha256), case["work"]["step"]["input"]["pngSha256"]);
+        }
+        let refused = v["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 20);
+        for case in refused {
+            assert!(run(&case["work"]).is_err(), "{}", case["name"]);
+        }
+        let why = |name: &str| run(&refused.iter().find(|c| c["name"].as_str().unwrap().starts_with(name)).unwrap()["work"]).unwrap_err();
+        assert_eq!(why("the old proof"), OTHER_VERSION);
+        assert_eq!(why("signed as version 1 but called version 2"), "bad dispatch signature");
+        assert_eq!(why("signed old step input"), OLD_STEP);
+        for name in ["signed click without a picture", "signed scroll without a point", "signed typing without a text"] {
+            assert_eq!(why(name), OLD_STEP);
+        }
+        assert_eq!(why("another picture"), "the step differs from the signed dispatch");
+        assert_eq!(why("no grant"), NO_GRANT);
     }
 
     #[test]
@@ -555,6 +617,10 @@ pub(crate) mod tests {
         assert_eq!(native.matches("begun.store(true").count(), 4);
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         let (gate, act) = (apply.find("state.begin_effect(").unwrap(), apply.find("native_action(").unwrap());
-        assert!(gate < act && apply.contains("Some(until)"));
+        assert!(gate < act && apply.contains("Some(permit)"));
+        // The deadline is the permit's own, and the approved picture is compared before anything else happens.
+        let at = |text: &str| native.find(text).unwrap();
+        assert!(at("frame.is_picture(p.png_sha256.as_deref())?;") < at("current()?;"));
+        assert!(at("permit.as_ref().map(computer::EffectPermit::deadline)") < at("current()?;"));
     }
 }

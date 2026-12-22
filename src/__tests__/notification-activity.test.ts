@@ -1,7 +1,14 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { watchActivity } from "../notification-activity";
 
+afterEach(() => { vi.restoreAllMocks(); });
+
 it("reports focused input only, clears on hide and detaches on account replacement", () => {
+  // Fixed clocks: the event is 10 ms old whatever the machine does in between.
+  const timeOrigin = 1_766_361_600_000;
+  vi.spyOn(performance, "timeOrigin", "get").mockReturnValue(timeOrigin);
+  vi.spyOn(performance, "now").mockReturnValue(20_000);
+  vi.spyOn(Date, "now").mockReturnValue(timeOrigin + 20_000);
   const events = new Map<string, (event?: unknown) => void>();
   let current = true, focused = false;
   const target = {

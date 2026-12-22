@@ -1,0 +1,172 @@
+// BIL-02: the start screen for steps that wait for this Mac. OFF with the computer effect flag.
+// It lists what the server offers, starts one step when the user says so, and says honestly how it
+// ended. It decides nothing: the claim, the phone's grant and every check are native.
+import type { Refusal, StepRef } from "./computer-dispatch";
+import type { Translator } from "./i18n";
+
+const OPS = ["click", "type", "key", "scroll"] as const;
+export interface WaitingStep extends StepRef {
+  task: string;
+  step: string;
+  /** Null: a step this app cannot carry out. */
+  app: string | null;
+  op: (typeof OPS)[number] | null;
+}
+
+export type StepResult = "applied" | "denied" | "unconfirmed" | "stalled" | "failed";
+export interface StepProgress {
+  /** The phone approved: from here on Stop may come too late. */
+  released?: () => void;
+  refused?: (why: Refusal) => void;
+  /** The attempt ended before any input. */
+  nothingSent?: () => void;
+}
+
+export interface WorkScreenDeps {
+  t: Translator;
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  now: () => number;
+  /** Name to show for an app the user allowed in the running session. Null = it cannot be used now. */
+  appName: (bundleId: string) => string | null;
+  start: (bundleId: string, step: StepRef, signal: AbortSignal, progress: StepProgress) => Promise<StepResult>;
+}
+
+const text = (v: unknown): v is string => typeof v === "string";
+/** Only well-formed rows are shown; an answer that is no list is an error. */
+export function waitingSteps(raw: unknown): WaitingStep[] {
+  if (!Array.isArray(raw)) throw new Error("unreadable list");
+  return raw.flatMap((r: Record<string, unknown> | null) => {
+    if (!r || !text(r.runId) || !text(r.stepId) || !text(r.task) || !text(r.step)) return [];
+    const op = OPS.find(o => o === r.op) ?? null;
+    return [{ runId: r.runId, stepId: r.stepId, task: r.task, step: r.step, op, app: op && text(r.app) ? r.app : null }];
+  });
+}
+
+export function createWorkScreen(deps: WorkScreenDeps) {
+  const { t, invoke } = deps;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, content?: string) => {
+    const n = document.createElement(tag);
+    n.className = cls;
+    if (content !== undefined) n.textContent = content;
+    return n;
+  };
+  const button = (label: string, act: () => void, cls = "set-btn") => {
+    const b = el("button", cls, label);
+    b.type = "button";
+    b.addEventListener("click", act);
+    return b;
+  };
+
+  const root = el("div", "cc-work");
+  const list = el("div", "cc-work-list");
+  const status = el("p", "cp-sub"); status.setAttribute("role", "status");
+  let steps: WaitingStep[] | undefined;
+  let running: AbortController | undefined;
+  let working = false; // a list or a forget is on its way
+  let disposed = false;
+  const say = (content: string, error = false) => { status.textContent = content; status.className = error ? "cp-error" : "cp-sub"; };
+
+  const check = button(t("computer.work.check"), () => void refresh());
+  const cancel = button(t("computer.work.cancel"), () => running?.abort());
+  const forget = button(t("computer.work.forget"), () => void forgetKey(), "set-btn cc-delete");
+  cancel.hidden = true;
+
+  function render() {
+    check.disabled = forget.disabled = working || !!running;
+    list.replaceChildren(...(steps ?? []).map(step => {
+      const row = el("div", "cc-perm");
+      row.append(el("div", "company-name", step.step), el("p", "cp-hint", step.task));
+      const name = step.app === null ? null : deps.appName(step.app);
+      const what = !step.app || !step.op ? t("computer.work.unsupported")
+        : `${t(`computer.work.${step.op}`, { app: name ?? step.app })}${name === null ? ` ${t("computer.work.allow")}` : ""}`;
+      row.append(el("p", "cp-hint", what));
+      const start = button(t("computer.work.start"), () => { if (list.contains(row)) void run(step); });
+      start.disabled = working || !!running || name === null;
+      row.append(start);
+      return row;
+    }));
+  }
+
+  async function refresh(): Promise<void> {
+    if (disposed || working || running) return;
+    working = true;
+    steps = undefined; // an old list never stays startable beside an error
+    say("");
+    render();
+    try {
+      const found = waitingSteps(await invoke("computer_executor_offers"));
+      if (disposed) return;
+      steps = found;
+      if (!found.length) say(t("computer.work.none"));
+    } catch (e) {
+      if (!disposed) say(t(`computer.work.${/no platform dispatch key/.test(String(e)) ? "off" : "unreachable"}`), true);
+    } finally {
+      working = false;
+      if (!disposed) render();
+    }
+  }
+
+  async function run(step: WaitingStep): Promise<void> {
+    if (disposed || working || running || !step.app || deps.appName(step.app) === null) return;
+    const mine = new AbortController();
+    running = mine;
+    const app = deps.appName(step.app) ?? step.app;
+    let why: Refusal = "refused";
+    let untouched = false;
+    cancel.hidden = false;
+    say(t("computer.work.waiting"));
+    render();
+    let result: StepResult = "failed";
+    try {
+      result = await deps.start(step.app, { runId: step.runId, stepId: step.stepId }, mine.signal, {
+        released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
+        refused: (reason) => { why = reason; },
+        nothingSent: () => { untouched = true; },
+      });
+    } catch { /* nobody can say how far it came */ }
+    running = undefined;
+    steps = steps?.filter(s => s !== step); // never start the same offer twice from one list
+    if (disposed) return;
+    cancel.hidden = true;
+    render();
+    // Only an answer that says so is a success or a refusal. Everything else is unknown.
+    if (result === "applied") say(t("computer.work.done"));
+    else if (result === "denied") say(t(`computer.work.${mine.signal.aborted ? "stopped" : why}`), true);
+    else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
+    else if (result === "unconfirmed" && untouched) say(t("computer.work.refused"), true);
+    else say(t("computer.work.unknown", { app }), true);
+  }
+
+  async function forgetKey(): Promise<void> {
+    if (disposed || working || running) return;
+    working = true;
+    render();
+    say(t("computer.working"));
+    let left: unknown;
+    try {
+      left = await invoke("computer_executor_forget", { ts: deps.now() });
+    } catch (e) {
+      left = /no platform dispatch key/.test(String(e)) ? "off" : /in progress/.test(String(e)) ? "busy" : "failed";
+    }
+    working = false;
+    if (disposed) return;
+    render();
+    if (left === null) { say(""); return; } // the user said no
+    const key = { removed: "forgotten", nothing: "noKey", unconfirmed: "forgetLater", off: "off", busy: "busy" }[String(left)] ?? "forgetFailed";
+    say(t(`computer.work.${key}`), !["removed", "nothing"].includes(String(left)));
+  }
+
+  const actions = el("div", "cp-inline");
+  actions.append(check, cancel, forget);
+  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
+  render();
+  return {
+    element: root,
+    refresh,
+    /** The session or the allowed apps changed: a step may be startable now, or no longer. */
+    update: () => { if (!disposed) render(); },
+    /** Stop, handoff or the end of the session. */
+    stop: () => running?.abort(),
+    dispose: () => { disposed = true; running?.abort(); },
+  };
+}

@@ -106,6 +106,49 @@ fn save(backend: &dyn SecretBackend, owner: &Owner, record: &Record) -> Result<(
     Ok(())
 }
 
+fn remove(backend: &dyn SecretBackend, owner: &Owner) -> Result<(), &'static str> {
+    backend.delete(&account(owner)).map_err(|_| NO_STORE)?;
+    match backend.get(&account(owner)) {
+        Ok(None) => Ok(()),
+        _ => Err(NO_STORE),
+    }
+}
+
+/// What is left of this account's key after [`forget`].
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Forgotten {
+    /// Closed on the server, or unknown there, and removed here.
+    Removed,
+    /// There was none.
+    Nothing,
+    /// Never used again, but the server did not confirm that it is closed. Asking again finishes it,
+    /// and so does the next enrollment.
+    Unconfirmed,
+}
+
+/// Close this account's key on the server and remove it here. First of all it is marked as not
+/// enrolled, the state a lost enrollment leaves too: whatever happens after that, a crash included,
+/// the key signs nothing again and is closed before there is another. Returns the computer it named.
+pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port) -> Result<(Forgotten, Option<String>), &'static str> {
+    let mut record = match load(backend, owner) {
+        Ok(Some((record, _))) => record,
+        Ok(None) => return Ok((Forgotten::Nothing, None)),
+        // Damaged: it can sign nothing and names no computer for certain. Only the copy here can go.
+        Err(e) if e == BAD_KEY => return remove(backend, owner).map(|()| (Forgotten::Removed, None)),
+        Err(e) => return Err(e),
+    };
+    if record.enrolled {
+        record.enrolled = false;
+        save(backend, owner, &record)?;
+    }
+    // 409 also means that the server never had it, or closed it before.
+    match call(port, "DELETE", format!("/computers/{}", record.computer_id), None, NORMAL).await {
+        Some((200 | 409, _)) => remove(backend, owner).map(|()| (Forgotten::Removed, Some(record.computer_id))),
+        _ => Ok((Forgotten::Unconfirmed, None)),
+    }
+}
+
 /// The enrolled identity of this account, if there is one. Sends and creates nothing.
 pub fn enrolled(backend: &dyn SecretBackend, owner: &Owner) -> Result<Option<Identity>, &'static str> {
     Ok(load(backend, owner)?.filter(|(r, _)| r.enrolled).map(|(_, me)| me))

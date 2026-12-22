@@ -88,6 +88,7 @@ mod computer;
 mod computer_dispatch;
 mod computer_executor;
 mod computer_focus;
+mod computer_frame;
 mod computer_platform;
 // BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
 mod trial;
@@ -5309,6 +5310,9 @@ struct ComputerOut {
     points_width: Option<f64>,
     points_height: Option<f64>,
     revision: Option<u32>,
+    /// The redacted picture of a supervised capture, for the phone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    picture: Option<computer_frame::Picture>,
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     frame: Option<computer::Preview>,
@@ -5347,7 +5351,7 @@ impl ComputerState {
 fn computer_preview_requires_same_app_and_latest_unspent_capture() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A") }), window_id: Some(3),
+    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A"), picture: Some(computer_dispatch::tests::PICTURE.into()) }), window_id: Some(3),
         points_width: Some(240.0), points_height: Some(120.0), ..Default::default() });
     assert_eq!(state.finish_action(&id, true, image()).unwrap().revision, Some(1));
     state.finish_action(&id, true, image()).unwrap();
@@ -5366,11 +5370,19 @@ fn computer_preview_requires_same_app_and_latest_unspent_capture() {
             assert!(s.take_preview("notes", Some(&revision)).is_err());
         }).unwrap();
     }
+    // A signed click must name the picture of this capture; a permit without one never matches.
+    let revision = state.finish_action(&id, true, image()).unwrap().revision.unwrap().to_string();
+    let mut frame = state.in_session(&id, |s| s.take_preview("notes", Some(&revision)).unwrap()).unwrap();
+    assert!(frame.is_picture(Some(computer_dispatch::tests::PICTURE)).is_ok());
+    assert!(frame.is_picture(Some(&"d".repeat(64))).is_err());
+    assert!(frame.is_picture(None).is_err());
+    frame.picture = None;
+    assert!(frame.is_picture(None).is_err() && frame.is_picture(Some(computer_dispatch::tests::PICTURE)).is_err());
     let mut delayed = image().unwrap();
     delayed.frame.as_mut().unwrap().captured -= std::time::Duration::from_secs(61);
     state.finish_action(&id, true, Ok(delayed)).unwrap();
     state.in_session(&id, |s| {
-        assert!(s.take_preview("notes", Some("7")).is_err());
+        assert!(s.take_preview("notes", Some("8")).is_err());
     }).unwrap();
     let _ = state.finish_action(&id, true, Err("capture failed".into()));
     state.in_session(&id, |s| assert!(s.preview.is_none())).unwrap();
@@ -5378,7 +5390,7 @@ fn computer_preview_requires_same_app_and_latest_unspent_capture() {
 
 #[cfg(test)]
 fn accept_any(input: &EffectInput) -> Result<computer_dispatch::Accepted, &'static str> {
-    Ok(computer_dispatch::Accepted { effect_id: format!("effect-{}", input.approval_id), ttl_ms: input.ttl_ms })
+    Ok(computer_dispatch::Accepted { effect_id: format!("effect-{}", input.approval_id), ttl_ms: input.ttl_ms, png_sha256: (input.op == "click").then(|| computer_dispatch::tests::PICTURE.into()) })
 }
 
 #[test]
@@ -5448,6 +5460,7 @@ fn a_signed_dispatch_runs_one_exact_effect_once() {
     assert_eq!(fs::read_dir(spent.path()).unwrap().count(), 0, "a refusal is not an attempt");
     let permit = begin(NOW, &effect(), &effect()).unwrap();
     assert_eq!(permit.effect_id, EFFECT);
+    assert_eq!(permit.png_sha256.as_deref(), Some(computer_dispatch::tests::PICTURE), "from the signed step, not from the request");
     assert!(permit.expires <= std::time::Instant::now() + std::time::Duration::from_secs(60));
     assert_eq!(begin(NOW, &effect(), &effect()).unwrap_err(), "this effect was already attempted");
 }
@@ -5471,7 +5484,7 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
-fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, until: Option<computer_dispatch::Deadline>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
             use std::sync::atomic::Ordering::SeqCst;
             // Check after queueing and again after bringing the target forward.
@@ -5482,6 +5495,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     s.take_preview(&target, value.as_deref()).map(|frame| (s.actions, frame))
                 })??)
             } else { None };
+            // A signed click names the picture the phone showed: it must be the one of this very capture.
+            if let (Some(p), Some((_, frame))) = (&permit, &preview) { frame.is_picture(p.png_sha256.as_deref())?; }
+            let until = permit.as_ref().map(computer::EffectPermit::deadline);
             let current = || -> Result<(), String> {
                 // Typing checks its window once, before the first character: half a text is worse.
                 if op_owned != "type" { computer_dispatch::in_time(until)?; }
@@ -5516,7 +5532,10 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     } else { host::screenshot_window(&target)? };
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
                     let (pw, ph) = (win.width, win.height);
-                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png) }), revision: None };
+                    // Hashed here, never by the webview. Without a picture the preview still serves
+                    // the person at the computer, but no phone approval can name it.
+                    let picture = if supervised { computer_frame::redacted(&png) } else { None };
+                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), picture: picture.as_ref().map(|p| p.sha256.clone()) }), picture, revision: None };
                     current()?;
                     if !host::screen_granted() { return Err("preview changed".into()); }
                     Ok(result)
@@ -5743,6 +5762,7 @@ impl ComputerState {
             effect_id: accepted.effect_id, approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), control_id: input.control_id.clone(),
             app: input.app.clone(), op: input.op.clone(), x: input.x, y: input.y,
             value_digest: computer::value_digest(input.value.as_deref()),
+            png_sha256: accepted.png_sha256,
             expires: end.at, expires_wall_ms: end.wall_ms,
         }).map_err(String::from)
     }
@@ -5843,6 +5863,37 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
 }
 
+/// The steps that wait for a computer, for the user to start one here.
+#[tauri::command]
+async fn computer_executor_offers(app: AppHandle, window: tauri::WebviewWindow) -> Result<Vec<computer_executor::Waiting>, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (_, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    computer_executor::waiting(computer_dispatch::PINNED, &*port).await.map_err(String::from)
+}
+
+/// Forget this computer's key for the signed-in account. The question is native: a webview cannot
+/// answer it. `None` = the user said no.
+#[tauri::command]
+async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, ts: Option<u64>) -> Result<Option<computer_executor::key::Forgotten>, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    // The account is the one signed in when the question was asked: a change since then ends it.
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "forget_computer")).await { return Ok(None); }
+    let out = executor.forget(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir).await;
+    if let Ok(mut gate) = gov.0.lock() {
+        let (outcome, note) = match &out { Ok(left) => ("success", format!("{left:?}")), Err(e) => ("error", (*e).to_string()) };
+        audit_append(&app, &mut gate, "computer.key.forget", "-", outcome, &note, ts.unwrap_or(0));
+    }
+    out.map(Some).map_err(String::from)
+}
+
 #[tauri::command]
 fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
@@ -5911,11 +5962,11 @@ async fn computer_effect_apply(
     {
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
-        let until = permit.deadline();
+        let effect_id = permit.effect_id.clone();
         let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_begun = begun.clone();
         // A click needs the one unspent supervised preview; its revision rides in `value`.
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, Some(until), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, Some(permit), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let native = result.as_ref().err().cloned();
@@ -5923,7 +5974,7 @@ async fn computer_effect_apply(
         let s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
         // Native signs what native saw. The webview never reports an outcome.
-        if let Some(report) = executor.finish(&folder, &permit.effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
+        if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
         return Ok(s);
     }
     #[cfg(not(target_os = "macos"))]
@@ -6009,6 +6060,8 @@ pub fn run() {
             computer_effect_disarm,
             computer_effect_apply,
             computer_executor_next,
+            computer_executor_offers,
+            computer_executor_forget,
             computer_executor_stop,
             computer_executor_recover,
             git_changed_files,

@@ -16,6 +16,7 @@ const workSchema = z.object({
   step: z.object({
     input: z.strictObject({
       kind: z.literal("computer.effect"),
+      v: z.literal(2),
       approvalId: z.string().min(1),
       actionHash: z.string().min(1),
       app: z.string().min(1),
@@ -23,9 +24,11 @@ const workSchema = z.object({
       x: z.number().int().nullable(),
       y: z.number().int().nullable(),
       value: z.string().nullable(),
+      // Native compares it with the picture of its own preview; here it is only a shape.
+      pngSha256: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
     }),
   }),
-  proof: z.object({ expiresAtMs: ms }),
+  proof: z.object({ version: z.literal(2), expiresAtMs: ms }),
 });
 
 /** Work native claimed, read and verified for this computer. A copy to drive the turn with. */
@@ -40,10 +43,32 @@ export interface Released {
 /** The run step the user started on this computer. */
 export interface StepRef { runId: string; stepId: string }
 
+/** Why nothing was released, for the user to read. Nothing happened on this computer in any of them. */
+export type Refusal = "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused";
+// The texts of src-tauri/src/computer_executor.rs and computer_dispatch.rs; a test keeps them equal.
+export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
+  ["no platform dispatch key is pinned in this build", "off"],
+  ["nothing was released in time", "expired"],
+  ["the dispatch expired", "expired"],
+  ["stopped", "stopped"],
+  ["this step is not offered to a computer", "gone"],
+  ["the server refused the claim", "gone"],
+  ["the assignment was lost", "gone"],
+  ["the server did not answer", "unreachable"],
+  ["the claim was not answered", "unreachable"],
+  ["the server did not confirm the assignment", "unreachable"],
+  ["the enrollment result is unknown", "unreachable"],
+  ["another step is in progress on this computer", "busy"],
+];
+export const refusalOf = (error: unknown): Refusal => {
+  const message = String(error instanceof Error ? error.message : error);
+  return REFUSALS.find(([native]) => native === message)?.[1] ?? "refused";
+};
+
 /** The desktop executor client. It settles by itself: nothing here reports an outcome. */
 export interface DispatchPort {
   /** Claim the step and wait for its released work. Null = nothing was released. */
-  next(controlId: string, step: StepRef, signal: AbortSignal): Promise<Released | null>;
+  next(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void): Promise<Released | null>;
   /** Drop released work nobody will use. An attempt that has begun is still reported. */
   stop(): void;
 }
@@ -52,12 +77,13 @@ export function nativeDispatchPort(invoke: Invoke): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
   return {
     stop,
-    async next(controlId, step, signal) {
+    async next(controlId, step, signal, refused) {
       if (signal.aborted) return null;
       signal.addEventListener("abort", stop, { once: true });
       try {
         return (await invoke("computer_executor_next", { controlId, runId: step.runId, stepId: step.stepId })) as Released;
-      } catch {
+      } catch (e) {
+        refused?.(refusalOf(e));
         return null; // refused, stopped or not answered: native did nothing on this computer
       } finally {
         signal.removeEventListener("abort", stop);
@@ -103,12 +129,20 @@ export function ticketFor(released: Released, at: DispatchContext): DispatchTick
 /** The whole turn: one native check and at most one attempt. */
 export function createDispatchTurn(deps: {
   released: Released; invoke: Invoke; controlId: string; bundleId: string; signal: AbortSignal; now: () => number;
+  /** Native settled the attempt as failed or too late: it sent no input. Only for the text the user reads. */
+  nothingSent?: () => void;
 }): Supervisor<DispatchTicket, Target> {
   const { released, controlId, bundleId, now } = deps;
   const { connectionId } = released;
   const received = now();
   const native = createNativeSupervisor<DispatchTicket, Target>({
-    invoke: deps.invoke, now, controlId, signal: deps.signal,
+    invoke: async (cmd, args) => {
+      const out = await deps.invoke(cmd, args) as { approvalId?: unknown; applied?: unknown; outcome?: unknown } | undefined;
+      const mine = (args?.input as { approvalId?: unknown } | undefined)?.approvalId;
+      if (cmd === "computer_effect_apply" && out?.applied === false && out.approvalId === mine && (out.outcome === "failed" || out.outcome === "denied")) deps.nothingSent?.();
+      return out;
+    },
+    now, controlId, signal: deps.signal,
     effectFor: (ticket) => ticket.effect,
     // No claim of ours: arming fails unless native accepts the signed dispatch it holds.
     verifySpend: async (ticket, target) => ({

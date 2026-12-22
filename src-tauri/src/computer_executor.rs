@@ -36,7 +36,7 @@ pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum Ask {
     /// The phone was asked: never ask again for this effect.
     Sent,
-    /// Not asked, or the server refused: it may be asked anew.
+    /// Not asked, or the server refused, for a reason it does not name.
     Refused,
     /// Nobody knows. Only the same request may be repeated: the server takes a request id once.
     Unknown,
@@ -99,6 +99,37 @@ struct Offer {
     attempt: String,
     session_id: String,
     revision: u64,
+    about: About,
+}
+
+/// What the server says about an offer, for the user to read. Not signed: it decides nothing, and
+/// the work that is released later is checked on its own.
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+struct About {
+    task: String,
+    step: String,
+    effect: Option<AboutEffect>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+struct AboutEffect {
+    app: String,
+    op: String,
+}
+
+/// One step waiting for a computer, as the start screen shows it.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    run_id: String,
+    step_id: String,
+    task: String,
+    step: String,
+    /// `None`: a step this app cannot carry out.
+    app: Option<String>,
+    op: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -305,8 +336,10 @@ impl Turn {
                         let request = unclear.clone().map_or_else(random_uuid, Ok)?;
                         match tokio::time::timeout(NORMAL, self.port.ask(&assignment, &request)).await {
                             Ok(Ask::Sent) => asked = true,
-                            // Refused as a repeat: the first one did arrive, and the owner may have said no.
-                            Ok(Ask::Refused) => asked = unclear.is_some(),
+                            // A refusal names no reason: it may be the repeat of an ask that did arrive, or
+                            // anything else. So it proves nothing. After an ask without a reply only that
+                            // same id is ever sent, and the server takes an id once: no second prompt.
+                            Ok(Ask::Refused) => {}
                             Ok(Ask::Unknown) | Err(_) => unclear = Some(request),
                         }
                         ask_after = waited + Duration::from_secs(5);
@@ -500,6 +533,43 @@ impl ExecutorState {
         recover_all(&turn, folder).await;
         Ok(())
     }
+
+    /// Forget this account's computer key. Not while a step is in progress: Stop comes first. What
+    /// could not be delivered is tried once more, because without the key it never can be.
+    pub async fn forget(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<key::Forgotten, &'static str> {
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN);
+        }
+        let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
+        if self.current().is_some_and(|t| !t.over()) {
+            return Err(BUSY);
+        }
+        if !port.live() {
+            return Err("not signed in");
+        }
+        // A damaged key delivers nothing, but it can be forgotten. A delivery that runs already is waited for.
+        let _ = self.recover(pins, backend, owner.clone(), port.clone(), folder).await;
+        let _one = self.recovering.lock().await;
+        let (left, computer) = key::forget(backend, &owner, &*port).await?;
+        *lock(&self.turn) = None; // the ended turn still had the key
+        if let Some(computer) = computer {
+            drop_outcomes(folder, &computer);
+        }
+        Ok(left)
+    }
+}
+
+/// The owner's steps that wait for a computer. Claims nothing and needs no computer key.
+pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<Vec<Waiting>, &'static str> {
+    if pins.is_empty() {
+        return Err(dispatch::NO_PIN);
+    }
+    let short = |s: String| s.chars().take(200).collect::<String>();
+    Ok(offers(port, "/offers".into()).await?.into_iter().map(|o| {
+        let effect = o.about.effect.filter(|e| matches!(e.op.as_str(), "click" | "type" | "key" | "scroll"));
+        let (app, op) = effect.map(|e| (e.app, e.op)).unzip();
+        Waiting { run_id: o.run_id, step_id: o.step_id, task: short(o.about.task), step: short(o.about.step), app, op }
+    }).collect())
 }
 
 const BUSY: &str = "another step is in progress on this computer";
@@ -508,12 +578,15 @@ pub const EFFECTS: &str = "computer-effects";
 const SETTLEMENTS: &str = "computer-settlements";
 
 async fn offered(port: &dyn Port, want: &Wanted<'_>) -> Result<Option<Offer>, &'static str> {
-    let (status, body) = call(port, "GET", format!("/offers?runId={}", want.run_id), None, NORMAL).await.ok_or("the server did not answer")?;
+    Ok(offers(port, format!("/offers?runId={}", want.run_id)).await?.into_iter().find(|o| o.run_id == want.run_id && o.step_id == want.step_id))
+}
+
+async fn offers(port: &dyn Port, path: String) -> Result<Vec<Offer>, &'static str> {
+    let (status, body) = call(port, "GET", path, None, NORMAL).await.ok_or("the server did not answer")?;
     if status != 200 {
         return Err("computer execution is not available on this server");
     }
-    let list: Offers = serde_json::from_value(body).map_err(|_| "the server's answer could not be read")?;
-    Ok(list.offers.into_iter().find(|o| o.run_id == want.run_id && o.step_id == want.step_id))
+    serde_json::from_value::<Offers>(body).map(|list| list.offers).map_err(|_| "the server's answer could not be read")
 }
 
 /// A known outcome on disk until the server confirms it.
@@ -612,6 +685,17 @@ async fn recover_all(turn: &Turn, folder: &Path) {
         // Another account's outcome waits for that account. One this app did not write is never signed.
         if r.effect_id == id && r.computer_id == turn.me.computer_id && turn.me.signed(SEAL, &r.sealed(), &r.seal) {
             settle(turn, &r, folder, 1).await;
+        }
+    }
+}
+
+/// Outcomes of a computer whose key is gone can never be sent: the server keeps those effects unknown.
+fn drop_outcomes(folder: &Path, computer: &str) {
+    let Ok(dir) = fs::read_dir(folder.join(SETTLEMENTS)) else { return };
+    for entry in dir.flatten() {
+        let ours = fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<Record>(&b).ok()).is_some_and(|r| r.computer_id == computer);
+        if ours {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }

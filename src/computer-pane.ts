@@ -10,8 +10,9 @@ import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type StepRef } from "./computer-dispatch";
+import { createWorkScreen, type StepProgress } from "./computer-work";
 import { createComputerReview } from "./computer-review";
-import { browserFramePorts, createFrameKeeper, type FramePort } from "./approval-frame";
+import { createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -33,13 +34,15 @@ export function tauriComputerDriver(invoke: Invoke, supervised = false): Compute
       const { detail } = computerActionToGate(action, app, sessionId);
       const input = { ...(supervised && action.op === "screenshot" ? { supervised: true } : {}), op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value };
       const out = (await invoke("computer_dispatch", { token, input, ts: Date.now() })) as ComputerResult;
-      return { ok: out.ok, pointsWidth: out.pointsWidth, pointsHeight: out.pointsHeight, revision: out.revision, png: out.png, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
+      return { ok: out.ok, pointsWidth: out.pointsWidth, pointsHeight: out.pointsHeight, revision: out.revision, png: out.png, picture: out.picture, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
     },
   };
 }
 
 /** A handover that has not settled after this long is reported as stuck. */
 export const HANDOFF_STALL_MS = 10000;
+/** How long a preview can be used. Native enforces the same limit itself. */
+const PREVIEW_MS = 60_000;
 export type StallKind = "take" | "return" | "agent" | "driver";
 export interface ComputerPaneDeps { framePort?: FramePort; dispatchPort?: DispatchPort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
@@ -54,7 +57,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const frames = (() => {
     try { if (!stepEnabled || !deps.framePort || globalThis.localStorage?.getItem("bv.flags.approvalFrame") !== "1") return undefined; }
     catch { return undefined; }
-    return createFrameKeeper({ ports: browserFramePorts(), port: deps.framePort, now: () => now() });
+    return createFrameKeeper({ port: deps.framePort, now: () => now() });
   })();
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
@@ -95,6 +98,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const session = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
+  let work: ReturnType<typeof createWorkScreen> | undefined;
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -256,6 +260,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (stopPending) return stopPending;
     if (disposed) return Promise.resolve(false);
     stopping = true;
+    work?.stop();
     handoffPending = undefined;
     statusRequest++;
     resetSession();
@@ -322,6 +327,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           suspended.add(originalId);
           handoffPending = transfer;
           turns.cancel();
+          work?.stop();
           button.disabled = true;
           statusRequest++;
           // Retire all action authority immediately. Keep only the hidden
@@ -447,6 +453,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
+      work?.update();
       if (transfer && sameTransfer) review?.begin()?.(transfer.failed ? "unchanged" : transfer.manual ? "returned" : "taken");
       return true;
     } catch (e) {
@@ -478,7 +485,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const out = await governedComputer({ op: "screenshot" }, app, snapshot, gate, {
         dispatch: async (...args) => {
           if (!current() || deps.stopping?.()) return { ok: false };
-          if (stepEnabled) armExpiry(now() + 60_000);
+          if (stepEnabled) armExpiry(now() + PREVIEW_MS);
           return driver.dispatch(...args);
         },
       });
@@ -495,8 +502,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (stepEnabled && (!width || !height || width <= 0 || height <= 0 || !Number.isFinite(width + height)
         || !deadline || now() >= deadline || !Number.isSafeInteger(revision)
         || !revision || revision !== state.session?.actions)) { expirePreview(); return; }
-      // The raw PNG is only ever handed to the redactor; the frame is the redacted copy.
-      if (frames) void frames.capture(pendingPng);
+      // The redacted copy native made of this capture. Its age counts from before the capture.
+      frames?.capture(out.result.picture, deadline - PREVIEW_MS);
       shot.src = `data:image/png;base64,${pendingPng}`;
       pendingPng = undefined;
       shot.hidden = false;
@@ -616,6 +623,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     resetSession();
     raise(null);
     if (waiting) effects.stop();
+    work?.dispose();
   }
   const currentFor = (control: string, bundle: string) =>
     () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
@@ -635,7 +643,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     });
   }
   // BIL-02 c, d: one effect the phone approved and the server signed. OFF by default: needs the
-  // flag and, natively, a pinned dispatch key, and no key exists. No button starts it yet.
+  // flag and, natively, a pinned dispatch key, and no key exists. The start screen below calls it.
   const effectsOn = () => {
     try { return globalThis.localStorage?.getItem("bv.flags.computerEffect") === "1"; }
     catch { return false; }
@@ -645,7 +653,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // Outcomes that could not be delivered earlier. Never an input.
   const recover = () => { void invoke("computer_executor_recover").catch(() => undefined); };
   if (effectsOn()) recover();
-  async function applyDispatch(bundle: string, step: StepRef, signal: AbortSignal) {
+  async function applyDispatch(bundle: string, step: StepRef, signal: AbortSignal, progress: StepProgress = {}) {
     const control = session.id;
     const current = currentFor(control, bundle);
     if (!effectsOn() || waiting || signal.aborted || !current()) return "denied" as const;
@@ -653,15 +661,34 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     // The phone may take minutes, so the wait comes before the turn and its 60 s. The turn checks
     // the whole pane again.
     waiting = true;
-    const released = await effects.next(control, step, signal).finally(() => { waiting = false; });
+    const released = await effects.next(control, step, signal, progress.refused).finally(() => { waiting = false; });
     if (!released) return "denied" as const;
-    const result = !signal.aborted && current()
-      ? await supervise(bundle, createDispatchTurn({ released, invoke, controlId: control, bundleId: bundle, signal, now }))
+    const go = !signal.aborted && current();
+    if (go) progress.released?.();
+    const result = go
+      ? await supervise(bundle, createDispatchTurn({ released, invoke, controlId: control, bundleId: bundle, signal, now, nothingSent: progress.nothingSent }))
       : "denied" as const;
     if (result !== "applied") effects.stop();
     return result;
   }
+  // The start screen of the steps that wait for this Mac. The step runs in the app it names, so
+  // that app must be the selected one; choosing it here is the same choice as in the list above.
+  const appName = (id: string) => (state && !state.session?.manual && !!session.id && canRead(state, id)
+    ? state.apps.find(a => a.bundleId === id)?.name || id : null);
+  work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
+    t, invoke, now, appName,
+    start: async (bundle, step, signal, progress) => {
+      if (state && target?.id !== bundle && appName(bundle) !== null) {
+        clearPreview();
+        target = { sessionId: session.id, id: bundle };
+        clearTimeout(expiry);
+        renderSession(state);
+      }
+      return applyDispatch(bundle, step, signal, progress);
+    },
+  }) : undefined;
+  if (work) root.append(work.element);
   /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
-  const frame = { ready: () => frames?.ready() ?? Promise.resolve(), sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
+  const frame = { sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
   return { element: root, supervise, applyDispatch, refresh, screenshot, discardPreview, session, stop, dispose, frame };
 }

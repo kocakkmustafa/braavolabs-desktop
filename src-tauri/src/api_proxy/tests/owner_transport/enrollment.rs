@@ -451,11 +451,12 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
             tauri::http::Response::builder().status(201).body("{}".to_owned()).unwrap().into()
         });
         assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST).await, Ask::Sent);
-        for (status, want) in [(409u16, Ask::Refused), (500, Ask::Unknown)] {
-            s.owner_fake = Some(if status == 409 {
-                |_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into()
-            } else {
-                |_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into()
+        for (status, want) in [(409u16, Ask::Refused), (408, Ask::Unknown), (429, Ask::Unknown), (500, Ask::Unknown)] {
+            s.owner_fake = Some(match status {
+                409 => |_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into(),
+                408 => |_| tauri::http::Response::builder().status(408).body(String::new()).unwrap().into(),
+                429 => |_| tauri::http::Response::builder().status(429).body(String::new()).unwrap().into(),
+                _ => |_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into(),
             });
             assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST).await, want);
         }
