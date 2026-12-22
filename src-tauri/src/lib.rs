@@ -5504,6 +5504,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
             let current = || -> Result<(), String> {
                 // Typing checks its window once, before the first character: half a text is worse.
                 if op_owned != "type" { computer_dispatch::in_time(until)?; }
+                // A long text must not go on for an account or an assignment that is gone.
+                if permit.is_some() { worker_app.state::<computer_executor::ExecutorState>().may_go_on()?; }
                 if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {

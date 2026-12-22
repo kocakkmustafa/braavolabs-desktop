@@ -52,7 +52,8 @@ version 1 of either is refused.
    by the same account, and only if this computer's key sealed the record. None of this repeats an input.
 
 A dispatch that is refused means: no input and no settlement. Stop, a lost lease, another sign-in or the end
-of the control session drops work that has not begun; an attempt that has begun is still reported.
+of the control session drops work that has not begun. An attempt that has begun sends no further input from
+then on (a text stops at its next 16 characters) and is still reported.
 
 ## Forget this Mac
 
@@ -95,8 +96,8 @@ Run the second form after every change of the contract on either side. The CI of
   moved, so it counts as unknown and is not settled: the owner has to abandon it.
 - The picture is redacted, so two captures that differ only in small details have the same hash. The click is
   bound to them more tightly by the exact comparison of the screen with native's own preview.
-- Only a click carries a picture. Text, key and scroll have no review on the phone that shows them; they rest
-  on the execution grant alone.
+- Only a click has a review on the phone. The execution grant shows no text, so the platform refuses text, key
+  and scroll until they have a review of their own; this app would carry them out only with a signed dispatch.
 - A key is refused when the field in front is a password field. When macOS cannot say which field is in
   front, a signed key still goes through, because it was approved for that app.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,

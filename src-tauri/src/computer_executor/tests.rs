@@ -713,6 +713,40 @@ fn stop_ends_everything_that_has_not_begun() {
 }
 
 #[test]
+fn a_running_text_stops_at_its_next_part_when_the_turn_is_gone() {
+    run(|| async {
+        for how in ["nothing", "stop", "signed out or control ended", "assignment lost"] {
+            let d = Desk::new();
+            d.typing().await.unwrap();
+            d.begin().unwrap();
+            assert_eq!(d.state.may_go_on(), Ok(()));
+            if how == "assignment lost" {
+                d.server.fault("report", Status(409));
+                d.server.fault("report", Status(409));
+                wait(6_000).await;
+            }
+            let lost = how == "assignment lost";
+            let parts = std::cell::Cell::new(0);
+            let typed = crate::computer::type_chunks(&"a".repeat(64), || d.state.may_go_on().map_err(String::from), |_| {
+                parts.set(parts.get() + 1);
+                match how {
+                    "stop" => d.state.stop(),
+                    "signed out or control ended" => d.server.live.store(false, SeqCst),
+                    _ => {}
+                }
+                Ok(())
+            });
+            assert_eq!((typed.is_ok(), parts.get()), if how == "nothing" { (true, 4) } else { (false, u32::from(!lost)) }, "{how}");
+        }
+    });
+    // The native action asks before every input, not only before the first.
+    let source = include_str!("../lib.rs");
+    let action = &source[source.find("fn native_action(").unwrap()..];
+    let current = &action[action.find("let current = ||").unwrap()..action.find("current()?;").unwrap()];
+    assert!(current.contains(".may_go_on()?"));
+}
+
+#[test]
 fn an_effect_begins_once_whatever_is_repeated() {
     run(|| async {
         let d = Desk::new();

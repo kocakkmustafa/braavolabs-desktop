@@ -511,6 +511,13 @@ impl ExecutorState {
         }
     }
 
+    /// Whether an attempt that has begun may send its next input: not after Stop, a sign-out or another
+    /// account, the end of the control session, or once the server no longer gives us the assignment.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path asks
+    pub fn may_go_on(&self) -> Result<(), &'static str> {
+        self.current().and_then(|t| t.blocked()).map_or(Ok(()), Err)
+    }
+
     /// Record how the attempt ended and return the settlement still to be sent. `None`: it is not
     /// known whether the input happened (or it was too late), and the effect stays unknown.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
