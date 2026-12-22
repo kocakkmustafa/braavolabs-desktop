@@ -3,6 +3,7 @@
 // key is pinned. Everything here is a shape check. The authority is native: Rust claims, reads and
 // verifies the server's work (src-tauri/src/computer_executor.rs, computer_dispatch.rs), checks
 // every request against its own copy, and signs the settlement from what it saw itself.
+import type { ExternalSource } from "./computer-external";
 import { z } from "zod";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
@@ -45,7 +46,7 @@ export interface Released {
 }
 
 /** The run step the user started on this computer, as it was shown. Native refuses signed work that is another. */
-export interface StepRef { runId: string; stepId: string; app: string; op: string; step: string }
+export interface StepRef { runId: string; stepId: string; app: string; op: string; step: string; /** BIL-11: the outside program that named it. It approves nothing. */ externalSource?: ExternalSource }
 
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
@@ -115,7 +116,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
       }
       signal.addEventListener("abort", stop, { once: true });
       try {
-        const released = (await invoke("computer_executor_next", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step } })) as Released;
+        const released = (await invoke("computer_executor_next", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step }, ...(step.externalSource ? { externalSource: step.externalSource } : {}) })) as Released;
         if (!read || shown) return released;
         stop();
         refused?.("unshown");

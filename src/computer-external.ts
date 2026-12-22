@@ -109,7 +109,7 @@ export interface ExternalDeps {
   /** The user's live supervised session, or null. Never created by an external request. */
   session: () => { id: string; active: boolean; allowApps: readonly string[] } | null;
   /** The same gate the pane uses: classify, ask the user, hand back an unconsumed one-time token. */
-  gate: GateFn;
+  gate: (...args: [...Parameters<GateFn>, AbortSignal?]) => ReturnType<GateFn>;
   driver: ExternalComputerDriver;
   /** `externalSource` of the host's computer_status: true only when this host names the source in the native dialog,
    * binds it into the token and keeps external reads out of its read grant. Older hosts drop the field silently. */
@@ -194,7 +194,8 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     const picture = pictureOf(req.action);
     // Never the local grant: an external screenshot always asks, and its approval is not kept.
     const session = { id: local.id, readGranted: false };
-    const gate: GateFn = (kind, detail) => deps.gate(kind, { ...detail, externalSource: { ...req.source }, ...(picture ? { revision: picture } : {}), summary: `[external ${who}] ${detail.summary ?? kind}` });
+    const asking = new AbortController(); // takes the question off the screen when nobody waits for it any more
+    const gate: GateFn = (kind, detail) => deps.gate(kind, { ...detail, externalSource: { ...req.source }, ...(picture ? { revision: picture } : {}), summary: `[external ${who}] ${detail.summary ?? kind}` }, asking.signal);
 
     // The timeout is for the user's answer only. A later answer was already reported as refused, so it must not act;
     // once the action started, its own result is reported, never "timed out".
@@ -214,7 +215,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     busy = true;
     try {
       const over = new Promise<{ ok: false; reason: string }>(r => {
-        const end = (reason: string) => { if (waiting) { waiting = false; r({ ok: false, reason }); } };
+        const end = (reason: string) => { if (waiting) { waiting = false; asking.abort(); r({ ok: false, reason }); } };
         timer = setTimeout(() => end("timed out waiting for the user"), DECISION_TIMEOUT_MS);
         gone.addEventListener("abort", () => end("the program is gone"), { once: true });
       });

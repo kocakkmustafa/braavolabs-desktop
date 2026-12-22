@@ -79,20 +79,23 @@ describe("programs outside the app", () => {
       await s.bridge.update(true);
       s.send(request(c.action));
       await flush();
-      expect(s.gate.mock.calls).toEqual(c.kind ? [[c.kind, c.detail]] : []);
+      expect(s.gate.mock.calls).toEqual(c.kind ? [[c.kind, c.detail, expect.any(AbortSignal)]] : []);
       const sent = s.calls.filter(x => x[0] === "computer_dispatch").map(x => x[1]);
       expect(sent).toEqual(c.input ? [{ token: "tok", input: c.input, ts: expect.any(Number) }] : []);
       expect(s.replies()).toEqual([{ callId: CALL, outcome: { requestId: "r1", ...c.answer } }]);
     });
   }
 
-  it("when the program hangs up, an approval that comes later does nothing", async () => {
+  it("when the program hangs up, the question goes away and an approval that comes later does nothing", async () => {
     const h = held();
-    const s = setup({ gate: h.gate });
+    const gate = vi.fn<ExternalDeps["gate"]>(h.gate);
+    const s = setup({ gate });
     await s.bridge.update(true);
     s.send(request({ op: "screenshot" }));
     await flush();
+    expect(gate.mock.calls[0]?.[2]?.aborted).toBe(false);
     s.on.get(GONE_EVENT)?.({ payload: { callId: CALL } });
+    expect(gate.mock.calls[0]?.[2]?.aborted).toBe(true);
     h.allow();
     await flush();
     expect(s.calls.some(c => c[0] === "computer_dispatch")).toBe(false);
