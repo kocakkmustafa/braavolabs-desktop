@@ -359,12 +359,17 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
      * Ends an entry of `held()`, also one given under another role, agent or run,
      * or one that cannot be verified. Saved on this computer next to the server
      * call: false means not confirmed yet, and the next use or start finishes it.
+     * Rejects when it is neither confirmed nor saved: then a restart forgets it.
      */
     async end(decisionId: string): Promise<boolean> {
       const host = await hostFor(async () => {
         throw new Error("end only");
       });
-      return host.revoke({ ...client.user, decisionId });
+      const actor = { ...client.user, decisionId };
+      const done = await host.revoke(actor);
+      // Safe to repeat. Resolves only when the end is on disk.
+      if (!done) await invoke("site_read_revoke", { actor });
+      return done;
     },
   };
 }

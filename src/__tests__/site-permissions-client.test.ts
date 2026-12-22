@@ -228,6 +228,21 @@ it("ends a held permission of another role, agent or run, also over a restart", 
   }
 });
 
+it("does not promise an end that was neither confirmed nor saved", async () => {
+  const foreign = saved({ runId: "other" });
+  const p = platform([foreign]);
+  const ok = native();
+  const full = vi.fn(async (cmd: string, args?: Record<string, any>) => {
+    if (cmd === "site_read_revoke") throw new Error("disk full");
+    return ok(cmd, args);
+  });
+  const sites = await open(p, full as never);
+  p.state.revokeFails = true;
+  await expect(sites.end(foreign.decisionId)).rejects.toThrow("disk full");
+  p.state.revokeFails = false;
+  expect(await sites.end(foreign.decisionId)).toBe(true); // confirmed by the server is enough
+});
+
 it("uses nothing saved until a failed revoke is confirmed", async () => {
   const [a, b] = [saved(), saved()];
   const p = platform([a, b]);
