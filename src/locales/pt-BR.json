@@ -1033,7 +1033,7 @@
   "scopeBudget.empty": "Digite um valor. 0 desativa as chamadas pagas; para não ter limite, use Remover limite.",
   "scopeBudget.invalid": "Digite um valor de 0 a 1000000 USD com no máximo duas casas decimais.",
   "scopeBudget.saved": "Salvo.",
-  "scopeBudget.changed": "O limite foi alterado por outra pessoa, então nada foi salvo. Confira o limite atual e salve de novo.",
+  "scopeBudget.changed": "O limite foi alterado por outra pessoa, então nada foi salvo. Confira o limite atual e tente novamente.",
   "scopeBudget.busy": "Estava sendo alterado no mesmo momento, então nada foi salvo. Tente novamente.",
   "scopeBudget.forbidden": "Só um administrador pode alterar os limites.",
   "scopeBudget.missing": "Este projeto ou agente não foi encontrado.",

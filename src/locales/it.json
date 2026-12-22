@@ -1058,7 +1058,7 @@
   "scopeBudget.empty": "Inserisci un importo. 0 disattiva le chiamate a pagamento; per non avere limiti usa Rimuovi limite.",
   "scopeBudget.invalid": "Inserisci un importo da 0 a 1000000 USD con al massimo due decimali.",
   "scopeBudget.saved": "Salvato.",
-  "scopeBudget.changed": "Il limite è stato modificato da qualcun altro, quindi non è stato salvato nulla. Controlla il limite attuale e salva di nuovo.",
+  "scopeBudget.changed": "Il limite è stato modificato da qualcun altro, quindi non è stato salvato nulla. Controlla il limite attuale e riprova.",
   "scopeBudget.busy": "Era in corso una modifica nello stesso momento, quindi non è stato salvato nulla. Riprova.",
   "scopeBudget.forbidden": "Solo un amministratore può modificare i limiti.",
   "scopeBudget.missing": "Questo progetto o agente non è stato trovato.",

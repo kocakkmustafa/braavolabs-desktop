@@ -1058,7 +1058,7 @@
   "scopeBudget.empty": "Podaj kwotę. 0 wyłącza płatne wywołania; aby nie mieć limitu, użyj opcji Usuń limit.",
   "scopeBudget.invalid": "Podaj kwotę od 0 do 1000000 USD, najwyżej z dwoma miejscami po przecinku.",
   "scopeBudget.saved": "Zapisano.",
-  "scopeBudget.changed": "Ktoś inny zmienił limit, więc nic nie zapisano. Sprawdź obecny limit i zapisz ponownie.",
+  "scopeBudget.changed": "Ktoś inny zmienił limit, więc nic nie zapisano. Sprawdź obecny limit i spróbuj ponownie.",
   "scopeBudget.busy": "W tej samej chwili trwała inna zmiana, więc nic nie zapisano. Spróbuj ponownie.",
   "scopeBudget.forbidden": "Limity może zmieniać tylko administrator.",
   "scopeBudget.missing": "Nie znaleziono tego projektu lub agenta.",

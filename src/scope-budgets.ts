@@ -11,6 +11,8 @@ import { parseBudget } from "./company-panel/map";
 export const scopeBudgetsEnabled = () => import.meta.env.VITE_BRAAVO_AJS03_BUDGETS === "1";
 
 export const MAX_SCOPE_BUDGET_USD = 1_000_000;
+/** The server's cap for lists without pages. */
+const LIST_CAP = 100;
 
 export type ScopeKind = "project" | "agent";
 /** `null` = no limit; `"unreadable"` = the stored value is not a valid limit. 0 = paid calls off. */
@@ -65,7 +67,8 @@ export function createScopeBudgets(o: { cfg: Config; fetchImpl?: RequestOpts["fe
       apiFetchWithHeaders(`/pipelines?companyId=${id}`, base),
       apiFetchWithHeaders(`/companies/${id}/agents`, base),
     ]);
-    const cut = (r: typeof projects) => r.headers.get("X-Result-Truncated") === "true";
+    // The native proxy does not pass the header on, so a full page counts as cut too.
+    const cut = (r: typeof projects) => r.headers.get("X-Result-Truncated") === "true" || r.body?.length >= LIST_CAP;
     return {
       truncated: cut(projects) || cut(agents),
       rows: [

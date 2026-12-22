@@ -1033,7 +1033,7 @@
   "scopeBudget.empty": "Geben Sie einen Betrag ein. 0 schaltet kostenpflichtige Aufrufe ab; für kein Limit nutzen Sie „Limit entfernen“.",
   "scopeBudget.invalid": "Geben Sie einen Betrag von 0 bis 1000000 USD mit höchstens zwei Dezimalstellen ein.",
   "scopeBudget.saved": "Gespeichert.",
-  "scopeBudget.changed": "Das Limit wurde von jemand anderem geändert, daher wurde nichts gespeichert. Prüfen Sie das aktuelle Limit und speichern Sie erneut.",
+  "scopeBudget.changed": "Das Limit wurde von jemand anderem geändert, daher wurde nichts gespeichert. Prüfen Sie das aktuelle Limit und versuchen Sie es erneut.",
   "scopeBudget.busy": "Es wurde gerade gleichzeitig geändert, daher wurde nichts gespeichert. Versuchen Sie es erneut.",
   "scopeBudget.forbidden": "Nur Administratoren können Limits ändern.",
   "scopeBudget.missing": "Dieses Projekt oder dieser Agent wurde nicht gefunden.",

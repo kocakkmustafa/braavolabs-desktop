@@ -1033,7 +1033,7 @@
   "scopeBudget.empty": "Bir tutar girin. 0 ücretli çağrıları kapatır; limitsiz olması için Limiti kaldır'ı kullanın.",
   "scopeBudget.invalid": "0 ile 1000000 USD arasında, en çok iki ondalıklı bir tutar girin.",
   "scopeBudget.saved": "Kaydedildi.",
-  "scopeBudget.changed": "Limiti başka biri değiştirdi, bu yüzden hiçbir şey kaydedilmedi. Geçerli limite bakıp yeniden kaydedin.",
+  "scopeBudget.changed": "Limiti başka biri değiştirdi, bu yüzden hiçbir şey kaydedilmedi. Geçerli limite bakıp yeniden deneyin.",
   "scopeBudget.busy": "Aynı anda değiştiriliyordu, bu yüzden hiçbir şey kaydedilmedi. Yeniden deneyin.",
   "scopeBudget.forbidden": "Limitleri yalnız yönetici değiştirebilir.",
   "scopeBudget.missing": "Bu proje veya ajan bulunamadı.",

@@ -1033,7 +1033,7 @@
   "scopeBudget.empty": "Ingresa un monto. 0 desactiva las llamadas de pago; para no tener límite, usa Quitar límite.",
   "scopeBudget.invalid": "Ingresa un monto de 0 a 1000000 USD con un máximo de dos decimales.",
   "scopeBudget.saved": "Guardado.",
-  "scopeBudget.changed": "Otra persona cambió el límite, así que no se guardó nada. Revisa el límite actual y vuelve a guardar.",
+  "scopeBudget.changed": "Otra persona cambió el límite, así que no se guardó nada. Revisa el límite actual y vuelve a intentarlo.",
   "scopeBudget.busy": "Se estaba cambiando en ese mismo momento, así que no se guardó nada. Inténtalo de nuevo.",
   "scopeBudget.forbidden": "Solo un administrador puede cambiar los límites.",
   "scopeBudget.missing": "No se encontró este proyecto o agente.",

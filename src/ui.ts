@@ -235,6 +235,7 @@ let activeReceiptAbort: (() => void) | undefined;
 let activeRoomAbort: (() => void) | undefined;
 let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
+let activeBudgetAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
@@ -300,6 +301,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     activeRoomAbort?.();
     activeProfileAbort?.();
     activeWebhookAbort?.();
+    activeBudgetAbort?.();
     activeLibraryAbort?.();
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
@@ -1848,6 +1850,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const scopeBudgets = cfg.token && scopeBudgetsEnabled()
     ? mountScopeBudgets({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
+  activeBudgetAbort = scopeBudgets?.close;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
@@ -3282,6 +3285,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     keysSec.dispose();
     memberKeys?.clearSecret();
     scopeBudgets?.close();
+    if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();

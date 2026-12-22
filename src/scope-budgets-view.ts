@@ -20,6 +20,7 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
   root.hidden = true;
   let controller: AbortController | undefined;
 
+  /** Leaving the page, sign-out or "Stop everything": late answers are dropped, nothing more is sent. */
   function close() {
     controller?.abort();
     controller = undefined;
@@ -44,7 +45,7 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
     head.append(el("b", "set-title", t("scopeBudget.title")), el("span", "set-sub", t("scopeBudget.note")));
     const company = el("select"); company.setAttribute("aria-label", t("panel.company"));
     const item = el("select"); item.setAttribute("aria-label", t("scopeBudget.item"));
-    const now = el("div", "set-sub");
+    const now = el("div", "set-sub"); now.setAttribute("aria-live", "polite");
     const input = el("input", "key-input"); input.type = "text"; input.inputMode = "decimal"; input.autocomplete = "off";
     input.placeholder = "USD"; input.setAttribute("aria-label", t("panel.budget"));
     const button = (label: string, run: () => void, cls = "set-btn") => {
@@ -53,12 +54,12 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       return b;
     };
     const save = button(t("panel.budgetSave"), () => submit(), "set-btn primary");
-    const clear = button(t("scopeBudget.remove"), () => askRemove(true));
+    const clear = button(t("scopeBudget.remove"), () => { askRemove(true); confirmNo.focus(); });
     const again = button(t("scopeBudget.reload"), () => void load(item.value));
     const confirm = el("div", "scope-budgets-row"); confirm.setAttribute("role", "group");
     const confirmText = el("span", "set-sub");
     const confirmYes = button(t("scopeBudget.remove"), () => void write(null));
-    const confirmNo = button(t("panel.cancel"), () => askRemove(false));
+    const confirmNo = button(t("panel.cancel"), () => { askRemove(false); clear.focus(); });
     confirm.append(confirmText, confirmYes, confirmNo);
     const status = el("div", "set-sub"); status.setAttribute("role", "status");
     const cut = el("div", "set-sub", t("scopeBudget.truncated"));
@@ -79,6 +80,7 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       const r = picked();
       confirm.hidden = !on || !r;
       confirmText.textContent = r ? t("scopeBudget.removeAsk", { name: r.name }) : "";
+      confirm.setAttribute("aria-label", confirmText.textContent);
     }
     function sync() {
       const r = picked();
@@ -99,12 +101,25 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       }
       // Rows are ordered projects first, like the list.
       item.value = rows.some(r => keyOf(r) === keep) ? keep : rows.length ? keyOf(rows[0]) : "";
+      // A typed amount belongs to the item it was typed for, never to the one selected instead.
+      if (item.value !== keep) input.value = "";
     }
     async function run(task: () => Promise<void>) {
       if (busy || !live()) return;
+      // Disabling a control drops the keyboard focus; give it back afterwards.
+      const focused = [save, clear, again, confirmYes, input, company].find(n => n === document.activeElement);
       busy = true; say(); askRemove(false); sync();
       try { await task(); } catch { if (live()) say("scopeBudget.failed"); }
-      finally { busy = false; if (live()) sync(); }
+      finally {
+        busy = false;
+        if (live()) {
+          sync();
+          const at = document.activeElement; // the user may have moved on meanwhile
+          if (focused && (!at || at === document.body || root.contains(at))) {
+            (focused === confirmYes || focused.disabled ? input : focused).focus();
+          }
+        }
+      }
     }
     async function read(keep: string) {
       let got: Awaited<ReturnType<typeof api.load>> = { rows: [], truncated: false };
@@ -137,9 +152,11 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       if (!live()) return;
       if (res.kind === "saved" || res.kind === "changed") {
         rows = rows.map(r => (keyOf(r) === key ? { ...r, limit: res.limit } : r));
-        if (res.kind === "saved") input.value = "";
+        if (res.limit === next) input.value = "";
       }
-      say(`scopeBudget.${res.kind === "unknown" ? "failed" : res.kind}`);
+      // The limit is already the wanted one, e.g. the repeat of a save whose answer was lost.
+      const done = res.kind === "changed" && res.limit === next;
+      say(`scopeBudget.${done ? "saved" : res.kind === "unknown" ? "failed" : res.kind}`);
     });
 
     input.addEventListener("keydown", e => {

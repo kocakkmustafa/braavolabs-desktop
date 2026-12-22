@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { invalidateSession } from "../client";
 import { makeT } from "../i18n";
 import { createScopeBudgets, scopeBudgetsEnabled, storedLimit, typedLimit } from "../scope-budgets";
@@ -10,6 +11,7 @@ const cfg = () => ({ apiUrl: "https://braavolabs.com/api/v1", token: "tok", refr
 function server(o: { role?: string; cut?: boolean } = {}) {
   const log: { method: string; path: string; body: any }[] = [];
   const store: Record<string, unknown> = { p1: 10, p2: undefined, a1: "25.50", a2: null, a3: "2000000" };
+  const gone = new Set<string>();
   const answer: { next?: { status: number; body: any } | "throw" } = {};
   const reply = (status: number, body: unknown, cut = false) => ({
     status, ok: status < 400, statusText: "", json: async () => body,
@@ -23,7 +25,7 @@ function server(o: { role?: string; cut?: boolean } = {}) {
     if (path === "/users/me") return reply(200, { role: o.role ?? "ADMIN" });
     if (path === "/companies") return reply(200, [{ id: "c1", name: "One" }]);
     if (path === "/pipelines?companyId=c1") return reply(200, ["p1", "p2"].map(id => ({ id, name: `Project ${id}`, config: { monthlyBudgetUsd: store[id] } })), o.cut);
-    if (path === "/companies/c1/agents") return reply(200, ["a1", "a2", "a3"].map(id => ({ id, name: `Agent ${id}`, monthlyBudgetUsd: store[id] })));
+    if (path === "/companies/c1/agents") return reply(200, ["a1", "a2", "a3"].filter(id => !gone.has(id)).map(id => ({ id, name: `Agent ${id}`, monthlyBudgetUsd: store[id] })));
     const m = path.match(/^\/(pipelines|agents)\/(\w+)\/budget$/);
     if (!m || init.method !== "PATCH") return reply(404, {});
     const forced = answer.next; answer.next = undefined;
@@ -36,7 +38,7 @@ function server(o: { role?: string; cut?: boolean } = {}) {
     store[m[2]] = m[1] === "agents" && body.monthlyBudgetUsd !== null ? String(body.monthlyBudgetUsd) : body.monthlyBudgetUsd;
     return reply(200, { success: true, monthlyBudgetUsd: body.monthlyBudgetUsd });
   });
-  return { fetchImpl, log, store, answer, patches: () => log.filter(l => l.method === "PATCH") };
+  return { fetchImpl, log, store, answer, gone, patches: () => log.filter(l => l.method === "PATCH") };
 }
 
 class El {
@@ -46,10 +48,12 @@ class El {
   set textContent(v: string) { this.text = v; }
   get textContent(): string { return this.hidden ? "" : this.text + this.children.map(c => c.textContent).join(" "); }
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  focus() { if (!this.disabled) (document as any).activeElement = this; }
+  contains(n: any): boolean { return n === this || this.children.some(c => c.contains(n)); }
   append(...n: any[]) { this.children.push(...n); }
   replaceChildren(...n: any[]) { this.children = n; }
   addEventListener(k: string, f: (e: any) => void) { (this.listeners[k] ??= []).push(f); }
-  fire(k: string, e: any = {}) { for (const f of this.listeners[k] ?? []) f(e); }
+  fire(k: string, e: any = {}) { if (this.disabled) return; for (const f of this.listeners[k] ?? []) f(e); }
   find(tag: string): El[] { return this.children.flatMap(c => [...(c.tag === tag ? [c] : []), ...c.find(tag)]); }
 }
 
@@ -57,8 +61,8 @@ beforeEach(() => vi.stubGlobal("document", { createElement: (t: string) => new E
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)); };
-async function view(s = server(), c = cfg()) {
-  const v = mountScopeBudgets({ t: makeT("en"), cfg: c, current: () => true, fetchImpl: s.fetchImpl as never });
+async function view(s = server(), c = cfg(), current = () => true) {
+  const v = mountScopeBudgets({ t: makeT("en"), cfg: c, current, fetchImpl: s.fetchImpl as never });
   const root = v.root as unknown as El;
   v.open(); await settle();
   const button = (label: string, nth = 0) => root.find("button").filter(b => b.text === label)[nth];
@@ -207,13 +211,91 @@ it("one write at a time, and a new session drops the late answer", async () => {
   const x = await view(server(), c);
   x.type("50");
   x.button("Save").fire("click"); x.button("Save").fire("click");
+  expect(x.patches()).toHaveLength(1);
   invalidateSession(c);
   await settle();
-  expect(x.patches().length).toBeLessThanOrEqual(1);
+  expect(x.patches()).toHaveLength(1);
   expect(x.root.textContent).not.toContain("Saved.");
+});
+
+it("an amount typed for an item that is gone is not kept for the item selected instead", async () => {
+  const x = await view();
+  x.pick("agent:a3"); x.gone.add("a3");
+  x.type("500"); await x.click("Save");
+  expect(x.root.textContent).toContain("was not found");
+  expect(x.root.find("select")[1].value).toBe("project:p1");
+  expect(x.root.find("input")[0].value).toBe("");
+  await x.click("Save");
+  expect(x.patches()).toHaveLength(0);
+});
+
+it("closing (also by Stop everything) between the re-read and the write sends nothing, and the page opens again", async () => {
+  const x = await view();
+  x.pick("agent:a3"); x.type("5");
+  x.button("Save").fire("click");
+  x.v.close();
+  await settle();
+  expect(x.patches()).toHaveLength(0);
+  expect(x.root.children).toHaveLength(0);
+  x.v.open(); await settle();
+  expect(x.root.hidden).toBe(false);
+  expect(x.button("Save").disabled).toBe(false);
+});
+
+it("sends nothing while the workspace is stopping", async () => {
+  let ok = true;
+  const x = await view(server(), cfg(), () => ok);
+  ok = false;
+  x.type("5"); await x.click("Save");
+  expect(x.patches()).toHaveLength(0);
+});
+
+it("repeating a save whose answer was lost says saved, not changed by someone else", async () => {
+  const x = await view();
+  x.type("50"); x.answer.next = "throw"; await x.click("Save");
+  x.store.p1 = 50; // it had arrived
+  await x.click("Save");
+  expect(x.root.textContent).toContain("Saved.");
+  expect(x.root.textContent).not.toContain("someone else");
+});
+
+it("a failed load leaves nothing to save on, and loading again works", async () => {
+  const s = server(); let down = true;
+  const f = s.fetchImpl.getMockImplementation()!;
+  s.fetchImpl.mockImplementation(async (url, init) => { if (down && url.includes("/pipelines?")) throw new Error("offline"); return f(url, init); });
+  const x = await view(s);
+  expect(x.root.textContent).toContain("No clear answer");
+  expect(x.button("Save").disabled).toBe(true);
+  down = false; await x.click("Load again");
+  expect(x.root.textContent).toContain("Current limit: $10.00");
+});
+
+it("keeps the keyboard focus through a save and moves it to the remove question", async () => {
+  const x = await view();
+  const at = () => (document as any).activeElement as El;
+  x.button("Save").focus(); x.type("50"); await x.click("Save");
+  expect(at()).toBe(x.button("Save"));
+  await x.click("Remove limit");
+  expect(at()).toBe(x.button("Cancel"));
+  x.button("Remove limit", 1).focus(); await x.click("Remove limit", 1);
+  expect(at()).toBe(x.root.find("input")[0]);
+});
+
+it("Stop everything and sign-out reach the block, and it is mounted only behind the flag", () => {
+  const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+  expect(ui).toMatch(/activeWebhookAbort\?\.\(\);\n\s+activeBudgetAbort\?\.\(\);/);
+  expect(ui).toContain("const scopeBudgets = cfg.token && scopeBudgetsEnabled()");
+  expect(ui).toContain("activeBudgetAbort = scopeBudgets?.close;");
 });
 
 it("says when the list is cut", async () => {
   expect((await view(server({ cut: true }))).root.textContent).toContain("only the newest 100");
   expect((await view()).root.textContent).not.toContain("only the newest 100");
+  // The native proxy drops the header: a full page is enough.
+  const s = server(), f = s.fetchImpl.getMockImplementation()!;
+  s.fetchImpl.mockImplementation(async (url, init) => {
+    const r = await f(url, init);
+    return url.includes("/pipelines?") ? { ...r, json: async () => Array.from({ length: 100 }, (_, i) => ({ id: "p" + i, name: "P" + i, config: null })) } : r;
+  });
+  expect((await view(s)).root.textContent).toContain("only the newest 100");
 });

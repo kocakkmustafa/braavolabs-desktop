@@ -1033,7 +1033,7 @@
   "scopeBudget.empty": "Saisissez un montant. 0 désactive les appels payants ; pour ne pas avoir de limite, utilisez Supprimer la limite.",
   "scopeBudget.invalid": "Saisissez un montant de 0 à 1000000 USD avec deux décimales au plus.",
   "scopeBudget.saved": "Enregistré.",
-  "scopeBudget.changed": "La limite a été modifiée par quelqu'un d'autre ; rien n'a été enregistré. Vérifiez la limite actuelle, puis enregistrez à nouveau.",
+  "scopeBudget.changed": "La limite a été modifiée par quelqu'un d'autre ; rien n'a été enregistré. Vérifiez la limite actuelle, puis réessayez.",
   "scopeBudget.busy": "Une modification était en cours au même moment ; rien n'a été enregistré. Réessayez.",
   "scopeBudget.forbidden": "Seul un administrateur peut modifier les limites.",
   "scopeBudget.missing": "Ce projet ou cet agent est introuvable.",

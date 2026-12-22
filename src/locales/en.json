@@ -1033,7 +1033,7 @@
   "scopeBudget.empty": "Enter an amount. 0 turns paid calls off; to have no limit, use Remove limit.",
   "scopeBudget.invalid": "Enter an amount from 0 to 1000000 USD with at most two decimals.",
   "scopeBudget.saved": "Saved.",
-  "scopeBudget.changed": "The limit was changed by someone else, so nothing was saved. Check the current limit, then save again.",
+  "scopeBudget.changed": "The limit was changed by someone else, so nothing was saved. Check the current limit, then try again.",
   "scopeBudget.busy": "It was being changed at the same moment, so nothing was saved. Try again.",
   "scopeBudget.forbidden": "Only an administrator can change limits.",
   "scopeBudget.missing": "This project or agent was not found.",
