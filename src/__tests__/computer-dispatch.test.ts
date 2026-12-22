@@ -46,12 +46,13 @@ describe("ticketFor", () => {
   });
 });
 
-function turn(opts: { work?: unknown; arm?: Error; settle?: unknown; apply?: Error } = {}) {
+function turn(opts: { work?: unknown; arm?: Error; settle?: unknown; apply?: Error; onArm?: () => void; onApply?: () => void } = {}) {
   const calls: Array<[string, { input?: Record<string, unknown> } | undefined]> = [];
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     calls.push([cmd, args as { input?: Record<string, unknown> }]);
-    if (cmd === "computer_effect_arm" && opts.arm) throw opts.arm;
+    if (cmd === "computer_effect_arm") { opts.onArm?.(); if (opts.arm) throw opts.arm; }
     if (cmd === "computer_effect_apply") {
+      opts.onApply?.();
       if (opts.apply) throw opts.apply;
       return opts.settle ?? { approvalId: "ap1", actionHash: "a".repeat(64), applied: true, outcome: "applied" };
     }
@@ -91,6 +92,7 @@ describe("one dispatched turn (fake host)", () => {
     ["failed", { settle: answer({}) }, [[vector.work.effectId, "failed"]]],
     ["uncertain", { settle: answer({ outcome: "uncertain" }) }, []],
     ["an answer about another approval", { settle: answer({ approvalId: "x", applied: true, outcome: "applied" }) }, []],
+    ["an attempt that was too late", { settle: answer({ outcome: "denied" }) }, []],
     ["a contradictory answer", { settle: answer({ applied: true }) }, []],
     ["a lost answer", { apply: new Error("lost") }, []],
   ])("settles %s honestly and never tries again", async (_name, opts, want) => {
@@ -99,9 +101,30 @@ describe("one dispatched turn (fake host)", () => {
     expect(f.names().filter((n) => n === "computer_effect_apply")).toHaveLength(1);
     expect(f.settle.mock.calls).toEqual(want);
   });
+  it("sends nothing when the turn ends while the work is read", async () => {
+    const f = turn();
+    vi.mocked(f.port.next).mockImplementationOnce(async () => { f.parent.abort(); return work(); });
+    expect(await f.run()).toBe("denied");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.names()).toEqual([]);
+    expect(f.settle).not.toHaveBeenCalled();
+  });
+  it("disarms when the turn ends while native checks the dispatch", async () => {
+    const f = turn({ onArm: () => f.parent.abort() });
+    expect(await f.run()).toBe("denied");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.names()).toEqual(["computer_effect_arm", "computer_effect_disarm"]);
+    expect(f.settle).not.toHaveBeenCalled();
+  });
+  it("an effect that finished after Stop is unconfirmed here but settled as it happened", async () => {
+    const f = turn({ onApply: () => f.parent.abort() });
+    expect(await f.run()).toBe("unconfirmed");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.settle.mock.calls).toEqual([[vector.work.effectId, "succeeded"]]);
+  });
   it("a failing settlement does not turn an applied effect into a retry", async () => {
     const f = turn();
-    f.settle.mockRejectedValueOnce(new Error("offline"));
+    f.settle.mockImplementationOnce(() => { throw new Error("offline"); });
     expect(await f.run()).toBe("applied");
   });
 });

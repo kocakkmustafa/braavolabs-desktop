@@ -17,15 +17,29 @@ platform signed exactly that effect for exactly this computer. The contract is t
    - the window is at most 60 s, not expired, and issued at most 5 s ahead of our clock;
    - the received step has the signed digest, and approval, action, app, op, point and value of the
      request equal it.
-   The permit lasts for the shortest of the proof, the grant and the ticket, never more than 60 s.
+   The permit lasts for the shortest of the proof, the grant and the ticket, never more than 60 s, on
+   the monotonic and on the wall clock (the first does not count while the Mac sleeps).
 4. `computer_effect_apply` takes the permit, records the effect id on disk
    (`computer-effects/<effectId>` in the app's config folder, written before any input) and only then
    acts. A second attempt is refused, also after a restart or from a second copy of the app. The window
-   is checked again right before the input event.
-5. The turn settles `succeeded` or `failed`. When it is not known whether the input happened, nothing is
-   settled: the effect stays unknown and the owner decides.
+   is checked again right before the input event (for text: before the first character).
+5. The turn settles `succeeded`, or `failed` when nothing had begun. When something may have been sent, or
+   it was too late, nothing is settled: the effect stays unknown and the owner decides.
 
-Any refusal means: no input and no settlement.
+A dispatch that is refused means: no input and no settlement.
+
+## Known limits
+
+- `grant.startWithinMs` is not signed and the read is made by the port, so only an honest webview passes
+  the shorter grant window and the time the read took. The signed 60 s window holds in any case. The
+  executor client must fetch the work, time the read, require the grant and sign the settlement natively.
+- A permit that was armed but stopped before it was used is remembered only until the app restarts. The
+  same dispatch can then be armed again within its 60 s; it still runs at most once.
+- One approval id arms once per app run, which is stricter than the contract (one use per effect id): the
+  same step dispatched again after a failure needs a new approval id or a restart.
+- A click's `value` is the number of the picture in the session, not its content. The signed effect does
+  not name the control session or the picture's hash, so number 1 of a new session also matches. Binding
+  the picture needs a contract change on the platform.
 
 ## What is missing before it can be used
 

@@ -5454,8 +5454,9 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
-fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, until: Option<std::time::Instant>, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, until: Option<computer_dispatch::Deadline>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
+            use std::sync::atomic::Ordering::SeqCst;
             // Check after queueing and again after bringing the target forward.
             // Do not hold the session mutex while calling the OS or blocking Stop.
             let state = worker_app.state::<ComputerState>();
@@ -5518,7 +5519,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                             frame.verify(host::supervised_frame(window).as_deref())?;
                         }
                         if locate()? != (px, py) { return Err("target moved".into()); }
-                        current()
+                        current()?;
+                        begun.store(true, SeqCst); // the pointer moves next
+                        Ok(())
                     })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5527,12 +5530,14 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                         return Err("typing into a password field is refused".into());
                     }
                     computer_dispatch::in_time(until)?;
+                    begun.store(true, SeqCst);
                     deliver.type_text(value.as_deref().unwrap_or(""), current)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
                     let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
                     current()?;
+                    begun.store(true, SeqCst);
                     deliver.key(flags, code)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5545,6 +5550,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                         .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
                         .ok_or("scroll needs dx,dy")?;
                     current()?;
+                    begun.store(true, SeqCst);
                     deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5638,7 +5644,7 @@ async fn computer_dispatch(
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, None, op_owned, x, y, value))
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, None, &std::sync::atomic::AtomicBool::new(false), op_owned, x, y, value))
         .await
         .map_err(|e| e.to_string())?;
         let result = state.finish_action(&input.session_id, kind == "computer.read", result);
@@ -5700,18 +5706,19 @@ impl ComputerState {
         // Verification may be slow: never hold the session lock over it (Stop must stay prompt).
         // Control is checked again under the lock before the permit is armed.
         // The window is counted from before the check, so a slow check only shortens it.
-        let started = std::time::Instant::now();
+        let (started, started_wall) = (std::time::Instant::now(), computer_dispatch::wall_ms());
         let accepted = verifier(input)?;
         let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
         if !live(&slot) {
             return Err("computer control changed or expired".into());
         }
         let ttl = accepted.ttl_ms.min(input.ttl_ms).min(computer::PERMIT_MAX_SECS * 1000);
+        let end = computer_dispatch::Deadline::after(started, started_wall, ttl);
         slot.effects.arm(computer::EffectPermit {
             effect_id: accepted.effect_id, approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), control_id: input.control_id.clone(),
             app: input.app.clone(), op: input.op.clone(), x: input.x, y: input.y,
             value_digest: computer::value_digest(input.value.as_deref()),
-            expires: started + std::time::Duration::from_millis(ttl),
+            expires: end.at, expires_wall_ms: end.wall_ms,
         }).map_err(String::from)
     }
 
@@ -5768,6 +5775,19 @@ async fn computer_effect_apply(
     if !cfg!(target_os = "macos") {
         return Err("computer control is available on macOS for now".into());
     }
+    // Refusals that need no permit come first: they end it without spending the effect id on disk.
+    let refuse = |note: &str, reason: &str| {
+        let _ = state.take_effect(&input);
+        audit(&settle("denied"), note);
+        Err(reason.to_string())
+    };
+    if !computer_allow(&app).contains(&input.app) {
+        return refuse("not in the allowed apps", "app no longer allowed");
+    }
+    #[cfg(target_os = "macos")]
+    if !computer::host::accessibility_granted() || !computer::host::screen_granted() {
+        return refuse("permissions", "computer permissions are not granted");
+    }
     let permit = match config_dir(&app).and_then(|dir| state.begin_effect(&dir.join("computer-effects"), &input)) {
         Ok(p) => p,
         Err(e) => {
@@ -5775,29 +5795,20 @@ async fn computer_effect_apply(
             return Err(e);
         }
     };
-    if !computer_allow(&app).contains(&input.app) {
-        let s = settle("denied");
-        audit(&s, "not in the allowed apps");
-        return Err("app no longer allowed".into());
-    }
     #[cfg(target_os = "macos")]
     {
-        use computer::host;
-        if !host::accessibility_granted() || !host::screen_granted() {
-            let s = settle("denied");
-            audit(&s, "permissions");
-            return Err("computer permissions are not granted".into());
-        }
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
-        let until = permit.expires;
+        let until = permit.deadline();
+        let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_begun = begun.clone();
         // A click needs the one unspent supervised preview; its revision rides in `value`.
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, Some(until), op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, Some(until), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let native = result.as_ref().err().cloned();
         let finished = state.finish_action(&input.control_id, false, result);
-        let s = settle(computer_dispatch::outcome(&input.op, native.as_deref(), finished.is_ok()));
+        let s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
         return Ok(s);
     }

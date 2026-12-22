@@ -247,12 +247,20 @@ pub struct EffectPermit {
     pub y: Option<i64>,
     pub value_digest: [u8; 32],
     pub expires: Instant,
+    /// The same end on the wall clock, which also counts while the Mac sleeps.
+    pub expires_wall_ms: u64,
 }
 
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn value_digest(value: Option<&str>) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(value.unwrap_or("").as_bytes()).into()
+}
+
+impl EffectPermit {
+    pub fn deadline(&self) -> crate::computer_dispatch::Deadline {
+        crate::computer_dispatch::Deadline { at: self.expires, wall_ms: self.expires_wall_ms }
+    }
 }
 
 /// The settlement the phone approval is matched against. Typed text never appears.
@@ -302,7 +310,7 @@ impl EffectLedger {
     /// expiry): no retry, no replay, and the approval id can never be armed again.
     pub fn take(&mut self, control_id: &str, app: &str, op: &str, x: Option<i64>, y: Option<i64>, value: Option<&str>) -> Result<EffectPermit, &'static str> {
         let p = self.permit.take().ok_or("no approved effect")?;
-        let live = p.expires > Instant::now();
+        let live = !p.deadline().passed();
         let same = p.control_id == control_id && p.app == app && p.op == op && p.x == x && p.y == y && p.value_digest == value_digest(value);
         self.mark(&p);
         if !live {
@@ -994,7 +1002,7 @@ mod tests {
     use super::*;
 
     fn permit(secs: u64) -> EffectPermit {
-        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), expires: Instant::now() + Duration::from_secs(secs) }
+        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
     }
 
     #[test]
@@ -1010,6 +1018,15 @@ mod tests {
             assert!(l.take(c, a, o, x, y, Some(v)).is_err(), "{c} {a} {o}");
             assert!(l.take("c1", "com.apple.Notes", "click", Some(4), Some(5), Some("r1")).is_err(), "a mismatch spends the permit");
         }
+    }
+
+    #[test]
+    fn a_permit_does_not_outlive_a_sleep() {
+        let mut l = EffectLedger::default();
+        let mut p = permit(30);
+        p.expires_wall_ms = crate::computer_dispatch::wall_ms();
+        l.arm(p).unwrap();
+        assert_eq!(l.take("c1", "com.apple.Notes", "click", Some(4), Some(5), Some("r1")).unwrap_err(), "approval expired");
     }
 
     #[test]

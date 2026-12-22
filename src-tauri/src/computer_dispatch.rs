@@ -199,48 +199,59 @@ pub fn wall_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(u64::MAX - FUTURE_SKEW_MS, |d| d.as_millis() as u64)
 }
 
-/// The permit's own clock check, repeated right before the input event: bringing the app forward
-/// takes time, and an effect must not begin after its window. `None` = not a supervised effect.
+/// When a permit ends, on two clocks: the monotonic one does not count while the Mac sleeps, and
+/// the wall clock can be set back. Whichever passes first ends it.
+#[derive(Clone, Copy, Debug)]
+pub struct Deadline {
+    pub at: Instant,
+    pub wall_ms: u64,
+}
+
+impl Deadline {
+    pub fn after(at: Instant, wall_ms: u64, ttl_ms: u64) -> Self {
+        Deadline { at: at + Duration::from_millis(ttl_ms), wall_ms: wall_ms.saturating_add(ttl_ms) }
+    }
+    pub fn passed(&self) -> bool {
+        Instant::now() >= self.at || wall_ms() >= self.wall_ms
+    }
+}
+
+pub const EXPIRED: &str = "approval expired";
+
+/// The permit's window, repeated right before the input: bringing the app forward takes time, and
+/// an effect must not begin after its window. `None` = not a supervised effect.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-pub fn in_time(until: Option<Instant>) -> Result<(), String> {
+pub fn in_time(until: Option<Deadline>) -> Result<(), String> {
     match until {
-        Some(t) if Instant::now() >= t => Err("approval expired".into()),
+        Some(t) if t.passed() => Err(EXPIRED.into()),
         _ => Ok(()),
     }
 }
 
-/// The honest outcome of a native attempt. `failed` promises that no input was sent, because the
-/// owner may run a failed effect again; everything that could have been sent is `uncertain`.
+/// The honest outcome of a native attempt. `begun` is set right before the first event could be
+/// posted. Only `applied` and `failed` are settled, and the owner may run a failed effect again:
+/// whatever may have been sent is `uncertain`, and too late is `denied` (the contract settles neither).
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-pub fn outcome(op: &str, native: Option<&str>, finished: bool) -> &'static str {
+pub fn outcome(begun: bool, native: Option<&str>, finished: bool) -> &'static str {
     match native {
         None if finished => "applied",
         None => "uncertain", // sent, but Stop or a takeover landed before it was recorded
-        Some(_) if matches!(op, "type" | "key") => "uncertain", // may have stopped half way
-        // Creating or posting an event failed: the button may already be down.
-        Some(e) if e.starts_with("native worker ended") || e == "mouse event" || e == "scroll event" => "uncertain",
+        Some(_) if begun => "uncertain",
+        Some(EXPIRED) => "denied",
         Some(_) => "failed",
     }
 }
 
-const SPENT_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
 /// Record `effect_id` as attempted, durably and before the first input event. One file per id,
 /// created exclusively: a second attempt is refused after a restart and in a second running copy
-/// of the app too. Fails closed when it cannot be written.
+/// of the app too. Fails closed when it cannot be written. Ids are never removed: a file is one
+/// byte, and pruning by age would trust the clock.
 pub fn spend_once(dir: &Path, effect_id: &str) -> Result<(), String> {
     if !is_uuid(effect_id) {
         return Err("bad effect id".into());
     }
     let unsaved = |_| "the effect could not be recorded; nothing was sent".to_string();
     fs::create_dir_all(dir).map_err(unsaved)?;
-    // Old ids go: their assignment lease (seconds) ended long ago, so no new proof can name them.
-    for old in fs::read_dir(dir).map_err(unsaved)?.flatten() {
-        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if age.is_some_and(|a| a > SPENT_KEEP) && old.file_name().to_str().is_some_and(is_uuid) {
-            let _ = fs::remove_file(old.path());
-        }
-    }
     let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(dir.join(effect_id)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err("this effect was already attempted".into()),
@@ -432,9 +443,6 @@ pub(crate) mod tests {
             i.dispatch = Some(signed(&key, &me(), &effect(), NOW, |v| v["proof"]["expiresAtMs"] = (NOW + long).into()));
             assert_eq!(check(&key, &i, NOW).unwrap_err(), "the dispatch window is invalid");
         }
-        assert!(in_time(None).is_ok());
-        assert!(in_time(Some(Instant::now() + Duration::from_secs(5))).is_ok());
-        assert!(in_time(Some(Instant::now())).is_err());
     }
 
     #[test]
@@ -479,24 +487,42 @@ pub(crate) mod tests {
         for bad in ["", "../x", "33333333-3333-4333-8333-33333333333G"] {
             assert_eq!(spend_once(&dir, bad).unwrap_err(), "bad effect id");
         }
-        let old = SystemTime::now() - SPENT_KEEP - Duration::from_secs(60);
-        fs::File::options().write(true).open(dir.join(EFFECT)).unwrap().set_modified(old).unwrap();
-        fs::write(dir.join("note.txt"), "keep").unwrap();
-        spend_once(&dir, "33333333-3333-4333-8333-333333333335").unwrap();
-        assert!(!dir.join(EFFECT).exists() && dir.join("33333333-3333-4333-8333-333333333334").exists() && dir.join("note.txt").exists());
         let blocked = tmp.path().join("file");
         fs::write(&blocked, "").unwrap();
         assert!(spend_once(&blocked, EFFECT).is_err());
     }
 
     #[test]
-    fn failed_promises_that_nothing_was_sent() {
-        assert_eq!(outcome("click", None, true), "applied");
-        assert_eq!(outcome("click", None, false), "uncertain");
-        assert_eq!(outcome("click", Some("preview changed"), true), "failed");
-        assert_eq!(outcome("scroll", Some("approval expired"), false), "failed");
-        for (op, e) in [("type", "x"), ("key", "x"), ("click", "mouse event"), ("scroll", "scroll event"), ("click", "native worker ended: panic")] {
-            assert_eq!(outcome(op, Some(e), true), "uncertain", "{op} {e}");
-        }
+    fn only_an_attempt_that_never_began_is_failed() {
+        assert_eq!(outcome(true, None, true), "applied");
+        assert_eq!(outcome(true, None, false), "uncertain");
+        assert_eq!(outcome(false, Some("preview changed"), true), "failed");
+        assert_eq!(outcome(true, Some("no event source"), true), "uncertain");
+        assert_eq!(outcome(true, Some(EXPIRED), true), "uncertain");
+        assert_eq!(outcome(false, Some(EXPIRED), true), "denied");
+    }
+
+    #[test]
+    fn a_window_ends_on_whichever_clock_passes_first() {
+        let (soon, later) = (Instant::now() + Duration::from_secs(30), wall_ms() + 30_000);
+        assert!(in_time(None).is_ok());
+        assert!(in_time(Some(Deadline { at: soon, wall_ms: later })).is_ok());
+        // Asleep: the monotonic clock stood still while the wall clock went on.
+        assert_eq!(in_time(Some(Deadline { at: soon, wall_ms: wall_ms() })).unwrap_err(), EXPIRED);
+        // The wall clock was set back.
+        assert!(in_time(Some(Deadline { at: Instant::now(), wall_ms: later })).is_err());
+    }
+
+    // The native action needs a running app and real input, so its wiring is pinned in the source.
+    #[test]
+    fn the_native_path_keeps_its_last_gates() {
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_owned();
+        let native = part("\nfn native_action(", "\nasync fn computer_dispatch(");
+        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 2);
+        assert_eq!(native.matches("begun.store(true").count(), 4);
+        let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
+        let (gate, act) = (apply.find("state.begin_effect(").unwrap(), apply.find("native_action(").unwrap());
+        assert!(gate < act && apply.contains("Some(until)"));
     }
 }

@@ -35,7 +35,8 @@ export interface DispatchPort {
   connectionId: string;
   /** One read of the work of this computer's own assignment. Null = nothing was released. */
   next(signal: AbortSignal): Promise<unknown>;
-  /** Signed, once-only. Never called when it is not known whether the input happened. */
+  /** Signed, once-only. Never called when it is not known whether the input happened. The port
+   * keeps the outcome until the server confirms it (resend or read back): the turn does not wait. */
   settle(effectId: string, outcome: "succeeded" | "failed"): Promise<void>;
 }
 
@@ -97,7 +98,7 @@ export function createDispatchTurn(deps: {
     settled: (outcome) => {
       // Uncertain stays unknown on the server: the owner decides, nobody repeats it.
       if (outcome === "uncertain") return;
-      void port.settle(effectId, outcome === "applied" ? "succeeded" : "failed").catch(() => undefined);
+      void (async () => port.settle(effectId, outcome === "applied" ? "succeeded" : "failed"))().catch(() => undefined);
     },
   });
   return {
