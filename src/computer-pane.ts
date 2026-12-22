@@ -9,6 +9,7 @@ import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
+import { createDispatchTurn, type DispatchPort } from "./computer-dispatch";
 import { createComputerReview } from "./computer-review";
 import { browserFramePorts, createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
@@ -40,7 +41,7 @@ export function tauriComputerDriver(invoke: Invoke, supervised = false): Compute
 /** A handover that has not settled after this long is reported as stuck. */
 export const HANDOFF_STALL_MS = 10000;
 export type StallKind = "take" | "return" | "agent" | "driver";
-export interface ComputerPaneDeps { framePort?: FramePort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
+export interface ComputerPaneDeps { framePort?: FramePort; dispatchPort?: DispatchPort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -631,7 +632,17 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       return result;
     });
   }
+  // BIL-02 c: one effect the phone approved and the server signed. OFF by default; needs the flag,
+  // an installed port and, natively, a pinned dispatch key. None of the three exists in the app.
+  function applyDispatch(bundle: string, signal: AbortSignal) {
+    const on = (() => {
+      try { return globalThis.localStorage?.getItem("bv.flags.computerEffect") === "1"; }
+      catch { return false; }
+    })();
+    if (!on || !deps.dispatchPort) return Promise.resolve("denied" as const);
+    return supervise(bundle, createDispatchTurn({ port: deps.dispatchPort, invoke, controlId: session.id, bundleId: bundle, signal, now }));
+  }
   /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
   const frame = { ready: () => frames?.ready() ?? Promise.resolve(), sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
-  return { element: root, supervise, refresh, screenshot, discardPreview, session, stop, dispose, frame };
+  return { element: root, supervise, applyDispatch, refresh, screenshot, discardPreview, session, stop, dispose, frame };
 }

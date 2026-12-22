@@ -83,6 +83,7 @@ mod daemon;
 // Plan 5.8: governed computer control (screen + mouse + keyboard in allowed apps, macOS).
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
+mod computer_dispatch;
 mod computer_focus;
 mod computer_platform;
 // BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
@@ -5358,32 +5359,38 @@ fn computer_preview_requires_same_app_and_latest_unspent_capture() {
     state.in_session(&id, |s| assert!(s.preview.is_none())).unwrap();
 }
 
+#[cfg(test)]
+fn accept_any(input: &EffectInput) -> Result<computer_dispatch::Accepted, &'static str> {
+    Ok(computer_dispatch::Accepted { effect_id: format!("effect-{}", input.approval_id), ttl_ms: input.ttl_ms })
+}
+
 #[test]
 fn supervised_effect_fails_closed_without_a_verifier_and_is_one_use_per_control() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let input = EffectInput { approval_id: "ap1".into(), action_hash: "h1".into(), control_id: id.clone(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 30_000 };
-    assert!(state.arm_effect(production_spend_verifier(), &input).is_err());
+    let input = EffectInput { control_id: id.clone(), ttl_ms: 30_000, ..computer_dispatch::tests::effect() };
+    assert_eq!(state.arm_effect(&production_spend_verifier, &input).unwrap_err(), "no platform dispatch key is pinned in this build");
     assert!(state.take_effect(&input).is_err());
-    let no = |_: &EffectInput| false;
-    assert_eq!(state.arm_effect(Some(&no), &input).unwrap_err(), "spend proof was not accepted");
-    let yes = |_: &EffectInput| true;
+    assert_eq!(state.arm_effect(&|_: &EffectInput| Err("no"), &input).unwrap_err(), "no");
     let mut wrong = input.clone();
     wrong.control_id = "other".into();
-    assert!(state.arm_effect(Some(&yes), &wrong).is_err());
+    assert!(state.arm_effect(&accept_any, &wrong).is_err());
     let mut key = input.clone();
     key.op = "key".into();
     key.value = Some("cmd+space".into());
-    assert!(state.arm_effect(Some(&yes), &key).is_err());
-    state.arm_effect(Some(&yes), &input).unwrap();
+    assert!(state.arm_effect(&accept_any, &key).is_err());
+    let mut late = input.clone();
+    late.ttl_ms = 0;
+    assert_eq!(state.arm_effect(&accept_any, &late).unwrap_err(), "permit window is invalid");
+    state.arm_effect(&accept_any, &input).unwrap();
     let mut other = input.clone();
     other.action_hash = "h2".into();
     assert!(state.take_effect(&other).is_err());
     assert!(state.take_effect(&input).is_err(), "a mismatch spends the permit");
-    assert!(state.arm_effect(Some(&yes), &input).is_err(), "settled approval id never returns");
+    assert!(state.arm_effect(&accept_any, &input).is_err(), "settled approval id never returns");
     let mut next = input.clone();
     next.approval_id = "ap2".into();
-    state.arm_effect(Some(&yes), &next).unwrap();
+    state.arm_effect(&accept_any, &next).unwrap();
     state.retire();
     state.0.lock().unwrap().session = Some(computer::Session::new(id.clone()));
     assert!(state.take_effect(&next).is_err(), "stop retires the pending permit");
@@ -5393,13 +5400,39 @@ fn supervised_effect_fails_closed_without_a_verifier_and_is_one_use_per_control(
 fn supervised_effect_is_denied_after_takeover_or_session_end() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let yes = |_: &EffectInput| true;
-    let input = EffectInput { approval_id: "ap1".into(), action_hash: "h1".into(), control_id: id.clone(), app: "com.apple.Notes".into(), op: "type".into(), x: None, y: None, value: Some("hi".into()), ttl_ms: 30_000 };
-    state.arm_effect(Some(&yes), &input).unwrap();
+    let input = EffectInput { control_id: id.clone(), op: "type".into(), x: None, y: None, value: Some("hi".into()), ..computer_dispatch::tests::effect() };
+    state.arm_effect(&accept_any, &input).unwrap();
     state.0.lock().unwrap().session.as_mut().unwrap().manual = true;
     assert_eq!(state.take_effect(&input).unwrap_err(), "computer control changed or expired");
     state.0.lock().unwrap().session.as_mut().unwrap().manual = false;
     assert!(state.take_effect(&input).is_err(), "takeover retired the permit");
+}
+
+// BIL-02 c: a dispatch signed with a key made in this test, through arm and the last gate before
+// native input. No input event is involved.
+#[test]
+fn a_signed_dispatch_runs_one_exact_effect_once() {
+    use computer_dispatch::tests::{effect, me, signed, TestKey, EFFECT, NOW};
+    let (key, spent) = (TestKey::new(), tempfile::tempdir().unwrap());
+    // Every call is a fresh state, like a restarted app; only the folder of spent ids stays.
+    let begin = |now: u64, asked: &EffectInput, applied: &EffectInput| {
+        let state = ComputerState::default();
+        let id = state.start("0").unwrap().id;
+        let verifier = |i: &EffectInput| computer_dispatch::verify(&[key.pin()], Some(&me()), i, now);
+        let mut arm = EffectInput { control_id: id.clone(), ..asked.clone() };
+        arm.dispatch = Some(signed(&key, &me(), &effect(), NOW, |_| ()));
+        state.arm_effect(&verifier, &arm)?;
+        state.begin_effect(spent.path(), &EffectInput { control_id: id, ..applied.clone() })
+    };
+    let other = EffectInput { value: Some("2".into()), ..effect() };
+    assert_eq!(begin(NOW, &other, &other).unwrap_err(), "the effect differs from the signed dispatch");
+    assert_eq!(begin(NOW, &effect(), &other).unwrap_err(), "request differs from the approved effect");
+    assert_eq!(begin(NOW + 60_000, &effect(), &effect()).unwrap_err(), "the dispatch expired");
+    assert_eq!(fs::read_dir(spent.path()).unwrap().count(), 0, "a refusal is not an attempt");
+    let permit = begin(NOW, &effect(), &effect()).unwrap();
+    assert_eq!(permit.effect_id, EFFECT);
+    assert!(permit.expires <= std::time::Instant::now() + std::time::Duration::from_secs(60));
+    assert_eq!(begin(NOW, &effect(), &effect()).unwrap_err(), "this effect was already attempted");
 }
 
 #[test]
@@ -5421,8 +5454,9 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
-fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, supervised: bool, background: bool, until: Option<computer_dispatch::Deadline>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
+            use std::sync::atomic::Ordering::SeqCst;
             // Check after queueing and again after bringing the target forward.
             // Do not hold the session mutex while calling the OS or blocking Stop.
             let state = worker_app.state::<ComputerState>();
@@ -5432,6 +5466,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                 })??)
             } else { None };
             let current = || -> Result<(), String> {
+                // Typing checks its window once, before the first character: half a text is worse.
+                if op_owned != "type" { computer_dispatch::in_time(until)?; }
                 if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
@@ -5483,7 +5519,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                             frame.verify(host::supervised_frame(window).as_deref())?;
                         }
                         if locate()? != (px, py) { return Err("target moved".into()); }
-                        current()
+                        current()?;
+                        begun.store(true, SeqCst); // the pointer moves next
+                        Ok(())
                     })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5491,12 +5529,15 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
+                    computer_dispatch::in_time(until)?;
+                    begun.store(true, SeqCst);
                     deliver.type_text(value.as_deref().unwrap_or(""), current)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
                     let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
                     current()?;
+                    begun.store(true, SeqCst);
                     deliver.key(flags, code)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5509,6 +5550,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                         .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
                         .ok_or("scroll needs dx,dy")?;
                     current()?;
+                    begun.store(true, SeqCst);
                     deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5602,7 +5644,7 @@ async fn computer_dispatch(
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, op_owned, x, y, value))
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, None, &std::sync::atomic::AtomicBool::new(false), op_owned, x, y, value))
         .await
         .map_err(|e| e.to_string())?;
         let result = state.finish_action(&input.session_id, kind == "computer.read", result);
@@ -5620,7 +5662,7 @@ async fn computer_dispatch(
 // One approved effect from the #720 turn. The phone approval and the signed one-use spend are
 // verified by a trusted spend verifier BEFORE a permit is armed; the permit is then consumed by
 // exactly one native attempt that repeats every window, frame, focus and control check. No
-// production verifier is installed yet, so `computer_effect_arm` fails closed.
+// dispatch key is pinned yet, so `computer_effect_arm` fails closed.
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -5635,19 +5677,22 @@ struct EffectInput {
     value: Option<String>,
     #[serde(default)]
     ttl_ms: u64,
+    /// The server's signed work answer. Needed to arm; ignored when applying.
+    #[serde(default)]
+    dispatch: Option<computer_dispatch::Work>,
 }
 
-/// The only place a signed spend can be accepted. None until the platform key and dispatch
-/// contract exist; tests inject a fake.
-type SpendVerifier<'a> = Option<&'a dyn Fn(&EffectInput) -> bool>;
+/// The only place a signed spend can be accepted; tests inject their own key.
+type SpendVerifier<'a> = &'a dyn Fn(&EffectInput) -> Result<computer_dispatch::Accepted, &'static str>;
 
-fn production_spend_verifier() -> SpendVerifier<'static> {
-    None
+/// The platform's signed dispatch, checked against the keys pinned in this build. None is pinned
+/// yet, so this refuses everything (see computer_dispatch.rs).
+fn production_spend_verifier(input: &EffectInput) -> Result<computer_dispatch::Accepted, &'static str> {
+    computer_dispatch::verify(computer_dispatch::PINNED, computer_dispatch::own_executor().as_ref(), input, computer_dispatch::wall_ms())
 }
 
 impl ComputerState {
     fn arm_effect(&self, verifier: SpendVerifier<'_>, input: &EffectInput) -> Result<(), String> {
-        let verify = verifier.ok_or("no trusted spend verifier is installed")?;
         if !matches!(input.op.as_str(), "click" | "type" | "key" | "scroll") {
             return Err("unsupported supervised effect".into());
         }
@@ -5660,19 +5705,20 @@ impl ComputerState {
         }
         // Verification may be slow: never hold the session lock over it (Stop must stay prompt).
         // Control is checked again under the lock before the permit is armed.
-        if !verify(input) {
-            return Err("spend proof was not accepted".into());
-        }
+        // The window is counted from before the check, so a slow check only shortens it.
+        let (started, started_wall) = (std::time::Instant::now(), computer_dispatch::wall_ms());
+        let accepted = verifier(input)?;
         let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
         if !live(&slot) {
             return Err("computer control changed or expired".into());
         }
-        let ttl = input.ttl_ms.clamp(1, computer::PERMIT_MAX_SECS * 1000);
+        let ttl = accepted.ttl_ms.min(input.ttl_ms).min(computer::PERMIT_MAX_SECS * 1000);
+        let end = computer_dispatch::Deadline::after(started, started_wall, ttl);
         slot.effects.arm(computer::EffectPermit {
-            approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), control_id: input.control_id.clone(),
+            effect_id: accepted.effect_id, approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), control_id: input.control_id.clone(),
             app: input.app.clone(), op: input.op.clone(), x: input.x, y: input.y,
             value_digest: computer::value_digest(input.value.as_deref()),
-            expires: std::time::Instant::now() + std::time::Duration::from_millis(ttl),
+            expires: end.at, expires_wall_ms: end.wall_ms,
         }).map_err(String::from)
     }
 
@@ -5690,12 +5736,20 @@ impl ComputerState {
         }
         Ok(p)
     }
+
+    /// The last gate before native input: take the permit, then record the effect id on disk, so
+    /// the same signed effect can never run again, not even after a restart.
+    fn begin_effect(&self, spent: &Path, input: &EffectInput) -> Result<computer::EffectPermit, String> {
+        let permit = self.take_effect(input)?;
+        computer_dispatch::spend_once(spent, &permit.effect_id)?;
+        Ok(permit)
+    }
 }
 
 #[tauri::command]
 fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerState>, input: EffectInput) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    state.arm_effect(production_spend_verifier(), &input)
+    state.arm_effect(&production_spend_verifier, &input)
 }
 
 #[tauri::command]
@@ -5721,39 +5775,45 @@ async fn computer_effect_apply(
     if !cfg!(target_os = "macos") {
         return Err("computer control is available on macOS for now".into());
     }
-    if let Err(e) = state.take_effect(&input) {
-        let s = settle("denied");
-        audit(&s, &e);
-        return Err(e);
-    }
+    // Refusals that need no permit come first: they end it without spending the effect id on disk.
+    let refuse = |note: &str, reason: &str| {
+        let _ = state.take_effect(&input);
+        audit(&settle("denied"), note);
+        Err(reason.to_string())
+    };
     if !computer_allow(&app).contains(&input.app) {
-        let s = settle("denied");
-        audit(&s, "not in the allowed apps");
-        return Err("app no longer allowed".into());
+        return refuse("not in the allowed apps", "app no longer allowed");
     }
     #[cfg(target_os = "macos")]
-    {
-        use computer::host;
-        if !host::accessibility_granted() || !host::screen_granted() {
-            let s = settle("denied");
-            audit(&s, "permissions");
-            return Err("computer permissions are not granted".into());
+    if !computer::host::accessibility_granted() || !computer::host::screen_granted() {
+        return refuse("permissions", "computer permissions are not granted");
+    }
+    let permit = match config_dir(&app).and_then(|dir| state.begin_effect(&dir.join("computer-effects"), &input)) {
+        Ok(p) => p,
+        Err(e) => {
+            audit(&settle("denied"), &e);
+            return Err(e);
         }
+    };
+    #[cfg(target_os = "macos")]
+    {
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
+        let until = permit.deadline();
+        let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_begun = begun.clone();
         // A click needs the one unspent supervised preview; its revision rides in `value`.
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
+        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, Some(until), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
-        let typed = input.op == "type";
-        let native_ok = result.is_ok();
-        let result = state.finish_action(&input.control_id, false, result);
-        return match result {
-            Ok(_) => { let s = settle("applied"); audit(&s, ""); Ok(s) }
-            Err(e) if typed || native_ok => { let s = settle("uncertain"); audit(&s, &e); Ok(s) }
-            Err(e) => { let s = settle("failed"); audit(&s, &e); Err(e) }
-        };
+        let native = result.as_ref().err().cloned();
+        let finished = state.finish_action(&input.control_id, false, result);
+        let s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
+        audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
+        return Ok(s);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = permit;
     #[allow(unreachable_code)]
     Err("computer control is available on macOS for now".into())
 }

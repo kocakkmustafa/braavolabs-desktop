@@ -45,6 +45,8 @@ tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13", features = ["stream"] } # YENI-17: host-side API client (already in the tree via tauri)
 base64 = "0.22"
+# BIL-02 c: ES256 check of the platform dispatch proof (already in the lockfile through rustls).
+ring = "0.17"
 # BRA-130: WHATWG URL parsing for the browser URL policy (already in the lockfile via tauri).
 url = "2"
 tauri-plugin-updater = "2"

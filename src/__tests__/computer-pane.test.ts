@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComputerPane, type ComputerStatus } from "../computer-pane";
+import vector from "./fixtures/dispatch-proof.json";
 import { makeT } from "../i18n";
 
 class NodeStub {
@@ -974,6 +975,27 @@ describe("one supervised computer turn (synthetic only)", () => {
     };
     return { ...f, select, start, ready, wait, parent, active, transfer, apply, verifyLocal };
   }
+  // BIL-02 c. Fake native host; the real signature check is in computer_dispatch.rs.
+  it.each([["1", true, "applied"], [null, true, "denied"], ["1", false, "denied"]])("applies a signed dispatch only with its flag (%s) and a port (%s)", async (flag, installed, want) => {
+    const f = await fixture();
+    vi.setSystemTime(vector.work.proof.issuedAtMs);
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.computerEffect" ? flag : "1") });
+    const work = structuredClone(vector.work);
+    work.step.input.app = app.bundleId;
+    const port = { computerId: work.computerId, connectionId: "link", next: vi.fn(async () => work), settle: vi.fn(async () => undefined) };
+    const calls: string[] = [];
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), ...(installed ? { dispatchPort: port } : {}), invoke: async (cmd) => {
+      if (cmd === "computer_status") return f.state;
+      calls.push(cmd);
+      return cmd === "computer_effect_apply" ? { approvalId: "ap1", actionHash: "a".repeat(64), applied: true, outcome: "applied" } : undefined;
+    } });
+    await pane.refresh();
+    expect(await pane.applyDispatch(app.bundleId, new AbortController().signal)).toBe(want);
+    expect(calls).toEqual(want === "applied" ? ["computer_effect_arm", "computer_effect_apply"] : []);
+    expect(port.next).toHaveBeenCalledTimes(want === "applied" ? 1 : 0);
+    pane.dispose();
+    f.pane.dispose();
+  });
   it("raises the agent alert when a turn stalls and clears it on session end", async () => {
     const f = await fixture();
     const alert = () => f.root.all().find(n => n.className.includes("cc-stall"))!;
