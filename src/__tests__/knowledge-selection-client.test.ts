@@ -231,3 +231,24 @@ it('a document removed while its read is in flight sends no answer request', asy
   expect(await h.answer(s.documentId, 'q')).toBeNull()
   expect(server.log.filter(r => r.path.endsWith('/answer')).length).toBe(before)
 })
+
+it('dispose gives every picked file back at once, also those still waiting for a slow request', async () => {
+  const files = [handle('a.md'), handle('b.md')].map(f => ({ ...f, release: vi.fn() }))
+  const server = fakeServer()
+  let answerGrant!: () => void
+  const slow = new Promise<void>(resolve => { answerGrant = resolve })
+  let asked!: () => void
+  const waiting = new Promise<void>(resolve => { asked = resolve })
+  const fetchImpl = async (u: string, i: any) => {
+    if (u.endsWith('/grants')) { asked(); await slow }
+    return server.fetchImpl(u, i)
+  }
+  const h = createKnowledgeSelectionHost({ cfg: cfg(), companyId: 'c1', showPicker: async () => files, enabled: () => true, fetchImpl: fetchImpl as any, save: () => {} })
+  const picking = h.selectDocuments()
+  await waiting
+  await h.dispose()
+  for (const f of files) expect(f.release).toHaveBeenCalledTimes(1)
+  answerGrant()
+  expect(await picking).toEqual([])
+  expect(server.selections.size).toBe(0)
+})

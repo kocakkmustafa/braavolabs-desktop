@@ -3,7 +3,8 @@
 //! the user picks individual files in the Tauri dialog here. The webview only
 //! ever receives an opaque token and a display name, never a path; reading is by
 //! token, one bounded file at a time. Nothing is enumerated and no directory is
-//! walked: only the files the user ticked in the OS dialog can ever be read.
+//! walked. The dialog returns a path, so the grant starts at the file found there
+//! right after the dialog closes; from then on only that very file can be read.
 use std::{collections::HashMap, fs::{File, Metadata}, io::Read, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant, SystemTime}};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -18,11 +19,16 @@ const SUPPORTED: bool = cfg!(unix);
 const UNAVAILABLE: &str = "file not available";
 
 type FileId = (u64, u64); // device, inode
-/// Both clocks: `Instant` may stop while the machine sleeps, the wall clock can be set back.
-struct Picked { path: PathBuf, id: FileId, at: Instant, wall: SystemTime }
-struct Admitted { path: PathBuf, name: String, id: FileId }
+/// `_pin` keeps the picked file open, so its inode number cannot be given to another
+/// file while the grant lives. Both clocks: `Instant` may stop while the machine
+/// sleeps, the wall clock can be set back.
+struct Picked { path: PathBuf, id: FileId, _pin: Option<File>, at: Instant, wall: SystemTime }
+struct Admitted { path: PathBuf, name: String, id: FileId, pin: File }
+/// `tokens` counts issued tokens, `picks` started picks (only the newest may register).
+#[derive(Default)]
+struct Grants { tokens: u64, picks: u64, map: HashMap<String, Picked> }
 #[derive(Default, Clone)]
-pub struct KnowledgeFiles(std::sync::Arc<Mutex<(u64, HashMap<String, Picked>)>>);
+pub struct KnowledgeFiles(std::sync::Arc<Mutex<Grants>>);
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct PickedFile { pub token: String, pub name: String }
@@ -71,8 +77,8 @@ fn admit(path: &Path) -> Option<Admitted> {
     if !name_ok(&name) || std::fs::symlink_metadata(path).ok()?.is_symlink() { return None; }
     let canon = std::fs::canonicalize(path).ok()?;
     if canon.file_name() != path.file_name() { return None; }
-    let (_, id) = open_checked(&canon)?;
-    Some(Admitted { path: canon, name, id })
+    let (pin, id) = open_checked(&canon)?;
+    Some(Admitted { path: canon, name, id, pin })
 }
 
 /// Reads the admitted file. The path must still be canonical and the opened
@@ -110,19 +116,21 @@ impl KnowledgeFiles {
         map.retain(|_, p| p.live(now, wall));
     }
     /// Admits paths (file system work, done without the lock) and registers them
-    /// up to the free slots; returns their tokens.
-    fn register(&self, paths: Vec<PathBuf>) -> Result<Vec<PickedFile>, String> {
+    /// up to the free slots; returns their tokens. A pick that is no longer the newest
+    /// (its page was reloaded and picked again) registers nothing.
+    fn register(&self, pick: u64, paths: Vec<PathBuf>) -> Result<Vec<PickedFile>, String> {
         let admitted: Vec<Admitted> = paths.iter().filter_map(|p| admit(p)).take(MAX_FILES).collect();
         let mut guard = self.0.lock().map_err(|_| "state poisoned")?;
-        let (counter, map) = &mut *guard;
-        Self::prune(map);
+        let Grants { tokens: counter, picks, map } = &mut *guard;
         let mut out = Vec::new();
-        for Admitted { path, name, id } in admitted {
+        if *picks != pick { return Ok(out); }
+        Self::prune(map);
+        for Admitted { path, name, id, pin } in admitted {
             if map.len() >= MAX_FILES { break; }
             *counter += 1;
             let salt = { use std::hash::{BuildHasher, Hasher}; let mut h = std::collections::hash_map::RandomState::new().build_hasher(); h.write_u64(*counter); h.finish() };
             let token = format!("{salt:016x}{counter:08x}");
-            map.insert(token.clone(), Picked { path, id, at: Instant::now(), wall: SystemTime::now() });
+            map.insert(token.clone(), Picked { path, id, _pin: Some(pin), at: Instant::now(), wall: SystemTime::now() });
             out.push(PickedFile { token, name });
         }
         Ok(out)
@@ -130,8 +138,8 @@ impl KnowledgeFiles {
     /// The file behind a token that is neither released nor expired.
     fn granted(&self, token: &str) -> Result<(PathBuf, FileId), String> {
         let mut guard = self.0.lock().map_err(|_| "state poisoned")?;
-        Self::prune(&mut guard.1);
-        guard.1.get(token).map(|p| (p.path.clone(), p.id)).ok_or_else(|| UNAVAILABLE.into())
+        Self::prune(&mut guard.map);
+        guard.map.get(token).map(|p| (p.path.clone(), p.id)).ok_or_else(|| UNAVAILABLE.into())
     }
     fn read(&self, token: &str) -> Result<String, String> { self.read_with(token, read_picked) }
     /// Reads without the lock, then returns the text only if the token is still granted.
@@ -141,9 +149,15 @@ impl KnowledgeFiles {
         self.granted(token)?;
         Ok(text)
     }
-    fn release(&self, token: &str) { if let Ok(mut g) = self.0.lock() { g.1.remove(token); } }
-    /// Drops every token the page no longer names (a reloaded page names none).
-    fn keep_only(&self, keep: &[String]) { if let Ok(mut g) = self.0.lock() { g.1.retain(|t, _| keep.contains(t)); } }
+    fn release(&self, token: &str) { if let Ok(mut g) = self.0.lock() { g.map.remove(token); } }
+    /// Starts a pick: drops every token the page no longer names (a reloaded page
+    /// names none) and returns the pick's number for `register`.
+    fn begin(&self, keep: &[String]) -> Result<u64, String> {
+        let mut g = self.0.lock().map_err(|_| "state poisoned")?;
+        g.map.retain(|t, _| keep.contains(t));
+        g.picks += 1;
+        Ok(g.picks)
+    }
 }
 
 /// Opens the OS dialog (non-blocking show + oneshot, as native_confirm) for
@@ -156,7 +170,7 @@ pub async fn knowledge_pick_files(
     use tauri_plugin_dialog::DialogExt;
     if window.label() != crate::MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     if !SUPPORTED { return Err("not supported on this platform".into()); }
-    state.keep_only(&keep);
+    let pick = state.begin(&keep)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog().file().set_parent(&window)
         .add_filter("Text and Markdown", &["txt", "md"])
@@ -164,7 +178,7 @@ pub async fn knowledge_pick_files(
     let picked = rx.await.ok().flatten().unwrap_or_default();
     let paths = picked.into_iter().filter_map(|f| f.into_path().ok()).collect();
     let files = state.inner().clone();
-    tokio::task::spawn_blocking(move || files.register(paths)).await.map_err(|_| UNAVAILABLE.to_string())?
+    tokio::task::spawn_blocking(move || files.register(pick, paths)).await.map_err(|_| UNAVAILABLE.to_string())?
 }
 
 #[tauri::command]
@@ -206,7 +220,7 @@ mod tests {
     }
     #[test] fn a_grant_ends_on_either_clock() {
         let (at, wall) = (Instant::now(), SystemTime::now());
-        let p = Picked { path: PathBuf::new(), id: (0, 0), at, wall };
+        let p = Picked { path: PathBuf::new(), id: (0, 0), _pin: None, at, wall };
         let almost = TTL - Duration::from_secs(1);
         assert!(p.live(at + almost, wall + almost));
         assert!(!p.live(at + TTL, wall)); // wall clock held back
@@ -222,7 +236,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = d.path().join("a.txt");
         std::fs::write(&a, b"one").unwrap();
-        assert!(KnowledgeFiles::default().register(vec![a.clone()]).unwrap().is_empty());
+        assert!(KnowledgeFiles::default().register(0, vec![a.clone()]).unwrap().is_empty());
         assert!(read_picked(&std::fs::canonicalize(&a).unwrap(), (0, 0)).is_err());
     }
 }
@@ -232,9 +246,13 @@ mod tests {
 mod unix_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    impl KnowledgeFiles {
+        /// Registers as the newest pick.
+        fn add(&self, paths: Vec<PathBuf>) -> Result<Vec<PickedFile>, String> { let pick = self.0.lock().unwrap().picks; self.register(pick, paths) }
+    }
     fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf { let p = dir.join(name); std::fs::write(&p, bytes).unwrap(); p }
-    fn one(s: &KnowledgeFiles, p: &Path) -> String { s.register(vec![p.to_path_buf()]).unwrap().remove(0).token }
-    fn expire(s: &KnowledgeFiles, token: &str) { s.0.lock().unwrap().1.get_mut(token).unwrap().wall -= TTL + Duration::from_secs(1); }
+    fn one(s: &KnowledgeFiles, p: &Path) -> String { s.add(vec![p.to_path_buf()]).unwrap().remove(0).token }
+    fn expire(s: &KnowledgeFiles, token: &str) { s.0.lock().unwrap().map.get_mut(token).unwrap().wall -= TTL + Duration::from_secs(1); }
 
     #[test] fn only_picked_regular_text_files_are_admitted_and_read() {
         let d = tempfile::tempdir().unwrap();
@@ -245,8 +263,10 @@ mod unix_tests {
         let nul = file(d.path(), "n.txt", b"a\0b");
         let bad8 = file(d.path(), "u.txt", &[0xff, 0xfe]);
         let pdf = file(d.path(), "p.pdf", b"x");
+        let dir = d.path().join("dir.txt");
+        std::fs::create_dir(&dir).unwrap();
         let s = KnowledgeFiles::default();
-        let got = s.register(vec![d.path().to_path_buf(), big, empty, pdf, ok, blank, nul, bad8]).unwrap();
+        let got = s.add(vec![dir, big, empty, pdf, ok, blank, nul, bad8]).unwrap();
         // directory, oversize, empty and wrong type never get a token
         assert_eq!(got.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt", "n.txt", "u.txt"]);
         assert_eq!(s.read(&got[0].token).unwrap(), "hello\nworld\n");
@@ -257,12 +277,12 @@ mod unix_tests {
         let d = tempfile::tempdir().unwrap();
         let paths: Vec<_> = (0..6).map(|i| file(d.path(), &format!("f{i}.txt"), b"line")).collect();
         let s = KnowledgeFiles::default();
-        let got = s.register(paths.clone()).unwrap();
+        let got = s.add(paths.clone()).unwrap();
         assert_eq!(got.len(), MAX_FILES);
-        assert!(s.register(vec![paths[5].clone()]).unwrap().is_empty()); // full
+        assert!(s.add(vec![paths[5].clone()]).unwrap().is_empty()); // full
         s.release(&got[0].token);
         assert!(s.read(&got[0].token).is_err());
-        assert_eq!(s.register(vec![paths[5].clone()]).unwrap().len(), 1); // slot freed
+        assert_eq!(s.add(vec![paths[5].clone()]).unwrap().len(), 1); // slot freed
         // grown past the limit after the pick: refused at read time
         std::fs::write(&paths[1], vec![b'x'; 65_537]).unwrap();
         assert!(s.read(&got[1].token).is_err());
@@ -280,7 +300,7 @@ mod unix_tests {
         let same_name = sub.join("real.txt");
         symlink(&real, &same_name).unwrap();
         let s = KnowledgeFiles::default();
-        assert!(s.register(vec![link.clone(), same_name]).unwrap().is_empty());
+        assert!(s.add(vec![link.clone(), same_name]).unwrap().is_empty());
         assert!(open_checked(&real).is_some() && open_checked(&link).is_none()); // O_NOFOLLOW
         let a = file(d.path(), "a.txt", b"one");
         let t = one(&s, &a);
@@ -310,7 +330,7 @@ mod unix_tests {
         let h = d.path().join("h.txt");
         std::fs::hard_link(&a, &h).unwrap();
         assert!(s.read(&t).is_err());
-        assert!(s.register(vec![h.clone(), a]).unwrap().is_empty());
+        assert!(s.add(vec![h.clone(), a]).unwrap().is_empty());
         std::fs::remove_file(&h).unwrap();
         assert_eq!(s.read(&t).unwrap(), "one");
     }
@@ -348,11 +368,11 @@ mod unix_tests {
         let d = tempfile::tempdir().unwrap();
         let s = KnowledgeFiles::default();
         let paths: Vec<_> = (0..5).map(|i| file(d.path(), &format!("f{i}.txt"), b"x")).collect();
-        let got = s.register(paths[..4].to_vec()).unwrap();
+        let got = s.add(paths[..4].to_vec()).unwrap();
         assert_eq!(got.len(), MAX_FILES);
-        assert!(s.register(vec![paths[4].clone()]).unwrap().is_empty());
+        assert!(s.add(vec![paths[4].clone()]).unwrap().is_empty());
         expire(&s, &got[0].token);
-        assert_eq!(s.register(vec![paths[4].clone()]).unwrap().len(), 1); // the expired slot is free
+        assert_eq!(s.add(vec![paths[4].clone()]).unwrap().len(), 1); // the expired slot is free
         expire(&s, &got[1].token);
         assert!(s.read(&got[1].token).is_err());
         assert_eq!(s.read(&got[2].token).unwrap(), "x");
@@ -363,7 +383,7 @@ mod unix_tests {
         let a = file(d.path(), "a.txt", b"one");
         let t = one(&s, &a);
         assert_eq!(s.read_with(&t, read_picked).unwrap(), "one");
-        let ends: [&dyn Fn(&str); 3] = [&|t| s.release(t), &|t| expire(&s, t), &|_| s.keep_only(&[])];
+        let ends: [&dyn Fn(&str); 3] = [&|t| s.release(t), &|t| expire(&s, t), &|_| { s.begin(&[]).unwrap(); }];
         for end in ends {
             let t = one(&s, &a);
             let got = s.read_with(&t, |p, id| {
@@ -379,10 +399,32 @@ mod unix_tests {
         let d = tempfile::tempdir().unwrap();
         let s = KnowledgeFiles::default();
         let paths: Vec<_> = (0..4).map(|i| file(d.path(), &format!("f{i}.txt"), b"x")).collect();
-        let got = s.register(paths.clone()).unwrap();
-        s.keep_only(&[got[2].token.clone(), "unknown".into()]);
+        let got = s.add(paths.clone()).unwrap();
+        s.begin(&[got[2].token.clone(), "unknown".into()]).unwrap();
         assert_eq!(got.iter().map(|g| s.read(&g.token).is_ok()).collect::<Vec<_>>(), [false, false, true, false]);
-        s.keep_only(&[]);
-        assert_eq!(s.register(paths).unwrap().len(), MAX_FILES);
+        s.begin(&[]).unwrap();
+        assert_eq!(s.add(paths).unwrap().len(), MAX_FILES);
+    }
+    #[test] fn a_dialog_left_open_across_a_newer_pick_registers_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let s = KnowledgeFiles::default();
+        let a = file(d.path(), "a.txt", b"x");
+        let old = s.begin(&[]).unwrap();
+        let new = s.begin(&[]).unwrap();
+        assert!(s.register(old, vec![a.clone()]).unwrap().is_empty());
+        assert_eq!(s.register(new, vec![a]).unwrap().len(), 1);
+    }
+    #[test] fn the_picked_file_stays_open_so_its_inode_is_not_reused() {
+        let d = tempfile::tempdir().unwrap();
+        let s = KnowledgeFiles::default();
+        let a = file(d.path(), "a.txt", b"one");
+        let t = one(&s, &a);
+        std::fs::remove_file(&a).unwrap();
+        file(d.path(), "a.txt", b"two"); // may get the freed inode number on ext4 without the pin
+        assert!(s.read(&t).is_err());
+        let g = s.0.lock().unwrap();
+        let held = g.map[&t]._pin.as_ref().unwrap().metadata().unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(((held.dev(), held.ino()), held.nlink()), (g.map[&t].id, 0)); // unlinked, yet still allocated
     }
 }
