@@ -365,7 +365,7 @@ pub(in crate::api_proxy) async fn ask_grant(
     };
     match post_once(state, &p, backend, &body, &permit).await {
         // The phone was asked in any case: an answer that cannot be read has no review to show.
-        Some(r) if r.status().is_success() => Ask::Sent(sent_review(r).await),
+        Some(r) if r.status().is_success() => Ask::Sent(sent_review(r).await.map(Box::new)),
         // 408 and 429 can come from a gateway after the request went through: they prove nothing.
         Some(r) if r.status().is_client_error() && !matches!(r.status().as_u16(), 408 | 429) => Ask::Refused,
         _ => Ask::Unknown,

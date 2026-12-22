@@ -291,7 +291,7 @@ impl Port for Server {
             let work = serde_json::to_value(signed(&self.key, &me, &effect(), now, &b.edit)).unwrap();
             let step = &work["step"]["input"];
             let review = json!({ "kind": review::KIND, "app": step["app"], "op": step["op"], "value": step["value"], "x": step["x"], "y": step["y"], "target": place });
-            *sent = (b.reviewed)(serde_json::from_value(review).unwrap());
+            *sent = (b.reviewed)(serde_json::from_value(review).unwrap()).map(Box::new);
         }
         Box::pin(async move { out })
     }
