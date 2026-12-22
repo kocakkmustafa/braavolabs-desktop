@@ -394,6 +394,9 @@ pub struct Settlement {
     pub action_hash: String,
     pub applied: bool,
     pub outcome: &'static str,
+    /// A fixed sentence, never what was typed: why nothing was sent, when the person can do something.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -750,12 +753,28 @@ fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
-    let chars: Vec<char> = text.chars().collect();
-    for chunk in chars.chunks(16) {
-        current()?; // Keep each key-down/up pair together.
-        send(&chunk.iter().collect::<String>())?;
+    // A Tab or a line end can move the focus, so it is a part of its own: the check before the next
+    // part then sees where the rest would go.
+    let mut chunk = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        chunk.push(c);
+        if c.is_control() || chunk.chars().count() == 16 || chars.peek().map_or(true, |next| next.is_control()) {
+            current()?; // Keep each key-down/up pair together.
+            send(&std::mem::take(&mut chunk))?;
+        }
     }
     Ok(())
+}
+
+#[test]
+fn a_tab_or_a_line_end_is_a_part_of_its_own() {
+    let mut sent = Vec::new();
+    type_chunks("name\tsecret\n\n1234567890123456é", || Ok(()), |s| { sent.push(s.to_string()); Ok(()) }).unwrap();
+    assert_eq!(sent, ["name", "\t", "secret", "\n", "\n", "1234567890123456", "é"]);
+    let checks = std::cell::Cell::new(0);
+    type_chunks("", || { checks.set(checks.get() + 1); Ok(()) }, |_| panic!("nothing to send")).unwrap();
+    assert_eq!(checks.get(), 0);
 }
 
 #[test]
@@ -807,6 +826,7 @@ pub mod host {
         fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
         fn AXUIElementCreateSystemWide() -> CFTypeRef;
         fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+        fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
         fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut std::ffi::c_void) -> u8;
         fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
     }
@@ -951,10 +971,26 @@ pub mod host {
         (unsafe { AXValueGetValue(v.as_CFTypeRef(), kind, out.as_mut_ptr().cast()) } != 0).then_some((out[0], out[1]))
     }
 
-    /// Role and label of the element that has the focus in the app of `window`, which need not be in
-    /// front. `None`: the app names no field. An error for a password field, and when the focus is
+    /// Process and identity of the element that has the focus in the whole system, whatever app is in
+    /// front: this is where a key goes. `None`: the system does not name it.
+    pub fn system_focus() -> Option<(i32, crate::computer_review::Element)> {
+        if !accessibility_granted() {
+            return None;
+        }
+        let sys = unsafe { AXUIElementCreateSystemWide() };
+        if sys.is_null() {
+            return None;
+        }
+        let sys = unsafe { CFType::wrap_under_create_rule(sys) };
+        let focused = ax_value(sys.as_CFTypeRef(), "AXFocusedUIElement")?;
+        let mut pid = 0;
+        (unsafe { AXUIElementGetPid(focused.as_CFTypeRef(), &mut pid) } == 0).then(|| (pid, crate::computer_review::Element(focused)))
+    }
+
+    /// Role, label and identity of the element that has the focus in the app of `window`, which need
+    /// not be in front. `None`: the app names no field. An error for a password field, and when the focus is
     /// in another window than the one a person is shown.
-    pub fn focused_field(window: &WindowInfo) -> Result<Option<(String, String)>, &'static str> {
+    pub fn focused_field(window: &WindowInfo) -> Result<Option<(String, String, crate::computer_review::Element)>, &'static str> {
         use crate::computer_review::{NO_WINDOW, PASSWORD};
         if !accessibility_granted() {
             return Ok(None);
@@ -981,7 +1017,8 @@ pub mod host {
         }
         let named = |name: &str| ax_string(el, name).filter(|t| !t.trim().is_empty());
         let label = named("AXTitle").or_else(|| named("AXDescription")).or_else(|| named("AXPlaceholderValue")).unwrap_or_default();
-        Ok(Some((named("AXRoleDescription").unwrap_or(role), label)))
+        let role = named("AXRoleDescription").unwrap_or(role);
+        Ok(Some((role, label, crate::computer_review::Element(focused))))
     }
 
     /// The title of one window as the system knows it; empty when it has none.
@@ -1159,7 +1196,8 @@ pub mod host {
                 e.set_string(s);
                 e.post(CGEventTapLocation::HID);
             }
-            std::thread::sleep(Duration::from_millis(8));
+            // The app needs a moment to move the focus after a Tab or a line end.
+            std::thread::sleep(Duration::from_millis(if s.chars().any(char::is_control) { 60 } else { 8 }));
             Ok(())
         })
     }

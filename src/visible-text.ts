@@ -11,7 +11,7 @@ export interface Piece { text: string; mark: boolean }
 const HIDDEN = [
   0x0, 0x1f, 0x7f, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680, 0x17b4, 0x17b5,
   0x180b, 0x180f, 0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000, 0x3164, 0x3164,
-  0xd800, 0xdfff, 0xfe00, 0xfe0f, 0xfeff, 0xfeff, 0xffa0, 0xffa0, 0xfff0, 0xfffb, 0x13430, 0x1343f, 0x1bca0, 0x1bca3,
+  0xd800, 0xdfff, 0xfe00, 0xfe0f, 0xfeff, 0xfeff, 0xffa0, 0xffa0, 0xfff0, 0xfffc, 0x13430, 0x1343f, 0x1bca0, 0x1bca3,
   0x1d159, 0x1d159, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff,
 ];
 export const hidden = (code: number): boolean => {
@@ -19,8 +19,13 @@ export const hidden = (code: number): boolean => {
   return false;
 };
 
-/** Nothing is left out: every character is either in a plain run or has its own mark. */
-export function visible(value: string): Piece[] {
+// Signs that are drawn over the letter before them. Two are writing; a pile of them hides what is near.
+const over = (code: number) => (code >= 0x300 && code <= 0x36f) || (code >= 0x483 && code <= 0x489) || (code >= 0x1ab0 && code <= 0x1aff) ||
+  (code >= 0x1dc0 && code <= 0x1dff) || (code >= 0x20d0 && code <= 0x20ff) || (code >= 0xfe20 && code <= 0xfe2f);
+
+/** Nothing is left out: every character is either in a plain run or has its own mark. A `name` (of an
+ * app, a window, a field) stays on one line, so that it cannot draw rows of its own. */
+export function visible(value: string, name = false): Piece[] {
   const out: Piece[] = [];
   const chars = Array.from(value);
   let run = "";
@@ -30,26 +35,33 @@ export function visible(value: string): Piece[] {
     out.push({ text, mark: true });
   };
   const beside = (other: string | undefined) => other === undefined || other === " " || hidden(other.codePointAt(0)!);
+  let pile = 0;
   chars.forEach((char, i) => {
     const code = char.codePointAt(0)!;
-    if (char === "\n") { mark("↵"); run = "\n"; }
+    pile = over(code) ? pile + 1 : 0;
+    if (char === "\n") { mark("↵"); if (!name) run = "\n"; }
     else if (char === "\t") mark("⇥");
     // One space between two words is plain to see; at an edge or in a row it is not.
     else if (char === " " && (beside(chars[i - 1]) || beside(chars[i + 1]))) mark("␣");
-    else if (hidden(code)) mark(`[U+${code.toString(16).toUpperCase().padStart(4, "0")}]`);
+    else if (hidden(code) || pile > 2) mark(`[U+${code.toString(16).toUpperCase().padStart(4, "0")}]`);
     else run += char;
   });
   if (run) out.push({ text: run, mark: false });
   return out;
 }
 
+/** Letters that are written from right to left move the digits and Latin letters beside them, so what
+ * is read is not the order that is typed. Such a text is shown a second time, in its own order. */
+export const reordered = (value: string): boolean =>
+  /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u.test(value) && /[0-9A-Za-z\u00c0-\u058f\u0660-\u0669\u06f0-\u06f9]/.test(value);
+
 export type Way = "down" | "up" | "right" | "left";
 /** "dx,dy" of a scroll in words. Null: not a scroll that moves, so show the value itself. */
-export function scrollWays(value: string): Array<{ way: Way; by: number }> | null {
+export function scrollWays(value: string): { way: Way; by: number }[] | null {
   const found = /^(-?\d{1,4}),(-?\d{1,4})$/.exec(value);
   if (!found) return null;
   const [dx, dy] = [Number(found[1]), Number(found[2])];
-  const ways: Array<{ way: Way; by: number }> = [];
+  const ways: { way: Way; by: number }[] = [];
   if (dy) ways.push({ way: dy > 0 ? "down" : "up", by: Math.abs(dy) });
   if (dx) ways.push({ way: dx > 0 ? "right" : "left", by: Math.abs(dx) });
   return ways.length ? ways : null;

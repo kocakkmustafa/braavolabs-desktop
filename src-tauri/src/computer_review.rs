@@ -28,6 +28,31 @@ pub struct Field {
     pub label: String,
 }
 
+/// The system's own reference to the focused element. Two of them are equal only for one element.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element(pub core_foundation::base::CFType);
+// SAFETY: a reference to an accessibility element never changes after it was made, and Core
+// Foundation keeps, frees and compares (`CFEqual`) such objects from any thread.
+#[cfg(target_os = "macos")]
+unsafe impl Send for Element {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for Element {}
+#[cfg(not(target_os = "macos"))]
+pub type Element = i32;
+
+/// What tells this window and field from another with the same names. Only native knows it: it is
+/// never sent and never shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spot {
+    /// The process of the window.
+    pub pid: i32,
+    /// `None` when the app names no focused element.
+    pub element: Option<Element>,
+    /// Size of the window: the same point in a resized window is another place.
+    pub size: (f64, f64),
+}
+
 /// Where the input goes.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,6 +61,8 @@ pub struct Place {
     pub window_id: u32,
     pub window_title: String,
     pub field: Option<Field>,
+    #[serde(skip)]
+    pub spot: Spot,
 }
 
 impl Place {
@@ -57,10 +84,23 @@ impl Place {
         }
         Ok(self)
     }
-    /// Still the same window and field. The title may change while a text is being typed.
+    /// Still the same window and field. The title, and a label that is only a placeholder, may change
+    /// while a text is being typed; the element itself may not.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     pub fn holds(&self, now: &Place) -> bool {
-        self.window_id == now.window_id && self.field == now.field
+        self.window_id == now.window_id && self.spot.pid == now.spot.pid && self.spot.element == now.spot.element && self.field.is_some() == now.field.is_some()
+    }
+    /// Keys go to the element the whole system has in focus, which can be another app's panel above
+    /// the app in front. `system` is that element: its process and identity.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    pub fn has_keyboard(&self, system: Option<&(i32, Element)>) -> bool {
+        match (system, &self.field) {
+            // The element decides: a web page can live in a process of its own.
+            (Some((_, element)), Some(_)) => self.spot.element.as_ref() == Some(element),
+            (Some((pid, _)), None) => *pid == self.spot.pid,
+            // Nobody names the focus. The person was told so only when the review names no field.
+            (None, field) => field.is_none(),
+        }
     }
 }
 
@@ -80,7 +120,7 @@ pub struct Review {
 impl Review {
     /// It is about the step the user started here and the very place this computer read.
     pub fn is_for(&self, app: &str, op: &str, place: &Place) -> bool {
-        self.kind == KIND && self.app == app && self.op == op && self.target == *place && !self.value.is_empty()
+        self.kind == KIND && self.app == app && self.op == op && self.target == (Place { spot: Spot::default(), ..place.clone() }) && !self.value.is_empty()
     }
 }
 
@@ -90,8 +130,15 @@ pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     use crate::computer::host;
     let window = host::target_window(app).map_err(|_| NO_WINDOW)?;
     let app_name = host::running_apps().into_iter().find(|(id, _)| id == app).map(|(_, name)| name).unwrap_or_default();
-    let field = if op == "scroll" { None } else { host::focused_field(&window)?.map(|(role, label)| Field { role, label }) };
-    Place { app_name, window_id: window.id, window_title: host::window_title(window.id), field }.fits(op)
+    let focus = if op == "scroll" { None } else { host::focused_field(&window)? };
+    let spot = Spot { pid: window.owner_pid, element: focus.as_ref().map(|f| f.2.clone()), size: (window.width, window.height) };
+    let field = focus.map(|(role, label, _)| Field { role, label });
+    Place { app_name, window_id: window.id, window_title: host::window_title(window.id), field, spot }.fits(op)
+}
+/// The place has the keyboard now. A scroll needs none: it goes to a point.
+#[cfg(target_os = "macos")]
+pub fn has_keyboard(place: &Place, op: &str) -> bool {
+    op == "scroll" || place.has_keyboard(crate::computer::host::system_focus().as_ref())
 }
 #[cfg(not(target_os = "macos"))]
 pub fn place(_app: &str, _op: &str) -> Result<Place, &'static str> {
@@ -103,7 +150,17 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn note() -> Place {
-        Place { app_name: "Notes".into(), window_id: 3, window_title: "Shopping list".into(), field: Some(Field { role: "text area".into(), label: "Note".into() }) }
+        Place { app_name: "Notes".into(), window_id: 3, window_title: "Shopping list".into(), field: Some(Field { role: "text area".into(), label: "Note".into() }), spot: Spot::default() }
+    }
+    fn element(n: i32) -> Element {
+        #[cfg(target_os = "macos")]
+        return Element(core_foundation::base::TCFType::as_CFType(&core_foundation::number::CFNumber::from(n)));
+        #[cfg(not(target_os = "macos"))]
+        n
+    }
+    /// The note as this computer reads it.
+    fn seen() -> Place {
+        Place { spot: Spot { pid: 7, element: Some(element(11)), size: (800.0, 600.0) }, ..note() }
     }
 
     #[test]
@@ -128,19 +185,33 @@ pub(crate) mod tests {
         assert!(note().holds(&Place { window_title: "Shopping list, edited".into(), ..note() }));
         assert!(!note().holds(&Place { window_id: 4, ..note() }));
         assert!(!note().holds(&Place { field: None, ..note() }));
-        assert!(!note().holds(&Place { field: Some(Field { role: "text area".into(), label: "To".into() }), ..note() }));
+        // Two fields of one window can have the same names, or none.
+        assert!(seen().holds(&seen()) && seen() == seen());
+        assert!(!seen().holds(&Place { spot: Spot { element: Some(element(12)), ..seen().spot }, ..seen() }));
+        assert!(!seen().holds(&Place { spot: Spot { pid: 8, ..seen().spot }, ..seen() }));
+        let larger = Place { spot: Spot { size: (900.0, 600.0), ..seen().spot }, ..seen() };
+        assert!(seen().holds(&larger) && seen() != larger, "before the first input all is equal");
+    }
+
+    #[test]
+    fn the_keyboard_must_be_in_the_place_and_not_in_a_panel_above_it() {
+        let unnamed = Place { field: None, spot: Spot { element: None, ..seen().spot }, ..seen() };
+        for (system, field, none) in [(Some((7, element(11))), true, true), (Some((7, element(12))), false, true), (Some((8, element(12))), false, false), (None, false, true)] {
+            assert_eq!((seen().has_keyboard(system.as_ref()), unnamed.has_keyboard(system.as_ref())), (field, none), "{system:?}");
+        }
     }
 
     #[test]
     fn a_review_is_for_one_app_kind_and_place() {
         let review = Review { kind: KIND.into(), app: "a.b".into(), op: "type".into(), value: "x\n".into(), x: None, y: None, target: note() };
-        assert!(review.is_for("a.b", "type", &note()));
+        assert!(review.is_for("a.b", "type", &note()) && review.is_for("a.b", "type", &seen()));
         assert!(!review.is_for("a.c", "type", &note()) && !review.is_for("a.b", "key", &note()));
         assert!(!review.is_for("a.b", "type", &Place { window_title: "Bank".into(), ..note() }));
         assert!(!Review { kind: "computer.input.v2".into(), ..review.clone() }.is_for("a.b", "type", &note()));
         assert!(!Review { value: String::new(), ..review.clone() }.is_for("a.b", "type", &note()));
         let mut json = serde_json::to_value(&review).unwrap();
         assert_eq!(json["target"]["windowTitle"], "Shopping list");
+        assert!(json["target"].get("spot").is_none(), "only native knows it");
         json["cut"] = true.into();
         assert!(serde_json::from_value::<Review>(json).is_err(), "a part nobody here can show");
     }
@@ -159,6 +230,11 @@ pub(crate) mod tests {
             assert!(gate < begun, "{op}");
         }
         assert!(native.contains("|| { current()?; in_front()?; same_place() }"));
+        assert_eq!(native.matches("!computer_review::has_keyboard(p, &op_owned)").count(), 2, "both checks ask who has the keyboard");
+        // A scroll looks for a window over its point last, after the slower reading of the place.
+        let scroll = after("                _ => {").split_once("deliver.scroll(").unwrap().0;
+        let order = ["exact_place()?;", "current()?;", "if locate()? != (px, py)", "begun.store(true"].map(|s| scroll.rfind(s).expect(s));
+        assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         // Shown to the main window only, and never written anywhere.
         assert!(lib.contains("emit_to(MAIN_WINDOW_LABEL, \"computer-step-review\""));
         assert!(!lib.contains("emit(\"computer-step-review\""));

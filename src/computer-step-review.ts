@@ -3,7 +3,7 @@
 // the same. It may be private: it is drawn once and dropped, never logged or stored.
 import { z } from "zod";
 import type { Translator } from "./i18n";
-import { scrollWays, visible } from "./visible-text";
+import { reordered, scrollWays, visible } from "./visible-text";
 
 export const REVIEW_EVENT = "computer-step-review";
 // Strict: a part this version does not know is a part it could not show.
@@ -41,10 +41,10 @@ export function renderStepReview(t: Translator, review: StepReview): HTMLElement
   };
   let marked = false;
   // The direction comes from the text itself, line by line, and nothing in it reaches its surroundings.
-  const exact = (value: string, cls: string, dir: "auto" | "ltr" = "auto") => {
+  const exact = (value: string, cls: string, dir: "auto" | "ltr" = "auto", name = true) => {
     const box = el("div", cls);
     box.dir = dir;
-    for (const piece of visible(value)) {
+    for (const piece of visible(value, name)) {
       const part = el(piece.mark ? "bdi" : "span", piece.mark ? "cc-mark" : "", piece.text);
       if (piece.mark) { part.dir = "ltr"; marked = true; }
       box.append(part);
@@ -53,19 +53,28 @@ export function renderStepReview(t: Translator, review: StepReview): HTMLElement
   };
   const root = el("div", "cc-perm cc-step-review");
   const row = (key: string, node: HTMLElement) => root.append(el("div", "cp-hint", t(`computer.work.${key}`)), node);
+  /** A text or a name, and its own order when its letters run both ways. */
+  const words = (key: string, value: string, cls = "cc-exact", name = true) => {
+    row(key, exact(value, cls, "auto", name));
+    if (reordered(value)) row("reviewOrder", exact(value, `${cls} cc-order`, "ltr", name));
+  };
   const plain = (key: string) => el("div", "cc-exact", t(`computer.work.${key}`));
 
   root.append(el("div", "company-name", t("computer.work.reviewTitle")));
   const ways = review.op === "scroll" ? scrollWays(review.value) : null;
   if (ways) row("reviewScroll", el("div", "cc-exact", ways.map(w => t(`computer.work.${w.way}`, { n: w.by })).join(" · ")));
-  else row({ type: "reviewText", key: "reviewKeys", scroll: "reviewScroll" }[review.op], exact(review.value, "cc-exact mono", review.op === "type" ? "auto" : "ltr"));
+  else if (review.op === "type") words("reviewText", review.value, "cc-exact mono", false);
+  else row(review.op === "key" ? "reviewKeys" : "reviewScroll", exact(review.value, "cc-exact mono", "ltr"));
   const { appName, windowTitle, field } = review.target;
-  if (appName) row("reviewApp", exact(appName, "cc-exact"));
-  else row("reviewApp", exact(review.app, "cc-exact", "ltr"));
-  row("reviewWindow", windowTitle ? exact(windowTitle, "cc-exact") : plain("reviewNoTitle"));
+  // Two apps can have one name, so the identifier is always there.
+  if (appName) words("reviewApp", appName);
+  root.append(...(appName ? [] : [el("div", "cp-hint", t("computer.work.reviewApp"))]), exact(review.app, "cc-exact mono", "ltr"));
+  if (windowTitle) words("reviewWindow", windowTitle);
+  else row("reviewWindow", plain("reviewNoTitle"));
   if (review.op !== "scroll") {
-    row("reviewField", field ? exact(field.label || field.role, "cc-exact") : plain("reviewNoField"));
-    if (field?.label) row("reviewRole", exact(field.role, "cc-exact"));
+    if (field) words("reviewField", field.label || field.role);
+    else row("reviewField", plain("reviewNoField"));
+    if (field?.label) words("reviewRole", field.role);
   }
   if (review.x !== null && review.y !== null) row("reviewPoint", exact(`${review.x}, ${review.y}`, "cc-exact mono", "ltr"));
   if (marked) root.append(el("p", "cp-hint", t("computer.work.reviewMarks")));

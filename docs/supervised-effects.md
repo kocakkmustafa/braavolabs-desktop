@@ -107,8 +107,19 @@ Run the second form after every change of the contract on either side. The CI of
 - A text, keys and a scroll are approved by the execution grant itself, which shows them (platform
   `execution-grant.md`, "Readable review"); a click has its own approval with the picture.
 - The place is read again before the first key and must be equal; between the parts of a text the window and the
-  field must be the same (the title may change while typing). A text that moves the focus itself, for example
-  with a Tab, stops there, and its outcome is not known.
+  element with the focus must be the same (the title may change while typing). A text that moves the focus
+  itself, for example with a Tab, stops there, and its outcome is not known. The system's own keyboard focus
+  is compared too, because a panel of another app can take the keyboard while the approved app stays in front.
+- Between the last check and the key macOS sends there is a moment that nothing can lock. A window that takes
+  the focus exactly then gets that part of the text.
+- An app that reports its focused field only while it is in front cannot be typed into: the place is then
+  another one than the approved one, and nothing is done.
+- "Shown on this Mac" means that native sent the review to the window and the window answered that it drew it.
+  A manipulated webview can hide the review, but cannot change what is typed or what the phone shows.
+- Characters without a picture, long piles of combining signs and mixed writing directions are made visible.
+  Letters that only look alike (Latin and Cyrillic "a") are not marked.
+- A phone session that is ended after the work was released does not stop a text that is being typed. Stop on
+  this Mac does.
 - When the answer with the review is lost, this Mac never showed it. The work is then refused here even after a
   yes on the phone, and the effect stays unknown until the owner abandons it.
 - A phone with an older app is given no review and can only say no. This Mac cannot see that; the start screen

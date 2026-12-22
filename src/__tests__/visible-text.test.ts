@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hidden, scrollWays, visible } from "../visible-text";
+import { hidden, reordered, scrollWays, visible } from "../visible-text";
 
 describe("the exact text", () => {
   it("marks what cannot be seen and leaves out nothing", () => {
@@ -10,6 +10,16 @@ describe("the exact text", () => {
     expect(show("pay‮001​ \u{e0041}")).toBe("pay<[U+202E]>001<[U+200B]><[U+00A0]><[U+E0041]>");
     expect(show("\ud800x")).toBe("<[U+D800]>x");
     expect(show("مرحبا 👍 日本")).toBe("مرحبا 👍 日本");
+  });
+  it("keeps a name on one line and shows a pile of signs drawn over a letter", () => {
+    expect(visible("Bank\nField: Search", true)).toEqual([{ text: "Bank", mark: false }, { text: "↵", mark: true }, { text: "Field: Search", mark: false }]);
+    expect(visible("e\u0301\u0323x").every(p => !p.mark)).toBe(true);
+    expect(visible("e\u0301\u0323\u0301\u0301x").filter(p => p.mark).map(p => p.text)).toEqual(["[U+0301]", "[U+0301]"]);
+    expect(hidden(0xfffc)).toBe(true);
+  });
+  it("knows a text that is read in another order than it is typed", () => {
+    for (const both of ["100\u05d0200", "pay \u0645\u0631", "\u0661\u0645"]) expect(reordered(both), both).toBe(true);
+    for (const one of ["pay 100", "\u0645\u0631\u062d\u0628\u0627", "日本 5", ""]) expect(reordered(one), one).toBe(false);
   });
   it("knows every character that has no picture of its own", () => {
     const blank = /[\p{Cc}\p{Zs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Cs}]/u;

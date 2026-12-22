@@ -50,7 +50,7 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
-  | "noWindow" | "noField" | "password" | "tooLong" | "unshown";
+  | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved";
 // The texts of src-tauri/src/computer_executor.rs, computer_dispatch.rs and computer_review.rs; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
@@ -73,6 +73,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["a password field has the focus", "password"],
   ["the names of the window and the field are too long to show", "tooLong"],
   ["what would be done could not be shown on this computer", "unshown"],
+  ["the window or the field changed since the approval", "moved"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
@@ -172,16 +173,16 @@ export function ticketFor(released: Released, at: DispatchContext): DispatchTick
 export function createDispatchTurn(deps: {
   released: Released; invoke: Invoke; controlId: string; bundleId: string; signal: AbortSignal; now: () => number;
   /** Native settled the attempt as failed or too late: it sent no input. Only for the text the user reads. */
-  nothingSent?: () => void;
+  nothingSent?: (why: Refusal) => void;
 }): Supervisor<DispatchTicket, Target> {
   const { released, controlId, bundleId, now } = deps;
   const { connectionId } = released;
   const received = now();
   const native = createNativeSupervisor<DispatchTicket, Target>({
     invoke: async (cmd, args) => {
-      const out = await deps.invoke(cmd, args) as { approvalId?: unknown; applied?: unknown; outcome?: unknown } | undefined;
+      const out = await deps.invoke(cmd, args) as { approvalId?: unknown; applied?: unknown; outcome?: unknown; why?: unknown } | undefined;
       const mine = (args?.input as { approvalId?: unknown } | undefined)?.approvalId;
-      if (cmd === "computer_effect_apply" && out?.applied === false && out.approvalId === mine && (out.outcome === "failed" || out.outcome === "denied")) deps.nothingSent?.();
+      if (cmd === "computer_effect_apply" && out?.applied === false && out.approvalId === mine && (out.outcome === "failed" || out.outcome === "denied")) deps.nothingSent?.(refusalOf(out.why));
       return out;
     },
     now, controlId, signal: deps.signal,

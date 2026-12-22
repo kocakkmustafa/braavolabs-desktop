@@ -5544,12 +5544,15 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
             let exact_place = || -> Result<(), String> {
                 match &place {
                     Some(p) if computer_review::place(&target, &op_owned)? != *p => Err(computer_review::MOVED.into()),
+                    // The app in front need not have the keyboard: a panel of another app can hold it.
+                    Some(p) if !background && !computer_review::has_keyboard(p, &op_owned) => Err(computer_review::MOVED.into()),
                     _ => Ok(()),
                 }
             };
             let same_place = || -> Result<(), String> {
                 match &place {
                     Some(p) if !p.holds(&computer_review::place(&target, &op_owned)?) => Err(computer_review::MOVED.into()),
+                    Some(p) if !background && !computer_review::has_keyboard(p, &op_owned) => Err(computer_review::MOVED.into()),
                     _ => Ok(()),
                 }
             };
@@ -5624,8 +5627,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
-                    let (px, py) = point()?;
-                    let (px, py) = deliver.window_point(&target, shot_window, None, px, py)?;
+                    let (local_x, local_y) = point()?;
+                    let locate = || deliver.window_point(&target, shot_window, place.as_ref().map(|p| p.spot.size), local_x, local_y);
+                    let (px, py) = locate()?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))
@@ -5633,6 +5637,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                         .ok_or("scroll needs dx,dy")?;
                     exact_place()?;
                     current()?;
+                    // Last: a window may have come over the point while the place was read.
+                    if locate()? != (px, py) { return Err("target moved".into()); }
                     begun.store(true, SeqCst);
                     deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
@@ -5992,7 +5998,9 @@ async fn computer_effect_apply(
 ) -> Result<computer::Settlement, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
-    let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome };
+    let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome, why: None };
+    // One request at a time until its attempt runs: a second one that is refused then finds it running.
+    static BEGIN: Mutex<()> = Mutex::new(());
     let audit = |s: &computer::Settlement, note: &str| {
         if let Ok(mut gate) = gov.0.lock() {
             audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{} {} {} in {}{}{}", s.approval_id, s.action_hash, input.op, input.app, if note.is_empty() { "" } else { " · " }, note), ts);
@@ -6003,8 +6011,10 @@ async fn computer_effect_apply(
     }
     // Refusals that need no permit come first: they end it without spending the effect id on disk.
     let refuse = |note: &str, reason: &str| {
+        let one = BEGIN.lock().unwrap_or_else(|e| e.into_inner());
         let _ = state.take_effect(&input);
         executor.give_up();
+        drop(one);
         audit(&settle("denied"), note);
         Err(reason.to_string())
     };
@@ -6016,10 +6026,13 @@ async fn computer_effect_apply(
         return refuse("permissions", "computer permissions are not granted");
     }
     let Ok(folder) = config_dir(&app) else { return refuse("no config folder", "the effect could not be recorded; nothing was sent") };
-    let permit = match state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend)) {
+    let begin = || {
+        let _one = BEGIN.lock().unwrap_or_else(|e| e.into_inner());
+        state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend)).inspect_err(|_| executor.give_up())
+    };
+    let permit = match begin() {
         Ok(p) => p,
         Err(e) => {
-            executor.give_up();
             audit(&settle("denied"), &e);
             return Err(e);
         }
@@ -6037,7 +6050,9 @@ async fn computer_effect_apply(
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let native = result.as_ref().err().cloned();
         let finished = state.finish_action(&input.control_id, false, result);
-        let s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
+        let mut s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
+        // Only for the person at the computer: why nothing was sent.
+        if s.outcome == "failed" { s.why = [computer_review::MOVED, computer_review::PASSWORD].into_iter().find(|w| native.as_deref() == Some(*w)); }
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
         // Native signs what native saw. The webview never reports an outcome.
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }

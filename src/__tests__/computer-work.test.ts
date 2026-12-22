@@ -85,7 +85,7 @@ describe("how a step ends", () => {
     ["not approved in time", () => "stalled", "expired"],
     ["an answer nobody can read", () => "unconfirmed", "unknown"],
     ["an error", () => { throw Error("x"); }, "unknown"],
-    ["an attempt that sent nothing", (p) => { p.nothingSent?.(); return "unconfirmed"; }, "refused"],
+    ["an attempt that sent nothing", (p) => { p.nothingSent?.("refused"); return "unconfirmed"; }, "refused"],
     ["a failed turn", () => "failed", "unknown"],
     ...(["unknown", "phone", "off", "expired", "stopped", "gone", "unreachable", "busy", "refused"] as Refusal[]).map((why): [string, Start, string] => [`refused: ${why}`, (p) => { p.refused?.(why); return "denied"; }, why]),
   ])("%s", async (_name, start, key) => {
@@ -165,6 +165,20 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const part of ["Notes", "Shopping", "Note", "text area", t("computer.work.reviewMarks"), t("computer.work.reviewUpdate")]) expect(words(draw())).toContain(part);
     expect(words(draw({ value: "plain", target: { ...review.target, windowTitle: "List" } }))).not.toContain(t("computer.work.reviewMarks"));
   });
+  it("shows a text whose letters run both ways a second time, in the order it is typed", () => {
+    const both = draw({ value: "100\u05d0200" });
+    const again = (both.all() as Drawn[]).filter(n => n.className.includes("cc-order"));
+    expect(again.map(n => [words(n), n.dir])).toEqual([["100\u05d0200", "ltr"]]);
+    expect(words(both)).toContain(t("computer.work.reviewOrder"));
+    expect(words(draw())).not.toContain(t("computer.work.reviewOrder"));
+    expect(words(draw())).toContain(offer.app); // two apps can have one name
+  });
+  it("says why an approved step was not done when the window changed", async () => {
+    const f = screen({ start: (p) => { p.nothingSent?.("moved"); return "unconfirmed"; } });
+    await f.listed();
+    f.press("start");
+    await f.says("moved");
+  });
   it("lets a text choose its own direction, and reads keys left to right", () => {
     const box = (over: object) => (draw(over).all() as Drawn[]).find(n => n.className === "cc-exact mono")!.dir;
     expect([box({}), box({ op: "key", value: "cmd+s" })]).toEqual(["auto", "ltr"]);
@@ -179,7 +193,7 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const over of [{}, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noWindow", "noField", "password", "tooLong", "unshown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noWindow", "noField", "password", "tooLong", "unshown", "moved"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
   });
   it("is on the screen while the step waits, and gone when it ends", async () => {
     let end!: (r: StepResult) => void;

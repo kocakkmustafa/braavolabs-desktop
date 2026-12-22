@@ -24,7 +24,7 @@ export interface StepProgress {
   /** The phone was asked for exactly this. Returning means it is on the screen. */
   show?: (review: StepReview) => void;
   /** The attempt ended before any input. */
-  nothingSent?: () => void;
+  nothingSent?: (why: Refusal) => void;
 }
 
 export interface WorkScreenDeps {
@@ -127,7 +127,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       result = await deps.start(step.app, { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
-        nothingSent: () => { untouched = true; },
+        nothingSent: (reason) => { untouched = true; why = reason; },
         show: (review) => {
           if (disposed || running !== mine) throw new Error("no screen");
           reading.replaceChildren(renderStepReview(t, review));
@@ -144,7 +144,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     if (result === "applied") say(t("computer.work.done"));
     else if (result === "denied") say(t(`computer.work.${mine.signal.aborted && why !== "unknown" ? "stopped" : why}`, { app }), true);
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
-    else if (result === "unconfirmed" && untouched) say(t("computer.work.refused"), true);
+    else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
     else say(t("computer.work.unknown", { app }), true);
   }
 

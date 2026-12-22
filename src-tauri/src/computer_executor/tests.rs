@@ -394,7 +394,7 @@ fn one_step_from_enrollment_to_a_confirmed_settlement() {
         let got = d.next().await.unwrap();
         assert_eq!((got.computer_id.clone(), got.start_within_ms), (lock(&d.server.book).enrolled.clone().unwrap().0, LEASE_MS));
         assert_eq!(lock(&d.server.book).asks, 1);
-        let (me, work, left) = d.state.held().unwrap();
+        let (me, work, _, left) = d.state.held().unwrap();
         // What is held passes the BIL-02 c verifier for exactly this effect.
         let input = crate::EffectInput { dispatch: Some(work), ttl_ms: left, ..effect() };
         assert_eq!(dispatch::verify(&[d.server.key.pin()], Some(&me), &input, d.server.wall_ms()).unwrap().effect_id, EFFECT);
@@ -743,7 +743,7 @@ fn the_grant_counts_from_the_moment_the_read_was_sent() {
         d.server.fault("fetch", Slow(3_000));
         assert_eq!(d.next().await.unwrap().start_within_ms, 2_000);
         wait(1_999).await;
-        assert_eq!(d.state.held().unwrap().2, 1);
+        assert_eq!(d.state.held().unwrap().3, 1);
         wait(1).await;
         assert!(d.state.held().is_none());
         assert!(d.begin().is_err());
