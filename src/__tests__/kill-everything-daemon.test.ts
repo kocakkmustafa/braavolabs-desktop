@@ -16,7 +16,7 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown>; aborts?: Record<string, () => void> }
+interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown>; aborts?: Record<string, () => void>; settle?: () => Promise<void> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
@@ -33,9 +33,10 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
     Date, Promise,
     globalThis: opts.browser ? { __TAURI__: { core: { invoke: (cmd: string) => { order.push(cmd); return opts.browser!(); } } } } : {},
   };
-  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void> }) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
-  const start = () => killEverything({ invalidate: opts.invalidate ?? (async () => { order.push("native"); }) });
-  return { order, ctx, start, result: start() };
+  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void>; settle(...line: unknown[]): Promise<void> }) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
+  const settle = vi.fn(async (..._line: unknown[]) => {});
+  const start = () => killEverything({ settle: opts.settle ?? settle, invalidate: opts.invalidate ?? (async () => { order.push("native"); }) });
+  return { order, ctx, start, settle, result: start() };
 }
 
 describe("killEverything + daemon (actual ui.ts function)", () => {
@@ -427,12 +428,23 @@ describe("Stop and the monthly limits block", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
+  it("writes no line when every view closes, and a ledger that fails or hangs does not hold Stop", async () => {
+    const clean = run(null);
+    await clean.result;
+    expect(clean.settle).not.toHaveBeenCalled();
+    const aborts = { activeBudgetAbort: () => { throw new Error("view gone"); } };
+    for (const settle of [async () => { throw new Error("disk full"); }, () => { throw new Error("no host"); }, () => new Promise<void>(() => {})]) {
+      expect(await run(null, { aborts, settle }).result).toMatchObject({ approvals: 2, native: true, relay: "stopped" });
+    }
+  });
+
   const ABORTS = ["activeReceiptAbort", "activeRoomAbort", "activeProfileAbort", "activeWebhookAbort", "activeBudgetAbort", "activeLibraryAbort"];
   it.each(ABORTS)("everything else still runs when %s throws", async name => {
     const failing = vi.fn(() => { throw new Error("view gone"); });
-    const { order, ctx, result } = run(async () => ({ kind: "stopped", runs: 1, approvals: 0 }), { aborts: { [name]: failing } });
+    const { order, ctx, settle, result } = run(async () => ({ kind: "stopped", runs: 1, approvals: 0 }), { aborts: { [name]: failing } });
     expect(await result).toMatchObject({ approvals: 2, native: true, relay: "stopped", daemon: { kind: "stopped", runs: 1 } });
     expect(failing).toHaveBeenCalledOnce();
+    expect(settle.mock.calls).toEqual([["stop.view", "error"]]); // one line, and nothing of the error in it
     for (const other of [...ABORTS.filter(a => a !== name), "activeBrowserReset"]) expect(ctx[other], other).toHaveBeenCalledOnce();
     expect(order).toEqual(["approvals", "fence", "native", "phone:stop:info", "daemon(flag on)", "phone:stop:info", "relay"]);
     expect(ctx.stopsRunning).toBe(0);

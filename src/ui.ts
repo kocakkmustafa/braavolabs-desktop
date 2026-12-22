@@ -301,7 +301,8 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
       try {
         abort?.();
       } catch {
-        // One view that fails to close must not keep the rest of Stop from running.
+        // One view that fails to close must not keep the rest of Stop from running. One line in the local ledger, without contents.
+        void Promise.resolve().then(() => gov.settle("stop.view", "error")).catch(() => {});
       }
     }
     const stopDaemon = activeDaemonStopper;

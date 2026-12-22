@@ -55,12 +55,12 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
     const button = (label: string, run: () => void, cls = "set-btn") => {
       const b = el("button", cls, label); b.type = "button";
       b.addEventListener("click", () => { if (ready()) run(); });
-      b.addEventListener("keydown", e => { if (e.repeat) e.preventDefault(); });
+      b.addEventListener("keydown", e => { if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault(); });
       return b;
     };
     const save = button(t("panel.budgetSave"), () => submit(), "set-btn primary");
     const clear = button(t("scopeBudget.remove"), () => { askRemove(true); confirmNo.focus(); });
-    const again = button(t("scopeBudget.reload"), () => void load(item.value));
+    const again = button(t("scopeBudget.reload"), () => void (company.value ? load(item.value) : start()));
     const confirm = el("div", "scope-budgets-row"); confirm.setAttribute("role", "group");
     const confirmText = el("span", "set-sub");
     const confirmYes = button(t("scopeBudget.remove"), () => void write(null));
@@ -68,9 +68,10 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
     confirm.append(confirmText, confirmYes, confirmNo);
     const status = el("div", "set-sub"); status.setAttribute("role", "status");
     const cut = el("div", "set-sub", t("scopeBudget.truncated"));
+    const cutCompanies = el("div", "set-sub", t("scopeBudget.truncatedCompanies"));
     const row = el("div", "scope-budgets-row");
     row.append(company, item, input, save, clear, again);
-    root.replaceChildren(head, row, now, confirm, cut, status);
+    root.replaceChildren(head, row, now, confirm, cutCompanies, cut, status);
 
     const keyOf = (r: ScopeRow) => `${r.kind}:${r.id}`;
     const picked = () => rows.find(r => keyOf(r) === item.value);
@@ -84,7 +85,7 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
     function askRemove(on: boolean) {
       const r = picked();
       confirm.hidden = !on || !r;
-      confirmText.textContent = r ? t("scopeBudget.removeAsk", { name: r.name }) : "";
+      confirmText.textContent = r ? t(r.kind === "project" ? "scopeBudget.removeAskProject" : "scopeBudget.removeAskAgent", { name: r.name }) : "";
       confirm.setAttribute("aria-label", confirmText.textContent);
     }
     function sync() {
@@ -92,7 +93,7 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       now.textContent = r ? limitText(r.limit) : "";
       company.disabled = busy;
       item.disabled = input.disabled = save.disabled = busy || !r;
-      again.disabled = busy || !company.value;
+      again.disabled = busy;
       clear.disabled = busy || !r || r.limit === null;
       confirmYes.disabled = confirmNo.disabled = busy;
     }
@@ -101,7 +102,9 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       for (const kind of ["project", "agent"] as const) {
         const group = el("optgroup"); group.label = t(kind === "project" ? "scopeBudget.projects" : "panel.tab.agents");
         const mine = rows.filter(r => r.kind === kind);
-        for (const r of mine) { const o = el("option", undefined, r.name); o.value = keyOf(r); group.append(o); }
+        // The closed selector does not show the group, so each entry names its kind.
+        const label = kind === "project" ? "scopeBudget.itemProject" : "scopeBudget.itemAgent";
+        for (const r of mine) { const o = el("option", undefined, t(label, { name: r.name })); o.value = keyOf(r); group.append(o); }
         if (mine.length) item.append(group);
       }
       // Rows are ordered projects first, like the list.
@@ -172,16 +175,20 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
     });
     company.addEventListener("change", () => void load());
     item.addEventListener("change", () => { input.value = ""; say(); askRemove(false); sync(); });
-    confirm.hidden = cut.hidden = true;
+    confirm.hidden = cut.hidden = cutCompanies.hidden = true;
     root.hidden = false;
-    void run(async () => {
+    /** Also behind "Load again" as long as there is no company to load. */
+    const start = () => run(async () => {
       const all = await api.companies();
       if (!live()) return;
-      for (const c of all) { const o = el("option", undefined, c.name); o.value = c.id; company.append(o); }
-      if (all.length) company.value = all[0].id;
+      company.replaceChildren();
+      for (const c of all.rows) { const o = el("option", undefined, c.name); o.value = c.id; company.append(o); }
+      if (all.rows.length) company.value = all.rows[0].id;
+      cutCompanies.hidden = !all.truncated;
       await read("");
       if (live() && !rows.length) say("scopeBudget.nothing");
     });
+    void start();
   }
 
   return { root, open, close };

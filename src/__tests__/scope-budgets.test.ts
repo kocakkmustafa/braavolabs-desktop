@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import { invalidateSession } from "../client";
 import { makeT } from "../i18n";
 import { createScopeBudgets, scopeBudgetsEnabled, storedLimit, typedLimit } from "../scope-budgets";
@@ -177,7 +179,7 @@ it("removing a limit needs a second, separate click", async () => {
   x.pick("agent:a1");
   await x.click("Remove limit");
   expect(x.patches()).toHaveLength(0);
-  expect(x.root.textContent).toContain("Remove the monthly limit of Agent a1?");
+  expect(x.root.textContent).toContain("Remove the monthly limit of the agent Agent a1?");
   await x.click("Remove limit", 1);
   expect(x.patches().map(p => p.body)).toEqual([{ monthlyBudgetUsd: null, expectedMonthlyBudgetUsd: 25.5 }]);
   expect(x.root.textContent).toContain("No monthly limit");
@@ -251,12 +253,14 @@ it("closing (also by Stop everything) between the re-read and the write sends no
   expect(x.button("Save").disabled).toBe(false);
 });
 
-it("a held key does not press a button again", async () => {
+it("a held Enter or Space does not press a button again; Tab still moves on", async () => {
   const x = await view(), stopped = vi.fn();
   x.button("Save").fire("keydown", { key: "Enter", repeat: false, preventDefault: stopped });
   expect(stopped).not.toHaveBeenCalled();
-  x.button("Save").fire("keydown", { key: "Enter", repeat: true, preventDefault: stopped });
-  expect(stopped).toHaveBeenCalledTimes(1);
+  x.button("Save").fire("keydown", { key: "Tab", repeat: true, preventDefault: stopped });
+  expect(stopped).not.toHaveBeenCalled();
+  for (const key of ["Enter", " "]) x.button("Save").fire("keydown", { key, repeat: true, preventDefault: stopped });
+  expect(stopped).toHaveBeenCalledTimes(2);
 });
 
 it("sends nothing while the workspace is stopping", async () => {
@@ -287,6 +291,78 @@ it("a failed load leaves nothing to save on, and loading again works", async () 
   expect(x.root.textContent).toContain("Current limit: $10.00");
 });
 
+it("when the companies cannot be read at first, loading again reads them", async () => {
+  const s = server(); let down = true;
+  const f = s.fetchImpl.getMockImplementation()!;
+  s.fetchImpl.mockImplementation(async (url, init) => { if (down && url.endsWith("/companies")) throw new Error("offline"); return f(url, init); });
+  const x = await view(s);
+  expect(x.root.textContent).toContain("No clear answer");
+  expect(x.button("Load again").disabled).toBe(false);
+  await x.click("Load again"); // still down
+  expect(x.root.textContent).toContain("No clear answer");
+  down = false; await x.click("Load again");
+  expect(x.root.find("select")[0].find("option").map(o => o.text)).toEqual(["One"]);
+  expect(x.root.textContent).toContain("Current limit: $10.00");
+  await x.click("Load again"); // from here on only the lists
+  expect(x.log.filter(l => l.path === "/companies")).toHaveLength(1);
+});
+
+it("another company shows its own items, and a typed amount does not move there", async () => {
+  const s = server(), f = s.fetchImpl.getMockImplementation()!;
+  const answer = (body: unknown) => ({ status: 200, ok: true, statusText: "", json: async () => body, headers: { get: () => null } });
+  s.fetchImpl.mockImplementation(async (url, init) =>
+    url.endsWith("/companies") ? answer([{ id: "c1", name: "One" }, { id: "c2", name: "Two" }])
+      : url.endsWith("/pipelines?companyId=c2") ? answer([{ id: "p9", name: "Other", config: { monthlyBudgetUsd: 3 } }])
+        : url.endsWith("/companies/c2/agents") ? answer([]) : f(url, init));
+  const x = await view(s), company = x.root.find("select")[0];
+  x.type("50");
+  company.value = "c2"; company.fire("change"); await settle();
+  expect(x.root.find("select")[1].find("option").map(o => o.text)).toEqual(["Project: Other"]);
+  expect(x.root.textContent).toContain("Current limit: $3.00 per month");
+  expect(x.root.find("input")[0].value).toBe("");
+});
+
+it("Enter in the field saves once; a held Enter and one that ends a composition do not", async () => {
+  const x = await view(), prevented = vi.fn();
+  const press = async (e: object) => { x.root.find("input")[0].fire("keydown", { key: "Enter", preventDefault: prevented, ...e }); await settle(); };
+  x.type("50");
+  await press({ repeat: true }); await press({ isComposing: true }); await press({ key: "5" });
+  expect(x.patches()).toHaveLength(0);
+  await press({});
+  expect(x.patches().map(p => [p.path, p.body])).toEqual([["/pipelines/p1/budget", { monthlyBudgetUsd: 50, expectedMonthlyBudgetUsd: 10 }]]);
+  expect(prevented).toHaveBeenCalledOnce();
+});
+
+it("a project and an agent with the same name can be told apart, also in the question before removing", async () => {
+  const s = server(), f = s.fetchImpl.getMockImplementation()!;
+  s.fetchImpl.mockImplementation(async (url, init) => {
+    const r = await f(url, init);
+    return /\/pipelines\?|\/agents$/.test(url) ? { ...r, json: async () => (await r.json()).map((o: object) => ({ ...o, name: "Site" })) } : r;
+  });
+  const x = await view(s);
+  expect([...new Set(x.root.find("option").map(o => o.text))]).toEqual(["One", "Project: Site", "Agent: Site"]);
+  await x.click("Remove limit");
+  expect(x.root.textContent).toContain("Remove the monthly limit of the project Site?");
+  x.pick("agent:a1"); await x.click("Remove limit");
+  expect(x.root.textContent).toContain("Remove the monthly limit of the agent Site?");
+});
+
+it("is open only while the Approvals page of the settings is shown (actual ui.ts code)", () => {
+  const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+  const at = ui.indexOf("const syncUpdateAnnouncements = () => {");
+  const js = ts.transpileModule(ui.slice(at, ui.indexOf("const showPage =", at)), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const scopeBudgets = { open: vi.fn(), close: vi.fn() };
+  const ctx: Record<string, unknown> = { scopeBudgets, hooks: { abort() {} }, settingsOpen: true, currentPage: "approvals",
+    teamRoom: undefined, profiles: undefined, library: undefined, service: undefined, update: undefined };
+  const sync = runInNewContext(js + ";syncUpdateAnnouncements", ctx) as () => void;
+  sync();
+  expect([scopeBudgets.open.mock.calls.length, scopeBudgets.close.mock.calls.length]).toEqual([1, 0]);
+  ctx.currentPage = "about"; sync();
+  expect([scopeBudgets.open.mock.calls.length, scopeBudgets.close.mock.calls.length]).toEqual([1, 1]);
+  Object.assign(ctx, { currentPage: "approvals", settingsOpen: false }); sync();
+  expect([scopeBudgets.open.mock.calls.length, scopeBudgets.close.mock.calls.length]).toEqual([1, 2]);
+});
+
 it("keeps the keyboard focus through a save and moves it to the remove question", async () => {
   const x = await view();
   const at = () => (document as any).activeElement as El;
@@ -315,5 +391,20 @@ it("says when the list is cut", async () => {
     const r = await f(url, init);
     return url.includes("/pipelines?") ? { ...r, json: async () => Array.from({ length: 100 }, (_, i) => ({ id: "p" + i, name: "P" + i, config: null })) } : r;
   });
-  expect((await view(s)).root.textContent).toContain("only the newest 100");
+  const x = await view(s);
+  expect(x.root.textContent).toContain("only the newest 100 projects");
+  expect(x.root.textContent).not.toContain("100 companies");
+});
+
+it.each([["the header", 1, true], ["a full page without the header", 100, false]] as const)("says when the companies are cut: %s", async (_how, n, header) => {
+  const s = server(), f = s.fetchImpl.getMockImplementation()!;
+  s.fetchImpl.mockImplementation(async (url, init) => url.endsWith("/companies")
+    ? { status: 200, ok: true, statusText: "", json: async () => Array.from({ length: n }, (_, i) => ({ id: "c" + (i + 1), name: "C" + i })),
+      headers: { get: (k: string) => (header && k === "X-Result-Truncated" ? "true" : null) } }
+    : f(url, init));
+  const x = await view(s);
+  expect(x.root.textContent).toContain("only the newest 100 companies");
+  await x.click("Load again"); // the notice belongs to the company list and stays
+  expect(x.root.textContent).toContain("only the newest 100 companies");
+  expect(x.root.textContent).not.toContain("100 projects");
 });

@@ -59,8 +59,12 @@ export function createScopeBudgets(o: { cfg: Config; fetchImpl?: RequestOpts["fe
     const me = await apiFetch("/users/me", base);
     return me?.role === "OWNER" || me?.role === "ADMIN";
   }
-  async function companies(): Promise<{ id: string; name: string }[]> {
-    return list(await apiFetch("/companies", base)).map(c => ({ id: c.id, name: nameOf(c) }));
+  // The native proxy does not pass the header on, so a full page counts as cut too.
+  const cut = (r: { headers: { get(name: string): string | null }; body: any }) =>
+    r.headers.get("X-Result-Truncated") === "true" || r.body?.length >= LIST_CAP;
+  async function companies(): Promise<{ rows: { id: string; name: string }[]; truncated: boolean }> {
+    const got = await apiFetchWithHeaders("/companies", base);
+    return { truncated: cut(got), rows: list(got.body).map(c => ({ id: c.id, name: nameOf(c) })) };
   }
   async function load(companyId: string): Promise<ScopeList> {
     const id = encodeURIComponent(companyId);
@@ -68,8 +72,6 @@ export function createScopeBudgets(o: { cfg: Config; fetchImpl?: RequestOpts["fe
       apiFetchWithHeaders(`/pipelines?companyId=${id}`, base),
       apiFetchWithHeaders(`/companies/${id}/agents`, base),
     ]);
-    // The native proxy does not pass the header on, so a full page counts as cut too.
-    const cut = (r: typeof projects) => r.headers.get("X-Result-Truncated") === "true" || r.body?.length >= LIST_CAP;
     return {
       truncated: cut(projects) || cut(agents),
       rows: [
