@@ -96,6 +96,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
     if (owner && !isCurrentSession(o.cfg, owner)) { revokeAll(); owner = null }
     owner ??= captureSession(o.cfg)
     if (!alive()) { revokeAll(); return [] }
+    const mine = owner // a dialog opened under one session never grants under the next
     const readers = await pickKnowledgeDocuments(o.showPicker)
     for (const reader of readers) opening.add(reader)
     const out: { documentId: string }[] = []
@@ -103,7 +104,7 @@ export function createKnowledgeSelectionHost(o: Opts) {
       let documentId: string | null = null
       let reserved = false
       try {
-        if (!alive() || picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Error('refused')
+        if (!alive() || owner !== mine || picked.size + pending >= MAX_PICKED_DOCUMENTS) throw new Error('refused')
         pending++
         reserved = true
         const first = await reader.read()

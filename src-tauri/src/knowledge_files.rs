@@ -4,7 +4,7 @@
 //! ever receives an opaque token and a display name, never a path; reading is by
 //! token, one bounded file at a time. Nothing is enumerated and no directory is
 //! walked. The dialog returns a path, so the grant starts at the file found there
-//! right after the dialog closes; from then on only that very file can be read.
+//! right after the dialog closes; from then on only that file (see `FileId`) can be read.
 use std::{collections::HashMap, fs::{File, Metadata}, io::Read, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant, SystemTime}};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -18,12 +18,13 @@ const TTL: Duration = Duration::from_secs(30 * 60);
 const SUPPORTED: bool = cfg!(unix);
 const UNAVAILABLE: &str = "file not available";
 
-type FileId = (u64, u64); // device, inode
-/// `_pin` keeps the picked file open, so its inode number cannot be given to another
-/// file while the grant lives. Both clocks: `Instant` may stop while the machine
-/// sleeps, the wall clock can be set back.
-struct Picked { path: PathBuf, id: FileId, _pin: Option<File>, at: Instant, wall: SystemTime }
-struct Admitted { path: PathBuf, name: String, id: FileId, pin: File }
+/// Device, inode and creation time: a freed inode number may be given to a new file
+/// (ext4, tmpfs), the creation time then differs. File systems that report no creation
+/// time (some network mounts) are compared by device and inode only.
+type FileId = (u64, u64, Option<SystemTime>);
+/// Both clocks: `Instant` may stop while the machine sleeps, the wall clock can be set back.
+struct Picked { path: PathBuf, id: FileId, at: Instant, wall: SystemTime }
+struct Admitted { path: PathBuf, name: String, id: FileId }
 /// `tokens` counts issued tokens, `picks` started picks (only the newest may register).
 #[derive(Default)]
 struct Grants { tokens: u64, picks: u64, map: HashMap<String, Picked> }
@@ -45,7 +46,7 @@ fn name_ok(name: &str) -> bool {
 #[cfg(unix)]
 fn identity(m: &Metadata) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
-    (m.nlink() == 1).then(|| (m.dev(), m.ino()))
+    (m.nlink() == 1).then(|| (m.dev(), m.ino(), m.created().ok()))
 }
 #[cfg(not(unix))]
 fn identity(_: &Metadata) -> Option<FileId> { None }
@@ -77,8 +78,8 @@ fn admit(path: &Path) -> Option<Admitted> {
     if !name_ok(&name) || std::fs::symlink_metadata(path).ok()?.is_symlink() { return None; }
     let canon = std::fs::canonicalize(path).ok()?;
     if canon.file_name() != path.file_name() { return None; }
-    let (pin, id) = open_checked(&canon)?;
-    Some(Admitted { path: canon, name, id, pin })
+    let (_, id) = open_checked(&canon)?;
+    Some(Admitted { path: canon, name, id })
 }
 
 /// Reads the admitted file. The path must still be canonical and the opened
@@ -125,12 +126,12 @@ impl KnowledgeFiles {
         let mut out = Vec::new();
         if *picks != pick { return Ok(out); }
         Self::prune(map);
-        for Admitted { path, name, id, pin } in admitted {
+        for Admitted { path, name, id } in admitted {
             if map.len() >= MAX_FILES { break; }
             *counter += 1;
             let salt = { use std::hash::{BuildHasher, Hasher}; let mut h = std::collections::hash_map::RandomState::new().build_hasher(); h.write_u64(*counter); h.finish() };
             let token = format!("{salt:016x}{counter:08x}");
-            map.insert(token.clone(), Picked { path, id, _pin: Some(pin), at: Instant::now(), wall: SystemTime::now() });
+            map.insert(token.clone(), Picked { path, id, at: Instant::now(), wall: SystemTime::now() });
             out.push(PickedFile { token, name });
         }
         Ok(out)
@@ -220,7 +221,7 @@ mod tests {
     }
     #[test] fn a_grant_ends_on_either_clock() {
         let (at, wall) = (Instant::now(), SystemTime::now());
-        let p = Picked { path: PathBuf::new(), id: (0, 0), _pin: None, at, wall };
+        let p = Picked { path: PathBuf::new(), id: (0, 0, None), at, wall };
         let almost = TTL - Duration::from_secs(1);
         assert!(p.live(at + almost, wall + almost));
         assert!(!p.live(at + TTL, wall)); // wall clock held back
@@ -237,7 +238,7 @@ mod tests {
         let a = d.path().join("a.txt");
         std::fs::write(&a, b"one").unwrap();
         assert!(KnowledgeFiles::default().register(0, vec![a.clone()]).unwrap().is_empty());
-        assert!(read_picked(&std::fs::canonicalize(&a).unwrap(), (0, 0)).is_err());
+        assert!(read_picked(&std::fs::canonicalize(&a).unwrap(), (0, 0, None)).is_err());
     }
 }
 
@@ -414,17 +415,15 @@ mod unix_tests {
         assert!(s.register(old, vec![a.clone()]).unwrap().is_empty());
         assert_eq!(s.register(new, vec![a]).unwrap().len(), 1);
     }
-    #[test] fn the_picked_file_stays_open_so_its_inode_is_not_reused() {
+    #[test] fn a_reused_inode_number_is_not_the_picked_file() {
         let d = tempfile::tempdir().unwrap();
         let s = KnowledgeFiles::default();
         let a = file(d.path(), "a.txt", b"one");
         let t = one(&s, &a);
-        std::fs::remove_file(&a).unwrap();
-        file(d.path(), "a.txt", b"two"); // may get the freed inode number on ext4 without the pin
-        assert!(s.read(&t).is_err());
-        let g = s.0.lock().unwrap();
-        let held = g.map[&t]._pin.as_ref().unwrap().metadata().unwrap();
-        use std::os::unix::fs::MetadataExt;
-        assert_eq!(((held.dev(), held.ino()), held.nlink()), (g.map[&t].id, 0)); // unlinked, yet still allocated
+        let (path, (dev, ino, created)) = s.granted(&t).unwrap();
+        assert_eq!(created, std::fs::metadata(&a).unwrap().created().ok());
+        assert!(read_picked(&path, (dev, ino, created)).is_ok());
+        // same device and inode number, created at another time
+        assert!(read_picked(&path, (dev, ino, Some(SystemTime::UNIX_EPOCH))).is_err());
     }
 }

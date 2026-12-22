@@ -252,3 +252,45 @@ it('dispose gives every picked file back at once, also those still waiting for a
   expect(await picking).toEqual([])
   expect(server.selections.size).toBe(0)
 })
+
+it('a reader revoked while its select request is in flight is never kept, even if the flag is on again', async () => {
+  let on = true
+  const [a, b] = [handle('a.md', 'alpha'), handle('b.md', 'beta')]
+  const server = fakeServer()
+  const picks = [[a], [b]]
+  let h: ReturnType<typeof createKnowledgeSelectionHost>
+  let first = ''
+  let selects = 0
+  const fetchImpl = async (u: string, i: any) => {
+    const r = await server.fetchImpl(u, i)
+    if (u.endsWith('/selections') && ++selects === 2) {
+      on = false
+      await h.answer(first, 'q') // notices the flag and revokes everything
+      on = true
+    }
+    return r
+  }
+  h = createKnowledgeSelectionHost({ cfg: cfg(), companyId: 'c1', showPicker: async () => picks.shift()!, enabled: () => on, fetchImpl: fetchImpl as any, save: () => {} })
+  first = (await h.selectDocuments())[0].documentId
+  expect(await h.selectDocuments()).toEqual([])
+  expect(h.size()).toBe(0)
+  await h.dispose()
+  expect(server.selections.size).toBe(0)
+})
+
+it('a dialog opened under one session grants nothing under the next', async () => {
+  const c = cfg()
+  const server = fakeServer()
+  let closeOld!: () => void
+  const old = new Promise<void>(resolve => { closeOld = resolve })
+  const shows = [async () => { await old; return [handle('old.md', 'old session')] }, async () => [handle('new.md', 'new session')]]
+  const h = createKnowledgeSelectionHost({ cfg: c, companyId: 'c1', showPicker: () => shows.shift()!(), enabled: () => true, fetchImpl: server.fetchImpl as any, save: () => {} })
+  c.token = 'before'
+  const stale = h.selectDocuments()
+  c.token = 'tok'
+  expect(await h.selectDocuments()).toHaveLength(1)
+  closeOld()
+  expect(await stale).toEqual([])
+  expect(server.log.some(r => r.body?.content === 'old session')).toBe(false)
+  expect(h.size()).toBe(1)
+})
