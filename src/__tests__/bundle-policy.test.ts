@@ -4,6 +4,7 @@ import { policySummary, readBundlePolicy, unavailablePolicy } from "../bundle-po
 const target = { companyId: "c_demo", agentId: "a_demo", installationId: "i_demo" };
 const cfg = { apiUrl: "https://braavolabs.com/api/v1", token: "synthetic", refreshToken: "never-use" } as any;
 const manifest = JSON.stringify({ schemaVersion: "2" });
+const rev = "a".repeat(64);
 const connectors = [{ provider: "demo", scopes: ["read", "write"] }];
 const ok = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store" };
 
@@ -16,7 +17,7 @@ function serve(reply: (body: any) => { status?: number; body: object; headers?: 
 }
 
 it("asks the platform per tool with ids only and reports a restriction, never a grant", async () => {
-  const send = serve(b => ({ body: { toolName: b.toolName, effective: b.toolName.endsWith("write") ? "deny" : "require-approval", previewOnly: true } }));
+  const send = serve(b => ({ body: { toolName: b.toolName, effective: b.toolName.endsWith("write") ? "deny" : "require-approval", previewOnly: true, revision: rev } }));
   const policy = await readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send });
   expect(policy).toMatchObject({ status: "available", authorized: false, unchecked: 0 });
   expect(policy.tools.map(t => [t.toolName, t.effective])).toEqual([
@@ -27,23 +28,51 @@ it("asks the platform per tool with ids only and reports a restriction, never a 
 });
 
 it.each([
-  ["a grant-like verdict", { body: { toolName: "mcp_demo_read", effective: "allow", previewOnly: true } }],
-  ["a different tool", { body: { toolName: "mcp_demo_other", effective: "deny", previewOnly: true } }],
-  ["an extra field", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: true, accountId: "u" } }],
-  ["a non preview answer", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: false } }],
+  ["a grant-like verdict", { body: { toolName: "mcp_demo_read", effective: "allow", previewOnly: true, revision: rev } }],
+  ["a different tool", { body: { toolName: "mcp_demo_other", effective: "deny", previewOnly: true, revision: rev } }],
+  ["an extra field", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: true, revision: rev, accountId: "u" } }],
+  ["a non preview answer", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: false, revision: rev } }],
+  ["an answer without a revision", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: true } }],
+  ["an open verdict with no authority behind it", { body: { toolName: "mcp_demo_read", effective: "require-approval", previewOnly: true, revision: null } }],
+  ["a malformed revision", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: true, revision: "A".repeat(64) } }],
   ["an error", { status: 403, body: {} }],
-  ["a cacheable answer", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: true }, headers: { "Content-Type": "application/json" } }],
+  ["a cacheable answer", { body: { toolName: "mcp_demo_read", effective: "deny", previewOnly: true, revision: rev }, headers: { "Content-Type": "application/json" } }],
 ])("fails closed on %s", async (_name, out) => {
   const send = serve(() => out as any);
   await expect(readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send })).resolves.toEqual(unavailablePolicy(2));
 });
 
 it("sends nothing to another host, skips unnameable tools and rejects unsafe ids", async () => {
-  const send = serve(b => ({ body: { toolName: b.toolName, effective: "deny", previewOnly: true } }));
+  const send = serve(b => ({ body: { toolName: b.toolName, effective: "deny", previewOnly: true, revision: rev } }));
   await expect(readBundlePolicy({ ...cfg, apiUrl: "https://evil.example/api/v1" }, manifest, target, connectors, { fetchImpl: send }))
     .resolves.toEqual(unavailablePolicy(2));
   expect(send).not.toHaveBeenCalled();
   const odd = await readBundlePolicy({ ...cfg }, manifest, target, [{ provider: "a_b", scopes: ["x"] }, { provider: "demo", scopes: ["read"] }], { fetchImpl: send });
   expect(odd).toMatchObject({ status: "available", unchecked: 1 });
   await expect(readBundlePolicy({ ...cfg }, manifest, { ...target, agentId: "../x" }, connectors, { fetchImpl: send })).rejects.toThrow();
+});
+
+// The same answers must give the same revision in the CLI and the desktop app: this value stands in both test files.
+const GOLDEN = "d01aed5bf99da0707f2b5d03bd737ee6f2d9735662e0fcc9cd1bdc459c229359";
+const answers = (over: Record<string, string | null> = {}) => (b: any) => ({ body: {
+  toolName: b.toolName, effective: b.toolName.endsWith("write") ? "deny" : "require-approval", previewOnly: true,
+  revision: b.toolName in over ? over[b.toolName] : b.toolName.endsWith("write") ? null : rev } });
+
+it("pins the answer to one revision and says when it changed", async () => {
+  const send = serve(answers());
+  const first = await readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send });
+  expect(first).toMatchObject({ status: "available", revision: GOLDEN, tools: [{ revision: rev }, { revision: null }] });
+  expect(policySummary(first, false)).toContain("Policy revision " + GOLDEN);
+  await expect(readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send, expected: GOLDEN })).resolves.toEqual(first);
+  const other = "b".repeat(64);
+  const changed = await readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send, expected: other });
+  expect(changed).toEqual({ source: "platform", status: "changed", tools: [], unchecked: 2, expected: other, revision: GOLDEN, authorized: false });
+  expect(policySummary(changed, false)).toBe(`The shared policy changed. Expected revision ${other}, current revision ${GOLDEN}. Read it again before you rely on it.`);
+});
+
+it("refuses answers that moved while the package was read", async () => {
+  let count = 0;
+  const send = serve(b => answers(++count > 2 ? { mcp_demo_read: "b".repeat(64) } : {})(b));
+  await expect(readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send })).resolves.toEqual(unavailablePolicy(2));
+  expect(count).toBe(4);
 });

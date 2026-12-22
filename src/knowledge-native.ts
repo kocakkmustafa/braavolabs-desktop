@@ -2,9 +2,9 @@
 // showOpenFilePicker: macOS WKWebView, Linux WebKitGTK). The Tauri host opens
 // the OS dialog for individual .txt/.md files and hands back opaque tokens plus
 // display names; this adapter wraps each token as the file-handle shape the #185
-// reader expects. No path ever reaches the webview, nothing is enumerated, and
-// every read goes back through the host's bounded reader (name, size, UTF-8).
-import type { PickedHandle, ShowPicker } from './knowledge-picker'
+// reader expects. For a folder the host lists the names of its text files and
+// grants the ones the user ticks. No path ever reaches the webview, and every read goes back through the host's bounded reader (name, size, UTF-8).
+import type { FolderPicker, Picked, PickedHandle, ShowPicker } from './knowledge-picker'
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
 const NAME = /^[\w -]{1,100}\.(txt|md)$/i
@@ -44,21 +44,49 @@ function handleFor(invoke: Invoke, token: string, name: string): PickedHandle {
   } as PickedHandle
 }
 
-/**
- * The host-native dialog, or null outside the Tauri webview. On Windows the host
- * refuses (no file identity check there yet), so a pick yields no document.
- */
+/** The host's answer: the granted files, and how many of the chosen ones it refused. */
+function handlesFrom(invoke: Invoke, out: unknown): Picked {
+  const handles: Picked = []
+  const { files, refused } = (out ?? {}) as { files?: unknown; refused?: unknown }
+  if (typeof refused === 'number' && refused > 0) handles.refused = refused
+  for (const f of Array.isArray(files) ? files : []) {
+    const r = f as { token?: unknown; name?: unknown }
+    if (typeof r?.token !== 'string' || typeof r.name !== 'string' || !NAME.test(r.name)) continue
+    handles.push(handleFor(invoke, r.token, r.name))
+  }
+  return handles
+}
+
+/** The host-native dialog, or null outside the Tauri webview. */
 export function tauriShowPicker(scope: object = globalThis): ShowPicker | null {
   const invoke = hostInvoke(scope)
   if (!invoke) return null
+  return async () => handlesFrom(invoke, await invoke('knowledge_pick_files', { keep: [...live] }))
+}
+
+/** The host's folder dialog, or null outside the Tauri webview. */
+export function tauriFolderPicker(scope: object = globalThis): FolderPicker | null {
+  const invoke = hostInvoke(scope)
+  if (!invoke) return null
   return async () => {
-    const out = await invoke('knowledge_pick_files', { keep: [...live] })
-    const handles: PickedHandle[] = []
-    for (const f of Array.isArray(out) ? out : []) {
-      const r = f as { token?: unknown; name?: unknown }
-      if (typeof r?.token !== 'string' || typeof r.name !== 'string' || !NAME.test(r.name)) continue
-      handles.push(handleFor(invoke, r.token, r.name))
+    const out = await invoke('knowledge_open_folder', { keep: [...live] }) as { token?: unknown; files?: unknown; more?: unknown } | null
+    if (!out) return null // cancelled
+    if (typeof out.token !== 'string' || !Array.isArray(out.files)) throw new Error('unavailable')
+    const token = out.token
+    let open = true
+    return {
+      files: out.files.filter((f): f is string => typeof f === 'string' && NAME.test(f)),
+      more: out.more === true,
+      async choose(names) {
+        if (!open) return []
+        open = false // the host ends the list with this call as well
+        return handlesFrom(invoke, await invoke('knowledge_choose_files', { token, names: [...names] }))
+      },
+      close() {
+        if (!open) return
+        open = false
+        void invoke('knowledge_release_file', { token }).catch(() => undefined)
+      },
     }
-    return handles
   }
 }

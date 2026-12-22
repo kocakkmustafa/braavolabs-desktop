@@ -39,5 +39,5 @@ export function selectKnowledgeDocument(handle: DocumentHandle) {
     return null
   }
 
-  return { read, revoke, signal }
+  return { name, read, revoke, signal }
 }
