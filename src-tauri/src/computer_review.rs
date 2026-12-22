@@ -47,7 +47,7 @@ pub type Element = i32;
 pub struct Spot {
     /// The process of the window.
     pub pid: i32,
-    /// `None` when the app names no focused element.
+    /// The focused element, or the window itself when that has the focus. `None` for a scroll.
     pub element: Option<Element>,
     /// Size of the window: the same point in a resized window is another place.
     pub size: (f64, f64),
@@ -91,17 +91,22 @@ impl Place {
         self.window_id == now.window_id && self.spot.pid == now.spot.pid && self.spot.element == now.spot.element && self.field.is_some() == now.field.is_some()
     }
     /// Keys go to the element the whole system has in focus, which can be another app's panel above
-    /// the app in front. `system` is that element: its process and identity.
+    /// the app in front. `system` is that element; when nobody names it, nothing is typed or pressed.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-    pub fn has_keyboard(&self, system: Option<&(i32, Element)>) -> bool {
-        match (system, &self.field) {
-            // The element decides: a web page can live in a process of its own.
-            (Some((_, element)), Some(_)) => self.spot.element.as_ref() == Some(element),
-            (Some((pid, _)), None) => *pid == self.spot.pid,
-            // Nobody names the focus. The person was told so only when the review names no field.
-            (None, field) => field.is_none(),
-        }
+    pub fn has_keyboard(&self, system: Option<&Element>) -> bool {
+        system.is_some() && self.spot.element.as_ref() == system
     }
+}
+
+/// The reason an attempt sent nothing, when the person can do something about it: one of the fixed
+/// sentences above, never what was typed.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn why(native: &str) -> Option<&'static str> {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED].into_iter().find(|w| *w == native).or(match native {
+        "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
+        "target moved" => Some(MOVED),
+        _ => native.ends_with(" is no longer in front").then_some(MOVED),
+    })
 }
 
 /// The review as the phone shows it, sent back by the server.
@@ -130,9 +135,9 @@ pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     use crate::computer::host;
     let window = host::target_window(app).map_err(|_| NO_WINDOW)?;
     let app_name = host::running_apps().into_iter().find(|(id, _)| id == app).map(|(_, name)| name).unwrap_or_default();
-    let focus = if op == "scroll" { None } else { host::focused_field(&window)? };
-    let spot = Spot { pid: window.owner_pid, element: focus.as_ref().map(|f| f.2.clone()), size: (window.width, window.height) };
-    let field = focus.map(|(role, label, _)| Field { role, label });
+    let (field, element) = if op == "scroll" { (None, None) } else { host::focused_field(&window).map(|(field, element)| (field, Some(element)))? };
+    let spot = Spot { pid: window.owner_pid, element, size: (window.width, window.height) };
+    let field = field.map(|(role, label)| Field { role, label });
     Place { app_name, window_id: window.id, window_title: host::window_title(window.id), field, spot }.fits(op)
 }
 /// The place has the keyboard now. A scroll needs none: it goes to a point.
@@ -154,8 +159,7 @@ pub(crate) mod tests {
     }
     fn element(n: i32) -> Element {
         #[cfg(target_os = "macos")]
-        return Element(core_foundation::base::TCFType::as_CFType(&core_foundation::number::CFNumber::from(n)));
-        #[cfg(not(target_os = "macos"))]
+        let n = Element(core_foundation::base::TCFType::as_CFType(&core_foundation::number::CFNumber::from(n)));
         n
     }
     /// The note as this computer reads it.
@@ -195,10 +199,21 @@ pub(crate) mod tests {
 
     #[test]
     fn the_keyboard_must_be_in_the_place_and_not_in_a_panel_above_it() {
-        let unnamed = Place { field: None, spot: Spot { element: None, ..seen().spot }, ..seen() };
-        for (system, field, none) in [(Some((7, element(11))), true, true), (Some((7, element(12))), false, true), (Some((8, element(12))), false, false), (None, false, true)] {
-            assert_eq!((seen().has_keyboard(system.as_ref()), unnamed.has_keyboard(system.as_ref())), (field, none), "{system:?}");
+        // The same with the focus on the window itself, where the review names no field.
+        for place in [seen(), Place { field: None, ..seen() }] {
+            assert!(place.has_keyboard(Some(&element(11))));
+            assert!(!place.has_keyboard(Some(&element(12))) && !place.has_keyboard(None));
+            assert!(!Place { spot: Spot::default(), ..place }.has_keyboard(None), "nobody names the focus");
         }
+    }
+
+    #[test]
+    fn the_person_is_told_why_nothing_was_sent_in_fixed_words_only() {
+        for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), ("com.apple.Notes is no longer in front", Some(MOVED)),
+            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), ("", None)] {
+            assert_eq!(why(native), said, "{native}");
+        }
+        assert!(include_str!("lib.rs").contains("if s.outcome == \"failed\" { s.why = native.as_deref().and_then(computer_review::why); }"));
     }
 
     #[test]

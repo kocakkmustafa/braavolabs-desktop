@@ -877,6 +877,35 @@ fn an_effect_begins_once_whatever_is_repeated() {
 }
 
 #[test]
+fn a_second_request_that_is_refused_never_ends_the_first_while_it_begins() {
+    run(|| async {
+        let d = Desk::new();
+        d.next().await.unwrap();
+        let (inside, entered) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let first = s.spawn(|| d.state.attempt(|| {
+                inside.send(()).unwrap(); // the permit is taken, the attempt does not run yet
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                d.begin()
+            }));
+            entered.recv().unwrap();
+            assert_eq!(d.state.attempt(|| Err::<(), _>("no permit".to_string())).unwrap_err(), "no permit");
+            assert_eq!(first.join().unwrap(), Ok(()));
+        });
+        assert_eq!(d.state.may_go_on(), Ok(()));
+        assert_eq!(d.finish("applied").await, Some(Settled::Confirmed));
+        // Refused with nothing running: the released work is given up.
+        let d = Desk::new();
+        d.next().await.unwrap();
+        assert!(d.state.attempt(|| Err::<(), _>("no permit".to_string())).is_err());
+        assert!(d.begin().is_err());
+    });
+    let source = include_str!("../lib.rs").replace("\r\n", "\n");
+    let apply = source.split_once("async fn computer_effect_apply(").unwrap().1.split_once("\n}").unwrap().0;
+    assert!(apply.matches("executor.attempt(").count() == 2 && !apply.contains("give_up"), "both ways out of the command use it");
+}
+
+#[test]
 fn only_a_known_outcome_is_settled() {
     run(|| async {
         for (outcome, want) in [("failed", Some("failed")), ("uncertain", None), ("denied", None), ("", None)] {

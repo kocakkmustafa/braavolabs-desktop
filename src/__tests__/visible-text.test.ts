@@ -18,8 +18,8 @@ describe("the exact text", () => {
     expect(hidden(0xfffc)).toBe(true);
   });
   it("knows a text that is read in another order than it is typed", () => {
-    for (const both of ["100\u05d0200", "pay \u0645\u0631", "\u0661\u0645"]) expect(reordered(both), both).toBe(true);
-    for (const one of ["pay 100", "\u0645\u0631\u062d\u0628\u0627", "日本 5", ""]) expect(reordered(one), one).toBe(false);
+    for (const both of ["100\u05d0200", "pay \u0645\u0631", "\u0661\u0645", "\u05d0日本\u05d1", "\u05d0 क \u05d1", "\u05d0１２\u05d1"]) expect(reordered(both), both).toBe(true);
+    for (const one of ["pay 100", "\u0645\u0631\u062d\u0628\u0627", "\u0645\u0631, \u0628\u0627!\n", "日本 5", ""]) expect(reordered(one), one).toBe(false);
   });
   it("knows every character that has no picture of its own", () => {
     const blank = /[\p{Cc}\p{Zs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Cs}]/u;

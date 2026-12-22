@@ -52,8 +52,12 @@ export function visible(value: string, name = false): Piece[] {
 
 /** Letters that are written from right to left move the digits and Latin letters beside them, so what
  * is read is not the order that is typed. Such a text is shown a second time, in its own order. */
-export const reordered = (value: string): boolean =>
-  /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u.test(value) && /[0-9A-Za-z\u00c0-\u058f\u0660-\u0669\u06f0-\u06f9]/.test(value);
+export const reordered = (value: string): boolean => {
+  const rest = value.replace(rtl, "");
+  // What is left beside spaces and punctuation: letters and digits of any other writing.
+  return rest !== value && /[^\s!-/:-@[-`{-~\u00a0-\u00bf\u0300-\u036f\u2000-\u206f\u3000-\u303f]/.test(rest);
+};
+const rtl = /[\u0590-\u065f\u066a-\u06ef\u06fa-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
 
 export type Way = "down" | "up" | "right" | "left";
 /** "dx,dy" of a scroll in words. Null: not a scroll that moves, so show the value itself. */

@@ -124,8 +124,9 @@ Run the second form after every change of the contract on either side. The CI of
   yes on the phone, and the effect stays unknown until the owner abandons it.
 - A phone with an older app is given no review and can only say no. This Mac cannot see that; the start screen
   says to update the app when the phone shows nothing.
-- Nothing is typed or pressed while a password field has the focus. When macOS cannot say which field has the
-  focus, a key can still be approved: the review then says that the app names no field.
+- Nothing is typed or pressed while a password field has the focus. When the window itself
+  has the focus, a key can still be approved: the review then says that the app names no field. When macOS
+  names no focus at all (some apps offer no accessibility), neither a text nor a key is possible.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
   nothing is clicked and the step is settled as failed.
 

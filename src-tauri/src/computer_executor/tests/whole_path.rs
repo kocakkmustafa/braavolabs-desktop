@@ -82,7 +82,7 @@ async fn whole_path(mac: &mut Mac, pins: &[DispatchPin<'_>], (executor, store): 
     let mut input = asked.clone();
     let me = crate::attach_work(executor, &mut input);
     mac.state.arm_effect(&|i| dispatch::verify(pins, me.as_ref(), i, port.wall_ms()), &input)?;
-    let begin = |state: &ComputerState| state.begin_effect(&folder.join(EFFECTS), &asked, &|id, spend| executor.begin(id, spend));
+    let begin = |state: &ComputerState| executor.attempt(|| state.begin_effect(&folder.join(EFFECTS), &asked, &|id, spend| executor.begin(id, spend)));
     let permit = begin(&mac.state)?;
     let mut begun = false;
     let result = mac.act(&permit, &asked, &mut begun);

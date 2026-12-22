@@ -5999,8 +5999,6 @@ async fn computer_effect_apply(
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
     let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome, why: None };
-    // One request at a time until its attempt runs: a second one that is refused then finds it running.
-    static BEGIN: Mutex<()> = Mutex::new(());
     let audit = |s: &computer::Settlement, note: &str| {
         if let Ok(mut gate) = gov.0.lock() {
             audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{} {} {} in {}{}{}", s.approval_id, s.action_hash, input.op, input.app, if note.is_empty() { "" } else { " · " }, note), ts);
@@ -6011,12 +6009,12 @@ async fn computer_effect_apply(
     }
     // Refusals that need no permit come first: they end it without spending the effect id on disk.
     let refuse = |note: &str, reason: &str| {
-        let one = BEGIN.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = state.take_effect(&input);
-        executor.give_up();
-        drop(one);
+        let refused = executor.attempt(|| {
+            let _ = state.take_effect(&input);
+            Err(reason.to_string())
+        });
         audit(&settle("denied"), note);
-        Err(reason.to_string())
+        refused
     };
     if !computer_allow(&app).contains(&input.app) {
         return refuse("not in the allowed apps", "app no longer allowed");
@@ -6026,11 +6024,7 @@ async fn computer_effect_apply(
         return refuse("permissions", "computer permissions are not granted");
     }
     let Ok(folder) = config_dir(&app) else { return refuse("no config folder", "the effect could not be recorded; nothing was sent") };
-    let begin = || {
-        let _one = BEGIN.lock().unwrap_or_else(|e| e.into_inner());
-        state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend)).inspect_err(|_| executor.give_up())
-    };
-    let permit = match begin() {
+    let permit = match executor.attempt(|| state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend))) {
         Ok(p) => p,
         Err(e) => {
             audit(&settle("denied"), &e);
@@ -6052,7 +6046,7 @@ async fn computer_effect_apply(
         let finished = state.finish_action(&input.control_id, false, result);
         let mut s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
         // Only for the person at the computer: why nothing was sent.
-        if s.outcome == "failed" { s.why = [computer_review::MOVED, computer_review::PASSWORD].into_iter().find(|w| native.as_deref() == Some(*w)); }
+        if s.outcome == "failed" { s.why = native.as_deref().and_then(computer_review::why); }
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
         // Native signs what native saw. The webview never reports an outcome.
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }

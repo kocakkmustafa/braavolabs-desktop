@@ -759,6 +759,9 @@ pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, 
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         chunk.push(c);
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            continue; // one line end, not two
+        }
         if c.is_control() || chunk.chars().count() == 16 || chars.peek().map_or(true, |next| next.is_control()) {
             current()?; // Keep each key-down/up pair together.
             send(&std::mem::take(&mut chunk))?;
@@ -770,8 +773,8 @@ pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, 
 #[test]
 fn a_tab_or_a_line_end_is_a_part_of_its_own() {
     let mut sent = Vec::new();
-    type_chunks("name\tsecret\n\n1234567890123456é", || Ok(()), |s| { sent.push(s.to_string()); Ok(()) }).unwrap();
-    assert_eq!(sent, ["name", "\t", "secret", "\n", "\n", "1234567890123456", "é"]);
+    type_chunks("name\tsecret\n\nx\r\n1234567890123456é", || Ok(()), |s| { sent.push(s.to_string()); Ok(()) }).unwrap();
+    assert_eq!(sent, ["name", "\t", "secret", "\n", "\n", "x", "\r\n", "1234567890123456", "é"]);
     let checks = std::cell::Cell::new(0);
     type_chunks("", || { checks.set(checks.get() + 1); Ok(()) }, |_| panic!("nothing to send")).unwrap();
     assert_eq!(checks.get(), 0);
@@ -826,7 +829,6 @@ pub mod host {
         fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
         fn AXUIElementCreateSystemWide() -> CFTypeRef;
         fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
-        fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
         fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut std::ffi::c_void) -> u8;
         fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
     }
@@ -971,9 +973,9 @@ pub mod host {
         (unsafe { AXValueGetValue(v.as_CFTypeRef(), kind, out.as_mut_ptr().cast()) } != 0).then_some((out[0], out[1]))
     }
 
-    /// Process and identity of the element that has the focus in the whole system, whatever app is in
-    /// front: this is where a key goes. `None`: the system does not name it.
-    pub fn system_focus() -> Option<(i32, crate::computer_review::Element)> {
+    /// The element that has the focus in the whole system, whatever app is in front: this is where a
+    /// key goes. `None`: the system does not name it.
+    pub fn system_focus() -> Option<crate::computer_review::Element> {
         if !accessibility_granted() {
             return None;
         }
@@ -982,43 +984,45 @@ pub mod host {
             return None;
         }
         let sys = unsafe { CFType::wrap_under_create_rule(sys) };
-        let focused = ax_value(sys.as_CFTypeRef(), "AXFocusedUIElement")?;
-        let mut pid = 0;
-        (unsafe { AXUIElementGetPid(focused.as_CFTypeRef(), &mut pid) } == 0).then(|| (pid, crate::computer_review::Element(focused)))
+        ax_value(sys.as_CFTypeRef(), "AXFocusedUIElement").map(crate::computer_review::Element)
     }
 
-    /// Role, label and identity of the element that has the focus in the app of `window`, which need
-    /// not be in front. `None`: the app names no field. An error for a password field, and when the focus is
-    /// in another window than the one a person is shown.
-    pub fn focused_field(window: &WindowInfo) -> Result<Option<(String, String, crate::computer_review::Element)>, &'static str> {
-        use crate::computer_review::{NO_WINDOW, PASSWORD};
+    /// The element that has the focus in the app of `window`, which need not be in front, with its role
+    /// and label. No role and label: the window itself has the focus. An error when the app names no
+    /// focus, for a password field, and when the focus is in another window than the one a person is shown.
+    pub fn focused_field(window: &WindowInfo) -> Result<(Option<(String, String)>, crate::computer_review::Element), &'static str> {
+        use crate::computer_review::{NO_FIELD, NO_WINDOW, PASSWORD};
         if !accessibility_granted() {
-            return Ok(None);
+            return Err(NO_FIELD);
         }
         let app = unsafe { AXUIElementCreateApplication(window.owner_pid) };
         if app.is_null() {
-            return Ok(None);
+            return Err(NO_FIELD);
         }
         let app = unsafe { CFType::wrap_under_create_rule(app) };
-        let Some(focused) = ax_value(app.as_CFTypeRef(), "AXFocusedUIElement") else { return Ok(None) };
+        let focused = ax_value(app.as_CFTypeRef(), "AXFocusedUIElement").ok_or(NO_FIELD)?;
         let el = focused.as_CFTypeRef();
         let role = ax_string(el, "AXRole").unwrap_or_default();
         if role == "AXSecureTextField" || ax_string(el, "AXSubrole").as_deref() == Some("AXSecureTextField") {
             return Err(PASSWORD);
         }
-        if role.is_empty() || role == "AXWindow" || role == "AXApplication" {
-            return Ok(None);
+        if role.is_empty() || role == "AXApplication" {
+            return Err(NO_FIELD);
         }
-        let Some(inside) = ax_value(el, "AXWindow") else { return Ok(None) };
+        let itself = role == "AXWindow";
+        let inside = if itself { focused.clone() } else { ax_value(el, "AXWindow").ok_or(NO_FIELD)? };
         let (at, size) = (ax_pair(inside.as_CFTypeRef(), "AXPosition", 1), ax_pair(inside.as_CFTypeRef(), "AXSize", 2));
         let near = |a: Option<(f64, f64)>, b: (f64, f64)| a.is_some_and(|a| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0);
         if !near(at, (window.x, window.y)) || !near(size, (window.width, window.height)) {
             return Err(NO_WINDOW);
         }
+        if itself {
+            return Ok((None, crate::computer_review::Element(focused)));
+        }
         let named = |name: &str| ax_string(el, name).filter(|t| !t.trim().is_empty());
         let label = named("AXTitle").or_else(|| named("AXDescription")).or_else(|| named("AXPlaceholderValue")).unwrap_or_default();
         let role = named("AXRoleDescription").unwrap_or(role);
-        Ok(Some((role, label, crate::computer_review::Element(focused))))
+        Ok((Some((role, label)), crate::computer_review::Element(focused)))
     }
 
     /// The title of one window as the system knows it; empty when it has none.

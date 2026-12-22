@@ -231,6 +231,12 @@ describe("one dispatched turn (fake host)", () => {
     await turn({ ...opts, nothingSent }).run();
     expect(nothingSent).toHaveBeenCalledTimes(times);
   });
+  it.each([["the window or the field changed since the approval", "moved"], ["a password field has the focus", "password"], [undefined, "refused"], ["something new", "refused"]])(
+    "passes on why nothing was sent: %s", async (why, said) => {
+      const nothingSent = vi.fn();
+      await turn({ settle: answer({ why }), nothingSent }).run();
+      expect(nothingSent).toHaveBeenCalledWith(said);
+    });
   it("sends nothing when the turn ended before it began", async () => {
     const f = turn();
     f.parent.abort();

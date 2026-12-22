@@ -407,6 +407,7 @@ pub struct ExecutorState {
     generation: Arc<AtomicU64>,
     busy: Arc<tokio::sync::Mutex<()>>,
     recovering: Arc<tokio::sync::Mutex<()>>,
+    beginning: Arc<Mutex<()>>,
 }
 
 /// The offered step the user started here, as the start screen showed it.
@@ -451,6 +452,13 @@ impl ExecutorState {
             *phase = Phase::Over;
         }
         self.stop();
+    }
+
+    /// Take the permit and begin, one request at a time; a refusal gives the work up. A second request
+    /// that is refused thus finds the first either not begun or running, never in between.
+    pub fn attempt<T>(&self, begin: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _one = lock(&self.beginning);
+        begin().inspect_err(|_| self.give_up())
     }
 
     /// Claim the wanted step and wait for its released work.
