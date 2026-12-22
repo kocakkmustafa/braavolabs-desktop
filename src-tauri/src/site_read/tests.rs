@@ -158,7 +158,8 @@ fn a_revocation_survives_a_restart_and_is_checked_before_the_server_and_the_page
     run(async {
         let rig = Rig::new(Page::default()).await;
         rig.store().add(&actor("d1")).unwrap();
-        // `store()` builds a new value over the same folder each time, as a new process does.
+        // Only the file is left, as in a new process.
+        REVOKED.lock().unwrap().retain(|p| !p.starts_with(rig.dir.path()));
         let asked = Mutex::new(false);
         let check = || { *asked.lock().unwrap() = true; true };
         assert!(rig.read(&check, &target(|_| {})).await.is_err());
@@ -203,6 +204,33 @@ fn stop_ends_a_read_that_never_answers() {
         };
         let (out, ()) = futures_util::future::join(rig.read(&|| true, &permission), stopping).await;
         assert!(out.is_err() && !rig.connected());
+        assert_eq!(rig.outcomes(), ["started", "stopped"]);
+    });
+}
+
+#[test]
+fn stop_during_the_server_check_ends_the_read_even_after_a_reconnect() {
+    run(async {
+        let rig = Rig::new(Page::default()).await;
+        let check = || {
+            let conn = rig.browser.0.lock().unwrap().conn.take();
+            rig.browser.request_disconnect().unwrap();
+            rig.browser.0.lock().unwrap().conn = conn;
+            true
+        };
+        assert!(rig.read(&check, &target(|_| {})).await.is_err());
+        assert!(rig.untouched() && rig.connected());
+        assert_eq!(rig.outcomes(), ["stopped"]);
+    });
+}
+
+#[test]
+fn a_document_that_changes_while_the_script_runs_is_refused() {
+    let home = format!("{ORIGIN}/a");
+    run(async {
+        let rig = Rig::new(Page { frames: vec![frame("L1", &home), frame("L1", &home), frame("L2", &home)], ..Page::default() }).await;
+        assert!(rig.read(&|| true, &target(|_| {})).await.is_err());
+        assert!(rig.page_script_ran() && rig.connected());
         assert_eq!(rig.outcomes(), ["started", "failed"]);
     });
 }
@@ -343,6 +371,8 @@ fn revocations_are_kept_per_decision_and_listed_per_user() {
     store(dir.path()).add(&actor("d1")).unwrap();
     store(dir.path()).add(&actor("D1")).unwrap();
     store(dir.path()).add(&Actor { user_id: "u2".into(), ..actor("d9") }).unwrap();
+    // Only the files count from here, as in a new process.
+    REVOKED.lock().unwrap().retain(|p| !p.starts_with(dir.path()));
     let after_restart = store(dir.path());
     assert!(after_restart.has("d1") && after_restart.has("D1") && after_restart.has("d9") && !after_restart.has("d2"));
     assert_eq!(after_restart.list("t1", "u1").unwrap(), ["D1", "d1"]);
@@ -357,6 +387,7 @@ fn a_damaged_entry_still_counts_as_revoked() {
     let dir = tempfile::tempdir().unwrap();
     let s = store(dir.path());
     s.add(&actor("d1")).unwrap();
+    REVOKED.lock().unwrap().retain(|p| !p.starts_with(dir.path()));
     fs::write(s.0.join(digest("d1")), b"{").unwrap();
     assert!(s.has("d1"));
     assert_eq!(s.list("t1", "u1").unwrap(), Vec::<String>::new());
@@ -369,6 +400,9 @@ fn a_store_that_cannot_be_read_refuses_everything() {
     let s = store(dir.path());
     fs::write(&s.0, b"not a folder").unwrap();
     assert!(s.has("anything") && s.add(&actor("d1")).is_err() && s.list("t1", "u1").is_err());
+    // What could not be saved still holds until the app ends.
+    fs::remove_file(&s.0).unwrap();
+    assert!(store(dir.path()).has("d1") && !store(dir.path()).has("d2"));
 }
 
 #[cfg(unix)]
@@ -379,6 +413,7 @@ fn a_link_in_place_of_the_folder_or_an_entry_does_not_lift_a_revocation() {
     let s = store(dir.path());
     symlink(dir.path().join("nowhere"), &s.0).unwrap();
     assert!(s.has("d1") && s.add(&actor("d1")).is_err() && s.list("t1", "u1").is_err());
+    REVOKED.lock().unwrap().retain(|p| !p.starts_with(dir.path()));
     fs::remove_file(&s.0).unwrap();
     fs::create_dir(&s.0).unwrap();
     symlink("nowhere", s.0.join(digest("d1"))).unwrap();
@@ -394,4 +429,8 @@ fn a_ledger_line_that_cannot_be_written_is_reported() {
     crate::audit_write_line(&log, &entry).unwrap();
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     assert!(crate::audit_write_line(dir.path(), &entry).is_err());
+    // A line cut short by a full disk must not swallow the next one.
+    fs::write(&log, b"{\"seq\":9,\"summary\":\"\xc2").unwrap();
+    crate::audit_write_line(&log, &entry).unwrap();
+    assert_eq!(crate::max_seq_in_log(&crate::read_ledger(&log).unwrap()), 1);
 }

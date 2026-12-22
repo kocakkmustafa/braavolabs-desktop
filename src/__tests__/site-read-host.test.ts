@@ -227,3 +227,24 @@ it("a revocation that cannot be saved holds here, reaches the server and is reco
   expect(await host.checkAndRead(target, live())).toBeNull();
   expect(check).not.toHaveBeenCalled();
 });
+
+it("a read whose ports never answer ends when the permission expires", async () => {
+  const s = setup({ check: () => new Promise<boolean>(() => {}) });
+  const soon = { ...(target as object), expiresAt: Date.now() + 30 } as never;
+  expect(await s.host.checkAndRead(soon, live())).toBeNull();
+  expect(s.audit.mock.calls.map((c) => c[0].outcome)).toEqual(["expired"]);
+});
+
+it("an aborted read is not recorded as a revocation", async () => {
+  const caller = new AbortController();
+  const s = setup({
+    check: async () => {
+      caller.abort();
+      return true;
+    },
+  });
+  expect(await s.host.checkAndRead(target, caller.signal)).toBeNull();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(s.audit.mock.calls.map((c) => c[0].outcome)).toEqual(["failed"]);
+  expect(s.read).not.toHaveBeenCalled();
+});

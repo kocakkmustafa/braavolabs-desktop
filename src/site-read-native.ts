@@ -11,10 +11,13 @@ import {
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-/** The permission as the server states it now, without the document: principal, revisions and origin. */
+/**
+ * The permission now, without the document: principal, revisions and origin from
+ * the server, plus the client's own `what`, which the server never returns.
+ */
 export type CurrentBinding = (
   signal: AbortSignal,
-) => Promise<{ origin: string } & Record<string, unknown>>;
+) => Promise<{ origin: string; what: "dom" | "url" } & Record<string, unknown>>;
 
 export interface NativeSiteReadPorts {
   document: PinnedDocument;

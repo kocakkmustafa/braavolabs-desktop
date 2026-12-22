@@ -111,7 +111,6 @@ export function createSiteReadHost(deps: {
           what: target.what,
           outcome,
         });
-      const stopped = () => isRevoked(k) || own.signal.aborted;
       const gone = (): "revoked-local" | "expired" | null =>
         isRevoked(k)
           ? "revoked-local"
@@ -119,13 +118,29 @@ export function createSiteReadHost(deps: {
             ? "expired"
             : null;
       const own = new AbortController();
+      // Why a read ended: an abort alone is not a revocation.
+      const why = () => gone() ?? (own.signal.aborted ? "failed" : null);
       const early = gone();
       if (early || signal.aborted) {
         void log(early ?? "failed");
         return null;
       }
-      const forward = () => own.abort();
+      // One closing entry per read, also when a port never answers.
+      let closed = false;
+      const end = (outcome: SiteReadAudit["outcome"]) => {
+        if (!closed) void log(outcome);
+        closed = true;
+      };
+      const forward = () => {
+        own.abort();
+        end(why() ?? "failed");
+      };
       signal.addEventListener("abort", forward);
+      // A port that never answers must not hold a read past its permission.
+      const expiry = setTimeout(
+        forward,
+        Math.min(target.expiresAt - now() + 2, 2 ** 31 - 1),
+      );
       const set = inflight.get(k) ?? new Set<AbortController>();
       inflight.set(k, set);
       set.add(own);
@@ -137,42 +152,43 @@ export function createSiteReadHost(deps: {
       });
       const run = async (): Promise<string | null> => {
         if ((await deps.transport.check(target, own.signal)) !== true) {
-          void log("server-denied");
+          end("server-denied");
           return null;
         }
         // Revoked or expired while the server check was in flight: never touch the page.
-        const mid = stopped() ? "revoked-local" : gone();
+        const mid = why();
         if (mid) {
-          void log(mid);
+          end(mid);
           return null;
         }
         // No audit entry, no read. The entry takes time, so look again after it.
         const recorded = await log("started");
-        const late = stopped() ? "revoked-local" : gone();
+        const late = why();
         if (!recorded || late) {
-          void log(late ?? "failed");
+          end(late ?? "failed");
           return null;
         }
         const value = await deps.document.read(target, own.signal);
-        const after = stopped() ? "revoked-local" : gone();
+        const after = why();
         if (after || typeof value !== "string") {
-          void log(after ?? "failed");
+          end(after ?? "failed");
           return null;
         }
-        if (!(await log("read")) || stopped() || gone()) return null;
+        if (!(await log("read")) || why()) return null;
         return value;
       };
       try {
         return await Promise.race([
           run().catch(
             () => {
-              void log(stopped() ? "revoked-local" : "failed");
+              end(why() ?? "failed");
               return null;
             },
           ),
           aborted,
         ]);
       } finally {
+        clearTimeout(expiry);
         signal.removeEventListener("abort", forward);
         own.signal.removeEventListener("abort", wake);
         set.delete(own);

@@ -16,7 +16,7 @@ const scope = {
   actionHash: "v1:" + "a".repeat(64),
   toolName: "browser.read",
   origin: "https://example.org",
-  what: "dom",
+  what: "dom" as const,
   expiresAt: Date.now() + 600000,
 };
 const dom = { op: "read", what: "dom" } as const;

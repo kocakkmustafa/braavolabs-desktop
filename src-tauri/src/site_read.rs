@@ -10,7 +10,7 @@
 //! OFF twice: `ENABLED` is false, and the only server check in this build (`NoServerCheck`)
 //! refuses. The webview is not trusted with the answer, so the check must run in this process
 //! (platform `POST /api/v1/site-permissions/v1/check`) before the switch may change.
-use std::{collections::BTreeSet, fs, io::{ErrorKind, Write}, path::PathBuf};
+use std::{collections::BTreeSet, fs, io::{ErrorKind, Write}, path::PathBuf, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,7 +24,8 @@ const ENABLED: bool = false;
 const OFF: &str = "site reading is off";
 const REFUSED: &str = "site read refused";
 /// Longest page text handed out (UTF-16 units). A longer page is refused, never cut silently.
-const MAX_PAGE: usize = 4 * 1024 * 1024;
+/// Six bytes per escaped unit must stay under the 16 MiB frame limit of the DevTools socket.
+const MAX_PAGE: usize = 2 * 1024 * 1024;
 
 // ── what the webview may send ────────────────────────────────────────────────
 
@@ -119,6 +120,9 @@ pub struct Actor {
 /// must not be a way around a revocation.
 struct Revocations(PathBuf);
 
+/// Revocations made since the start: they hold here even when the disk refuses the file.
+static REVOKED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
 impl Revocations {
     /// Whether the folder exists. A link or anything else in its place is an error.
     fn folder(&self) -> Result<bool, String> {
@@ -131,8 +135,12 @@ impl Revocations {
 
     /// Anything found under the name, or any doubt, counts as revoked.
     fn has(&self, decision_id: &str) -> bool {
+        let file = self.0.join(digest(decision_id));
+        if REVOKED.lock().map_or(true, |made| made.contains(&file)) {
+            return true;
+        }
         match self.folder() {
-            Ok(true) => !matches!(fs::symlink_metadata(self.0.join(digest(decision_id))), Err(e) if e.kind() == ErrorKind::NotFound),
+            Ok(true) => !matches!(fs::symlink_metadata(file), Err(e) if e.kind() == ErrorKind::NotFound),
             Ok(false) => false,
             Err(_) => true,
         }
@@ -144,14 +152,16 @@ impl Revocations {
             return Err("bad revocation".into());
         }
         let unsaved = |_| "the revocation could not be saved".to_string();
+        let name = self.0.join(digest(&actor.decision_id));
+        REVOKED.lock().map_err(|_| "the revocation could not be saved")?.insert(name.clone());
         if !self.folder()? {
             fs::create_dir_all(&self.0).map_err(unsaved)?;
         }
         let text = serde_json::to_vec(actor).map_err(|e| e.to_string())?;
         let mut file = tempfile::Builder::new().prefix(".new-").tempfile_in(&self.0).map_err(unsaved)?;
         file.write_all(&text).and_then(|()| file.as_file().sync_all()).map_err(unsaved)?;
-        match file.persist_noclobber(self.0.join(digest(&actor.decision_id))) {
-            Ok(_) => {}
+        match file.persist_noclobber(name) {
+            Ok(saved) => saved.sync_all().map_err(unsaved)?,
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(unsaved(e.error)),
         }
@@ -234,11 +244,12 @@ const READ_JS: &str = r#"((origin, what, max) => {
   };
   strip(root);
   const text = root.outerHTML;
-  return text.length > max ? null : text;
+  return text.length > max ? null : text.toWellFormed();
 })"#;
 
-/// Reads the pinned document. The script world belongs to the document that is current between
-/// two equal looks at the frame tree; if the page moves on, that world is gone and nothing is read.
+/// Reads the pinned document. The script world belongs to the document that is current between two
+/// equal looks at the frame tree. World numbers can repeat in another renderer process, so a third
+/// look after the script refuses an answer that may come from the next document.
 async fn read_pinned(conn: &mut CdpConnection, target: &Target) -> PageAnswer<String> {
     let Some((frame, before)) = top_document(conn, &target.origin).await? else { return Ok(None) };
     if before != target.document_id {
@@ -256,6 +267,9 @@ async fn read_pinned(conn: &mut CdpConnection, target: &Target) -> PageAnswer<St
         return Ok(None);
     }
     let Some(value) = out["result"]["value"].as_str() else { return Ok(None) };
+    if top_document(conn, &target.origin).await?.map(|d| d.1).as_ref() != Some(&target.document_id) {
+        return Ok(None);
+    }
     if target.what == What::Url && origin_of(value).as_deref() != Some(&target.origin) {
         return Ok(None);
     }
@@ -336,13 +350,18 @@ async fn read_page<C: ServerCheck>(deps: &Deps<'_, C>, target: &Target) -> Resul
         let _ = note(outcome);
         Err(REFUSED.into())
     };
+    // Stop also ends a read that waits for the server, even when the page is connected again.
+    let epoch = deps.browser.stop_epoch()?;
     let ended = || {
         if deps.revocations.has(&target.decision_id) {
             return Some("revoked-local");
         }
         let now = (deps.now)();
         // 0 is a clock that cannot be read.
-        (now == 0 || target.expires_at <= now).then_some("expired")
+        if now == 0 || target.expires_at <= now {
+            return Some("expired");
+        }
+        (deps.browser.stop_epoch() != Ok(epoch)).then_some("stopped")
     };
     if let Some(why) = ended() {
         return refuse(why);
