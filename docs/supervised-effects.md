@@ -37,6 +37,8 @@ A dispatch that is refused means: no input and no settlement.
   same dispatch can then be armed again within its 60 s; it still runs at most once.
 - One approval id arms once per app run, which is stricter than the contract (one use per effect id): the
   same step dispatched again after a failure needs a new approval id or a restart.
+- A click whose own hover changes the picture is stopped before the button goes down, but the pointer has
+  moved, so it counts as unknown and is not settled: the owner has to abandon it.
 - A click's `value` is the number of the picture in the session, not its content. The signed effect does
   not name the control session or the picture's hash, so number 1 of a new session also matches. Binding
   the picture needs a contract change on the platform.

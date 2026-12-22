@@ -290,7 +290,7 @@ impl EffectLedger {
         if permit.expires <= now || permit.expires > now + Duration::from_secs(PERMIT_MAX_SECS) {
             return Err("permit window is invalid");
         }
-        if self.permit.as_ref().is_some_and(|p| p.expires > now) {
+        if self.permit.as_ref().is_some_and(|p| !p.deadline().passed()) {
             return Err("another effect is pending");
         }
         // An expired, never-taken permit is retired for good, not silently overwritten, and
@@ -1027,6 +1027,13 @@ mod tests {
         p.expires_wall_ms = crate::computer_dispatch::wall_ms();
         l.arm(p).unwrap();
         assert_eq!(l.take("c1", "com.apple.Notes", "click", Some(4), Some(5), Some("r1")).unwrap_err(), "approval expired");
+        // Nor does one that was never taken block the next effect after waking up.
+        let (mut asleep, mut next) = (permit(30), permit(30));
+        (asleep.approval_id, asleep.effect_id) = ("a2".into(), "e2".into());
+        asleep.expires_wall_ms = crate::computer_dispatch::wall_ms();
+        (next.approval_id, next.effect_id) = ("a3".into(), "e3".into());
+        l.arm(asleep).unwrap();
+        l.arm(next).unwrap();
     }
 
     #[test]
