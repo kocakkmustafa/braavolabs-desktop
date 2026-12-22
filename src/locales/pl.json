@@ -1043,5 +1043,5 @@
   "receipt.match.stepsOver": "Kroki zapisują więcej niż uruchomienie: {amount}",
   "receipt.match.unavailable": "Zgodność niedostępna",
   "bundlePolicy.revision": "Rewizja zasad {revision}",
-  "bundlePolicy.changed": "Wspólne zasady uległy zmianie. Oczekiwana rewizja {expected}, bieżąca rewizja {revision}. Odczytaj je ponownie, zanim na nich polegniesz."
+  "bundlePolicy.changed": "Wspólne zasady uległy zmianie. Oczekiwana rewizja {expected}, bieżąca rewizja {revision}. Odczytaj je ponownie, zanim zaczniesz na nich polegać."
 }

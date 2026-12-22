@@ -87,8 +87,21 @@ it("reads the shared policy only on request and keeps it a restriction", async (
     expect(output.textContent).not.toContain(shown);
     // Another target was never seen, so nothing can have changed.
     installation.children[0].value = "i_other";
+    installation.children[0].oninput();
+    expect(output.textContent).not.toContain("Blocked");
     await button.onclick();
     expect(output.textContent).toContain("demo · read · Blocked");
+    // Back to the first target: what was seen there still counts.
+    revision = "c".repeat(64);
+    installation.children[0].value = "i_demo"; installation.children[0].oninput();
+    await button.onclick();
+    expect(output.textContent).toContain("The shared policy changed.");
+    // An id edited during a read drops the answer, which was for the other id.
+    const late = button.onclick();
+    installation.children[0].value = "i_third"; installation.children[0].oninput();
+    await late;
+    expect(output.textContent).not.toMatch(/Shared policy|Policy revision/);
+    expect(output.textContent).toContain("demo");
   } finally {
     vi.unstubAllGlobals();
   }
