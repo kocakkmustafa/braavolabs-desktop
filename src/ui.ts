@@ -297,12 +297,13 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Each callback belongs to one workspace or companion registration.
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
-    activeReceiptAbort?.();
-    activeRoomAbort?.();
-    activeProfileAbort?.();
-    activeWebhookAbort?.();
-    activeBudgetAbort?.();
-    activeLibraryAbort?.();
+    for (const abort of [activeReceiptAbort, activeRoomAbort, activeProfileAbort, activeWebhookAbort, activeBudgetAbort, activeLibraryAbort]) {
+      try {
+        abort?.();
+      } catch {
+        // One view that fails to close must not keep the rest of Stop from running.
+      }
+    }
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
     const approvals = settleAllApprovals({ approved: false });

@@ -300,7 +300,8 @@ it("keeps the keyboard focus through a save and moves it to the remove question"
 
 it("Stop everything reaches the block, and it is mounted only behind the flag", () => {
   const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
-  expect(ui).toMatch(/activeWebhookAbort\?\.\(\);\n\s+activeBudgetAbort\?\.\(\);/);
+  // What Stop does with it is run for real in kill-everything-daemon.test.ts.
+  expect(ui).toMatch(/for \(const abort of \[[^\]]*\bactiveBudgetAbort\b[^\]]*\]\)/);
   expect(ui).toContain("const scopeBudgets = cfg.token && scopeBudgetsEnabled()");
   expect(ui).toContain("activeBudgetAbort = scopeBudgets?.close;");
 });
