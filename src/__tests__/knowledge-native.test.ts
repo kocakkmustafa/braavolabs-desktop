@@ -39,9 +39,10 @@ describe('tauri native knowledge picker', () => {
     const picked = [
       { token: 't1', name: 'a.txt' }, { token: 't2', name: '../evil.txt' }, { token: 7, name: 'b.txt' },
       { token: 't3', name: 'c.pdf' }, null, { token: 't4', name: 'd.md' }, { token: 't5', name: 'e.md' },
+      { token: 't6', name: 'f.md' }, { token: 't7', name: 'g.md' },
     ]
     const readers = await pickKnowledgeDocuments(tauriShowPicker(host(files, picked).scope))
-    expect(readers).toHaveLength(3)
+    expect(readers).toHaveLength(4) // t1, t4, t5, t6; t7 is over the cap
   })
 
   it('cancel, host error or a non-list answer yields no reader', async () => {
