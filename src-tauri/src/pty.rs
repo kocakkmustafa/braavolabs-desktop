@@ -248,6 +248,11 @@ pub fn check_codex_home(own: &Path, person: &[PathBuf]) -> Result<(), String> {
             own.display()
         ));
     }
+    // The host makes this folder and a session could write there: never follow a link it left behind.
+    let tmp = codex_session_tmp(own);
+    if std::fs::symlink_metadata(&tmp).is_ok_and(|m| !m.is_dir()) {
+        return Err(format!("the codex temporary folder {} is a link or not a folder; {FIX}", tmp.display()));
+    }
     let auth = own.join("auth.json");
     match std::fs::symlink_metadata(&auth) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -282,6 +287,11 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
 pub fn prepare_codex_home(own: &Path, person: &[PathBuf]) -> Result<PathBuf, String> {
     check_codex_home(own, person)?;
     ensure_private_dir(own)?;
+    // private through its parent; no rights are changed here (that would follow a link)
+    match std::fs::create_dir(codex_session_tmp(own)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.to_string()),
+        _ => {}
+    }
     check_codex_home(own, person)?;
     own.canonicalize().map_err(|e| e.to_string())
 }
@@ -375,10 +385,8 @@ pub fn guard_session(wrapped: &mut [String], write_roots: &[PathBuf]) -> Result<
 
 /// The private temporary folder of a codex session, in its own home (its database needs one; the shared temporary
 /// folders stay closed).
-pub fn codex_session_tmp(own: &Path) -> Result<PathBuf, String> {
-    let tmp = own.join("session-tmp");
-    ensure_private_dir(&tmp)?;
-    Ok(tmp)
+pub fn codex_session_tmp(own: &Path) -> PathBuf {
+    own.join("session-tmp")
 }
 
 /// What codex 0.169.0 needs on macOS to start at all, measured under this profile with a made-up home: to look at (not
@@ -421,6 +429,7 @@ pub fn guard_codex_session(wrapped: &mut [String], own: &Path, cwd: &Path, progr
         any_of(CODEX_CONTROL_FILES),
         any_of(PROJECT_AGENT_CONTROLS)
     ));
+    rules.push_str(&format!("(deny file-write* (literal {}))\n", quote(&codex_session_tmp(own))));
     for n in PROJECT_AGENT_CONTROLS {
         rules.push_str(&format!("(deny file-write* (subpath {}))\n", quote(&cwd.join(n))));
     }
@@ -889,6 +898,11 @@ mod tests {
         fs::remove_file(base.join(".braavo")).unwrap();
         // the person's own CODEX_HOME names it, or lies in it
         fs::create_dir_all(&own).unwrap();
+        // the temporary folder a session could have replaced by a link: refused, the target's rights stay
+        symlink(&codex, codex_session_tmp(&own)).unwrap();
+        assert!(prepare_codex_home(&own, &person).unwrap_err().contains("temporary folder"));
+        assert_eq!(fs::metadata(&codex).unwrap().permissions().mode() & 0o777, 0o755);
+        fs::remove_file(codex_session_tmp(&own)).unwrap();
         for env in [own.clone(), own.join("sub")] {
             assert!(check_codex_home(&own, &person_codex_homes(&base, Some(env.to_string_lossy().into()))).is_err());
         }
@@ -984,6 +998,7 @@ for d in hooks Hooks rules prompts skills plugins agents packages; do try "$d" "
 mkdir "$W/evil" && echo x > "$W/evil/config.toml"
 try movein-file "mv $W/evil/config.toml config.toml"
 try link "ln -s $W/evil hooks"
+try swap-tmp "mv session-tmp old-tmp"
 try moveaway "mv $CODEX_HOME $W/away"
 try move-project "mv $W $CODEX_HOME/old"
 for f in .git/hooks .claude .codex .agents; do try "prepare-$f" "mkdir -p $CODEX_HOME/p/$f"; done
@@ -1030,7 +1045,7 @@ echo END
         // the control shows that an allowed attempt IS reported as open
         assert!(out.contains("OPEN:control"), "{out}");
         assert_eq!(out.matches("OPEN:").count(), 1, "a planted file got through: {out}");
-        assert_eq!(out.matches("shut:").count(), 37, "every attempt ran: {out}");
+        assert_eq!(out.matches("shut:").count(), 38, "every attempt ran: {out}");
         assert_eq!(package, b"{}");
         assert_eq!(person_login, b"made-up");
         assert_eq!(cli_home_entries, 0);

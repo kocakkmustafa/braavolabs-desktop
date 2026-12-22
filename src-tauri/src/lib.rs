@@ -2454,7 +2454,7 @@ fn pty_spawn(
     ];
     if let Some(h) = &codex_home {
         env.push(("CODEX_HOME".to_string(), h.to_string_lossy().into_owned()));
-        let tmp = pty::codex_session_tmp(h)?.to_string_lossy().into_owned();
+        let tmp = pty::codex_session_tmp(h).to_string_lossy().into_owned();
         env.push(("TMPDIR".to_string(), tmp.clone()));
         env.push(("SQLITE_TMPDIR".to_string(), tmp));
     }
