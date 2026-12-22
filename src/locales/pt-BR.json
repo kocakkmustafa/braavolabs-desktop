@@ -646,6 +646,8 @@
   "inbox.cost.default": "BYOK padrão",
   "inbox.cost.fallback": "BYOK de reserva",
   "inbox.cost.tenant": "Organização",
+  "inbox.cost.member": "Membro",
+  "inbox.cost.memberKey": "Chave própria do membro",
   "inbox.title": "Caixa de entrada",
   "inbox.close": "Fechar",
   "inbox.approve": "Aprovar",

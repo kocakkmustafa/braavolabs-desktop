@@ -136,6 +136,16 @@ describe("optional run cost observations", () => {
     ]);
   });
 
+  it("names a turn paid with a member's own key", async () => {
+    expect(await rows({ ...info, sources: [{ ...source, keySource: "member", payer: "member" }] })).toEqual([
+      ["job", "Recently observed · Model deepseek-chat · Key source Member's own key · Payer responsibility Member"],
+    ]);
+  });
+
+  it.each([{ keySource: "member" }, { payer: "member" }, { keySource: "member", payer: "unknown" }])(
+    "hides a member turn that names another payer or key %#", async fields =>
+      expect(await rows({ ...info, sources: [{ ...source, ...fields }] })).toEqual([]));
+
   it("defaults off", async () => expect(await rows(info, null)).toEqual([]));
   it.each([undefined, { ...info, version: "v2" }, { ...info, status: "unknown" },
     { ...info, sources: Array(17).fill(source) },
