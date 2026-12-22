@@ -79,7 +79,11 @@ export function createKnowledgeControls(o: Opts) {
       const name = el('bdi', 'knowledge-name'); name.textContent = host?.name(id) ?? ''
       const stop = el('button'); stop.type = 'button'; stop.textContent = t('knowledge.remove')
       stop.disabled = busy
-      stop.addEventListener('click', () => { void host?.revoke(id).then(render); render() })
+      stop.addEventListener('click', () => { 
+        const gone = host?.revoke(id).then(render)
+        closing = Promise.all([closing, gone]) // the server frees the place only then
+        render()
+      })
       row.append(label, name, stop)
       list.append(row)
     }

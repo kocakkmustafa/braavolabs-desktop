@@ -999,6 +999,7 @@
   "knowledge.failed": "Setidaknya satu permintaan gagal. Periksa koneksi dan status masuk Anda, lalu coba lagi.",
   "knowledge.refused": "Setidaknya satu berkas tidak dapat digunakan. Yang diizinkan: berkas .txt dan .md berisi teks, hingga 64 KB, dengan nama yang hanya memuat huruf a–z, angka, spasi, - dan _. Jika berkas baru saja berubah, pilih lagi. Maksimal 4 berkas dapat digunakan sekaligus.",
   "knowledge.denied": "Dokumen tidak diterima untuk perusahaan ini. Periksa ID perusahaan dan akses Anda ke perusahaan tersebut.",
+  "knowledge.full": "Keempat tempat mungkin masih terisi dokumen yang dipilih sebelumnya atau di komputer lain. Tempat itu kosong paling lambat setelah 30 menit. Setelah itu, pilih lagi.",
   "computer.stall.take": "Handing control to you is taking too long. The agent is paused. Wait, or press Stop to end the session.",
   "computer.stall.return": "Returning control to the agent is taking too long. The agent stays paused. Wait, or press Stop to end the session.",
   "computer.stall.agent": "The agent did not finish in time and this step was cancelled. Press Stop, or take control yourself.",

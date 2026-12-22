@@ -999,6 +999,7 @@
   "knowledge.failed": "완료되지 않은 요청이 있습니다. 연결과 로그인을 확인한 후 다시 시도하세요.",
   "knowledge.refused": "사용할 수 없는 파일이 있습니다. 텍스트가 있는 64KB 이하의 .txt 및 .md 파일만 사용할 수 있으며, 이름에는 a–z 문자, 숫자, 공백, -, _만 쓸 수 있습니다. 파일이 방금 변경되었다면 다시 선택하세요. 한 번에 최대 4개의 파일만 사용할 수 있습니다.",
   "knowledge.denied": "이 회사에서 문서가 승인되지 않았습니다. 회사 ID와 접근 권한을 확인하세요.",
+  "knowledge.full": "이전에 또는 다른 컴퓨터에서 선택한 문서가 아직 4개 자리를 모두 차지하고 있을 수 있습니다. 늦어도 30분 후에는 자리가 비워집니다. 그 후 다시 선택하세요.",
   "computer.stall.take": "Handing control to you is taking too long. The agent is paused. Wait, or press Stop to end the session.",
   "computer.stall.return": "Returning control to the agent is taking too long. The agent stays paused. Wait, or press Stop to end the session.",
   "computer.stall.agent": "The agent did not finish in time and this step was cancelled. Press Stop, or take control yourself.",

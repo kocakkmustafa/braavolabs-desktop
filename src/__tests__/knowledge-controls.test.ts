@@ -27,7 +27,7 @@ const cfg = () => ({ apiUrl: 'https://api.test/api/v1', token: 'tok' }) as any
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)) }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
-function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?: (id: string) => number; onDelete?: () => Promise<void>; onGrant?: (body: any) => unknown; onSelect?: () => Promise<void> } = {}) {
+function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?: (id: string) => number; onDelete?: () => Promise<void>; onGrant?: (body: any) => unknown; onSelect?: () => Promise<number | void> } = {}) {
   const log: { method: string; path: string; body: any }[] = []
   let n = 0
   const reply = (status: number, json?: unknown) => ({ status, ok: status < 400, statusText: '', json: async () => json ?? {} })
@@ -36,7 +36,7 @@ function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?
     const body = init.body ? JSON.parse(init.body) : undefined
     log.push({ method: init.method, path, body })
     if (path === '/knowledge/selections/grants' && over.onGrant?.(body)) return reply(over.onGrant(body) as number)
-    if (path === '/knowledge/selections') await over.onSelect?.()
+    if (path === '/knowledge/selections') { const code = await over.onSelect?.(); if (code) return reply(code) }
     if (path === '/knowledge/selections/grants') return reply(201, { grant: `g${++n}`.padEnd(43, 'x') })
     if (path === '/knowledge/selections') return reply(201, { documentId: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}` })
     const m = path.match(/^\/knowledge\/selections\/([^/]+)(\/answer)?$/)
@@ -287,6 +287,7 @@ describe('what the user is told', () => {
     expect(await said({ showPicker: async () => { throw new DOMException('x', 'AbortError') } })).toEqual([0, 'No document was selected.'])
     expect(await said({ showPicker: host(['a', 'b', 'c', 'd', 'e'].map(n => handle(`${n}.md`)), 0) })).toEqual([4, expect.stringMatching(/at most 4 files/i)])
     expect(await said({ onGrant: () => 404 })).toEqual([0, 'The documents were not accepted for this company. Check the company ID and your access to it.'])
+    expect(await said({ onSelect: async () => 404 })).toEqual([0, expect.stringMatching(/^All 4 places may still be taken/)])
     expect(await said({ onGrant: () => 503 })).toEqual([0, expect.stringMatching(/^At least one request did not go through/)])
     expect(await said({ showPicker: host([], 0) })).toEqual([0, 'No document was selected.'])
     expect(await said({})).toEqual([1, ''])
@@ -335,6 +336,20 @@ describe('what the user is told', () => {
     const order = server.log.map(r => `${r.method} ${r.body?.companyId ?? ''}`)
     expect(order.indexOf('DELETE ')).toBeGreaterThan(0)
     expect(order.indexOf('DELETE ')).toBeLessThan(order.indexOf('POST c2'))
+    expect(c.size()).toBe(1)
+  })
+
+  it('and a new pick waits until a removed document is dropped', async () => {
+    let dropped!: () => void
+    const gate = new Promise<void>(r => { dropped = r })
+    const { c, root, server } = mount({ onDelete: () => gate })
+    c.show(true); root.button('Pick documents').click(); await flush()
+    root.button('Stop using').click()
+    expect(root.byClass('knowledge-docs').children).toHaveLength(0) // gone from the screen at once
+    root.button('Pick documents').click(); await flush()
+    expect(server.log.filter(r => r.path.endsWith('/grants'))).toHaveLength(1)
+    dropped(); await flush()
+    expect(server.log.filter(r => r.path.endsWith('/grants'))).toHaveLength(2)
     expect(c.size()).toBe(1)
   })
 

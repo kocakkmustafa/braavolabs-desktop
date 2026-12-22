@@ -974,6 +974,7 @@
   "knowledge.failed": "Al menos una solicitud no se completó. Revisa tu conexión y tu sesión, y vuelve a intentarlo.",
   "knowledge.refused": "Al menos un archivo no se pudo usar. Se permiten archivos .txt y .md con texto, de hasta 64 KB, con solo letras a–z, dígitos, espacios, - y _ en el nombre. Si el archivo acaba de cambiar, elígelo de nuevo. Se pueden usar como máximo 4 archivos a la vez.",
   "knowledge.denied": "Los documentos no se aceptaron para esta empresa. Revisa el ID de la empresa y tu acceso a ella.",
+  "knowledge.full": "Es posible que los 4 lugares sigan ocupados por documentos elegidos antes o en otra computadora. Se liberan a más tardar en 30 minutos. Luego elige de nuevo.",
   "computer.stall.take": "Handing control to you is taking too long. The agent is paused. Wait, or press Stop to end the session.",
   "computer.stall.return": "Returning control to the agent is taking too long. The agent stays paused. Wait, or press Stop to end the session.",
   "computer.stall.agent": "The agent did not finish in time and this step was cancelled. Press Stop, or take control yourself.",
