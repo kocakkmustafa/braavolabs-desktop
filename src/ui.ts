@@ -26,6 +26,8 @@ import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
+import { scopeBudgetsEnabled } from "./scope-budgets";
+import { mountScopeBudgets } from "./scope-budgets-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
@@ -1842,10 +1844,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const killBtn = el("button", "kill-btn", t("settings.killBtn"));
   killBtn.addEventListener("click", () => void showKillDialog(deps));
   const secGov = el("div", "sheet-sec");
+  // AJS-03: server limits of projects and agents; build flag OFF, nothing mounts and nothing is sent.
+  const scopeBudgets = cfg.token && scopeBudgetsEnabled()
+    ? mountScopeBudgets({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
+    ...(scopeBudgets ? [scopeBudgets.root] : []),
   );
 
   // APP & DATA — a WORKING reduced-motion toggle + the honest telemetry line.
@@ -1911,6 +1918,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!settingsOpen || currentPage !== "connectors") profiles?.abort();
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
+    if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -3273,6 +3281,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    scopeBudgets?.close();
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();

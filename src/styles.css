@@ -2423,6 +2423,14 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
   border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); padding: var(--space-2) var(--space-3);
 }
 .sheet .key-input:focus, .sheet .mcp-args:focus, .sheet .locale-picker select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border: 0; }
+.sheet .scope-budgets-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.sheet .scope-budgets[hidden], .sheet .scope-budgets-row[hidden] { display: none; }
+.sheet .scope-budgets-row select {
+  max-width: 100%; min-width: 0; border: 0; border-radius: var(--r-ctl); height: var(--h-ctl);
+  background: var(--surface-2); color: var(--text-1); padding: 0 var(--space-3); font-size: var(--fs-small);
+}
+.sheet .scope-budgets-row select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.sheet .scope-budgets-row .key-input { width: 9rem; }
 .sheet .key-row, .sheet .mcp-row, .sheet .mcp-tool-row, .sheet .keys-sec, .sheet .mcp-sec { border: 0; background: var(--surface-card); border-radius: var(--r-card); }
 .sheet .keys-sec, .sheet .mcp-sec { background: transparent; }
 .sheet .mcp-call-btn, .sheet .key-remove { border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); }

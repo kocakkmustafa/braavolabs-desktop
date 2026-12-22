@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { invalidateSession } from "../client";
+import { makeT } from "../i18n";
+import { createScopeBudgets, scopeBudgetsEnabled, storedLimit, typedLimit } from "../scope-budgets";
+import { mountScopeBudgets } from "../scope-budgets-view";
+
+const cfg = () => ({ apiUrl: "https://braavolabs.com/api/v1", token: "tok", refreshToken: "r" }) as never;
+
+/** A small stand-in for the platform routes, with the same compare-and-set. */
+function server(o: { role?: string; cut?: boolean } = {}) {
+  const log: { method: string; path: string; body: any }[] = [];
+  const store: Record<string, unknown> = { p1: 10, p2: undefined, a1: "25.50", a2: null, a3: "2000000" };
+  const answer: { next?: { status: number; body: any } | "throw" } = {};
+  const reply = (status: number, body: unknown, cut = false) => ({
+    status, ok: status < 400, statusText: "", json: async () => body,
+    headers: { get: (n: string) => (cut && n === "X-Result-Truncated" ? "true" : null) },
+  });
+  const readable = (v: unknown) => storedLimit(v, "agent");
+  const fetchImpl = vi.fn(async (url: string, init: any): Promise<any> => {
+    const u = new URL(url), path = u.pathname.replace("/api/v1", "") + u.search;
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    log.push({ method: init.method, path, body });
+    if (path === "/users/me") return reply(200, { role: o.role ?? "ADMIN" });
+    if (path === "/companies") return reply(200, [{ id: "c1", name: "One" }]);
+    if (path === "/pipelines?companyId=c1") return reply(200, ["p1", "p2"].map(id => ({ id, name: `Project ${id}`, config: { monthlyBudgetUsd: store[id] } })), o.cut);
+    if (path === "/companies/c1/agents") return reply(200, ["a1", "a2", "a3"].map(id => ({ id, name: `Agent ${id}`, monthlyBudgetUsd: store[id] })));
+    const m = path.match(/^\/(pipelines|agents)\/(\w+)\/budget$/);
+    if (!m || init.method !== "PATCH") return reply(404, {});
+    const forced = answer.next; answer.next = undefined;
+    if (forced === "throw") throw new Error("offline");
+    if (forced) return reply(forced.status, forced.body);
+    const now = readable(store[m[2]]);
+    if ("expectedMonthlyBudgetUsd" in body && body.expectedMonthlyBudgetUsd !== now) {
+      return reply(409, { error: "x", code: "BUDGET_CHANGED", details: { monthlyBudgetUsd: now === "unreadable" ? null : now, limitReadable: now !== "unreadable" } });
+    }
+    store[m[2]] = m[1] === "agents" && body.monthlyBudgetUsd !== null ? String(body.monthlyBudgetUsd) : body.monthlyBudgetUsd;
+    return reply(200, { success: true, monthlyBudgetUsd: body.monthlyBudgetUsd });
+  });
+  return { fetchImpl, log, store, answer, patches: () => log.filter(l => l.method === "PATCH") };
+}
+
+class El {
+  children: any[] = []; text = ""; value = ""; hidden = false; disabled = false; label = ""; type = "";
+  listeners: Record<string, ((e: any) => void)[]> = {}; attrs: Record<string, string> = {}; className = "";
+  constructor(public tag: string) {}
+  set textContent(v: string) { this.text = v; }
+  get textContent(): string { return this.hidden ? "" : this.text + this.children.map(c => c.textContent).join(" "); }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  append(...n: any[]) { this.children.push(...n); }
+  replaceChildren(...n: any[]) { this.children = n; }
+  addEventListener(k: string, f: (e: any) => void) { (this.listeners[k] ??= []).push(f); }
+  fire(k: string, e: any = {}) { for (const f of this.listeners[k] ?? []) f(e); }
+  find(tag: string): El[] { return this.children.flatMap(c => [...(c.tag === tag ? [c] : []), ...c.find(tag)]); }
+}
+
+beforeEach(() => vi.stubGlobal("document", { createElement: (t: string) => new El(t) }));
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)); };
+async function view(s = server(), c = cfg()) {
+  const v = mountScopeBudgets({ t: makeT("en"), cfg: c, current: () => true, fetchImpl: s.fetchImpl as never });
+  const root = v.root as unknown as El;
+  v.open(); await settle();
+  const button = (label: string, nth = 0) => root.find("button").filter(b => b.text === label)[nth];
+  return {
+    ...s, v, root, button,
+    pick: (key: string) => { const i = root.find("select")[1]; i.value = key; i.fire("change"); },
+    type: (text: string) => { root.find("input")[0].value = text; },
+    click: async (label: string, nth = 0) => { button(label, nth).fire("click"); await settle(); },
+  };
+}
+
+it("ships OFF", () => {
+  expect(scopeBudgetsEnabled()).toBe(false);
+  vi.stubEnv("VITE_BRAAVO_AJS03_BUDGETS", "1");
+  expect(scopeBudgetsEnabled()).toBe(true);
+});
+
+it("reads stored limits without guessing", () => {
+  expect([null, undefined, 0, 12.5, 1.1, 1_000_000].map(v => storedLimit(v, "project"))).toEqual([null, null, 0, 12.5, 1.1, 1_000_000]);
+  expect(["0", "12.5", "12.50"].map(v => storedLimit(v, "agent"))).toEqual([0, 12.5, 12.5]);
+  for (const bad of [-1, NaN, 1_000_001, 0.001, 1.234, true, {}, "12"]) expect(storedLimit(bad, "project")).toBe("unreadable");
+  for (const bad of ["", "x", "-1", "1e3", "1000000.01"]) expect(storedLimit(bad, "agent")).toBe("unreadable");
+});
+
+it("an empty field is neither zero nor no limit", () => {
+  expect(["", "  "].map(typedLimit)).toEqual(["empty", "empty"]);
+  expect(["0", "25", "25,5", "$25.50"].map(typedLimit)).toEqual([0, 25, 25.5, 25.5]);
+  expect(["-1", "1.234", "1,000", "1e3", "1000001", "$", "abc"].map(typedLimit)).toEqual(Array(7).fill("invalid"));
+});
+
+it("sends the limit that was seen, and leaves out one that cannot be compared", async () => {
+  const s = server();
+  const api = createScopeBudgets({ cfg: cfg(), fetchImpl: s.fetchImpl as never });
+  expect(await api.save({ kind: "project", id: "p1" }, 20, 10)).toEqual({ kind: "saved", limit: 20 });
+  expect(await api.save({ kind: "agent", id: "a2" }, 0, null)).toEqual({ kind: "saved", limit: 0 });
+  expect(await api.save({ kind: "agent", id: "a3" }, 5, "unreadable")).toEqual({ kind: "saved", limit: 5 });
+  expect(s.patches().map(p => [p.path, p.body])).toEqual([
+    ["/pipelines/p1/budget", { monthlyBudgetUsd: 20, expectedMonthlyBudgetUsd: 10 }],
+    ["/agents/a2/budget", { monthlyBudgetUsd: 0, expectedMonthlyBudgetUsd: null }],
+    ["/agents/a3/budget", { monthlyBudgetUsd: 5 }],
+  ]);
+});
+
+it("tells the answers of the server apart", async () => {
+  const s = server();
+  const api = createScopeBudgets({ cfg: cfg(), fetchImpl: s.fetchImpl as never });
+  const ask = (status: number, body: any = {}) => { s.answer.next = { status, body }; return api.save({ kind: "agent", id: "a1" }, 1, 25.5); };
+  expect(await api.save({ kind: "agent", id: "a1" }, 1, 3)).toEqual({ kind: "changed", limit: 25.5 });
+  expect(await api.save({ kind: "agent", id: "a3" }, 1, 3)).toEqual({ kind: "changed", limit: "unreadable" });
+  expect(await ask(409, { error: "retry" })).toEqual({ kind: "busy" });
+  expect(await ask(409, { code: "BUDGET_CHANGED" })).toEqual({ kind: "unknown" });
+  expect(await ask(403)).toEqual({ kind: "forbidden" });
+  expect(await ask(404)).toEqual({ kind: "missing" });
+  expect(await ask(400)).toEqual({ kind: "invalid" });
+  expect(await ask(500)).toEqual({ kind: "unknown" });
+  expect(await ask(200, { success: true, monthlyBudgetUsd: 2 })).toEqual({ kind: "unknown" });
+});
+
+it.each(["MEMBER", "VIEWER", ""])("shows nothing and lists nothing for role %j", async role => {
+  const x = await view(server({ role }));
+  expect(x.root.hidden).toBe(true);
+  expect(x.root.children).toHaveLength(0);
+  expect(x.log.map(l => l.path)).toEqual(["/users/me"]);
+});
+
+it("asks nothing before the page opens and forgets everything when it closes", async () => {
+  const s = server();
+  const v = mountScopeBudgets({ t: makeT("en"), cfg: cfg(), current: () => true, fetchImpl: s.fetchImpl as never });
+  await settle();
+  expect(s.log).toHaveLength(0);
+  v.open(); v.open(); await settle();
+  expect(s.log.filter(l => l.path === "/users/me")).toHaveLength(1);
+  expect(v.root.hidden).toBe(false);
+  v.close();
+  expect(v.root.hidden).toBe(true);
+  expect((v.root as unknown as El).children).toHaveLength(0);
+});
+
+it("an empty field sends nothing; zero is sent as zero", async () => {
+  const x = await view();
+  expect(x.root.textContent).toContain("Current limit: $10.00 per month");
+  await x.click("Save");
+  expect(x.root.textContent).toContain("Enter an amount.");
+  expect(x.patches()).toHaveLength(0);
+  x.type("0"); await x.click("Save");
+  expect(x.patches().map(p => p.body)).toEqual([{ monthlyBudgetUsd: 0, expectedMonthlyBudgetUsd: 10 }]);
+  expect(x.root.textContent).toContain("Limit 0: paid calls are off");
+});
+
+it("another administrator's change is shown and only a second click overwrites it", async () => {
+  const x = await view();
+  x.store.p1 = 7;
+  x.type("50"); await x.click("Save");
+  expect(x.store.p1).toBe(7);
+  expect(x.root.textContent).toContain("Current limit: $7.00 per month");
+  expect(x.root.textContent).toContain("changed by someone else");
+  expect(x.root.find("input")[0].value).toBe("50");
+  await x.click("Save");
+  expect(x.store.p1).toBe(50);
+  expect(x.patches()[1].body.expectedMonthlyBudgetUsd).toBe(7);
+});
+
+it("removing a limit needs a second, separate click", async () => {
+  const x = await view();
+  x.pick("agent:a1");
+  await x.click("Remove limit");
+  expect(x.patches()).toHaveLength(0);
+  expect(x.root.textContent).toContain("Remove the monthly limit of Agent a1?");
+  await x.click("Remove limit", 1);
+  expect(x.patches().map(p => p.body)).toEqual([{ monthlyBudgetUsd: null, expectedMonthlyBudgetUsd: 25.5 }]);
+  expect(x.root.textContent).toContain("No monthly limit");
+  expect(x.button("Remove limit").disabled).toBe(true);
+});
+
+it("choosing another item drops the typed amount and the open question", async () => {
+  const x = await view();
+  x.type("50"); await x.click("Remove limit");
+  x.pick("agent:a1");
+  expect(x.root.find("input")[0].value).toBe("");
+  expect(x.root.textContent).not.toContain("Remove the monthly limit of");
+});
+
+it("repairs an unreadable limit, but not one somebody repaired meanwhile", async () => {
+  const x = await view();
+  x.pick("agent:a3");
+  expect(x.root.textContent).toContain("cannot be read");
+  x.store.a3 = "9";
+  x.type("5"); await x.click("Save");
+  expect(x.patches()).toHaveLength(0);
+  expect(x.root.textContent).toContain("Current limit: $9.00 per month");
+  await x.click("Save");
+  expect(x.patches().map(p => p.body)).toEqual([{ monthlyBudgetUsd: 5, expectedMonthlyBudgetUsd: 9 }]);
+});
+
+it("a lost answer is not reported as saved, and the repeat cannot overwrite blindly", async () => {
+  const x = await view();
+  x.type("50"); x.answer.next = "throw"; await x.click("Save");
+  expect(x.root.textContent).toContain("No clear answer");
+  expect(x.root.textContent).not.toContain("Saved.");
+  await x.click("Save");
+  expect(x.patches()[1].body.expectedMonthlyBudgetUsd).toBe(10);
+});
+
+it("one write at a time, and a new session drops the late answer", async () => {
+  const c = cfg();
+  const x = await view(server(), c);
+  x.type("50");
+  x.button("Save").fire("click"); x.button("Save").fire("click");
+  invalidateSession(c);
+  await settle();
+  expect(x.patches().length).toBeLessThanOrEqual(1);
+  expect(x.root.textContent).not.toContain("Saved.");
+});
+
+it("says when the list is cut", async () => {
+  expect((await view(server({ cut: true }))).root.textContent).toContain("only the newest 100");
+  expect((await view()).root.textContent).not.toContain("only the newest 100");
+});
