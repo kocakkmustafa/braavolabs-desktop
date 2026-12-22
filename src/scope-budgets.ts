@@ -1,7 +1,8 @@
 // AJS-03 (BRA-233): monthly limits of the server's projects and agents.
 // The server decides who may write (billing:budget, ADMIN and above) and what is
 // valid; this client only sends the limit the user saw together with the new one
-// (compare-and-set), so another administrator's change is never overwritten.
+// (compare-and-set), so another administrator's change is not overwritten. Only a
+// stored limit that cannot be read cannot be compared; the view reads it again first.
 // The daemon's own company budgets (company-panel) are a different thing.
 import { ApiError, apiFetch, apiFetchWithHeaders, type RequestOpts } from "./client";
 import type { Config } from "./config";

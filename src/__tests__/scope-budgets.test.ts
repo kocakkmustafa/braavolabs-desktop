@@ -58,8 +58,10 @@ class El {
 }
 
 beforeEach(() => vi.stubGlobal("document", { createElement: (t: string) => new El(t) }));
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
+/** Past the short pause that follows "changed by someone else". */
+const later = () => { const at = Date.now() + 2000; vi.spyOn(Date, "now").mockReturnValue(at); };
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)); };
 async function view(s = server(), c = cfg(), current = () => true) {
   const v = mountScopeBudgets({ t: makeT("en"), cfg: c, current, fetchImpl: s.fetchImpl as never });
@@ -160,7 +162,12 @@ it("another administrator's change is shown and only a second click overwrites i
   expect(x.root.textContent).toContain("Current limit: $7.00 per month");
   expect(x.root.textContent).toContain("changed by someone else");
   expect(x.root.find("input")[0].value).toBe("50");
+  // A click or Enter that was already on its way does nothing.
   await x.click("Save");
+  x.root.find("input")[0].fire("keydown", { key: "Enter", preventDefault() {} }); await settle();
+  expect(x.store.p1).toBe(7);
+  expect(x.patches()).toHaveLength(1);
+  later(); await x.click("Save");
   expect(x.store.p1).toBe(50);
   expect(x.patches()[1].body.expectedMonthlyBudgetUsd).toBe(7);
 });
@@ -194,6 +201,8 @@ it("repairs an unreadable limit, but not one somebody repaired meanwhile", async
   expect(x.patches()).toHaveLength(0);
   expect(x.root.textContent).toContain("Current limit: $9.00 per month");
   await x.click("Save");
+  expect(x.patches()).toHaveLength(0);
+  later(); await x.click("Save");
   expect(x.patches().map(p => p.body)).toEqual([{ monthlyBudgetUsd: 5, expectedMonthlyBudgetUsd: 9 }]);
 });
 
@@ -242,6 +251,14 @@ it("closing (also by Stop everything) between the re-read and the write sends no
   expect(x.button("Save").disabled).toBe(false);
 });
 
+it("a held key does not press a button again", async () => {
+  const x = await view(), stopped = vi.fn();
+  x.button("Save").fire("keydown", { key: "Enter", repeat: false, preventDefault: stopped });
+  expect(stopped).not.toHaveBeenCalled();
+  x.button("Save").fire("keydown", { key: "Enter", repeat: true, preventDefault: stopped });
+  expect(stopped).toHaveBeenCalledTimes(1);
+});
+
 it("sends nothing while the workspace is stopping", async () => {
   let ok = true;
   const x = await view(server(), cfg(), () => ok);
@@ -281,7 +298,7 @@ it("keeps the keyboard focus through a save and moves it to the remove question"
   expect(at()).toBe(x.root.find("input")[0]);
 });
 
-it("Stop everything and sign-out reach the block, and it is mounted only behind the flag", () => {
+it("Stop everything reaches the block, and it is mounted only behind the flag", () => {
   const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
   expect(ui).toMatch(/activeWebhookAbort\?\.\(\);\n\s+activeBudgetAbort\?\.\(\);/);
   expect(ui).toContain("const scopeBudgets = cfg.token && scopeBudgetsEnabled()");

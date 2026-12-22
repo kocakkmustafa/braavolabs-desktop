@@ -6,6 +6,7 @@ import type { Config } from "./config";
 import { formatUsd } from "./i18n";
 import { createScopeBudgets, typedLimit, type ScopeLimit, type ScopeRow } from "./scope-budgets";
 
+const QUIET_MS = 1000;
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
 export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean; fetchImpl?: RequestOpts["fetchImpl"] }) {
@@ -39,6 +40,9 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
 
   function build(api: ReturnType<typeof createScopeBudgets>, live: () => boolean) {
     let busy = false;
+    /** After "changed by someone else": a click already on its way (double click, held key) must not overwrite. */
+    let quietUntil = 0;
+    const ready = () => !busy && live() && Date.now() >= quietUntil;
     let rows: ScopeRow[] = [];
 
     const head = el("div", "set-meta");
@@ -50,7 +54,8 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
     input.placeholder = "USD"; input.setAttribute("aria-label", t("panel.budget"));
     const button = (label: string, run: () => void, cls = "set-btn") => {
       const b = el("button", cls, label); b.type = "button";
-      b.addEventListener("click", () => { if (!busy && live()) run(); });
+      b.addEventListener("click", () => { if (ready()) run(); });
+      b.addEventListener("keydown", e => { if (e.repeat) e.preventDefault(); });
       return b;
     };
     const save = button(t("panel.budgetSave"), () => submit(), "set-btn primary");
@@ -146,7 +151,7 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
         if (!live()) return;
         const fresh = rows.find(r => keyOf(r) === key);
         if (!fresh) { say("scopeBudget.missing"); return; }
-        if (fresh.limit !== "unreadable") { say("scopeBudget.changed"); return; }
+        if (fresh.limit !== "unreadable") { quietUntil = Date.now() + QUIET_MS; say("scopeBudget.changed"); return; }
       }
       const res = await api.save(seen, next, seen.limit);
       if (!live()) return;
@@ -156,13 +161,14 @@ export function mountScopeBudgets(d: { t: T; cfg: Config; current: () => boolean
       }
       // The limit is already the wanted one, e.g. the repeat of a save whose answer was lost.
       const done = res.kind === "changed" && res.limit === next;
+      if (res.kind === "changed" && !done) quietUntil = Date.now() + QUIET_MS;
       say(`scopeBudget.${done ? "saved" : res.kind === "unknown" ? "failed" : res.kind}`);
     });
 
     input.addEventListener("keydown", e => {
       if (e.key !== "Enter" || e.isComposing || e.repeat) return;
       e.preventDefault();
-      if (!busy && live()) submit();
+      if (ready()) submit();
     });
     company.addEventListener("change", () => void load());
     item.addEventListener("change", () => { input.value = ""; say(); askRemove(false); sync(); });
