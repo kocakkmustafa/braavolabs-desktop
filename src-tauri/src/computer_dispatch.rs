@@ -147,10 +147,10 @@ impl StepInput {
             "click" => value.len() <= 16 && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit()),
             "type" => value.encode_utf16().count() <= 65_536,
             "key" => crate::computer::is_signed_combo(value),
-            "scroll" => value.split_once(',').is_some_and(|(x, y)| [x, y].iter().all(|n| n.parse::<i64>().is_ok_and(|v| v.abs() <= 5_000 && v.to_string() == **n))),
+            "scroll" => value.split_once(',').is_some_and(|(x, y)| [x, y].iter().all(|n| n.parse::<i64>().is_ok_and(|v| v.unsigned_abs() <= 5_000 && v.to_string() == **n))),
             _ => false,
         };
-        self.v == Some(VERSION) && self.png_sha256.is_some() == click && self.png_sha256.as_deref().map_or(true, is_sha256)
+        self.kind == "computer.effect" && self.v == Some(VERSION) && self.png_sha256.is_some() == click && self.png_sha256.as_deref().map_or(true, is_sha256)
             && on_screen(self.x) && on_screen(self.y) && !value.is_empty() && fits
             && (1..=200).contains(&self.approval_id.encode_utf16().count()) && self.action_hash.strip_prefix("v1:").is_some_and(is_sha256)
             && (1..=200).contains(&self.app.len()) && self.app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
@@ -504,7 +504,7 @@ pub(crate) mod tests {
         // A signed step of another kind never becomes a native effect.
         let mut input = effect();
         input.dispatch = Some(signed(&key, &me(), &effect(), NOW, |v| v["step"]["input"]["kind"] = "shell".into()));
-        assert_eq!(check(&key, &input, NOW).unwrap_err(), "the effect differs from the signed dispatch");
+        assert_eq!(check(&key, &input, NOW).unwrap_err(), OLD_STEP);
         // An empty value and no value are different approvals.
         let mut none = effect();
         none.value = None;
@@ -605,7 +605,7 @@ pub(crate) mod tests {
         }
         let longer = "a".repeat(65_537);
         for (op, x, value) in [("click", Some(65_536), "1"), ("click", Some(-1), "1"), ("click", None, "1"), ("click", Some(1), "01"), ("click", Some(1), "r1"), ("click", Some(1), "12345678901234567"),
-            ("scroll", None, "0,1"), ("scroll", Some(1), "0,5001"), ("scroll", Some(1), "0,-0"), ("scroll", Some(1), "+1,0"), ("scroll", Some(1), "1"), ("scroll", Some(1), "1,2,3"),
+            ("scroll", None, "0,1"), ("scroll", Some(1), "0,5001"), ("scroll", Some(1), "-9223372036854775808,0"), ("scroll", Some(1), "0,-0"), ("scroll", Some(1), "+1,0"), ("scroll", Some(1), "1"), ("scroll", Some(1), "1,2,3"),
             ("type", Some(1), "a"), ("type", None, ""), ("type", None, longer.as_str()), ("drag", None, "a"),
             ("key", None, "shift+cmd+s"), ("key", None, "CMD+s"), ("key", None, "cmd+cmd+s"), ("key", None, "cmd"), ("key", None, "cmd+"), ("key", None, "s+cmd"), ("key", None, "cmd+space"), ("key", None, "cmd+ctrl+q")] {
             assert_eq!(allowed(op, x, value), Err(OLD_STEP), "{op} {x:?} {}", value.len());

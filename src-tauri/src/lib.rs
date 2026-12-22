@@ -5548,7 +5548,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     let (pw, ph) = (win.width, win.height);
                     // Hashed here, never by the webview. Without a picture the preview still serves
                     // the person at the computer, but no phone approval can name it.
-                    let picture = if supervised { computer_frame::redacted(&png, f64::from(w) / pw) } else { None };
+                    // A window resized between its measure and the capture has no true scale: then no picture.
+                    let (across, down) = (f64::from(w) / pw, f64::from(h) / ph);
+                    let picture = if supervised && (across - down).abs() < 0.02 { computer_frame::redacted(&png, across) } else { None };
                     let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), picture: picture.as_ref().map(|p| p.sha256.clone()) }), picture, revision: None };
                     current()?;
                     if !host::screen_granted() { return Err("preview changed".into()); }
