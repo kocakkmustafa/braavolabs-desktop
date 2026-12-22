@@ -1071,5 +1071,7 @@
   "receipt.match.short": "potwierdzenia ponad zapisane: {amount}",
   "receipt.match.unassigned": "Zapisane bez agenta: {amount}",
   "receipt.match.stepsOver": "Kroki zapisują więcej niż uruchomienie: {amount}",
-  "receipt.match.unavailable": "Zgodność niedostępna"
+  "receipt.match.unavailable": "Zgodność niedostępna",
+  "bundlePolicy.revision": "Rewizja zasad {revision}",
+  "bundlePolicy.changed": "Wspólne zasady uległy zmianie. Oczekiwana rewizja {expected}, bieżąca rewizja {revision}. Odczytaj je ponownie, zanim zaczniesz na nich polegać."
 }

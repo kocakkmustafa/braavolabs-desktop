@@ -1046,5 +1046,7 @@
   "receipt.match.short": "comprovantes além do registrado: {amount}",
   "receipt.match.unassigned": "Registrado sem agente: {amount}",
   "receipt.match.stepsOver": "As etapas registram mais que a execução: {amount}",
-  "receipt.match.unavailable": "Conferência indisponível"
+  "receipt.match.unavailable": "Conferência indisponível",
+  "bundlePolicy.revision": "Revisão da política {revision}",
+  "bundlePolicy.changed": "A política compartilhada mudou. Revisão esperada {expected}, revisão atual {revision}. Leia novamente antes de confiar nela."
 }

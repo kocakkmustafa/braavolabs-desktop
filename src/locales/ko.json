@@ -1071,5 +1071,7 @@
   "receipt.match.short": "기록보다 많은 확인서: {amount}",
   "receipt.match.unassigned": "에이전트 없이 기록됨: {amount}",
   "receipt.match.stepsOver": "단계 기록이 실행보다 많음: {amount}",
-  "receipt.match.unavailable": "일치 정보를 가져올 수 없습니다"
+  "receipt.match.unavailable": "일치 정보를 가져올 수 없습니다",
+  "bundlePolicy.revision": "정책 리비전 {revision}",
+  "bundlePolicy.changed": "공유 정책이 변경되었습니다. 예상 리비전 {expected}, 현재 리비전 {revision}. 신뢰하기 전에 다시 읽으세요."
 }

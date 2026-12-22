@@ -1046,5 +1046,7 @@
   "receipt.match.short": "Belege über das Erfasste hinaus: {amount}",
   "receipt.match.unassigned": "Keinem Agenten zugeordnet: {amount}",
   "receipt.match.stepsOver": "Schritte erfassen mehr als der Lauf: {amount}",
-  "receipt.match.unavailable": "Abgleich nicht verfügbar"
+  "receipt.match.unavailable": "Abgleich nicht verfügbar",
+  "bundlePolicy.revision": "Richtlinienrevision {revision}",
+  "bundlePolicy.changed": "Die gemeinsame Richtlinie hat sich geändert. Erwartete Revision {expected}, aktuelle Revision {revision}. Lesen Sie sie erneut, bevor Sie sich darauf verlassen."
 }

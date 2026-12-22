@@ -1071,5 +1071,7 @@
   "receipt.match.short": "दर्ज से ज़्यादा रसीदें: {amount}",
   "receipt.match.unassigned": "बिना एजेंट के दर्ज: {amount}",
   "receipt.match.stepsOver": "चरण रन से ज़्यादा दर्ज करते हैं: {amount}",
-  "receipt.match.unavailable": "मिलान उपलब्ध नहीं"
+  "receipt.match.unavailable": "मिलान उपलब्ध नहीं",
+  "bundlePolicy.revision": "नीति संशोधन {revision}",
+  "bundlePolicy.changed": "साझा नीति बदल गई है। अपेक्षित संशोधन {expected}, वर्तमान संशोधन {revision}। इस पर भरोसा करने से पहले इसे फिर से पढ़ें।"
 }

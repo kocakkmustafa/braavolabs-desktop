@@ -1046,5 +1046,7 @@
   "receipt.match.short": "記録を超える控え: {amount}",
   "receipt.match.unassigned": "エージェント未割り当ての記録: {amount}",
   "receipt.match.stepsOver": "ステップの記録が実行より多い: {amount}",
-  "receipt.match.unavailable": "照合結果を取得できません"
+  "receipt.match.unavailable": "照合結果を取得できません",
+  "bundlePolicy.revision": "ポリシーのリビジョン {revision}",
+  "bundlePolicy.changed": "共有ポリシーが変更されました。想定リビジョン {expected}、現在のリビジョン {revision}。利用する前にもう一度読み込んでください。"
 }

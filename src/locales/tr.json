@@ -1046,5 +1046,7 @@
   "receipt.match.short": "kayıt üstü makbuz: {amount}",
   "receipt.match.unassigned": "Hiçbir ajana yazılmayan: {amount}",
   "receipt.match.stepsOver": "Adımlar çalıştırmadan fazla kaydediyor: {amount}",
-  "receipt.match.unavailable": "Eşleşme bilgisi yok"
+  "receipt.match.unavailable": "Eşleşme bilgisi yok",
+  "bundlePolicy.revision": "Politika sürümü {revision}",
+  "bundlePolicy.changed": "Ortak politika değişti. Beklenen sürüm {expected}, güncel sürüm {revision}. Güvenmeden önce yeniden okuyun."
 }
