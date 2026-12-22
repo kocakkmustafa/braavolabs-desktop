@@ -75,6 +75,8 @@ export interface DispatchContext {
   controlId: string;
   bundleId: string;
   now: number;
+  /** When native handed the work over. The windows run from then. */
+  received: number;
 }
 
 /** Null = not a released, signed effect for this computer and app: do nothing. */
@@ -83,14 +85,14 @@ export function ticketFor(released: Released, at: DispatchContext): DispatchTick
   if (!parsed.success) return null;
   const { effectId, computerId, step: { input }, proof } = parsed.data;
   if (computerId !== released.computerId || input.app !== at.bundleId) return null;
-  const expiresAtMs = Math.min(proof.expiresAtMs, at.now + 60_000, at.now + released.startWithinMs);
+  const expiresAtMs = Math.min(proof.expiresAtMs, at.received + 60_000, at.received + released.startWithinMs);
   if (!(expiresAtMs > at.now)) return null;
   return {
     approvalId: input.approvalId,
     original: { actionHash: input.actionHash },
     step: {
       computerSessionId: at.controlId, bundleId: at.bundleId, assignment: { connectionId: released.connectionId },
-      // When this turn received the work. The age of a click's picture is checked natively.
+      // Inside the turn: the pane refuses a ticket older than its turn. The age of a click's picture is checked natively.
       capturedAtMs: at.now, expiresAtMs,
     },
     effectId,
@@ -116,7 +118,7 @@ export function createDispatchTurn(deps: {
   return {
     ...native,
     async run(turn) {
-      const ticket = ticketFor(released, { controlId, bundleId, now: received });
+      const ticket = ticketFor(released, { controlId, bundleId, now: now(), received });
       if (!ticket) return { applied: 0 };
       const target = { computerSessionId: controlId, bundleId, connectionId };
       if (!await turn.verifyLocal(ticket, target, turn.signal)) return { applied: 0 };

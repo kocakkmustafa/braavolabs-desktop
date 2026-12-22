@@ -432,16 +432,16 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
         let refused = |_: reqwest::Request| -> reqwest::Response { panic!("nothing may be sent") };
         // No pairing, and one the phone has not confirmed yet.
         s.owner_fake = Some(refused);
-        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Refused);
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Again);
         s.owner_fake = Some(responder);
         review(&s, &d, &b).await;
         s.owner_fake = Some(refused);
-        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Refused);
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Again);
         s.owner_fake = Some(responder);
         call(&s, &d, &b, approve()).await.unwrap();
         call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
         s.owner_fake = Some(refused);
-        assert_eq!(executor_ask(&s, &d, &b, &at(1), "a1").await, Ask::Refused);
+        assert_eq!(executor_ask(&s, &d, &b, &at(1), "a1").await, Ask::Again);
         s.owner_fake = Some(|req| {
             assert_eq!(req.url().as_str(), format!("{BASE}/executor/v1/assignments/a1/grant"));
             assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
@@ -452,7 +452,7 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
             tauri::http::Response::builder().status(201).body("{}".to_owned()).unwrap().into()
         });
         assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1").await, Ask::Sent);
-        for (status, want) in [(409u16, Ask::Refused), (500, Ask::Sent)] {
+        for (status, want) in [(409u16, Ask::Again), (500, Ask::Again)] {
             s.owner_fake = Some(if status == 409 {
                 |_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into()
             } else {

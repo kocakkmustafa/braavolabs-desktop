@@ -615,6 +615,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     statusRequest++;
     resetSession();
     raise(null);
+    if (waiting) effects.stop();
   }
   const currentFor = (control: string, bundle: string) =>
     () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
@@ -640,15 +641,19 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     catch { return false; }
   };
   const effects = deps.dispatchPort ?? nativeDispatchPort(invoke);
-  // Outcomes an earlier run of the app could not deliver. Never an input.
-  if (effectsOn()) void invoke("computer_executor_recover").catch(() => undefined);
+  let waiting = false;
+  // Outcomes that could not be delivered earlier. Never an input.
+  const recover = () => { void invoke("computer_executor_recover").catch(() => undefined); };
+  if (effectsOn()) recover();
   async function applyDispatch(bundle: string, step: StepRef, signal: AbortSignal) {
     const control = session.id;
     const current = currentFor(control, bundle);
-    if (!effectsOn() || signal.aborted || !current()) return "denied" as const;
+    if (!effectsOn() || waiting || signal.aborted || !current()) return "denied" as const;
+    recover();
     // The phone may take minutes, so the wait comes before the turn and its 60 s. The turn checks
     // the whole pane again.
-    const released = await effects.next(control, step, signal);
+    waiting = true;
+    const released = await effects.next(control, step, signal).finally(() => { waiting = false; });
     if (!released) return "denied" as const;
     const result = !signal.aborted && current()
       ? await supervise(bundle, createDispatchTurn({ released, invoke, controlId: control, bundleId: bundle, signal, now }))

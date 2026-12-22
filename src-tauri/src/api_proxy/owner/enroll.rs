@@ -332,7 +332,7 @@ pub(in crate::api_proxy) async fn ask_grant(
         Some((lease.id.clone(), body))
     };
     let Some((id, body)) = found() else {
-        return Ask::Refused;
+        return Ask::Again;
     };
     let route = format!("{EXECUTOR}/assignments/{assignment}/grant");
     let permit = Permit {
@@ -341,7 +341,7 @@ pub(in crate::api_proxy) async fn ask_grant(
         route: Some(route.clone()),
     };
     let Ok(url) = resolve_url(&session.base, &route) else {
-        return Ask::Refused;
+        return Ask::Again;
     };
     let p = Prepared {
         pairing_id: None,
@@ -353,9 +353,8 @@ pub(in crate::api_proxy) async fn ask_grant(
         epoch: session.epoch,
     };
     match post_once(state, &p, backend, &body, &permit).await {
-        Some(r) if r.status().is_client_error() => Ask::Refused,
-        // Sent, or it may have been: a second ask could show the owner two prompts.
-        _ => Ask::Sent,
+        Some(r) if r.status().is_success() => Ask::Sent,
+        _ => Ask::Again,
     }
 }
 #[derive(Deserialize)]

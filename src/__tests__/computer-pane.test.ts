@@ -1001,9 +1001,30 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(await pane.applyDispatch(app.bundleId, { runId: "r", stepId: "s" }, active.signal)).toBe(want);
     const stop = "computer_executor_stop";
     const then = { released: ["computer_effect_arm", "computer_effect_apply"], refused: [], stopped: [stop, stop] }[native]!;
-    expect(calls).toEqual(flag ? ["computer_executor_recover", "computer_executor_next", ...then] : []);
+    expect(calls).toEqual(flag ? ["computer_executor_recover", "computer_executor_recover", "computer_executor_next", ...then] : []);
     if (flag) expect(asked.mock.calls).toEqual([[{ controlId: "one", runId: "r", stepId: "s" }]]);
     pane.dispose();
+    f.pane.dispose();
+  });
+  it("stops waiting for a dispatch when the pane goes away, and waits for one at a time", async () => {
+    const f = await fixture();
+    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    const calls: string[] = [];
+    const answer = deferred<unknown>();
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd) => {
+      if (cmd === "computer_status") return f.state;
+      if (cmd !== "computer_executor_recover") calls.push(cmd);
+      return cmd === "computer_executor_next" ? answer.promise : undefined;
+    } });
+    await pane.refresh();
+    const step = { runId: "r", stepId: "s" };
+    const pending = pane.applyDispatch(app.bundleId, step, new AbortController().signal);
+    expect(await pane.applyDispatch(app.bundleId, step, new AbortController().signal)).toBe("denied");
+    pane.dispose();
+    expect(calls).toEqual(["computer_executor_next", "computer_executor_stop"]);
+    answer.resolve({ computerId: "c", connectionId: "link", startWithinMs: 15_000, work: {} });
+    expect(await pending).toBe("denied");
+    expect(calls).not.toContain("computer_effect_arm");
     f.pane.dispose();
   });
   it("raises the agent alert when a turn stalls and clears it on session end", async () => {

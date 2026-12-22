@@ -3,7 +3,7 @@
 //! The private half and the stored record never leave this file.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use ring::signature::{EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -41,12 +41,20 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// ES256 (raw r||s, base64url) over the contract's exact JSON array.
-    pub fn sign(&self, op: &str, fields: &[Value]) -> Option<String> {
+    fn text(&self, op: &str, fields: &[Value]) -> String {
         let mut text = vec![json!("braavo.executor"), json!(1), json!("ES256"), json!(op), json!(self.owner.tenant_id), json!(self.owner.user_id), json!(self.computer_id), json!(self.key_id)];
         text.extend_from_slice(fields);
-        let signature = self.pair.sign(&ring::rand::SystemRandom::new(), Value::Array(text).to_string().as_bytes()).ok()?;
+        Value::Array(text).to_string()
+    }
+    /// ES256 (raw r||s, base64url) over the contract's exact JSON array.
+    pub fn sign(&self, op: &str, fields: &[Value]) -> Option<String> {
+        let signature = self.pair.sign(&ring::rand::SystemRandom::new(), self.text(op, fields).as_bytes()).ok()?;
         Some(URL_SAFE_NO_PAD.encode(signature))
+    }
+    /// Whether [`Identity::sign`] of this key made `signature`.
+    pub fn signed(&self, op: &str, fields: &[Value], signature: &str) -> bool {
+        let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else { return false };
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, self.pair.public_key().as_ref()).verify(self.text(op, fields).as_bytes(), &signature).is_ok()
     }
 }
 

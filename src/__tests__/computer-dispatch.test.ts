@@ -4,7 +4,7 @@ import { createDispatchTurn, nativeDispatchPort, ticketFor, type Released } from
 import { createHandoff } from "../computer-handoff";
 
 const now = vector.work.proof.issuedAtMs + 1000;
-const at = { controlId: "ctl", bundleId: "com.apple.Notes", now };
+const at = { controlId: "ctl", bundleId: "com.apple.Notes", now, received: now };
 type Work = Record<string, unknown> & { step: { input: Record<string, unknown> } };
 const work = (edit: (w: Work) => void = () => undefined) => {
   const w = structuredClone(vector.work) as unknown as Work;
@@ -72,6 +72,17 @@ describe("the native port", () => {
     expect(await port.next("ctl", { runId: "r", stepId: "s" }, cancel.signal)).toBeNull();
     expect(names).toEqual(["computer_executor_next", "computer_executor_stop"]);
   });
+});
+
+it("a turn that starts a moment after the work arrived still applies, within the same window", async () => {
+  let clock = now;
+  const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_effect_apply" ? { approvalId: "ap1", actionHash: "a".repeat(64), applied: true, outcome: "applied" } : undefined));
+  const host = createDispatchTurn({ released: released(work(), { startWithinMs: 5000 }), invoke, controlId: "ctl", bundleId: at.bundleId, signal: new AbortController().signal, now: () => clock++ });
+  clock += 1000;
+  expect(await createHandoff(() => clock++).supervise("ctl", at.bundleId, 60_000, () => true, host)).toBe("applied");
+  const { ttlMs } = invoke.mock.calls[0][1]!.input as { ttlMs: number };
+  expect(ttlMs).toBeGreaterThan(3900);
+  expect(ttlMs).toBeLessThan(4000);
 });
 
 function turn(opts: { work?: unknown; arm?: Error; settle?: unknown; apply?: Error; onArm?: () => void; onApply?: () => void } = {}) {

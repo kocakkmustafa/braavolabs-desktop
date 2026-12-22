@@ -46,6 +46,17 @@ fn the_session_is_the_signed_in_account_and_its_locked_server() {
 }
 
 #[test]
+fn a_refresh_that_fails_for_now_is_no_answer() {
+    let server = Fake::start(|req| (if req.starts_with("POST /api/v1/auth/refresh") { 503 } else { 401 }, String::new(), "{}".into()));
+    let (state, dir, be) = (ApiState::default(), tmpdir(), signed_in_backend(&access("user_1", "tenant_1", "s"), "refresh-value-0001"));
+    lock(&dir, &server.api());
+    let (_, s) = native_session(&state, &dir, &be).unwrap();
+    assert!(run(send(&state, &dir, &be, &s, "GET", "/offers")).is_none());
+    assert_eq!(server.hits().len(), 2);
+    assert!(state.holds(&s));
+}
+
+#[test]
 fn a_call_refreshes_once_and_answers_only_for_its_own_session() {
     let server = Fake::start(|req| {
         if req.starts_with("POST /api/v1/auth/refresh") {

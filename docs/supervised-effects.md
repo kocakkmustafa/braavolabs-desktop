@@ -33,15 +33,19 @@ platform signed exactly that effect for exactly this computer. The contract is t
    something may have been sent, or it was too late, nothing is settled: the effect stays unknown and the
    owner decides. A known outcome is first written to `computer-settlements/<effectId>.json`; a lost reply
    is resent or read back, and what is still open is sent after a restart (`computer_executor_recover`)
-   by the same account. None of this repeats an input.
+   by the same account, and only if this computer's key sealed the record. None of this repeats an input.
 
 A dispatch that is refused means: no input and no settlement. Stop, a lost lease, another sign-in or the end
 of the control session drops work that has not begun; an attempt that has begun is still reported.
 
 ## Known limits
 
-- The grant fields are not covered by the platform's signature. Native requires the grant and only ever
-  shortens the window with it; the signed 60 s window holds in any case.
+- **The grant is not covered by the platform's signature.** Native requires it and only ever shortens the
+  window with it, but a server front without the signing key could add one to signed work that was
+  released without a phone grant (`EXECUTION_GRANTS` off). Before a key is pinned, the platform must sign
+  a dispatch only after a grant was consumed, or name the grant in the signed text.
+- On a Mac whose clock is more than 5 s slow, every dispatch looks issued in the future and is refused,
+  after its grant was used.
 - The phone can be asked only while this window holds a confirmed pairing (`BRAAVO_G16_OWNER` builds, at
   most 5 min). Without one the turn waits 6 min for a grant asked for elsewhere and then ends.
 - A computer key the owner revoked is refused by the server from then on. There is no command yet to forget

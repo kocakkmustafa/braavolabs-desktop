@@ -1348,7 +1348,8 @@ pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn Se
     let mut resp = gate::send(state, dir, out(), Some(&access), None).await.ok()?;
     if should_refresh(resp.status(), true, gate::has_refresh(dir, backend).ok()?, &p.norm) {
         // Never cut short by `limit`: a rotated token that is not stored would sign the user out.
-        if let Ok(Some(fresh)) = refresh(state, &p, backend, Some(&access), gov).await {
+        // A refresh that failed for now is no answer: this 401 says nothing about the request.
+        if let Some(fresh) = refresh(state, &p, backend, Some(&access), gov).await.ok()? {
             resp = gate::send(state, dir, out(), Some(&fresh), None).await.ok()?;
         }
     }

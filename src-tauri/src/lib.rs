@@ -5790,7 +5790,7 @@ impl computer_executor::Port for ExecutorPort {
     }
     fn ask<'a>(&'a self, assignment: &'a str) -> computer_executor::Later<'a, computer_executor::Ask> {
         Box::pin(async move {
-            let Ok(dir) = config_dir(&self.app) else { return computer_executor::Ask::Refused };
+            let Ok(dir) = config_dir(&self.app) else { return computer_executor::Ask::Again };
             let backend = make_backend(&dir);
             api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment).await
         })
@@ -5809,6 +5809,7 @@ fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, contr
 /// Claim the run step the user started here and wait for its released, signed work.
 #[tauri::command]
 async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, run_id: String, step_id: String) -> Result<computer_executor::Released, String> {
+    let since = executor.now(); // before anything slow: a Stop from here on counts
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     // First of all: without a pinned key no secret is read and nothing is sent.
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
@@ -5822,7 +5823,7 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id))?;
-    let want = computer_executor::Wanted { run_id: &run_id, step_id: &step_id };
+    let want = computer_executor::Wanted { run_id: &run_id, step_id: &step_id, since };
     executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
 }
 
@@ -5881,7 +5882,7 @@ async fn computer_effect_apply(
     if !computer::host::accessibility_granted() || !computer::host::screen_granted() {
         return refuse("permissions", "computer permissions are not granted");
     }
-    let folder = config_dir(&app)?;
+    let Ok(folder) = config_dir(&app) else { return refuse("no config folder", "the effect could not be recorded; nothing was sent") };
     let permit = match state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend)) {
         Ok(p) => p,
         Err(e) => {
