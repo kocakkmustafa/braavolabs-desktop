@@ -165,6 +165,41 @@ fn admit(path: &Path) -> Option<Admitted> {
     Some(Admitted { path: canon, name, id, pin: Pin::new(file, &id) })
 }
 
+/// When a path itself (a link, not its target) was last changed or moved. Nothing but
+/// the system sets this time, unlike the modification time.
+#[cfg(unix)]
+fn change_time(path: &Path) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let nanos = u32::try_from(meta.ctime_nsec()).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(u64::try_from(meta.ctime()).ok()?, nanos))
+}
+#[cfg(windows)]
+fn change_time(path: &Path) -> Option<SystemTime> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    // Access 0 reads attributes only; the flags open folders, and links themselves.
+    let file = std::fs::OpenOptions::new().access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let mut info = FILE_BASIC_INFO::default();
+    let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
+    // SAFETY: the handle is open for the whole call and `size` is the size of the struct behind the pointer.
+    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, (&mut info as *mut FILE_BASIC_INFO).cast(), size) } == 0 { return None; }
+    // 100 ns steps since 1601; 0 where the file system does not keep it.
+    let ticks = u64::try_from(info.ChangeTime).ok()?.checked_sub(116_444_736_000_000_000)?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
+}
+
+/// Whether the picked path, or a folder or link on the way to it, was changed after the
+/// dialog closed: it may then name another file than the user saw. A time in the future
+/// is another computer's clock (network share) and says nothing.
+fn moved_since(path: &Path, closed: SystemTime) -> bool {
+    let now = SystemTime::now();
+    path.ancestors().filter_map(change_time).any(|t| closed < t && t <= now)
+}
+
 /// Admits a file of a picked folder. `dir` is canonical, so a file that resolves to
 /// anywhere else means that the folder became a link meanwhile. No pin: a folder may
 /// list more files than a process may hold open; `choose` pins the chosen ones.
@@ -175,9 +210,10 @@ fn admit_in(dir: &Path, name: &str) -> Option<Admitted> {
 
 /// The files directly in the picked folder that could also be picked one by one, sorted
 /// by name, and whether there may be more. Subfolders are not entered.
-fn list_folder(dir: &Path, max_entries: usize, max_listed: usize) -> Option<(Vec<Admitted>, bool)> {
-    let dir = std::fs::canonicalize(dir).ok()?;
+fn list_folder(picked: &Path, closed: SystemTime, max_entries: usize, max_listed: usize) -> Option<(Vec<Admitted>, bool)> {
+    let dir = std::fs::canonicalize(picked).ok()?;
     let mut entries = std::fs::read_dir(&dir).ok()?;
+    if moved_since(picked, closed) { return None; }
     let mut names: Vec<String> = entries.by_ref().take(max_entries)
         .filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| name_ok(n)).collect();
     let cut = entries.next().is_some();
@@ -239,8 +275,10 @@ impl Grants {
 impl KnowledgeFiles {
     fn lock(&self) -> Result<MutexGuard<'_, Grants>, String> { self.0.lock().map_err(|_| "state poisoned".into()) }
     /// Admits paths (file system work, done without the lock) and registers them.
-    fn register(&self, pick: u64, paths: Vec<PathBuf>) -> Result<Vec<PickedFile>, String> {
-        self.insert(pick, paths.iter().filter_map(|p| admit(p)).take(MAX_FILES).collect())
+    /// `closed` is when the dialog returned them.
+    fn register(&self, pick: u64, paths: Vec<PathBuf>, closed: SystemTime) -> Result<Vec<PickedFile>, String> {
+        // Looked at after the file is open, so that no swap fits in between.
+        self.insert(pick, paths.iter().filter_map(|p| admit(p).filter(|_| !moved_since(p, closed))).take(MAX_FILES).collect())
     }
     /// Registers files up to the free slots and returns their tokens. A pick that is no
     /// longer the newest (its page was reloaded and picked again) registers nothing.
@@ -258,8 +296,8 @@ impl KnowledgeFiles {
         Ok(out)
     }
     /// Lists a picked folder and keeps the list, with every file's identity, for `take_folder`.
-    fn list(&self, pick: u64, dir: &Path) -> Result<Option<FolderList>, String> {
-        let (files, more) = list_folder(dir, MAX_ENTRIES, MAX_LISTED).ok_or(UNAVAILABLE)?;
+    fn list(&self, pick: u64, dir: &Path, closed: SystemTime) -> Result<Option<FolderList>, String> {
+        let (files, more) = list_folder(dir, closed, MAX_ENTRIES, MAX_LISTED).ok_or(UNAVAILABLE)?;
         let mut g = self.lock()?;
         if g.picks != pick { return Ok(None); }
         let token = g.token();
@@ -356,10 +394,10 @@ pub async fn knowledge_pick_files(
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog().file().set_parent(&window)
         .add_filter("Text and Markdown", &["txt", "md"])
-        .pick_files(move |files| { let _ = tx.send(files); });
-    let picked = rx.await.ok().flatten().unwrap_or_default();
+        .pick_files(move |files| { let _ = tx.send((files, SystemTime::now())); });
+    let Ok((Some(picked), closed)) = rx.await else { return Ok(Vec::new()) };
     let paths = picked.into_iter().filter_map(|f| f.into_path().ok()).collect();
-    let out = state.work(pick, IO_LIMIT, move |files| files.register(pick, paths)).await?;
+    let out = state.work(pick, IO_LIMIT, move |files| files.register(pick, paths, closed)).await?;
     state.sweep_later();
     Ok(out)
 }
@@ -374,9 +412,10 @@ pub async fn knowledge_open_folder(
     main_only(&window)?;
     let pick = state.begin(&keep)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog().file().set_parent(&window).pick_folder(move |dir| { let _ = tx.send(dir); });
-    let Some(dir) = rx.await.ok().flatten().and_then(|d| d.into_path().ok()) else { return Ok(None) };
-    let out = state.work(pick, IO_LIMIT, move |files| files.list(pick, &dir)).await?;
+    app.dialog().file().set_parent(&window).pick_folder(move |dir| { let _ = tx.send((dir, SystemTime::now())); });
+    let Ok((Some(dir), closed)) = rx.await else { return Ok(None) };
+    let dir = dir.into_path().map_err(|_| UNAVAILABLE)?;
+    let out = state.work(pick, IO_LIMIT, move |files| files.list(pick, &dir, closed)).await?;
     state.sweep_later();
     Ok(out)
 }
@@ -455,7 +494,7 @@ mod file_tests {
     use std::os::windows::fs::{symlink_dir as link_dir, symlink_file as link_file};
     impl KnowledgeFiles {
         /// Registers as the newest pick.
-        fn add(&self, paths: Vec<PathBuf>) -> Result<Vec<PickedFile>, String> { let pick = self.newest(); self.register(pick, paths) }
+        fn add(&self, paths: Vec<PathBuf>) -> Result<Vec<PickedFile>, String> { let pick = self.newest(); self.register(pick, paths, later()) }
         fn newest(&self) -> u64 { self.0.lock().unwrap().picks }
         fn read(&self, token: &str) -> Result<String, String> { self.read_with(token, read_picked) }
         fn tick(&self, token: &str, names: &[&str]) -> Result<Vec<PickedFile>, String> {
@@ -464,6 +503,8 @@ mod file_tests {
         }
     }
     fn run(test: impl std::future::Future<Output = ()>) { tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(test) }
+    /// Parallel tests change the shared temporary folder; a dialog that closes later sees none of it.
+    fn later() -> SystemTime { SystemTime::now() + Duration::from_secs(3600) }
     /// A canonical temporary folder (macOS and Windows hand out links and short names).
     struct Dir { _own: tempfile::TempDir, path: PathBuf }
     impl Dir { fn path(&self) -> &Path { &self.path } }
@@ -543,6 +584,31 @@ mod file_tests {
         assert!(open_checked(&path).is_some());
         assert!(read_picked(&path, id).is_err());
         assert!(s.read(&t).is_err());
+    }
+    #[test] fn a_swap_right_after_the_dialog_closed_is_refused() {
+        let d = tempdir();
+        let s = KnowledgeFiles::default();
+        let wait = || std::thread::sleep(Duration::from_millis(50)); // file system clocks are coarse
+        let a = file(d.path(), "a.txt", b"one");
+        let other = file(d.path(), "other.txt", b"other");
+        let sub = d.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let c = file(&sub, "c.txt", b"c");
+        wait();
+        let closed = SystemTime::now();
+        assert!(change_time(&a).unwrap() < closed && change_time(&sub).unwrap() < closed);
+        wait();
+        std::fs::rename(&other, &a).unwrap(); // an older file moved into the picked place
+        assert!(change_time(&a).unwrap() > closed);
+        assert!(s.register(0, vec![a.clone()], closed).unwrap().is_empty());
+        assert_eq!(s.register(0, vec![a], later()).unwrap().len(), 1);
+        // the folder on the way becomes a link to a folder with a file of that name
+        let elsewhere = d.path().join("elsewhere");
+        std::fs::rename(&sub, &elsewhere).unwrap();
+        link_dir(&elsewhere, &sub).unwrap();
+        assert!(s.register(0, vec![c.clone()], closed).unwrap().is_empty());
+        assert!(s.list(0, &sub, closed).is_err());
+        assert_eq!(s.register(0, vec![c], later()).unwrap().len(), 1);
     }
     #[test] fn hardlinks_are_refused_at_pick_and_when_added_later() {
         let d = tempdir();
@@ -636,9 +702,9 @@ mod file_tests {
         let a = file(d.path(), "a.txt", b"x");
         let old = s.begin(&[]).unwrap();
         let new = s.begin(&[]).unwrap();
-        assert!(s.register(old, vec![a.clone()]).unwrap().is_empty());
-        assert!(s.list(old, d.path()).unwrap().is_none());
-        assert_eq!(s.register(new, vec![a]).unwrap().len(), 1);
+        assert!(s.register(old, vec![a.clone()], later()).unwrap().is_empty());
+        assert!(s.list(old, d.path(), later()).unwrap().is_none());
+        assert_eq!(s.register(new, vec![a], later()).unwrap().len(), 1);
     }
     #[test] fn every_part_of_the_identity_counts() {
         let d = tempdir();
@@ -680,7 +746,7 @@ mod file_tests {
         std::fs::create_dir(&sub).unwrap();
         file(&sub, "deep.txt", b"x");
         let s = KnowledgeFiles::default();
-        let list = s.list(0, d.path()).unwrap().unwrap();
+        let list = s.list(0, d.path(), later()).unwrap().unwrap();
         assert_eq!((list.files.clone(), list.more), (vec!["A.txt".to_string(), "b.md".into(), "c.txt".into()], false));
         assert!(s.read(&list.token).is_err()); // the list itself reads nothing
         // names that were not offered never become a grant, whatever they point at
@@ -688,12 +754,12 @@ mod file_tests {
         assert_eq!(got.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["A.txt", "c.txt"]);
         assert_eq!(s.read(&got[1].token).unwrap(), "c");
         assert!(s.tick(&list.token, &["b.md"]).is_err()); // one answer per list
-        assert!(s.list(0, &d.path().join("gone")).is_err());
+        assert!(s.list(0, &d.path().join("gone"), later()).is_err());
     }
     #[test] fn long_folders_are_cut_and_say_so() {
         let d = tempdir();
         for i in 0..4 { file(d.path(), &format!("f{i}.txt"), b"x"); }
-        let look = |entries, listed| { let (files, more) = list_folder(d.path(), entries, listed).unwrap(); (files.len(), more) };
+        let look = |entries, listed| { let (files, more) = list_folder(d.path(), later(), entries, listed).unwrap(); (files.len(), more) };
         assert_eq!(look(4, 4), (4, false));
         assert_eq!(look(4, 3), (3, true));
         assert_eq!(look(3, 4), (3, true));
@@ -702,12 +768,12 @@ mod file_tests {
         let d = tempdir();
         for i in 0..6 { file(d.path(), &format!("f{i}.txt"), b"x"); }
         let s = KnowledgeFiles::default();
-        let list = s.list(0, d.path()).unwrap().unwrap();
+        let list = s.list(0, d.path(), later()).unwrap().unwrap();
         file(d.path(), "new.txt", b"another file");
         std::fs::rename(d.path().join("new.txt"), d.path().join("f0.txt")).unwrap();
         let got = s.tick(&list.token, &["f0.txt", "f1.txt"]).unwrap();
         assert_eq!(got.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["f1.txt"]);
-        let list = s.list(0, d.path()).unwrap().unwrap();
+        let list = s.list(0, d.path(), later()).unwrap().unwrap();
         assert_eq!(s.tick(&list.token, &["f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt"]).unwrap().len(), 3); // one slot was taken
     }
     #[test] fn a_folder_list_ends_with_release_expiry_or_a_new_pick() {
@@ -717,12 +783,12 @@ mod file_tests {
         let ends: [&dyn Fn(&str); 3] = [&|t| s.release(t), &|_| { s.begin(&[]).unwrap(); },
             &|_| s.0.lock().unwrap().folder.as_mut().unwrap().since.wall -= TTL + Duration::from_secs(1)];
         for end in ends {
-            let list = s.list(s.newest(), d.path()).unwrap().unwrap();
+            let list = s.list(s.newest(), d.path(), later()).unwrap().unwrap();
             end(&list.token);
             assert!(s.tick(&list.token, &["a.txt"]).is_err());
         }
         // a newer pick between the tick and the file work wins
-        let list = s.list(s.newest(), d.path()).unwrap().unwrap();
+        let list = s.list(s.newest(), d.path(), later()).unwrap().unwrap();
         let (pick, files) = s.take_folder(&list.token, &["a.txt".into()]).unwrap();
         s.begin(&[]).unwrap();
         assert!(s.choose(pick, files).unwrap().is_empty());
@@ -743,7 +809,7 @@ mod file_tests {
         let pick = s.begin(&[]).unwrap();
         let (done, late) = std::sync::mpsc::channel();
         let paths = vec![a];
-        assert!(s.work(pick, short, move |files| { stall(); let out = files.register(pick, paths); done.send(out.as_ref().unwrap().len()).unwrap(); out }).await.is_err());
+        assert!(s.work(pick, short, move |files| { stall(); let out = files.register(pick, paths, later()); done.send(out.as_ref().unwrap().len()).unwrap(); out }).await.is_err());
         assert_eq!(late.recv_timeout(Duration::from_secs(5)), Ok(0));
     }) }
     #[test] fn expired_grants_go_without_being_asked_for() { run(async {

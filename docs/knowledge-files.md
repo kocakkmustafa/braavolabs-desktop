@@ -49,9 +49,11 @@ be picked again.
 
 ## Limits that stay
 
-- The system dialog returns a path. A file put in that place between the click
-  and the check (milliseconds) is taken as the picked one. Whoever can do that
-  can also write the text of a file in that place.
+- The system dialog returns a path, not a file. A file, folder or link that was
+  moved or changed on that path after the dialog closed is refused (the
+  system's change time; then pick again). What happens between the click and
+  the dialog's answer cannot be seen, nor a swap on a file system that keeps
+  no change time or on a server whose clock runs ahead.
 - A stalled drive ends the request after 30 seconds. The system call itself
   cannot be cancelled; its thread ends with it and its result is dropped.
 - Between listing a folder and the tick, files on a drive without a lasting
