@@ -65,14 +65,17 @@ export function observedSources(value: unknown, t: Translator): string[] {
     if (!record(item) || Object.keys(item).length !== 3) return [];
     const { model, keySource, payer } = item;
     if (typeof model !== "string" || (model !== "unknown" && !models.has(model))
-      || (payer !== "unknown" && payer !== "tenant")
-      || (keySource !== "byok-default" && keySource !== "byok-fallback" && keySource !== "unknown")
+      || (payer !== "unknown" && payer !== "tenant" && payer !== "member")
+      || (keySource !== "byok-default" && keySource !== "byok-fallback" && keySource !== "member" && keySource !== "unknown")
+      // A member's own key is always paid by that member, and nothing else is.
+      || ((keySource === "member") !== (payer === "member"))
       || (keySource === "unknown" && (payer !== "unknown" || model === "unknown"))) return [];
     labels.push(t("inbox.cost.observed", {
       model: model === "unknown" ? unknown : model,
       source: keySource === "byok-default" ? t("inbox.cost.default")
-        : keySource === "byok-fallback" ? t("inbox.cost.fallback") : unknown,
-      payer: payer === "tenant" ? t("inbox.cost.tenant") : unknown,
+        : keySource === "byok-fallback" ? t("inbox.cost.fallback")
+        : keySource === "member" ? t("inbox.cost.memberKey") : unknown,
+      payer: payer === "tenant" ? t("inbox.cost.tenant") : payer === "member" ? t("inbox.cost.member") : unknown,
     }));
   }
   return labels;
