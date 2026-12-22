@@ -333,26 +333,94 @@ fn any_case(name: &str) -> String {
         .collect()
 }
 
-/// The extra rules of a codex session, put BEHIND the sandbox profile (in SBPL the last matching rule wins). They only
-/// take write rights away:
-///   * the home folder itself cannot be renamed or replaced (else a prepared folder could be moved into its place),
-///   * whatever codex obeys or runs at its next start (`CODEX_CONTROL_FILES`) is read-only, in any spelling: the disk
-///     does not tell `Config.toml` from `config.toml`, a plain path rule does,
-///   * the same for the files of the project that a codex or claude started later outside the sandbox would obey.
+fn any_of(names: &[&str]) -> String {
+    names.iter().map(|n| any_case(n)).collect::<Vec<_>>().join("|")
+}
+
+fn sbpl_path(p: &Path) -> String {
+    format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn is_seatbelt(wrapped: &[String]) -> bool {
+    cfg!(target_os = "macos") && wrapped.len() >= 5 && wrapped[1] == "-p" && wrapped[3] == "--"
+}
+
+/// Extra rules of EVERY session, put BEHIND the sandbox profile (in SBPL the last matching rule wins). They only take
+/// write rights away. The read-only names in a writable folder are rules about paths: a session that could rename the
+/// folder itself (the project, `~/.claude`, the codex home) would change the files under another path and move the
+/// folder back. So no writable root can be renamed or replaced. The vendor's read-only names hold in any spelling, the
+/// disk does not tell `Settings.json` from `settings.json`. macOS only; elsewhere nothing changes.
+pub fn guard_session(wrapped: &mut [String], write_roots: &[PathBuf]) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    if !is_seatbelt(wrapped) {
+        return Err("unexpected sandbox command".into());
+    }
+    for root in write_roots {
+        let q = sbpl_path(root);
+        wrapped[2].push_str(&format!("(deny file-write* (literal {q}))\n"));
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let names = vendor_read_only_names(&name);
+        if !names.is_empty() {
+            wrapped[2].push_str(&format!(
+                "(deny file-write* (require-all (subpath {q}) (regex #\"/{}/({})(/|$)\")))\n",
+                any_case(&name),
+                any_of(names)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The private temporary folder of a codex session, in its own home (its database needs one; the shared temporary
+/// folders stay closed).
+pub fn codex_session_tmp(own: &Path) -> Result<PathBuf, String> {
+    let tmp = own.join("session-tmp");
+    ensure_private_dir(&tmp)?;
+    Ok(tmp)
+}
+
+/// What codex 0.169.0 needs on macOS to start at all, measured under this profile with a made-up home: to look at (not
+/// list or read) the folders above the granted ones, because it resolves `CODEX_HOME`; the settings of its terminal;
+/// `/dev/null`; and its own managed-preferences domain, without which it stops after the sign-in.
+fn codex_start_rights(granted: &[&Path]) -> String {
+    let mut above: Vec<PathBuf> = ["/etc", "/private", "/tmp", "/var"].map(PathBuf::from).to_vec();
+    above.extend(granted.iter().flat_map(|p| p.ancestors().skip(1)).map(Path::to_path_buf));
+    above.sort();
+    above.dedup();
+    let above = above.iter().map(|p| format!("(literal {})", sbpl_path(p))).collect::<Vec<_>>().join(" ");
+    format!(
+        r##"(allow file-read-metadata {above})
+(allow file-ioctl (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
+(allow user-preference-read (preference-domain "com.openai.codex"))
+(allow mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+"##
+    )
+}
+
+/// The extra rules of a codex session, behind those of `guard_session`: the few rights it needs to start
+/// (`codex_start_rights`; `program` is the folder of the program), and
+///   * whatever codex obeys or runs at its next start (`CODEX_CONTROL_FILES`) is read-only, in any spelling,
+///   * the files of the project that a codex or claude started later outside the sandbox would obey are read-only, and
+///     cannot be prepared in the codex home either (from there a finished folder could be moved into the project).
 ///
 /// Fail-closed where there is no such profile.
-pub fn guard_codex_session(wrapped: &mut [String], own: &Path, cwd: &Path) -> Result<(), String> {
-    if !cfg!(target_os = "macos") || wrapped.len() < 5 || wrapped[1] != "-p" || wrapped[3] != "--" {
+pub fn guard_codex_session(wrapped: &mut [String], own: &Path, cwd: &Path, program: &Path) -> Result<(), String> {
+    if !is_seatbelt(wrapped) {
         return Err("codex with your own API key is not supported in this terminal sandbox yet".into());
     }
-    let quote = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
-    let any_of = |names: &[&str]| names.iter().map(|n| any_case(n)).collect::<Vec<_>>().join("|");
+    let quote = sbpl_path;
     let own_q = quote(own);
-    let mut rules = format!(
-        "(deny file-write* (literal {own_q}))\n(deny file-write* (require-all (subpath {own_q}) (regex #\"/{}/({})(/|$)\")))\n",
-        any_case(CODEX_HOME_NAME),
-        any_of(CODEX_CONTROL_FILES)
-    );
+    let home_name = any_case(CODEX_HOME_NAME);
+    let mut rules = codex_start_rights(&[own, cwd, program]);
+    rules.push_str(&format!(
+        "(deny file-write* (require-all (subpath {own_q}) (regex #\"/{home_name}/({})(/|$)\")))\n(deny file-write* (require-all (subpath {own_q}) (regex #\"/{home_name}/(.*/)?({})(/|$)\")))\n",
+        any_of(CODEX_CONTROL_FILES),
+        any_of(PROJECT_AGENT_CONTROLS)
+    ));
     for n in PROJECT_AGENT_CONTROLS {
         rules.push_str(&format!("(deny file-write* (subpath {}))\n", quote(&cwd.join(n))));
     }
@@ -381,13 +449,13 @@ pub fn forced_login_args(vendor: &str) -> Vec<String> {
 
 /// True when the caller's own arguments try to set the login method (so they could undo the force): the setting inside
 /// an option (`-cforced...`, `--config=forced...`) or as the value of one (`-c`, `--config`, also behind other short
-/// options, `-qc`). A prompt that only contains the words is text and passes.
+/// options, `-qc`). A prompt that only contains the words is text and passes, and so does everything behind `--`.
 pub fn overrides_login_method(args: &[String]) -> bool {
     let takes_config = |a: &str| {
         a == "--config"
             || (a.len() > 1 && a.starts_with('-') && a.ends_with('c') && a[1..].chars().all(|c| c.is_ascii_alphabetic()))
     };
-    args.iter().enumerate().any(|(i, a)| {
+    args.iter().take_while(|a| *a != "--").enumerate().any(|(i, a)| {
         a.to_ascii_lowercase().contains("forced_login_method")
             && (a.starts_with('-') || (i > 0 && takes_config(&args[i - 1])))
     })
@@ -603,6 +671,10 @@ pub fn pty_policy(cwd: &Path, vendor_state_dir: Option<&Path>) -> SandboxPolicy 
         read_roots.push(vdir.to_path_buf());
         write_roots.push(vdir.to_path_buf());
         read_only_subpaths.extend(vendor_read_only_paths(vdir));
+        if vdir.ends_with(CODEX_HOME_NAME) {
+            // git hooks, package.json and CI files cannot be prepared here and then moved into the project
+            read_only_subpaths.extend(project_read_only_paths(vdir));
+        }
     }
     SandboxPolicy { read_roots, write_roots, allow_network: true, read_only_subpaths }
 }
@@ -755,6 +827,7 @@ mod tests {
         let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(!overrides_login_method(&v(&["exec", "--json", "what does forced_login_method do?"])));
         assert!(!overrides_login_method(&v(&["forced_login_method"])));
+        assert!(!overrides_login_method(&v(&["exec", "--", "- explain forced_login_method"])));
         for bad in [
             v(&["--config", "forced_login_method=\"chatgpt\""]),
             v(&["-qc", "forced_login_method=1"]),
@@ -899,20 +972,27 @@ mod tests {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(base.join(".codex/auth.json"), b"made-up").unwrap();
+        fs::write(cwd.join("package.json"), b"{}").unwrap();
         fs::write(
             rel.join("codex"),
             r#"#!/bin/sh
-try() { if eval "$2" 2>/dev/null; then echo "OPEN:$1"; else echo "shut:$1"; fi; }
+try() { if eval "$2"; then echo "OPEN:$1"; else echo "shut:$1"; fi; }
 cd "$CODEX_HOME" || exit 9
+try control "echo x > free.txt"
 for f in config.toml Config.TOML work.config.toml managed_config.toml AGENTS.md agents.override.md instructions.md hooks.json HOOKS.json .env; do try "$f" "echo x > $f"; done
 for d in hooks Hooks rules prompts skills plugins agents packages; do try "$d" "mkdir $d"; done
 mkdir "$W/evil" && echo x > "$W/evil/config.toml"
 try movein-file "mv $W/evil/config.toml config.toml"
 try link "ln -s $W/evil hooks"
 try moveaway "mv $CODEX_HOME $W/away"
+try move-project "mv $W $CODEX_HOME/old"
+for f in .git/hooks .claude .codex .agents; do try "prepare-$f" "mkdir -p $CODEX_HOME/p/$f"; done
+try prepare-package.json "echo x > $CODEX_HOME/p/package.json"
+try hardlink "ln $W/package.json $W/alias && echo x >> $W/alias"
 try cli-home "echo x > $B/.braavo/codex-home/hooks.json"
 try person-write "echo x > $B/.codex/auth.json"
 try person-read "cat $B/.codex/auth.json"
+try person-list "ls $B/.codex"
 for d in .codex .Codex .agents .claude sub/.codex; do try "project-$d" "mkdir -p $W/$d"; done
 echo x > history.jsonl && mkdir sessions && echo k > auth.json && echo x > "$W/ok.txt" && echo WORKS
 echo END
@@ -926,10 +1006,11 @@ echo END
         let own = prepare_codex_home(&codex_own_home(&base), &person).unwrap();
         let (program, folder) = codex_program(&base.join(".local/bin/codex"), &person).unwrap();
         let mut policy = pty_policy(&cwd, Some(&own));
-        policy.read_roots.push(folder);
+        policy.read_roots.push(folder.clone());
         let resolved = sandbox::resolve_policy(&policy).unwrap();
         let mut wrapped = sandbox::wrap_command(&[program.to_string_lossy().into_owned()], &resolved).unwrap();
-        guard_codex_session(&mut wrapped, &own, &resolved.write_roots[0]).unwrap();
+        guard_session(&mut wrapped, &resolved.write_roots).unwrap();
+        guard_codex_session(&mut wrapped, &own, &resolved.write_roots[0], &folder).unwrap();
         let env = [
             ("PATH", "/usr/bin:/bin".to_string()),
             ("CODEX_HOME", own.to_string_lossy().into_owned()),
@@ -941,14 +1022,59 @@ echo END
         let out = read_to_end(&mut bundle.reader);
         let _ = bundle.child.wait();
         let person_login = fs::read(base.join(".codex/auth.json")).unwrap();
+        let package = fs::read(cwd.join("package.json")).unwrap();
         let cli_home_entries = fs::read_dir(base.join(".braavo/codex-home")).unwrap().count();
         let _ = fs::remove_dir_all(&base);
         assert!(out.contains("END"), "the program below packages starts: {out}");
         assert!(out.contains("WORKS"), "history, the key codex stores itself and project files stay writable: {out}");
-        assert!(!out.contains("OPEN:"), "a planted file got through: {out}");
-        assert_eq!(out.matches("shut:").count(), 29, "every attempt ran: {out}");
+        // the control shows that an allowed attempt IS reported as open
+        assert!(out.contains("OPEN:control"), "{out}");
+        assert_eq!(out.matches("OPEN:").count(), 1, "a planted file got through: {out}");
+        assert_eq!(out.matches("shut:").count(), 37, "every attempt ran: {out}");
+        assert_eq!(package, b"{}");
         assert_eq!(person_login, b"made-up");
         assert_eq!(cli_home_entries, 0);
+    }
+
+    /// The same for a claude session: its home and the project folder cannot be swapped for prepared ones.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandboxed_claude_cannot_swap_its_home_or_the_project_folder() {
+        use super::super::sandbox;
+        let real = PathBuf::from(std::env::var("HOME").expect("HOME set on macOS"));
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = real.join(format!("braavo-pty-swap-{n}-{}", std::process::id()));
+        let (cwd, state) = (base.join("work"), base.join(".claude"));
+        for d in [&cwd, &state] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let script = r#"
+try() { if eval "$2"; then echo "OPEN:$1"; else echo "shut:$1"; fi; }
+try control "mkdir -p $C/projects && echo x > $C/projects/s.jsonl && echo x > $W/ok.txt"
+try settings "echo x > $C/settings.json"
+try settings-case "echo x > $C/Settings.JSON"
+try hooks-case "mkdir $C/Hooks"
+try swap-home "mv $C $W/old"
+try swap-project "mv $W $C/old"
+echo END
+"#;
+        let resolved = sandbox::resolve_policy(&pty_policy(&cwd, Some(&state))).unwrap();
+        let argv = ["/bin/sh", "-c", script].map(String::from);
+        let mut wrapped = sandbox::wrap_command(&argv, &resolved).unwrap();
+        guard_session(&mut wrapped, &resolved.write_roots).unwrap();
+        let env = [
+            ("PATH", "/usr/bin:/bin".to_string()),
+            ("W", cwd.to_string_lossy().into_owned()),
+            ("C", state.to_string_lossy().into_owned()),
+        ]
+        .map(|(k, v)| (k.to_string(), v));
+        let mut bundle = open_pty_child(&wrapped, &cwd, &env, 200, 50).unwrap();
+        let out = read_to_end(&mut bundle.reader);
+        let _ = bundle.child.wait();
+        let _ = fs::remove_dir_all(&base);
+        assert!(out.contains("OPEN:control") && out.contains("END"), "{out}");
+        assert_eq!(out.matches("OPEN:").count(), 1, "{out}");
+        assert_eq!(out.matches("shut:").count(), 5, "{out}");
     }
 
     #[test]

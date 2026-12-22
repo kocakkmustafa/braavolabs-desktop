@@ -2289,7 +2289,7 @@ fn pty_spawn(
         }
     };
 
-    if pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {
+    if vendor == "codex" && pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {
         audit_pty("deny", "MAL-10: caller tried to set the program's login method");
         return Err("the login method is fixed by Braavolabs and cannot be set in the arguments".into());
     }
@@ -2413,13 +2413,19 @@ fn pty_spawn(
             return Err(e);
         }
     };
+    // MAL-10: the folder the sandbox really grants, not only the name that was checked at the start.
+    if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {
+        audit_pty("deny", "MAL-10: PTY cwd changed to a codex settings folder");
+        return Err(e);
+    }
     let mut argv = vec![bin_path.to_string_lossy().into_owned()];
     argv.extend(pty::forced_login_args(&vendor)); // MAL-10: the own key is the login; put FIRST so the caller's text stays text
     argv.extend(norm_args.clone().unwrap_or_default());
     // MAL-10: what a codex session could plant for a later start is read-only (rules behind the profile).
     let wrapped = match sandbox::wrap_command(&argv, &resolved).and_then(|mut w| {
+        pty::guard_session(&mut w, &resolved.write_roots)?;
         if let Some(h) = &codex_home {
-            pty::guard_codex_session(&mut w, h, &resolved.write_roots[0])?;
+            pty::guard_codex_session(&mut w, h, &resolved.write_roots[0], bin_path.parent().unwrap_or(h))?;
         }
         Ok(w)
     }) {
@@ -2448,6 +2454,9 @@ fn pty_spawn(
     ];
     if let Some(h) = &codex_home {
         env.push(("CODEX_HOME".to_string(), h.to_string_lossy().into_owned()));
+        let tmp = pty::codex_session_tmp(h)?.to_string_lossy().into_owned();
+        env.push(("TMPDIR".to_string(), tmp.clone()));
+        env.push(("SQLITE_TMPDIR".to_string(), tmp));
     }
     env.extend(own_key_env); // MAL-10: the customer's own key variable, only where the table requires it
 
