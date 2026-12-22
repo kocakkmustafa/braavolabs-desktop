@@ -127,7 +127,6 @@ pub fn settings_anchor(pane: &str) -> &'static str {
 /// apart. `deny_unknown_fields` and `valid` keep it to one short printable line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(not(test), allow(dead_code))] // OFF: the dispatch command does not pass a source yet
 pub enum SourceKind {
     Sdk,
     Relay,
@@ -141,7 +140,6 @@ pub struct ExternalSource {
     pub label: String,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
 impl ExternalSource {
     /// Same rule as `label` in src/computer-external.ts: 1 to 48 ASCII characters, single spaces,
     /// and nothing the audit log would redact as a key.
@@ -150,9 +148,14 @@ impl ExternalSource {
             && self.label.split(' ').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b)))
             && self.label.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').all(|run| run.len() < 32 && !run.starts_with("sk-"))
     }
-    /// What an external request may ask for. The rest has no fresh-preview proof (same list as the intake).
+    /// What an external request may ask for (same list as the intake). Every input is checked against
+    /// the picture it was chosen on.
     pub fn may(op: &str) -> bool {
-        matches!(op, "screenshot" | "click")
+        matches!(op, "screenshot" | "click" | "double_click" | "right_click" | "type" | "key" | "scroll")
+    }
+    /// How the audit log names it, as the intake does.
+    pub fn tag(&self) -> String {
+        format!("[external {}:{}]", format!("{:?}", self.kind).to_lowercase(), self.label)
     }
     /// Part of the token binding: an approval for one source is not spendable by another or by the pane.
     pub fn binding(&self) -> String {
@@ -188,6 +191,8 @@ pub struct Preview {
     pub digest: [u8; 32],
     /// SHA-256 of the redacted picture of this very capture (computer_frame.rs), the one a phone can approve.
     pub picture: Option<String>,
+    /// BIL-11: where keys would have gone during this capture. Only for a capture of an outside program.
+    pub place: Option<crate::computer_review::Place>,
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -266,7 +271,7 @@ impl Session {
     }
     // A supervised click consumes exactly one successful capture, including
     // on failure to focus or validate the window. No implicit retry.
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     pub fn take_preview(&mut self, app: &str, revision: Option<&str>) -> Result<Preview, String> {
         self.take_preview_for(app, revision, None)
     }
@@ -292,7 +297,7 @@ impl Session {
     /// Book one finished action. After a screenshot attempt the binding always follows its
     /// outcome: the new window on success, none after a failure, so a click can never stay
     /// bound to an older image.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    #[cfg(test)]
     pub fn record_action(&mut self, is_read: bool, ok: bool, window: Option<u32>) {
         self.record_action_for(is_read, ok, window, None);
     }
@@ -310,12 +315,11 @@ impl Session {
         }
     }
     /// May this screenshot run without its own token? Only the pane, after its own approved read.
-    #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
-    pub fn read_open_for(&self, source: Option<&ExternalSource>) -> bool {
+        pub fn read_open_for(&self, source: Option<&ExternalSource>) -> bool {
         source.is_none() && self.read_granted
     }
     /// The window a click or scroll of `source` is bound to: only one that source captured itself.
-    #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
+        #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     pub fn shot_window_for(&self, source: Option<&ExternalSource>) -> Option<u32> {
         if self.capture_source.as_ref() == source { self.shot_window } else { None }
     }
@@ -1256,7 +1260,7 @@ mod tests {
         let first = one.revision();
         one.record_action(true, true, Some(3));
         assert_eq!(one.revision(), first + 1);
-        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), picture: None });
+        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), picture: None, place: None });
         assert!(two.take_preview("notes", Some(&first.to_string())).is_err());
         let own = two.revision().to_string();
         assert!(two.take_preview("notes", Some(&own)).is_ok());
@@ -1689,7 +1693,7 @@ mod tests {
         ExternalSource { kind: SourceKind::Sdk, label: label.into() }
     }
     fn shot() -> Option<Preview> {
-        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), picture: None })
+        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), picture: None, place: None })
     }
 
     #[test]
@@ -1762,8 +1766,9 @@ mod tests {
             assert_eq!(source, ExternalSource { kind, label: "Agent SDK".into() });
             assert_eq!(source.dialog_lines(false)[1], format!("Claimed source: {shown} \"Agent SDK\""));
         }
-        assert!(["screenshot", "click"].into_iter().all(ExternalSource::may));
-        assert!(!["type", "key", "scroll", "double_click", "right_click", ""].into_iter().any(ExternalSource::may));
+        assert!(["screenshot", "click", "type", "key", "scroll", "double_click", "right_click"].into_iter().all(ExternalSource::may));
+        assert!(!["", "step", "drag"].into_iter().any(ExternalSource::may));
+        assert_eq!(sdk("Agent SDK").tag(), "[external sdk:Agent SDK]");
         for bad in [r#"{"kind":"pane","label":"a"}"#, r#"{"kind":"SDK","label":"a"}"#, r#"{"label":"a"}"#, r#"{"kind":"sdk"}"#, r#"{"kind":"sdk","label":"a","trusted":true}"#, r#""sdk""#] {
             assert!(parse(bad).is_err(), "{bad}");
         }

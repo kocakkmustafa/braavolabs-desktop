@@ -108,10 +108,10 @@ async fn whole_path_a_program_asks_and_gets_the_answer_of_the_page() {
         assert!(!mac.state.serves(&source("mcp", label).unwrap()) && !mac.state.serves(&source(kind, "Other").unwrap()));
         let mut outcome = case["answer"].clone();
         outcome["requestId"] = "r1".into();
-        assert!(mac.state.answer(payload["callId"].as_str().unwrap(), outcome.clone()));
+        assert_eq!(mac.state.answer(payload["callId"].as_str().unwrap(), outcome.clone()).as_ref(), Some(&who));
         assert_eq!(answer(stream).await, outcome);
         assert!(!mac.state.serves(&who));
-        assert!(!mac.state.answer(payload["callId"].as_str().unwrap(), json!({})), "one answer only");
+        assert!(mac.state.answer(payload["callId"].as_str().unwrap(), json!({})).is_none(), "one answer only");
     }
 }
 
@@ -154,7 +154,7 @@ async fn a_program_that_leaves_or_says_more_takes_its_request_back() {
         }
         assert_eq!(mac.event().await, ("computer-external-gone".to_string(), json!({ "callId": asked["callId"] })));
         assert!(!mac.state.serves(&who), "an approval that comes now does nothing");
-        assert!(!mac.state.answer(asked["callId"].as_str().unwrap(), json!({})));
+        assert!(mac.state.answer(asked["callId"].as_str().unwrap(), json!({})).is_none());
     }
 }
 

@@ -120,9 +120,15 @@ mod commands {
     }
     /// False: the caller is gone.
     #[tauri::command]
-    pub fn computer_external_reply(window: WebviewWindow, state: State<'_, ExternalState>, call_id: String, outcome: Value) -> Result<bool, String> {
+    pub fn computer_external_reply(app: AppHandle, window: WebviewWindow, state: State<'_, ExternalState>, gov: State<'_, crate::Governance>, call_id: String, outcome: Value) -> Result<bool, String> {
         main_only(&window)?;
-        Ok(state.answer(&call_id, outcome))
+        // What was refused before the gate has no other line. Only a code from the fixed list's alphabet is written.
+        let refused = (outcome["ok"] != true).then(|| outcome["code"].as_str().filter(|c| c.len() <= 20 && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')).unwrap_or("unknown").to_string());
+        let who = state.answer(&call_id, outcome);
+        if let (Some(who), Some(code), Ok(mut gate)) = (&who, refused, gov.0.lock()) {
+            crate::audit_append(&app, &mut gate, "computer.external", "-", "refused", &format!("{} {code}", who.tag()), crate::computer_dispatch::wall_ms());
+        }
+        Ok(who.is_some())
     }
 }
 pub use commands::*;

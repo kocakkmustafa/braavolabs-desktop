@@ -175,14 +175,18 @@ impl ExternalState {
         hold(&self.0.calls).values().any(|call| call.who == *who)
     }
 
-    pub fn answer(&self, call: &str, outcome: Value) -> bool {
-        hold(&self.0.calls).remove(call).is_some_and(|c| c.answer.send(outcome).is_ok())
+    /// Who got the answer; None when the caller is gone.
+    pub fn answer(&self, call: &str, outcome: Value) -> Option<ExternalSource> {
+        let call = hold(&self.0.calls).remove(call)?;
+        call.answer.send(outcome).is_ok().then_some(call.who)
     }
 
     /// Needs a tokio runtime around it.
     pub fn listen(&self, file: PathBuf, home: &Path, emit: Emit) -> Result<(), String> {
         let mut server = hold(&self.0.server);
         if server.as_ref().is_some_and(|s| !s.task.is_finished()) {
+            // The page was loaded again: nobody can answer what the old one was asked.
+            hold(&self.0.calls).clear();
             return Ok(());
         }
         let socket = socket(home);
