@@ -10,6 +10,7 @@ class El {
   constructor(readonly tag: string) {}
   append(...c: El[]) { this.children.push(...c) }
   replaceChildren(...c: El[]) { this.children = c }
+  focus() {}
   setAttribute() {}
   addEventListener(n: string, h: () => unknown) { this.handlers.set(n, h) }
   all(): El[] { return [this, ...this.children.flatMap(c => c.all())] }
@@ -22,9 +23,9 @@ function setup() {
   const host: string[] = []
   const invoke = async (cmd: string, args: { token?: string; names?: string[] }) => {
     host.push(cmd)
-    if (cmd === 'knowledge_pick_files') return [{ token: 't1', name: 'plan.md' }]
+    if (cmd === 'knowledge_pick_files') return { files: [{ token: 't1', name: 'plan.md' }], refused: 0 }
     if (cmd === 'knowledge_open_folder') return { token: 'f1', files: ['team.txt', 'other.txt'], more: false }
-    if (cmd === 'knowledge_choose_files') return args.names!.map(name => ({ token: `t-${name}`, name }))
+    if (cmd === 'knowledge_choose_files') return { files: args.names!.map(name => ({ token: `t-${name}`, name })), refused: 0 }
     if (cmd === 'knowledge_read_file') return args.token === 't1' ? 'plan\nbudget is ten' : 'team\nbudget owner is Ada'
     return undefined
   }

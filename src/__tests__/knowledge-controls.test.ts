@@ -4,6 +4,7 @@ import { parseCitedAnswer } from '../knowledge-selection-client'
 import { makeT } from '../i18n'
 
 // Minimal DOM double (the suite runs in the node environment).
+let focused: unknown = null
 class El {
   textContent = ''; className = ''; disabled = false; style: Record<string, string> = {}; value = ''
   attrs: Record<string, string> = {}; children: El[] = []; handlers = new Map<string, () => unknown>()
@@ -13,6 +14,7 @@ class El {
   replaceChildren(...c: El[]) { this.children = []; this.append(...c) }
   setAttribute(k: string, v: string) { this.attrs[k] = v }
   addEventListener(n: string, h: () => unknown) { this.handlers.set(n, h) }
+  focus() { focused = this }
   click() { return this.handlers.get('click')!() }
   all(): El[] { return [this, ...this.children.flatMap(c => c.all())] }
   byClass(c: string) { return this.all().find(e => e.className === c)! }
@@ -25,7 +27,7 @@ const cfg = () => ({ apiUrl: 'https://api.test/api/v1', token: 'tok' }) as any
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)) }
 afterEach(() => vi.unstubAllGlobals())
 
-function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?: (id: string) => number; onDelete?: () => Promise<void> } = {}) {
+function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?: (id: string) => number; onDelete?: () => Promise<void>; onGrant?: (body: any) => unknown; onSelect?: () => Promise<void> } = {}) {
   const log: { method: string; path: string; body: any }[] = []
   let n = 0
   const reply = (status: number, json?: unknown) => ({ status, ok: status < 400, statusText: '', json: async () => json ?? {} })
@@ -33,6 +35,8 @@ function fakeServer(over: { answer?: (id: string, body: any) => unknown; status?
     const path = new URL(url).pathname.slice('/api/v1/memory'.length)
     const body = init.body ? JSON.parse(init.body) : undefined
     log.push({ method: init.method, path, body })
+    if (path === '/knowledge/selections/grants' && over.onGrant?.(body)) return reply(over.onGrant(body) as number)
+    if (path === '/knowledge/selections') await over.onSelect?.()
     if (path === '/knowledge/selections/grants') return reply(201, { grant: `g${++n}`.padEnd(43, 'x') })
     if (path === '/knowledge/selections') return reply(201, { documentId: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}` })
     const m = path.match(/^\/knowledge\/selections\/([^/]+)(\/answer)?$/)
@@ -50,7 +54,7 @@ const handle = (name: string, text = 'synthetic text') => ({
 })
 function mount(over: Record<string, unknown> = {}) {
   vi.stubGlobal('document', { createElement: (tag: string) => new El(tag) })
-  const server = fakeServer({ answer: over.answer as any, status: over.status as any, onDelete: over.onDelete as any })
+  const server = fakeServer({ answer: over.answer as any, status: over.status as any, onDelete: over.onDelete as any, onGrant: over.onGrant as any, onSelect: over.onSelect as any })
   const showPicker = vi.fn(async () => [handle('a.md')])
   let company = 'c1'
   const c = createKnowledgeControls({
@@ -170,7 +174,7 @@ describe('project folder (EK1-02)', () => {
     root.button('Pick documents').click(); await flush() // one place taken, the list ends
     expect(root.boxes()).toHaveLength(0)
     root.button('Open folder').click(); await flush()
-    expect(root.byClass('knowledge-folder-title').textContent).toBe('Choose up to 3 files')
+    expect(root.byClass('knowledge-folder-title').textContent).toBe('Choose files (up to 3)')
     for (const b of root.boxes().slice(0, 3)) b.tick()
     expect(root.boxes().map(b => b.disabled)).toEqual([false, false, false, true, true])
     root.boxes()[0].tick(false)
@@ -196,6 +200,30 @@ describe('project folder (EK1-02)', () => {
     expect(d.choose).not.toHaveBeenCalled()
     expect(d.close).toHaveBeenCalledOnce()
     expect(d.server.fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('the list follows the free places and a running question, and keeps the keyboard focus', async () => {
+    const { c, root } = await open(['a.md', 'b.md'])
+    const box = root.byClass('knowledge-folder')
+    expect(focused).toBe(box)
+    expect([box.attrs.role, box.attrs['aria-label']]).toEqual(['group', 'Choose files (up to 4)'])
+    root.boxes()[0].tick()
+    root.button('Use selected files').click()
+    expect(focused).toBe(root.all().find(e => e.tag === 'input'))
+    await flush()
+    root.button('Open folder').click(); await flush()
+    expect(box.attrs['aria-label']).toBe('Choose files (up to 3)')
+    root.boxes()[1].tick()
+    ;(root.all().find(e => e.tag === 'input') as El).value = 'q'
+    root.button('Ask').click()
+    expect(root.button('Use selected files').disabled).toBe(true)
+    await flush()
+    expect(root.button('Use selected files').disabled).toBe(false)
+    root.button('Stop using').click(); await flush()
+    expect(c.size()).toBe(0)
+    expect(root.byClass('knowledge-folder-title').textContent).toBe('Choose files (up to 4)')
+    root.button('Close folder').click()
+    expect(focused).toBe(root.button('Open folder'))
   })
 
   it('a folder that opens after the lane was left is closed at once', async () => {
@@ -226,18 +254,57 @@ describe('project folder (EK1-02)', () => {
 describe('what the user is told', () => {
   const ask = async (root: El) => { (root.all().find(e => e.tag === 'input') as El).value = 'q'; root.button('Ask').click(); await flush() }
 
-  it('that the full text leaves the computer, before the first pick', () => {
-    const { c, root, server } = mount()
-    c.show(true)
-    expect(root.byClass('composer-hint').textContent).toMatch(/full text is sent to Braavolabs/)
+  it('that the full text leaves the computer, before the first pick and while the company is typed', async () => {
+    const { c, root, server, setCompany } = mount()
+    setCompany(''); c.show(true)
+    const notice = () => { const n = root.byClass('composer-hint knowledge-privacy'); return n.style.display === 'none' ? '' : n.textContent }
+    expect(notice()).toMatch(/full text is sent to Braavolabs/)
+    root.button('Pick documents').click()
+    expect(root.byClass('composer-hint').textContent).toBe('Enter a company ID first.')
+    expect(notice()).toMatch(/full text is sent to Braavolabs/)
+    setCompany('c2'); c.invalidate()
+    expect(notice()).toMatch(/full text is sent to Braavolabs/)
     expect(server.fetchImpl).not.toHaveBeenCalled()
+    root.button('Pick documents').click(); await flush()
+    expect(notice()).toMatch(/full text is sent to Braavolabs/)
+    const none = mount({ showPicker: null }); none.c.show(true); none.c.invalidate()
+    expect(none.root.byClass('composer-hint knowledge-privacy').style.display).toBe('none')
+    expect(none.root.byClass('composer-hint').textContent).toMatch(/cannot open a file picker/)
+  })
+
+  it('why a picked file is not used: refused, rate limit or a failed request, never "nothing selected"', async () => {
+    const said = async (over: Record<string, unknown>) => {
+      const { c, root } = mount(over)
+      c.show(true); root.button('Pick documents').click(); await flush()
+      return [c.size(), root.byClass('composer-hint').textContent] as const
+    }
+    const host = (files: unknown[], refused: number) => async () => Object.assign([...files], { refused })
+    expect(await said({ showPicker: host([handle('a.md')], 1) })).toEqual([1, expect.stringMatching(/^At least one file could not be used/)])
+    expect(await said({ showPicker: host([], 1) })).toEqual([0, expect.stringMatching(/^At least one file could not be used/)])
+    expect(await said({ showPicker: host([handle('özet.md')], 0) })).toEqual([0, expect.stringMatching(/^At least one file could not be used/)])
+    expect(await said({ onGrant: () => 429 })).toEqual([0, 'Too many requests in a short time. Wait a minute and try again.'])
+    expect(await said({ onGrant: () => 503 })).toEqual([0, expect.stringMatching(/^At least one request did not go through/)])
+    expect(await said({ showPicker: host([], 0) })).toEqual([0, 'No document was selected.'])
+    expect(await said({})).toEqual([1, ''])
+  })
+
+  it('that a question failed or a file could not be read, not that there is no answer', async () => {
+    const failed = mount({ status: () => 503 })
+    failed.c.show(true); failed.root.button('Pick documents').click(); await flush(); await ask(failed.root)
+    expect(failed.root.byClass('composer-hint').textContent).toMatch(/^At least one request did not go through.* Documents without an answer were released/)
+    const doc = handle('a.md')
+    const gone = mount({ showPicker: async () => [doc] })
+    gone.c.show(true); gone.root.button('Pick documents').click(); await flush()
+    doc.getFile.mockRejectedValue(new Error('gone'))
+    await ask(gone.root)
+    expect(gone.root.byClass('composer-hint').textContent).toMatch(/^At least one file could not be used/)
   })
 
   it('that a rate limit is no miss: the documents stay and the rest is not asked', async () => {
     const { c, root, server } = mount({ status: () => 429, showPicker: async () => [handle('a.md'), handle('b.md')] })
     c.show(true); root.button('Pick documents').click(); await flush()
     await ask(root)
-    expect(root.byClass('composer-hint').textContent).toBe('Too many questions in a short time. Wait a minute and ask again.')
+    expect(root.byClass('composer-hint').textContent).toBe('Too many requests in a short time. Wait a minute and try again.')
     expect(c.size()).toBe(2)
     expect(server.log.filter(r => r.path.endsWith('/answer'))).toHaveLength(1)
   })
@@ -249,6 +316,21 @@ describe('what the user is told', () => {
     await ask(root)
     expect(root.byClass('knowledge-answers').children).toHaveLength(1)
     expect(root.byClass('composer-hint').textContent).toBe('Documents without an answer were released. Pick them again to use them.')
+    expect(c.size()).toBe(1)
+  })
+
+  it('and a new pick waits for a selection of the old company that is still on its way', async () => {
+    let answered!: () => void
+    const gate = new Promise<void>(r => { answered = r })
+    const { c, root, server, setCompany } = mount({ onSelect: () => gate })
+    c.show(true); root.button('Pick documents').click(); await flush()
+    setCompany('c2'); c.invalidate()
+    root.button('Pick documents').click(); await flush()
+    expect(server.log.filter(r => r.body?.companyId === 'c2')).toHaveLength(0)
+    answered(); await flush(); await flush()
+    const order = server.log.map(r => `${r.method} ${r.body?.companyId ?? ''}`)
+    expect(order.indexOf('DELETE ')).toBeGreaterThan(0)
+    expect(order.indexOf('DELETE ')).toBeLessThan(order.indexOf('POST c2'))
     expect(c.size()).toBe(1)
   })
 

@@ -9,7 +9,7 @@ Server contract: `knowledge-selection-host.md` in the platform repository.
 - A grant is one file the user picked in the system dialog, or ticked in the list
   of a folder the user picked there. The page gets an opaque token and the file
   name, never a path, and it cannot open a dialog of the plugin itself.
-- At most 4 files, `.txt` or `.md`, 1 byte to 64 KiB, strict UTF-8, no NUL, for
+- At most 4 files, `.txt` or `.md` (name: ASCII letters, digits, space, `-`, `_`), 1 byte to 64 KiB, strict UTF-8, no NUL, for
   30 minutes on both the wall clock and the running clock. A timer drops what
   has expired, also when nobody asks.
 - A new pick drops the tokens the page no longer names, so a reloaded page
@@ -41,7 +41,7 @@ be picked again.
 - One level: files directly in the folder. Subfolders are not entered; links,
   second names, other types and files over the limit are not listed.
 - At most 5000 entries are looked at and 200 files listed; the screen says when
-  there may be more.
+  text files are missing from the list.
 - Listing opens files to check them but reads no text. The list keeps every
   file's identity. A tick names a file of that list; no path is built from what
   the page says, and a file that was replaced meanwhile is not granted.
@@ -52,10 +52,16 @@ be picked again.
 - The system dialog returns a path, not a file. A file, folder or link that was
   moved or changed on that path after the dialog closed is refused (the
   system's change time; then pick again). What happens between the click and
-  the dialog's answer cannot be seen, nor a swap on a file system that keeps
-  no change time or on a server whose clock runs ahead.
+  the dialog's answer cannot be seen, nor a swap in the first milliseconds
+  after it (file times are coarser than the clock), on a file system that keeps
+  no change time, on a server whose clock runs ahead, or by a Windows program
+  that also sets the change time back.
+- The check looks at every folder and link on the way. Any new file in one of
+  those folders in that short moment refuses the pick as well; the screen then
+  says that the file could not be used and may be picked again.
 - A stalled drive ends the request after 30 seconds. The system call itself
-  cannot be cancelled; its thread ends with it and its result is dropped.
+  cannot be cancelled; its thread ends with it and its result is dropped. A
+  token has one read at a time.
 - Between listing a folder and the tick, files on a drive without a lasting
   identity are compared by number only.
 - The server cannot tell a miss from an ended selection (both are `404`), so a

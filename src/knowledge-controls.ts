@@ -48,9 +48,11 @@ export function createKnowledgeControls(o: Opts) {
   query.placeholder = t('knowledge.query'); query.setAttribute('aria-label', t('knowledge.query'))
   const ask = el('button'); ask.type = 'button'; ask.textContent = t('knowledge.ask')
   const status = el('div', 'composer-hint'); status.setAttribute('role', 'status')
+  // Always there while the control can send something: the text leaves this computer.
+  const privacy = el('div', 'composer-hint knowledge-privacy'); privacy.textContent = t('knowledge.privacy')
   const list = el('div', 'knowledge-docs')
   const answers = el('div', 'knowledge-answers'); answers.setAttribute('aria-live', 'polite')
-  element.append(pick, openFolder, query, ask, status, folderBox, list, answers)
+  element.append(privacy, pick, openFolder, query, ask, status, folderBox, list, answers)
 
   let host: ReturnType<typeof createKnowledgeSelectionHost> | null = null
   let hostCompany = ''
@@ -63,7 +65,8 @@ export function createKnowledgeControls(o: Opts) {
 
   const say = (...keys: string[]) => { status.textContent = keys.map(k => t(k)).join(' ') }
   const room = () => MAX_PICKED_DOCUMENTS - (host?.size() ?? 0)
-  const closeFolder = () => { folder?.close(); folder = null; folderBox.replaceChildren(); folderBox.style.display = 'none' }
+  let refreshFolder = () => {}
+  const closeFolder = () => { folder?.close(); folder = null; refreshFolder = () => {}; folderBox.replaceChildren(); folderBox.style.display = 'none' }
   closeFolder()
   const render = () => {
     list.replaceChildren()
@@ -84,6 +87,8 @@ export function createKnowledgeControls(o: Opts) {
     pick.disabled = busy || !picker() || ids.length >= MAX_PICKED_DOCUMENTS
     openFolder.style.display = folderPicker() ? '' : 'none'
     openFolder.disabled = busy || !folderPicker() || ids.length >= MAX_PICKED_DOCUMENTS
+    privacy.style.display = picker() || folderPicker() ? '' : 'none'
+    refreshFolder()
   }
   /** Company switch, logout, flag off: every reader and selection ends (visibility is show()'s). */
   const reset = () => {
@@ -91,17 +96,17 @@ export function createKnowledgeControls(o: Opts) {
     const old = host
     host = null; hostCompany = ''; busy = false
     labels.clear(); counter = 0; answers.replaceChildren()
-    if (old) closing = old.dispose().catch(() => undefined)
+    if (old) closing = old.dispose().then(old.settled).catch(() => undefined)
     closeFolder()
     status.textContent = ''
+    if (enabled() && !picker()) say('knowledge.unavailable')
     render()
   }
   /** Shows the control for the compare lane while the flag is on; off tears everything down. */
   const show = (visible: boolean) => {
     if (!visible || !enabled() || !o.mounted()) { reset(); element.style.display = 'none'; return }
     element.style.display = ''
-    // Said before the first pick: the text leaves this computer.
-    if (!host) say(picker() ? 'knowledge.privacy' : 'knowledge.unavailable')
+    if (!host && !picker()) say('knowledge.unavailable')
     render()
   }
 
@@ -129,7 +134,8 @@ export function createKnowledgeControls(o: Opts) {
     }).then(out => {
       if (v !== version) return
       busy = false
-      say(out.length ? 'knowledge.privacy' : 'knowledge.nonePicked')
+      const problems = h.problems()
+      say(...(problems.length ? problems.map(p => `knowledge.${p}`) : out.length ? [] : ['knowledge.nonePicked']))
       render()
     }, () => { if (v === version) { busy = false; say('knowledge.nonePicked'); render() } })
   }
@@ -145,9 +151,7 @@ export function createKnowledgeControls(o: Opts) {
 
   const showFolder = (f: PickedFolder) => {
     folder = f
-    const title = t('knowledge.folderTitle', { n: room() })
-    folderBox.setAttribute('aria-label', title)
-    const head = el('div', 'knowledge-folder-title'); head.textContent = title
+    const head = el('div', 'knowledge-folder-title')
     const files = el('div', 'knowledge-folder-files')
     const use = el('button'); use.type = 'button'; use.textContent = t('knowledge.folderUse')
     const close = el('button'); close.type = 'button'; close.textContent = t('knowledge.folderClose')
@@ -162,10 +166,13 @@ export function createKnowledgeControls(o: Opts) {
     const ticked = () => boxes.filter(b => b.box.checked)
     const limit = () => {
       const n = ticked().length
+      head.textContent = t('knowledge.folderTitle', { n: room() })
+      folderBox.setAttribute('aria-label', head.textContent)
       for (const b of boxes) b.box.disabled = !b.box.checked && n >= room()
-      use.disabled = n === 0 || n > room()
+      use.disabled = busy || n === 0 || n > room()
     }
     for (const b of boxes) b.box.addEventListener('change', limit)
+    refreshFolder = limit
     limit()
     use.addEventListener('click', () => {
       const names = ticked().map(b => b.file)
@@ -176,10 +183,13 @@ export function createKnowledgeControls(o: Opts) {
       folder = null // `choose` ends the list
       closeFolder()
       grant(h, () => f.choose(names))
+      query.focus() // the button that had the focus is gone
     })
-    close.addEventListener('click', () => { closeFolder(); render() })
+    close.addEventListener('click', () => { closeFolder(); render(); openFolder.focus() })
     folderBox.append(head, files, use, close)
     folderBox.style.display = ''
+    folderBox.tabIndex = -1
+    folderBox.focus() // read out with its title; the next Tab is the first file
     if (f.more) say('knowledge.folderMore')
   }
 
@@ -207,12 +217,14 @@ export function createKnowledgeControls(o: Opts) {
     busy = true; answers.replaceChildren(); render()
     void (async () => {
       let found = 0
-      let limited = false
+      const problems = new Set<string>()
       const asked = h.size()
       for (const id of h.ids()) {
         const parsed = parseCitedAnswer(await h.answer(id, q), id)
         if (v !== version) return
-        if (h.limited()) { limited = true; break } // the next document would be refused as well
+        const now = h.problems()
+        for (const p of now) problems.add(p)
+        if (now.includes('limited')) break // the next document would be refused as well
         if (!parsed) continue
         found++
         const card = el('blockquote', 'knowledge-answer')
@@ -223,9 +235,8 @@ export function createKnowledgeControls(o: Opts) {
       }
       if (v !== version) return
       busy = false
-      const notes: string[] = []
-      if (limited) notes.push('knowledge.limited')
-      else if (!found) notes.push('knowledge.noAnswer')
+      const notes = [...problems].map(p => `knowledge.${p}`)
+      if (!found && !notes.length) notes.push('knowledge.noAnswer')
       // The server cannot tell a miss from an ended selection, so a miss ends it.
       if (h.size() < asked) notes.push('knowledge.released')
       say(...notes)

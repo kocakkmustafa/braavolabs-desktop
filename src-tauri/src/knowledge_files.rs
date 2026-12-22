@@ -47,7 +47,8 @@ impl Drop for Pin {
 /// Both clocks: `Instant` may stop while the machine sleeps, the wall clock can be set back.
 #[derive(Clone, Copy)]
 struct Since { at: Instant, wall: SystemTime }
-struct Picked { path: PathBuf, id: FileId, since: Since, _pin: Pin }
+/// `reading`: one read at a time, so a stalled drive cannot collect threads.
+struct Picked { path: PathBuf, id: FileId, since: Since, reading: bool, _pin: Pin }
 struct Admitted { path: PathBuf, name: String, id: FileId, pin: Pin }
 /// The files listed for a folder the user picked; one answer (`take_folder`) ends it.
 struct Folder { token: String, files: Vec<Admitted>, since: Since }
@@ -59,6 +60,12 @@ pub struct KnowledgeFiles(std::sync::Arc<Mutex<Grants>>);
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct PickedFile { pub token: String, pub name: String }
+/// `refused`: how many of the files the user chose gave no grant.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PickedFiles { pub files: Vec<PickedFile>, pub refused: usize }
+impl PickedFiles {
+    fn of(chosen: usize, files: Vec<PickedFile>) -> Self { PickedFiles { refused: chosen.saturating_sub(files.len()), files } }
+}
 /// `more`: the folder may hold further files that are not listed.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct FolderList { pub token: String, pub files: Vec<String>, pub more: bool }
@@ -69,6 +76,12 @@ fn name_ok(name: &str) -> bool {
     (ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md"))
         && (1..=100).contains(&stem.chars().count())
         && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
+}
+
+/// A visible text file by its name, whether or not `name_ok` allows the rest of it.
+fn text_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.starts_with('.') && (lower.ends_with(".txt") || lower.ends_with(".md"))
 }
 
 /// Identity of an open file; none when it has another name (hardlink) or was unlinked.
@@ -165,39 +178,59 @@ fn admit(path: &Path) -> Option<Admitted> {
     Some(Admitted { path: canon, name, id, pin: Pin::new(file, &id) })
 }
 
-/// When a path itself (a link, not its target) was last changed or moved. Nothing but
-/// the system sets this time, unlike the modification time.
+/// When a path itself (a link, not its target) was last changed or moved; `Ok(None)`
+/// where the file system does not say. Unlike the modification time, no ordinary program
+/// sets it (on Windows one that means to can).
 #[cfg(unix)]
-fn change_time(path: &Path) -> Option<SystemTime> {
+fn change_time(path: &Path) -> std::io::Result<Option<SystemTime>> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    let nanos = u32::try_from(meta.ctime_nsec()).ok()?;
-    SystemTime::UNIX_EPOCH.checked_add(Duration::new(u64::try_from(meta.ctime()).ok()?, nanos))
+    let meta = std::fs::symlink_metadata(path)?;
+    let (Ok(secs), Ok(nanos)) = (u64::try_from(meta.ctime()), u32::try_from(meta.ctime_nsec())) else { return Ok(None) };
+    Ok(SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)))
 }
 #[cfg(windows)]
-fn change_time(path: &Path) -> Option<SystemTime> {
+fn change_time(path: &Path) -> std::io::Result<Option<SystemTime>> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
     // Access 0 reads attributes only; the flags open folders, and links themselves.
     let file = std::fs::OpenOptions::new().access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
     let mut info = FILE_BASIC_INFO::default();
     let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
     // SAFETY: the handle is open for the whole call and `size` is the size of the struct behind the pointer.
-    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, (&mut info as *mut FILE_BASIC_INFO).cast(), size) } == 0 { return None; }
+    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, (&mut info as *mut FILE_BASIC_INFO).cast(), size) } == 0 { return Err(std::io::Error::last_os_error()); }
     // 100 ns steps since 1601; 0 where the file system does not keep it.
-    let ticks = u64::try_from(info.ChangeTime).ok()?.checked_sub(116_444_736_000_000_000)?;
-    SystemTime::UNIX_EPOCH.checked_add(Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
+    let Some(ticks) = u64::try_from(info.ChangeTime).ok().and_then(|t| t.checked_sub(116_444_736_000_000_000)) else { return Ok(None) };
+    Ok(SystemTime::UNIX_EPOCH.checked_add(Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)))
 }
 
 /// Whether the picked path, or a folder or link on the way to it, was changed after the
-/// dialog closed: it may then name another file than the user saw. A time in the future
-/// is another computer's clock (network share) and says nothing.
-fn moved_since(path: &Path, closed: SystemTime) -> bool {
+/// dialog closed: it may then name another file than the user saw. The way goes through
+/// every link, and ends at `real`, the canonical path. A time in the future is another
+/// computer's clock (network share) and says nothing.
+fn moved_since(path: &Path, real: &Path, closed: SystemTime) -> bool {
     let now = SystemTime::now();
-    path.ancestors().filter_map(change_time).any(|t| closed < t && t <= now)
+    let mut ways = vec![path.to_path_buf(), real.to_path_buf()];
+    let mut at = 0;
+    while let Some(way) = ways.get(at).cloned() {
+        for step in way.ancestors() {
+            match change_time(step) {
+                Ok(Some(t)) if closed < t && t <= now => return true,
+                Ok(_) => {}
+                // Unix shows every folder that a path can pass through. Windows may pass through one it does not show.
+                Err(_) => if cfg!(unix) { return true },
+            }
+            if let (Ok(target), Some(parent)) = (std::fs::read_link(step), step.parent()) {
+                let next = parent.join(target);
+                if !ways.contains(&next) { ways.push(next); }
+            }
+        }
+        at += 1;
+        if at > 64 { return true; } // more links than a system follows
+    }
+    false
 }
 
 /// Admits a file of a picked folder. `dir` is canonical, so a file that resolves to
@@ -209,18 +242,20 @@ fn admit_in(dir: &Path, name: &str) -> Option<Admitted> {
 }
 
 /// The files directly in the picked folder that could also be picked one by one, sorted
-/// by name, and whether there may be more. Subfolders are not entered.
+/// by name, and whether there are or may be text files that are not listed. Subfolders are not entered.
 fn list_folder(picked: &Path, closed: SystemTime, max_entries: usize, max_listed: usize) -> Option<(Vec<Admitted>, bool)> {
     let dir = std::fs::canonicalize(picked).ok()?;
     let mut entries = std::fs::read_dir(&dir).ok()?;
-    if moved_since(picked, closed) { return None; }
+    if moved_since(picked, &dir, closed) { return None; }
     let mut names: Vec<String> = entries.by_ref().take(max_entries)
-        .filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| name_ok(n)).collect();
+        .filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| text_name(n)).collect();
+    let texts = names.len();
+    names.retain(|n| name_ok(n));
     let cut = entries.next().is_some();
     names.sort_by_cached_key(|n| (n.to_ascii_lowercase(), n.clone()));
     let mut files: Vec<Admitted> = names.iter().filter_map(|n| admit_in(&dir, n)).take(max_listed + 1).collect();
-    let more = cut || files.len() > max_listed;
     files.truncate(max_listed);
+    let more = cut || texts > files.len();
     Some((files, more))
 }
 
@@ -278,7 +313,7 @@ impl KnowledgeFiles {
     /// `closed` is when the dialog returned them.
     fn register(&self, pick: u64, paths: Vec<PathBuf>, closed: SystemTime) -> Result<Vec<PickedFile>, String> {
         // Looked at after the file is open, so that no swap fits in between.
-        self.insert(pick, paths.iter().filter_map(|p| admit(p).filter(|_| !moved_since(p, closed))).take(MAX_FILES).collect())
+        self.insert(pick, paths.iter().filter_map(|p| admit(p).filter(|a| !moved_since(p, &a.path, closed))).take(MAX_FILES).collect())
     }
     /// Registers files up to the free slots and returns their tokens. A pick that is no
     /// longer the newest (its page was reloaded and picked again) registers nothing.
@@ -290,7 +325,7 @@ impl KnowledgeFiles {
         for Admitted { path, name, id, pin } in admitted {
             if g.map.len() >= MAX_FILES { break; }
             let token = g.token();
-            g.map.insert(token.clone(), Picked { path, id, since: Since::now(), _pin: pin });
+            g.map.insert(token.clone(), Picked { path, id, since: Since::now(), reading: false, _pin: pin });
             out.push(PickedFile { token, name });
         }
         Ok(out)
@@ -327,12 +362,21 @@ impl KnowledgeFiles {
         g.prune();
         g.map.get(token).map(|p| (p.path.clone(), p.id)).ok_or_else(|| UNAVAILABLE.into())
     }
+    /// Marks the one read of a token as begun or ended; an error if it already was.
+    fn reading(&self, token: &str, begin: bool) -> Result<(), String> {
+        let mut g = self.lock()?;
+        let p = g.map.get_mut(token).filter(|p| p.reading != begin).ok_or(UNAVAILABLE)?;
+        p.reading = begin;
+        Ok(())
+    }
     /// Reads without the lock, then returns the text only if the token is still granted.
     fn read_with(&self, token: &str, reader: impl FnOnce(&Path, FileId) -> Result<String, String>) -> Result<String, String> {
         let (path, id) = self.granted(token)?;
-        let text = reader(&path, id)?;
+        self.reading(token, true)?;
+        let text = reader(&path, id);
+        self.reading(token, false)?;
         self.granted(token)?;
-        Ok(text)
+        text
     }
     /// Ends a file grant or a folder list.
     fn release(&self, token: &str) {
@@ -382,12 +426,12 @@ fn main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 /// Opens the OS dialog (non-blocking show + oneshot, as native_confirm) for
-/// individual `.txt` / `.md` files. Cancel yields an empty list. `keep` names the
+/// individual `.txt` / `.md` files. Cancel yields no file and none refused. `keep` names the
 /// tokens the page still uses; the rest (left by a reloaded page) are released first.
 #[tauri::command]
 pub async fn knowledge_pick_files(
     app: AppHandle, window: tauri::WebviewWindow, state: State<'_, KnowledgeFiles>, keep: Vec<String>,
-) -> Result<Vec<PickedFile>, String> {
+) -> Result<PickedFiles, String> {
     use tauri_plugin_dialog::DialogExt;
     main_only(&window)?;
     let pick = state.begin(&keep)?;
@@ -395,11 +439,12 @@ pub async fn knowledge_pick_files(
     app.dialog().file().set_parent(&window)
         .add_filter("Text and Markdown", &["txt", "md"])
         .pick_files(move |files| { let _ = tx.send((files, SystemTime::now())); });
-    let Ok((Some(picked), closed)) = rx.await else { return Ok(Vec::new()) };
+    let Ok((Some(picked), closed)) = rx.await else { return Ok(PickedFiles::of(0, Vec::new())) };
+    let chosen = picked.len();
     let paths = picked.into_iter().filter_map(|f| f.into_path().ok()).collect();
     let out = state.work(pick, IO_LIMIT, move |files| files.register(pick, paths, closed)).await?;
     state.sweep_later();
-    Ok(out)
+    Ok(PickedFiles::of(chosen, out))
 }
 
 /// Opens the OS folder dialog and returns the names of the text files directly in the
@@ -424,12 +469,12 @@ pub async fn knowledge_open_folder(
 #[tauri::command]
 pub async fn knowledge_choose_files(
     window: tauri::WebviewWindow, state: State<'_, KnowledgeFiles>, token: String, names: Vec<String>,
-) -> Result<Vec<PickedFile>, String> {
+) -> Result<PickedFiles, String> {
     main_only(&window)?;
     let (pick, chosen) = state.take_folder(&token, &names)?;
     let out = state.work(pick, IO_LIMIT, move |files| files.choose(pick, chosen)).await?;
     state.sweep_later();
-    Ok(out)
+    Ok(PickedFiles::of(names.len(), out))
 }
 
 #[tauri::command]
@@ -596,10 +641,11 @@ mod file_tests {
         let c = file(&sub, "c.txt", b"c");
         wait();
         let closed = SystemTime::now();
-        assert!(change_time(&a).unwrap() < closed && change_time(&sub).unwrap() < closed);
+        let changed = |p: &Path| change_time(p).unwrap().unwrap();
+        assert!(changed(&a) < closed && changed(&sub) < closed);
         wait();
         std::fs::rename(&other, &a).unwrap(); // an older file moved into the picked place
-        assert!(change_time(&a).unwrap() > closed);
+        assert!(changed(&a) > closed);
         assert!(s.register(0, vec![a.clone()], closed).unwrap().is_empty());
         assert_eq!(s.register(0, vec![a], later()).unwrap().len(), 1);
         // the folder on the way becomes a link to a folder with a file of that name
@@ -609,6 +655,54 @@ mod file_tests {
         assert!(s.register(0, vec![c.clone()], closed).unwrap().is_empty());
         assert!(s.list(0, &sub, closed).is_err());
         assert_eq!(s.register(0, vec![c], later()).unwrap().len(), 1);
+    }
+    #[test] fn a_swap_behind_a_link_on_the_way_is_refused() {
+        let wait = || std::thread::sleep(Duration::from_millis(50));
+        // picked: links/one/c.txt; one -> hop/two -> shared/a/sub. The links stay as they are.
+        for part in ["shared/a", "hop/two"] {
+            let d = tempdir();
+            let s = KnowledgeFiles::default();
+            for dir in ["links", "shared/a/sub", "old/sub"] { std::fs::create_dir_all(d.path().join(dir)).unwrap(); }
+            file(&d.path().join("shared/a/sub"), "c.txt", b"picked");
+            file(&d.path().join("old/sub"), "c.txt", b"another");
+            // `two` lies in its own folder, so that a change of it does not show on `links`
+            std::fs::create_dir(d.path().join("hop")).unwrap();
+            link_dir(d.path().join("shared/a/sub"), d.path().join("hop/two")).unwrap();
+            link_dir(d.path().join("hop/two"), d.path().join("links/one")).unwrap();
+            let picked = d.path().join("links/one/c.txt");
+            wait();
+            let closed = SystemTime::now();
+            assert_eq!(s.register(0, vec![picked.clone()], closed).unwrap().len(), 1);
+            assert!(s.list(0, &d.path().join("links/one"), closed).unwrap().is_some());
+            wait();
+            if part == "shared/a" {
+                std::fs::rename(d.path().join("shared/a"), d.path().join("shared/b")).unwrap();
+                std::fs::rename(d.path().join("old"), d.path().join("shared/a")).unwrap();
+            } else {
+                link_dir(d.path().join("old/sub"), d.path().join("hop/new")).unwrap();
+                #[cfg(windows)]
+                std::fs::remove_dir(d.path().join("hop/two")).unwrap();
+                std::fs::rename(d.path().join("hop/new"), d.path().join("hop/two")).unwrap();
+            }
+            assert_eq!(std::fs::read(&picked).unwrap(), b"another");
+            assert!(s.register(0, vec![picked.clone()], closed).unwrap().is_empty(), "{part}");
+            assert!(s.list(0, &d.path().join("links/one"), closed).is_err(), "{part}");
+            assert_eq!(s.register(0, vec![picked], later()).unwrap().len(), 1);
+        }
+    }
+    #[test] fn one_read_of_a_token_at_a_time() {
+        let d = tempdir();
+        let s = KnowledgeFiles::default();
+        let t = one(&s, &file(d.path(), "a.txt", b"one"));
+        let got = s.read_with(&t, |p, id| { assert!(s.read(&t).is_err()); read_picked(p, id) });
+        assert_eq!(got.unwrap(), "one");
+        assert!(s.read_with(&t, |_, _| Err("x".into())).is_err());
+        assert_eq!(s.read(&t).unwrap(), "one"); // a failed read does not block the next
+    }
+    #[test] fn refused_files_are_counted() {
+        let f = |n: &str| PickedFile { token: n.into(), name: n.into() };
+        assert_eq!(PickedFiles::of(3, vec![f("a")]).refused, 2);
+        assert_eq!(PickedFiles::of(0, Vec::new()).refused, 0);
     }
     #[test] fn hardlinks_are_refused_at_pick_and_when_added_later() {
         let d = tempdir();
@@ -747,7 +841,7 @@ mod file_tests {
         file(&sub, "deep.txt", b"x");
         let s = KnowledgeFiles::default();
         let list = s.list(0, d.path(), later()).unwrap().unwrap();
-        assert_eq!((list.files.clone(), list.more), (vec!["A.txt".to_string(), "b.md".into(), "c.txt".into()], false));
+        assert_eq!((list.files.clone(), list.more), (vec!["A.txt".to_string(), "b.md".into(), "c.txt".into()], true)); // link, second name and empty file: not listed, and said
         assert!(s.read(&list.token).is_err()); // the list itself reads nothing
         // names that were not offered never become a grant, whatever they point at
         let got = s.tick(&list.token, &["c.txt", "A.txt", "link.txt", "empty.txt", "sub/deep.txt", "../secret.txt"]).unwrap();
@@ -763,6 +857,11 @@ mod file_tests {
         assert_eq!(look(4, 4), (4, false));
         assert_eq!(look(4, 3), (3, true));
         assert_eq!(look(3, 4), (3, true));
+        file(d.path(), ".hidden.txt", b"x");
+        file(d.path(), "x.pdf", b"x");
+        assert_eq!(look(9, 9), (4, false));
+        file(d.path(), "özet.md", b"x"); // a name the reader does not take
+        assert_eq!(look(9, 9), (4, true));
     }
     #[test] fn a_ticked_file_must_still_be_the_listed_one_and_respects_the_cap() {
         let d = tempdir();

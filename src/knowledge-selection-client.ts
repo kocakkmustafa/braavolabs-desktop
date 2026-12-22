@@ -32,6 +32,9 @@ export function parseCitedAnswer(raw: unknown, documentId: string): CitedAnswer 
   return { text: r.text, documentId, line: c.line }
 }
 
+/** Why the last pick or question did not work for every file; a plain miss is none of these. */
+export type KnowledgeProblem = 'refused' | 'limited' | 'failed'
+
 type Opts = {
   cfg: Config
   companyId: string
@@ -41,6 +44,8 @@ type Opts = {
   save?: RequestOpts['save']
 }
 
+class Unreadable extends Error {}
+
 export function createKnowledgeSelectionHost(o: Opts) {
   const enabled = o.enabled ?? (() => KNOWLEDGE_SELECTION_ENABLED)
   const picked = new Map<string, KnowledgeReader>()
@@ -49,7 +54,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
   let owner: SessionSnapshot | null = null
   let disposed = false
   let pending = 0
-  let limited = false
+  const problems = new Set<KnowledgeProblem>()
+  const sending = new Set<Promise<unknown>>()
   // Checked synchronously right before every send (same tick as apiFetch's own
   // session capture), so content read for one session never goes out under
   // another. A flag turned off or a disposed host revokes everything for good.
@@ -67,6 +73,10 @@ export function createKnowledgeSelectionHost(o: Opts) {
   // authenticated any more, so the server drops that selection by TTL (30 min).
   const cleanup = (id: string) =>
     owner && !isCurrentSession(o.cfg, owner) ? Promise.resolve(null) : apiFetch(`/memory/knowledge/selections/${id}`, { cfg: o.cfg, method: 'DELETE', fetchImpl: o.fetchImpl, save: o.save }).catch(() => null)
+
+  /** 429: too many requests; a file that cannot be read; anything else did not go through. */
+  const note = (e: unknown) => problems.add(
+    e instanceof Unreadable ? 'refused' : e instanceof ApiError && e.status === 429 ? 'limited' : 'failed')
 
   const cleanups = new Set<Promise<unknown>>()
   // Revokes every reader and asks the server to drop its selections (no
@@ -98,7 +108,13 @@ export function createKnowledgeSelectionHost(o: Opts) {
     owner ??= captureSession(o.cfg)
     if (!alive()) { revokeAll(); return [] }
     const mine = owner // a dialog opened under one session never grants under the next
-    const readers = await pickKnowledgeDocuments(show)
+    problems.clear()
+    const readers = await pickKnowledgeDocuments(show, () => problems.add('refused'))
+    const sent = grantAll(readers, mine)
+    sending.add(sent)
+    return sent.finally(() => sending.delete(sent))
+  }
+  async function grantAll(readers: KnowledgeReader[], mine: SessionSnapshot) {
     for (const reader of readers) opening.add(reader)
     const out: { documentId: string }[] = []
     for (const reader of readers) {
@@ -109,11 +125,11 @@ export function createKnowledgeSelectionHost(o: Opts) {
         pending++
         reserved = true
         const first = await reader.read()
-        if (first === null) throw new Error('unreadable')
+        if (first === null) throw new Unreadable()
         const g = await call('/memory/knowledge/selections/grants', 'POST', { companyId: o.companyId, content: first })
         if (typeof g?.grant !== 'string') throw new Error('no grant')
         const again = await reader.read() // fresh bytes for the select request
-        if (again === null) throw new Error('unreadable')
+        if (again === null) throw new Unreadable()
         const s = await call('/memory/knowledge/selections', 'POST', { companyId: o.companyId, grant: g.grant, content: again })
         if (typeof s?.documentId !== 'string' || !UUID.test(s.documentId)) throw new Error('no selection')
         const id: string = s.documentId
@@ -122,7 +138,8 @@ export function createKnowledgeSelectionHost(o: Opts) {
         picked.get(id)?.revoke()
         picked.set(id, reader)
         out.push({ documentId: id })
-      } catch {
+      } catch (e) {
+        note(e)
         reader.revoke()
         if (documentId) await track(documentId)
       } finally {
@@ -135,19 +152,21 @@ export function createKnowledgeSelectionHost(o: Opts) {
 
   /** Answers from one picked document. Null on any refusal; never revives. */
   async function answer(documentId: string, query: string): Promise<unknown | null> {
-    limited = false
+    problems.clear()
     const reader = picked.get(documentId)
     if (!reader || !UUID.test(documentId) || !query.trim() || query.length > 256) return null
     if (!alive()) return null
     try {
       const content = await reader.read()
-      if (content === null) { await revoke(documentId); return null }
+      if (content === null) { note(new Unreadable()); await revoke(documentId); return null }
       // Removed or revoked while the read was in flight: the text must not leave.
       if (picked.get(documentId) !== reader || reader.signal.aborted) return null
       return await call(`/memory/knowledge/selections/${documentId}/answer`, 'POST', { companyId: o.companyId, query, content })
     } catch (e) {
       // A rate limit is neither a miss nor a revocation: keep the selection.
-      if (e instanceof ApiError && e.status === 429) { limited = true; return null }
+      const miss = e instanceof ApiError && e.status === 404
+      if (!miss) note(e)
+      if (problems.has('limited')) return null
       // A 404 is a miss and a revocation alike (the server cannot tell them
       // apart for us); any failure ends this selection locally and asks the
       // server to free its slot too, so no orphan holds the per-user cap.
@@ -171,10 +190,13 @@ export function createKnowledgeSelectionHost(o: Opts) {
   }
 
   return {
-    selectDocuments, answer, revoke, dispose, size: () => picked.size, ids: () => [...picked.keys()],
+    selectDocuments, answer, revoke, dispose,
+    /** After dispose: until requests on their way are answered; a selection they still got is dropped there. */
+    settled: () => Promise.all([...sending]),
+    size: () => picked.size, ids: () => [...picked.keys()],
     /** File name for the screen only; it is never sent. */
     name: (documentId: string) => picked.get(documentId)?.name ?? '',
-    /** The last answer was refused by the rate limit, not a miss. */
-    limited: () => limited,
+    /** What went wrong in the last pick or question. */
+    problems: () => [...problems],
   }
 }

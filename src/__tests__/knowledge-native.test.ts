@@ -6,7 +6,7 @@ function host(files: Record<string, string>, picked: unknown) {
   const calls: Array<[string, unknown]> = []
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     calls.push([cmd, args])
-    if (cmd === 'knowledge_pick_files') return picked
+    if (cmd === 'knowledge_pick_files') return { files: picked, refused: 0 }
     if (cmd === 'knowledge_read_file') return files[String(args?.token)] ?? Promise.reject(new Error('gone'))
     return undefined
   })
@@ -101,7 +101,7 @@ describe('tauri native folder picker', () => {
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       calls.push([cmd, args])
       if (cmd === 'knowledge_open_folder') return list
-      if (cmd === 'knowledge_choose_files') return chosen
+      if (cmd === 'knowledge_choose_files') return { files: chosen, refused: 0 }
       if (cmd === 'knowledge_read_file') return `text of ${String(args?.token)}`
       return undefined
     })

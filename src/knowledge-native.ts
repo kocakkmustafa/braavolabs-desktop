@@ -4,7 +4,7 @@
 // display names; this adapter wraps each token as the file-handle shape the #185
 // reader expects. For a folder the host lists the names of its text files and
 // grants the ones the user ticks. No path ever reaches the webview, and every read goes back through the host's bounded reader (name, size, UTF-8).
-import type { FolderPicker, PickedHandle, ShowPicker } from './knowledge-picker'
+import type { FolderPicker, Picked, PickedHandle, ShowPicker } from './knowledge-picker'
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
 const NAME = /^[\w -]{1,100}\.(txt|md)$/i
@@ -44,9 +44,12 @@ function handleFor(invoke: Invoke, token: string, name: string): PickedHandle {
   } as PickedHandle
 }
 
-function handlesFrom(invoke: Invoke, out: unknown): PickedHandle[] {
-  const handles: PickedHandle[] = []
-  for (const f of Array.isArray(out) ? out : []) {
+/** The host's answer: the granted files, and how many of the chosen ones it refused. */
+function handlesFrom(invoke: Invoke, out: unknown): Picked {
+  const handles: Picked = []
+  const { files, refused } = (out ?? {}) as { files?: unknown; refused?: unknown }
+  if (typeof refused === 'number' && refused > 0) handles.refused = refused
+  for (const f of Array.isArray(files) ? files : []) {
     const r = f as { token?: unknown; name?: unknown }
     if (typeof r?.token !== 'string' || typeof r.name !== 'string' || !NAME.test(r.name)) continue
     handles.push(handleFor(invoke, r.token, r.name))
