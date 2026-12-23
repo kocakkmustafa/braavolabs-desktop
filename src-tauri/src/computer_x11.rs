@@ -64,7 +64,7 @@ impl X {
             return None;
         }
         // A display of another machine names the processes of that machine.
-        if !std::env::var("DISPLAY").is_ok_and(|d| d.starts_with(':') || d.starts_with("unix")) {
+        if !std::env::var("DISPLAY").is_ok_and(|d| d.starts_with(':') || d.starts_with("unix:")) {
             return None;
         }
         let (c, number) = x11rb::connect(None).ok()?;
@@ -73,7 +73,14 @@ impl X {
             return None;
         }
         let root = c.setup().roots.get(number)?.root;
-        Some(X { c, root })
+        let x = X { c, root };
+        // The older ones do not have that extension, but their screens carry the name.
+        let monitors = randr::get_monitors(&x.c, root, true).ok()?.reply().ok()?.monitors;
+        let nested = |name: Atom| x.c.get_atom_name(name).ok().and_then(|r| r.reply().ok()).map_or(true, |r| r.name.starts_with(b"XWAYLAND"));
+        if monitors.iter().any(|m| nested(m.name)) {
+            return None;
+        }
+        Some(x)
     }
 
     fn atom(&self, name: &str) -> Option<Atom> {

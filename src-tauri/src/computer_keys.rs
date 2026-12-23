@@ -415,7 +415,7 @@ mod tests {
     fn the_place_is_read_after_the_look_up_and_right_before_the_press() {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let native = lib.split_once("\nfn native_action(").unwrap().1.split_once("\nasync fn computer_dispatch(").unwrap().0;
-        let key = native.split_once("deliver.key(press)").unwrap().0;
+        let key = native.split_once("deliver.key(press, || { in_front()?; exact_place() })?;").unwrap().0;
         let order = ["host::bring_forward(", "computer_keys::look_up(worker_app, &combo, background)?", "exact_place()?;", "current()?;", "in_front()?;", "begun.store(true"].map(|s| key.rfind(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         // One way for every approval: no place of a key comes from anywhere else.
@@ -481,6 +481,8 @@ mod tests {
         // It may wait for the main thread, so everything else is read after it.
         let order = ["no_method()?;", "exact_place()?;", "current()?;", "in_front()?;", "in_time(until)?;", "begun.store(true"].map(|s| before.find(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
-        assert!(parts.split_once(";\n").unwrap().0.contains("computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() })"));
+        assert!(parts.split_once(";\n").unwrap().0.contains("|| { first_again()?; between() }"));
+        assert!(native.contains("computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() })"));
+        assert!(native.contains("if cfg!(target_os = \"macos\") || !first.take() { return Ok(()); }\n                no_method()?; exact_place()?; current()?; in_front()"));
     }
 }

@@ -32,7 +32,7 @@ serde_json = "1"
 # await (see native_confirm); plus the async I/O the R6 Lane-C CDP browser host
 # drives (net = the TcpStream under tokio-tungstenite + the DevTools /json fetch,
 # io-util = read/write, rt = the smoke test's single-thread runtime).
-tokio = { version = "1", features = ["sync", "time", "net", "io-util", "rt"] }
+tokio = { version = "1", features = ["sync", "time", "net", "io-util", "rt", "rt-multi-thread"] }
 # R6 Lane-B real-PTY host: a genuine pseudo-terminal for governed, interactive
 # vendor-CLI sessions (claude/codex) inside the app. Cross-platform (openpty on
 # unix, ConPTY on Windows) so the one host path serves every shipping target.

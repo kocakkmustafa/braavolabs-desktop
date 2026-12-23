@@ -71,13 +71,25 @@ impl Limit {
 pub fn session_here() -> bool {
     let until = Instant::now() + TIME;
     let limit = Limit::start();
-    let Ok(system) = gio::bus_get_sync(BusType::System, Some(&limit.0)) else { return true };
+    let Ok(system) = gio::bus_get_sync(BusType::System, Some(&limit.0)) else {
+        return Instant::now() < until; // no such bus: nothing there could lock. Too late: unknown, so no
+    };
+    // The end of that bus must not end this app, which is what a shared connection does by default.
+    system.set_exit_on_close(false);
+    let daemon = Node("org.freedesktop.DBus".into(), "/org/freedesktop/DBus".into());
+    let name = ("org.freedesktop.login1",).to_variant();
+    match call(&system, &daemon, "org.freedesktop.DBus", "NameHasOwner", Some(&name), "(b)", until).and_then(|a| a.get::<(bool,)>()) {
+        Some((true,)) => {}
+        Some((false,)) => return true,
+        None => return false,
+    }
     let session = Node("org.freedesktop.login1".into(), "/org/freedesktop/login1/session/auto".into());
     let says = |name: &str| {
         let with = ("org.freedesktop.login1.Session", name).to_variant();
         call(&system, &session, "org.freedesktop.DBus.Properties", "Get", Some(&with), "(v)", until)?.try_child_value(0)?.as_variant()?.get::<bool>()
     };
-    says("Active") != Some(false) && says("LockedHint") != Some(true)
+    // An error means that this process belongs to no session there; an answer that takes too long is no.
+    says("Active") != Some(false) && says("LockedHint") != Some(true) && Instant::now() < until
 }
 
 fn node(pair: &Variant) -> Option<Node> {

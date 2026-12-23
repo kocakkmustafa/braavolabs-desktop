@@ -5937,7 +5937,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if host::frontmost().map_or(true, |(id, _)| id != target) { return Err(format!("{target} is no longer in front")); }
                 if op_owned == "type" && host::focused_secure().unwrap_or(signed || !cfg!(target_os = "macos")) { return Err("typing into a password field is refused".into()); }
                 // A single character is text too; off macOS a tree often names no field at all.
-                let writes = !cfg!(target_os = "macos") && value.as_deref().is_some_and(|v| v.strip_prefix("shift+").unwrap_or(v).chars().count() == 1);
+                let writes = !cfg!(target_os = "macos") && value.as_deref().and_then(computer_keys::spelling).is_some_and(|v| v.strip_prefix("shift+").unwrap_or(&v).chars().count() == 1);
                 if op_owned == "key" && signed && host::focused_secure().unwrap_or(writes) { return Err("a key in a password field is refused".into()); }
                 Ok(())
             };
@@ -5996,6 +5996,17 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 Ok(())
             };
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
+            // An input method (Japanese, Chinese) could change the approved text. The question
+            // waits for the main thread, so everything else is read after it.
+            let no_method = || if signed { computer_keys::no_input_method(worker_app) } else { Ok(()) };
+            let between = computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() });
+            // On Windows and Linux the driver notes the window it sends to, so all of it is asked once
+            // more behind that: a focus that moved in between would be noted as the right one.
+            let first = std::cell::Cell::new(true);
+            let first_again = || -> Result<(), String> {
+                if cfg!(target_os = "macos") || !first.take() { return Ok(()); }
+                no_method()?; exact_place()?; current()?; in_front()
+            };
             match op_owned.as_str() {
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
@@ -6056,9 +6067,6 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
-                    // An input method (Japanese, Chinese) could change the approved text. The question
-                    // waits for the main thread, so everything else is read after it.
-                    let no_method = || if signed { computer_keys::no_input_method(worker_app) } else { Ok(()) };
                     no_method()?;
                     same_picture()?;
                     exact_place()?;
@@ -6066,7 +6074,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     in_front()?;
                     computer_dispatch::in_time(until)?;
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.type_text(value.as_deref().unwrap_or(""), computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() }))?;
+                    deliver.type_text(value.as_deref().unwrap_or(""), || { first_again()?; between() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
@@ -6438,15 +6446,15 @@ impl computer_executor::Port for ExecutorPort {
         // Windows and Linux know a focus only for the app in front, so the app the person starts a step for
         // comes forward before its field is read. macOS reads it where it is.
         // It waits for that app and for its answer about the field; other work goes on meanwhile.
-        #[cfg(not(target_os = "macos"))]
-        return tokio::task::block_in_place(|| {
+        if cfg!(target_os = "macos") {
+            return computer_review::place(app, op);
+        }
+        tokio::task::block_in_place(|| {
             if op != "scroll" && !computer::host::bring_forward(app) {
                 return Err(computer_review::NO_WINDOW);
             }
             computer_review::place(app, op)
-        });
-        #[cfg(target_os = "macos")]
-        computer_review::place(app, op)
+        })
     }
     // Private text: to the main window only, never to the menu bar window or the log.
     fn show(&self, review: &computer_review::Review) -> bool {

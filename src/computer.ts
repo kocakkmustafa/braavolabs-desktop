@@ -60,7 +60,7 @@ export const BLOCKED_PROGRAMS: readonly string[] = [
   "plasma-systemmonitor", "gnome-disks", "gparted", "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "pinentry",
   "pinentry-gtk-2", "pinentry-qt", "pinentry-gnome3", "gcr-prompter", "gjs", "gjs-console", "perl", "ruby", "alacritty", "kitty", "wezterm",
   "wezterm-gui", "ghostty", "hyper", "warp", "tabby", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keepassxc", "keeper",
-  "keeperpasswordmanager", "nordpass", "enpass", "roboform", "protonpass", "proton pass", "yubioath-desktop", "authenticator", "braavolabs",
+  "keeperpasswordmanager", "nordpass", "enpass", "roboform", "protonpass", "proton_pass", "yubioath-desktop", "authenticator", "braavolabs",
   "braavolabs-desktop", "electron", "dotnet", "mono", "wine", "wine-preloader", "wine64", "wine64-preloader", "ssh", "sshd", "xpra", "sudo", "su",
   "pkexec", "tmux", "screen",
 ];

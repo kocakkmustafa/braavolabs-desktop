@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -371,7 +371,8 @@ pub fn focused_field(window: &WindowInfo) -> Result<Focus, &'static str> {
     if front() != window.id {
         return Err(NO_WINDOW);
     }
-    if f.window {
+    // Without a word about a password it is no field to type in; the person is not asked for one.
+    if f.window || f.password.is_none() {
         return Ok((None, f.element, title));
     }
     if f.role.trim().is_empty() {
@@ -528,12 +529,20 @@ fn send(events: &[INPUT]) -> Result<(), String> {
 /// What went down and has not come up again, last one first.
 fn releases(sent: &[INPUT]) -> Vec<INPUT> {
     let mut out: Vec<INPUT> = Vec::new();
+    let mut up_already = Vec::new();
     for event in sent.iter().rev() {
         let mut up = *event;
         // SAFETY: the type says which part of the union is set.
         unsafe {
             if up.r#type == INPUT_KEYBOARD && !up.Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP) {
+                if let Some(at) = up_already.iter().position(|k| *k == (up.Anonymous.ki.wVk.0, up.Anonymous.ki.wScan)) {
+                    up_already.swap_remove(at);
+                    continue;
+                }
                 up.Anonymous.ki.dwFlags |= KEYEVENTF_KEYUP;
+            } else if up.r#type == INPUT_KEYBOARD {
+                up_already.push((up.Anonymous.ki.wVk.0, up.Anonymous.ki.wScan));
+                continue;
             } else if up.r#type == INPUT_MOUSE && up.Anonymous.mi.dwFlags.contains(MOUSEEVENTF_LEFTDOWN) {
                 up.Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP;
             } else if up.r#type == INPUT_MOUSE && up.Anonymous.mi.dwFlags.contains(MOUSEEVENTF_RIGHTDOWN) {
@@ -603,8 +612,9 @@ pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String
 pub fn key(_app: &str, press: &Press, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     current()?;
     may_send()?;
-    // SAFETY: reads the state of a key.
-    if press.held.iter().all(|vk| *vk == 0x10) && unsafe { GetKeyState(0x14) } & 1 != 0 {
+    // A thread keeps the state it saw first, so a new one asks. SAFETY: reads the state of a key.
+    let caps = || std::thread::spawn(|| unsafe { GetKeyState(0x14) } & 1 != 0).join().unwrap_or(true);
+    if press.held.iter().all(|vk| *vk == 0x10) && caps() {
         return Err("Caps Lock is on; nothing was sent".into());
     }
     let extra = if press.extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
@@ -639,7 +649,21 @@ pub fn scroll(_app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -
 /// A text service (the newer kind of input method, Vietnamese Telex for one) is the active keyboard.
 /// ImmIsIME does not name those. A system that does not answer is judged by the layout alone.
 fn text_service() -> bool {
-    let _com = Com::start();
+    // The object answers only in a thread with an apartment of its own.
+    std::thread::spawn(|| {
+        // SAFETY: paired with the end below when it succeeded; nothing made with it outlives the question.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let active = active_text_service();
+        if com {
+            // SAFETY: the matching start succeeded on this thread.
+            unsafe { CoUninitialize() };
+        }
+        active
+    })
+    .join()
+    .unwrap_or(true)
+}
+fn active_text_service() -> bool {
     let mut active = TF_INPUTPROCESSORPROFILE::default();
     // SAFETY: COM is started on this thread and the answer lives through the call.
     let asked = unsafe {
@@ -696,6 +720,8 @@ mod tests {
         let sent = [down(0x11), down(0x10), down(0x53)];
         assert_eq!(releases(&sent).iter().map(kind).collect::<Vec<_>>(), [(0x53, true), (0x10, true), (0x11, true)]);
         assert!(releases(&[]).is_empty());
+        let sent = [down(0x11), down(0x53), keyboard(0x53, 0, KEYEVENTF_KEYUP)];
+        assert_eq!(releases(&sent).iter().map(kind).collect::<Vec<_>>(), [(0x11, true)], "what came up stays as it is");
     }
 
     #[test]
