@@ -579,7 +579,7 @@ impl ExecutorState {
                 return Err("stopped");
             }
             let looking = |t: &Turn| matches!(&*lock(&t.phase), Phase::Looking(run, _) if *run == want.chosen.run_id);
-            if self.current().is_some_and(|t| !t.over() && !looking(&t)) {
+            if self.busy.try_lock().is_err() || self.current().is_some_and(|t| !t.over() && !looking(&t)) {
                 return Err(BUSY);
             }
             let q = lock(&self.question).clone().filter(|q| q.run_id == want.chosen.run_id && q.seen);
@@ -657,7 +657,7 @@ impl ExecutorState {
                         turn.port.seen();
                     }
                     Ok(Some(false)) => {}
-                    Ok(None) | Err(_) => (maybe, lost) = (true, true),
+                    Ok(None) | Err(_) => (lost, maybe) = (!maybe, true), // at once only the first time
                 }
             }
             round += 1;

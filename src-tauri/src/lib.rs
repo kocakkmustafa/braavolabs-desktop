@@ -5769,10 +5769,6 @@ async fn computer_dispatch(
             audit("replay-rejected", "");
             return Err("approval token missing, used or for another action".into());
         }
-        // A yes to a look in one way is no yes to a look in the other.
-        if kind == "computer.read" {
-            state.in_session(&input.session_id, |s| s.read_behind = input.background)?;
-        }
     }
     // 4. Act, off the main thread: bring the app forward, re-check, then the event.
     #[cfg(target_os = "macos")]
@@ -5781,7 +5777,11 @@ async fn computer_dispatch(
         let background = input.background;
         // Whatever comes of it, the capture before it is no longer the one a click may use.
         let new_capture = || if op == "screenshot" { app.state::<computer_executor::ExecutorState>().new_capture(); };
-        if op == "screenshot" { state.in_session(&input.session_id, |s| s.preview = None)?; }
+        if op == "screenshot" {
+            // A yes to a look in one way is no yes to a look in the other.
+            state.in_session(&input.session_id, |s| s.read_behind = input.background)?;
+            state.in_session(&input.session_id, |s| s.preview = None)?;
+        }
         new_capture();
         if background { background_line(&app, &gov, kind, &summary, ts)?; }
         let target = input.app.clone();

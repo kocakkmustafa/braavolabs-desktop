@@ -133,6 +133,7 @@ export async function governedComputer(
   const { kind, detail } = computerActionToGate(action, app, session.id, background);
   const g = await gate(kind, detail);
   if (!g.ok) return { ok: false, reason: g.reason };
+  if (action.op === "screenshot") session.readGranted = false; // until it worked: when it fails, ask again
   const result = await driver.dispatch(action, app, session.id, g.token, background);
   if (action.op === "screenshot" && result.ok) {
     session.readGranted = true;
