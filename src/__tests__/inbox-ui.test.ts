@@ -239,6 +239,22 @@ describe("decider POST-stage fail-closed", () => {
     expect(await again).toMatchObject({ ok: false });
     expect(d.isSettled("a1")).toBe(false);
   });
+  it("OTO-03: an outside control waits 40 seconds, every other decision 15", async () => {
+    vi.useFakeTimers();
+    const limit = vi.spyOn(AbortSignal, "timeout");
+    const wait = async (a: typeof A2) => {
+      const d = createDecider({ cfg: cfg(), fetchImpl: mk(() => new Promise(() => {})), isOnline: () => true });
+      let done = false;
+      void d.decide(a, "REJECTED").then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(39_000);
+      const early = done;
+      await vi.advanceTimersByTimeAsync(2_000);
+      return [early, done, limit.mock.calls.at(-1)![0]];
+    };
+    expect(await wait(A2)).toEqual([true, true, 15_000]);
+    expect(await wait({ ...A2, id: "x1", type: "EXTERNAL_CONTROL" })).toEqual([false, true, 40_000]);
+    limit.mockRestore();
+  });
 });
 
 describe("optional run cost observations", () => {
