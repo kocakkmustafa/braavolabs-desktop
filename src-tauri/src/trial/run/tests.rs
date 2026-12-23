@@ -89,21 +89,22 @@ fn a_tried_app_is_never_opened_again_by_its_id() {
     let dir = p.base.as_path();
     let app = host::check_app(&make_app(&p.home.join(host::FOLDER), "Demo", "com.acme.demo", ""), &p.home).unwrap();
     let trial = TrialState::default();
-    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), None, "as any other app");
+    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Ok(None), "as any other app");
     store_network(dir, true).unwrap();
     remember(dir, app.bundle_id()).unwrap();
     remember(dir, app.bundle_id()).unwrap();
-    assert_eq!(tried(dir), ["com.acme.demo"]);
+    assert_eq!(tried(dir).unwrap(), ["com.acme.demo"]);
+    assert_eq!(tried_process(&trial, dir, "COM.acme.Demo"), Ok(Some(None)), "macOS would open it under this name too");
     assert!(network_on(dir), "the setting is kept");
     store_network(dir, false).unwrap();
-    assert_eq!(tried_process(&trial, dir, "com.acme.other"), None);
-    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Some(None), "closed: nothing to bring forward");
+    assert_eq!(tried_process(&trial, dir, "com.acme.other"), Ok(None));
+    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Ok(Some(None)), "closed: nothing to bring forward");
     let how = Launch { base: p.base.join("runs"), ..p.how(false, MINUTE) };
     trial.launch(&app, how, || true, |_| ()).unwrap();
-    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Some(trial.pid_of("com.acme.demo")));
+    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Ok(Some(trial.pid_of("com.acme.demo"))));
     trial.stop_and_wait();
     // Also after a restart of Braavolabs.
-    assert_eq!(tried_process(&TrialState::default(), dir, "com.acme.demo"), Some(None));
+    assert_eq!(tried_process(&TrialState::default(), dir, "com.acme.demo"), Ok(Some(None)));
 }
 
 #[test]
@@ -111,6 +112,39 @@ fn an_app_that_cannot_be_remembered_is_not_started() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(setting(dir.path())).unwrap();
     assert!(remember(dir.path(), "com.acme.demo").is_err());
+}
+
+#[test]
+fn a_list_that_cannot_be_read_opens_nothing_and_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    for odd in ["", "{", "[]", "{\"tried\":\"com.acme.demo\"}", "{\"tried\":[1]}"] {
+        std::fs::write(setting(dir.path()), odd).unwrap();
+        assert!(tried_process(&TrialState::default(), dir.path(), "com.acme.demo").is_err(), "{odd}");
+        assert!(remember(dir.path(), "com.acme.demo").is_err(), "{odd}");
+        assert_eq!(std::fs::read_to_string(setting(dir.path())).unwrap(), odd);
+    }
+}
+
+#[test]
+fn a_network_change_beside_a_start_loses_no_tried_app() {
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| for i in 0..50 { store_network(dir.path(), i % 2 == 0).unwrap(); });
+        for i in 0..50 { remember(dir.path(), &format!("com.acme.app{i}")).unwrap(); }
+    });
+    assert_eq!(tried(dir.path()).unwrap().len(), 50);
+}
+
+#[test]
+fn nothing_starts_while_braavolabs_quits() {
+    let p = place();
+    let app = host::check_app(&make_app(&p.home.join(host::FOLDER), "Demo", "com.acme.demo", ""), &p.home).unwrap();
+    let trial = TrialState::default();
+    trial.launch(&app, p.how(false, MINUTE), || true, |_| ()).unwrap();
+    trial.close();
+    assert_eq!(trial.view(false).run, None);
+    assert!(trial.launch(&app, p.how(false, MINUTE), || true, |_| ()).is_err());
+    assert!(p.runs().is_empty());
 }
 
 #[test]

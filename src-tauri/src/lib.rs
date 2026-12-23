@@ -5368,7 +5368,7 @@ fn computer_open_settings(pane: String) -> Result<(), String> {
 fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, String> {
     // The page sends back the list it was shown. A trial app is in it for as long as it runs, not for good.
     let (stored, trial) = (computer_allow_stored(&app), app.state::<trial::TrialState>().bundle_id());
-    let only_trial = |a: &String| trial.as_ref() == Some(a) && !stored.contains(a);
+    let only_trial = |a: &String| trial.as_ref().is_some_and(|t| t.eq_ignore_ascii_case(a)) && !stored.contains(a);
     let clean: Vec<String> = apps
         .into_iter()
         .map(|a| a.trim().to_string())
@@ -6821,8 +6821,11 @@ pub fn run() {
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // ExitRequested fires when the last window closes / quit is requested.
+            // Quit in the menu of macOS sends only Exit.
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.close(); }
+            }
             if let tauri::RunEvent::ExitRequested { .. } = event {
-                if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.stop_and_wait(); }
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();
                 }

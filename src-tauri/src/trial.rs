@@ -55,6 +55,7 @@ impl TrialState {
         None
     }
     pub fn stop_and_wait(&self) {}
+    pub fn close(&self) {}
 }
 
 /// At app start: private folders that a killed Braavolabs left behind.
@@ -72,7 +73,7 @@ pub fn clean_up(config: &std::path::Path) {
 pub fn tried_process(app: &AppHandle, bundle_id: &str) -> Result<Option<Option<i32>>, String> {
     use tauri::Manager;
     if !run::on() { return Ok(None); }
-    Ok(run::tried_process(&app.state::<TrialState>(), &crate::config_dir(app)?, bundle_id))
+    run::tried_process(&app.state::<TrialState>(), &crate::config_dir(app)?, bundle_id)
 }
 
 fn main_only(window: &WebviewWindow) -> Result<(), String> {

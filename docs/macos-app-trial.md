@@ -34,11 +34,14 @@ that the platform signs. Driving the app (screenshots, clicks, typing) stays on 
 - Files: it reads no contents below the home folder, `/Users`, `/Volumes`, `/Network` and the shared
   temporary folders, apart from its own bundle, and writes only into its private folders.
 - Network: closed. The user can open it for the next start; turning it on is a native question.
-- Programs: it starts no other program.
+- Programs: it starts no second program. It can replace itself with another one, which stays in the same sandbox.
 - macOS permissions: it answers for itself, so it does not use the Screen Recording and Accessibility
   permission of Braavolabs. Where macOS cannot do that, the app is not started.
 
 ## Set in the profile, not covered by a test in this repository
+Helpers that macOS runs outside the profile: XPC services, also one inside the bundle, and the system's
+background downloads. So a web view stays empty in a trial, also with the network on. (Looked at once by hand
+with a small AppKit program: without these two rules a background download got out with the network closed.)
 Clipboard, keychain, opening things through the system, Apple Events to other apps, and the user's own
 settings (`cfprefsd`).
 
@@ -47,7 +50,7 @@ settings (`cfprefsd`).
 - Files outside the folders above can be read: the system, `/Applications`, `/Library`, `/opt`.
 - Other system services can still be reached, and there is no limit on memory or processor time.
 - An app that needs a helper process, its own keychain entry or stored settings may not work in a trial.
-- If Braavolabs is killed, the app keeps running until the user closes it: the watching thread died with it.
+- Quitting Braavolabs ends the trial. If Braavolabs is killed or crashes, the app keeps running until the user closes it: the watching thread died with it.
 - `sandbox-exec` is marked as deprecated by Apple. If a macOS stops accepting the profile, nothing starts.
 
 ## Device stage (not done here)

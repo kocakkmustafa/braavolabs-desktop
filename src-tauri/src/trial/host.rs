@@ -242,6 +242,10 @@ fn profile(app: &Path, home: &Path, private: &[PathBuf], network: bool) -> Strin
         "(deny job-creation)".into(),
         // Clipboard, keychain, and the user's own settings, which a system service would write to the real home.
         "(deny mach-lookup (global-name \"com.apple.pasteboard.1\") (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\") (global-name \"com.apple.secd\") (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.cfprefsd.agent\"))".into(),
+        // Helpers that macOS starts for an app do not inherit this profile: a web view or a background
+        // download would reach the network, and a helper inside the bundle would have no limits at all.
+        "(deny mach-lookup (xpc-service-name-regex #\"\"))".into(),
+        "(deny mach-lookup (global-name \"com.apple.nsurlsessiond\"))".into(),
         "(deny user-preference-read)".into(),
         "(deny user-preference-write)".into(),
         "(allow user-preference-read (preference-domain \"kCFPreferencesAnyApplication\"))".into(),

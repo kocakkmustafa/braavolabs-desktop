@@ -32,6 +32,8 @@ struct Run {
 struct Slot {
     run: Option<Run>,
     ended: Option<&'static str>,
+    /// Braavolabs is quitting: nothing starts any more.
+    closing: bool,
 }
 
 /// One run at a time. The slot is taken before the launch and free only when the process is gone.
@@ -83,11 +85,18 @@ impl TrialState {
         }
     }
 
+    /// At quit: also a start that is on its way finds the door closed.
+    pub fn close(&self) {
+        self.slot().closing = true;
+        self.stop_and_wait();
+    }
+
     /// Take the slot, launch, and give the slot back when the process is gone, whatever ended it.
     pub(super) fn launch(&self, app: &TrialApp, how: Launch, wanted: impl Fn() -> bool + Send + 'static, over: impl FnOnce(End) + Send + 'static) -> Result<RunView, String> {
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut slot = self.slot();
+            if slot.closing { return Err("Braavolabs is closing".into()); }
             if slot.run.is_some() { return Err(BUSY.into()); }
             slot.run = Some(Run { name: app.name().into(), bundle_id: app.bundle_id().into(), network: how.network, started: Instant::now(), pid: 0, stop: stop.clone() });
             slot.ended = None;
@@ -130,37 +139,57 @@ pub fn network_on(dir: &Path) -> bool {
     std::fs::read_to_string(setting(dir)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v["network"] == true)
 }
 
-fn stored(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(setting(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// One writer at a time, so that a network change cannot lose an app that was tried.
+static SETTING: Mutex<()> = Mutex::new(());
+
+/// No file is an empty setting; a file that cannot be read is an error, never "nothing was tried".
+fn stored(dir: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    const ODD: &str = "the settings of app trials cannot be read";
+    match std::fs::read_to_string(setting(dir)) {
+        Ok(text) => serde_json::from_str(&text).map_err(|_| ODD.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(_) => Err(ODD.into()),
+    }
 }
 
-fn store(dir: &Path, key: &str, value: serde_json::Value) -> Result<(), String> {
-    let mut all = stored(dir);
-    all.insert(key.into(), value);
-    crate::write_owner_only(&setting(dir), &serde_json::Value::from(all).to_string())
+/// The new file takes the place of the old one at once: a crash leaves one of the two, never half a file.
+fn change(dir: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>) -> Result<(), String> {
+    let _one = SETTING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = stored(dir)?;
+    edit(&mut all)?;
+    let new = dir.join("app-trial.json.new");
+    crate::write_owner_only(&new, &serde_json::Value::from(all).to_string())?;
+    std::fs::rename(&new, setting(dir)).map_err(|e| e.to_string())
 }
 
 fn store_network(dir: &Path, on: bool) -> Result<(), String> {
-    store(dir, "network", on.into())
+    change(dir, |all| { all.insert("network".into(), on.into()); Ok(()) })
+}
+
+fn listed(all: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<String>, String> {
+    all.get("tried").map_or(Ok(vec![]), |v| serde_json::from_value(v.clone()).map_err(|_| "the list of tried apps cannot be read".into()))
 }
 
 /// Every app that was ever tried here. It stays the agent's work, so Braavolabs never opens it itself.
-fn tried(dir: &Path) -> Vec<String> {
-    stored(dir).get("tried").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+fn tried(dir: &Path) -> Result<Vec<String>, String> {
+    listed(&stored(dir)?)
 }
 
 /// Before the start: an app that cannot be remembered is not started.
 fn remember(dir: &Path, bundle_id: &str) -> Result<(), String> {
-    let mut all = tried(dir);
-    if all.iter().any(|t| t == bundle_id) { return Ok(()); }
-    all.push(bundle_id.into());
-    store(dir, "tried", all.into())
+    change(dir, |all| {
+        let mut list = listed(all)?;
+        if !list.iter().any(|t| t.eq_ignore_ascii_case(bundle_id)) { list.push(bundle_id.into()); }
+        all.insert("tried".into(), list.into());
+        Ok(())
+    })
 }
 
 /// How an app may be brought to the front. `None`: it was never tried, so as any other app. `Some`: only
 /// this open process, never by its bundle id, because macOS would open a closed app without the sandbox.
-pub fn tried_process(trial: &TrialState, dir: &Path, bundle_id: &str) -> Option<Option<i32>> {
-    tried(dir).iter().any(|t| t == bundle_id).then(|| trial.open_process(bundle_id))
+/// macOS does not tell the case of a bundle id apart, so neither does this.
+pub fn tried_process(trial: &TrialState, dir: &Path, bundle_id: &str) -> Result<Option<Option<i32>>, String> {
+    Ok(tried(dir)?.iter().any(|t| t.eq_ignore_ascii_case(bundle_id)).then(|| trial.open_process(bundle_id)))
 }
 
 fn locale(app: &AppHandle) -> String {
