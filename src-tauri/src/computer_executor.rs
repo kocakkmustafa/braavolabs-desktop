@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
-use crate::computer_review::{Place, Review, UNSHOWN};
+use crate::computer_review::{Place, Review, TOO_LONG, UNSHOWN};
 use key::Identity;
 
 pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -40,8 +40,33 @@ pub enum Ask {
     Sent(Option<Box<Review>>),
     /// Not asked, or the server refused, for a reason it does not name.
     Refused,
+    /// The server says that the review is longer than a phone may be shown: asking again is no use.
+    TooLong,
     /// Nobody knows. Only the same request may be repeated: the server takes a request id once.
     Unknown,
+}
+
+/// The capture this computer holds of an app, as the platform names it (`POST /assignments/:id/click`).
+/// The picture itself is not in it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub computer_session_id: String,
+    pub window_id: u32,
+    pub window_title: String,
+    pub revision: u64,
+    pub png_sha256: String,
+    pub points_width: u32,
+    pub points_height: u32,
+    pub age_ms: u64,
+}
+
+/// The point the phone is asked about, for the person at this computer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Point {
+    pub app: String,
+    pub x: u32,
+    pub y: u32,
 }
 
 /// The network, the clocks and the live control session. Tests bring their own.
@@ -51,6 +76,11 @@ pub trait Port: Send + Sync {
     /// Ask the owner's phone for the execution grant of this assignment's effect. `place`: where a
     /// text, keys or a scroll would go; none for a click.
     fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a Place>) -> Later<'a, Ask>;
+    /// Ask the owner's phone whether the point an agent named is the one to click, on this capture.
+    /// `Err(true)`: refused before the phone was asked. `Err(false)`: nobody knows.
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Point, bool>>;
+    /// The supervised capture of `app` that a click could still use.
+    fn capture(&self, app: &str) -> Result<Shown, &'static str>;
     /// Where an input for `app` would go now, read from the system.
     fn place(&self, app: &str, op: &str) -> Result<Place, &'static str>;
     /// Show the user here what the phone shows. `false`: it could not be shown.
@@ -167,6 +197,9 @@ struct Held {
 
 enum Phase {
     Waiting,
+    /// The step of this run only waits for the phone's yes to a point on a capture that is good until
+    /// then. No work is ever released under it.
+    Looking(String, Instant),
     Held(Box<Held>),
     /// The one attempt was begun: Stop no longer ends the reporting.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
@@ -215,6 +248,7 @@ impl Turn {
             Phase::Over => true,
             Phase::Running(_) => false,
             Phase::Waiting => self.blocked().is_some(),
+            Phase::Looking(_, until) => self.blocked().is_some() || self.port.mono() >= *until,
             Phase::Held(h) => self.blocked().is_some() || h.until.left_ms(self.port.mono(), self.port.wall_ms()) == 0,
         };
         if end {
@@ -374,6 +408,7 @@ impl Turn {
                             // anything else. So it proves nothing. After an ask without a reply only that
                             // same id is ever sent, and the server takes an id once: no second prompt.
                             Ok(Ask::Refused) => {}
+                            Ok(Ask::TooLong) => return Err(TOO_LONG),
                             Ok(Ask::Unknown) | Err(_) => unclear = Some(request),
                         }
                         ask_after = waited + Duration::from_secs(5);
@@ -463,22 +498,17 @@ impl ExecutorState {
 
     /// Claim the wanted step and wait for its released work.
     pub async fn acquire(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path, want: Wanted) -> Result<Released, &'static str> {
-        if pins.is_empty() {
-            return Err(dispatch::NO_PIN); // could never verify: do not take the attempt
-        }
-        if !row_id(&want.chosen.run_id) || !row_id(&want.chosen.step_id) {
+        if want.chosen.op == LOOK {
             return Err("bad step");
         }
-        let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
-        if self.current().is_some_and(|t| !t.over()) {
-            return Err(BUSY);
+        // The phone's yes to the point ended the look on the server: the click of that run follows it.
+        if let Some(turn) = self.current() {
+            let mut phase = lock(&turn.phase);
+            if matches!(&*phase, Phase::Looking(run, _) if *run == want.chosen.run_id) {
+                *phase = Phase::Over;
+            }
         }
-        if !port.phone() {
-            return Err(NO_PHONE);
-        }
-        let me = key::enroll(backend, &owner, &*port).await?;
-        let turn = Arc::new(Turn { me, port, connection: random_uuid()?, assignment: Default::default(), phase: Mutex::new(Phase::Waiting), lost: AtomicBool::new(false), generation: self.generation.clone(), mine: want.since });
-        *lock(&self.turn) = Some(turn.clone());
+        let (_busy, turn) = self.open(pins, backend, owner, port, &want, Phase::Waiting).await?;
         let out = Self::run(&turn, pins, folder, &want.chosen).await;
         if out.is_err() {
             *lock(&turn.phase) = Phase::Over;
@@ -486,9 +516,84 @@ impl ExecutorState {
         out
     }
 
+    /// A click an agent asked for waits first for a capture of this computer. Claim that step, name the
+    /// capture, and return the point the phone is asked about. The yes to it is no click: the platform
+    /// then offers the click as the next step of the run, with an approval of its own.
+    pub async fn look(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, want: Wanted) -> Result<Point, &'static str> {
+        if want.chosen.op != LOOK {
+            return Err("bad step");
+        }
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN);
+        }
+        let shown = port.capture(&want.chosen.app)?; // before the claim: without one there is nothing to ask
+        let until = port.mono() + CLICK_WAIT.saturating_sub(Duration::from_millis(shown.age_ms));
+        let (_busy, turn) = self.open(pins, backend, owner, port, &want, Phase::Looking(want.chosen.run_id.clone(), until)).await?;
+        let out = Self::ask_point(&turn, &want.chosen).await;
+        if out.is_err() {
+            *lock(&turn.phase) = Phase::Over;
+        }
+        out
+    }
+
+    async fn ask_point(turn: &Arc<Turn>, want: &Chosen) -> Result<Point, &'static str> {
+        Self::claim(turn, want).await?;
+        let assignment = turn.assignment();
+        for tries in 0..3 {
+            tokio::time::sleep(RETRY * 4 * tries).await;
+            if let Some(reason) = turn.blocked() {
+                return Err(reason);
+            }
+            // Read again for its age and for the window it shows. The server binds the click to it.
+            let shown = turn.port.capture(&want.app)?;
+            match tokio::time::timeout(NORMAL, turn.port.ask_click(&assignment, &random_uuid()?, &shown)).await {
+                Ok(Ok(point)) if point.app == want.app => return Ok(point),
+                // Nothing was asked: a lost race in the server's database looks the same as a refusal.
+                Ok(Err(true)) => {}
+                // The phone may ask about a point nobody here can read: a yes to it leads to nothing.
+                _ => return Err(UNSHOWN),
+            }
+        }
+        Err("the server refused the question")
+    }
+
+    /// One turn at a time, for an enrolled computer with a phone to ask.
+    async fn open(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, want: &Wanted, phase: Phase) -> Result<(tokio::sync::MutexGuard<'_, ()>, Arc<Turn>), &'static str> {
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN); // could never verify: do not take the attempt
+        }
+        if !row_id(&want.chosen.run_id) || !row_id(&want.chosen.step_id) {
+            return Err("bad step");
+        }
+        let busy = self.busy.try_lock().map_err(|_| BUSY)?;
+        if self.current().is_some_and(|t| !t.over()) {
+            return Err(BUSY);
+        }
+        if !port.phone() {
+            return Err(NO_PHONE);
+        }
+        let me = key::enroll(backend, &owner, &*port).await?;
+        let turn = Arc::new(Turn { me, port, connection: random_uuid()?, assignment: Default::default(), phase: Mutex::new(phase), lost: AtomicBool::new(false), generation: self.generation.clone(), mine: want.since });
+        *lock(&self.turn) = Some(turn.clone());
+        Ok((busy, turn))
+    }
+
     async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen) -> Result<Released, &'static str> {
         // Read before the claim: a step that has nowhere to go must not use the attempt up.
         let place = if want.op == "click" { None } else { Some(turn.port.place(&want.app, &want.op)?) };
+        let offer = Self::claim(turn, want).await?;
+        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want, place).await?;
+        let released = Released { computer_id: turn.me.computer_id.clone(), connection_id: turn.connection.clone(), start_within_ms: held.until.left_ms(turn.port.mono(), turn.port.wall_ms()), work: held.work.clone() };
+        let mut phase = lock(&turn.phase);
+        if !matches!(&*phase, Phase::Waiting) {
+            return Err("stopped"); // the lease is no longer kept alive
+        }
+        *phase = Phase::Held(Box::new(held));
+        Ok(released)
+    }
+
+    /// Claim the offered attempt and keep its lease.
+    async fn claim(turn: &Arc<Turn>, want: &Chosen) -> Result<Offer, &'static str> {
         let mut offer = offered(&*turn.port, want).await?.ok_or("this step is not offered to a computer")?;
         let mut answer = None;
         for tries in 0..3 {
@@ -510,14 +615,7 @@ impl ExecutorState {
         let claimed = (status == 201).then(|| serde_json::from_value::<Claimed>(body).ok()).flatten().filter(|c| dispatch::is_uuid(&c.assignment_id));
         *lock(&turn.assignment) = claimed.ok_or("the server refused the claim")?.assignment_id;
         turn.start_beating().await?;
-        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want, place).await?;
-        let released = Released { computer_id: turn.me.computer_id.clone(), connection_id: turn.connection.clone(), start_within_ms: held.until.left_ms(turn.port.mono(), turn.port.wall_ms()), work: held.work.clone() };
-        let mut phase = lock(&turn.phase);
-        if !matches!(&*phase, Phase::Waiting) {
-            return Err("stopped"); // the lease is no longer kept alive
-        }
-        *phase = Phase::Held(Box::new(held));
-        Ok(released)
+        Ok(offer)
     }
 
     /// The held work, where it goes and what is left of its window, for the native check before arming.
@@ -629,12 +727,16 @@ pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<Vec<Wa
         return Err(dispatch::NO_PIN);
     }
     Ok(offers(port, "/offers".into()).await?.into_iter().map(|o| {
-        let effect = o.about.effect.filter(|e| matches!(e.op.as_str(), "click" | "type" | "key" | "scroll"));
+        let effect = o.about.effect.filter(|e| matches!(e.op.as_str(), "click" | "type" | "key" | "scroll" | LOOK));
         let (app, op) = effect.map(|e| (e.app, e.op)).unzip();
         Waiting { run_id: o.run_id, step_id: o.step_id, task: dispatch::short(&o.about.task), step: dispatch::short(&o.about.step), app, op }
     }).collect())
 }
 
+/// A click an agent asked for, before anybody saw where it goes.
+const LOOK: &str = "look";
+/// No capture of the app that a click could still use.
+pub const NO_CAPTURE: &str = "there is no fresh picture of the app";
 const NO_PHONE: &str = "no phone is connected to approve the step";
 const BUSY: &str = "another step is in progress on this computer";
 /// Effect ids that were attempted (computer_dispatch::spend_once), and outcomes not yet confirmed.

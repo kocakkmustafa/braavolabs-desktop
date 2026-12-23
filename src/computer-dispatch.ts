@@ -6,7 +6,14 @@
 import { z } from "zod";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
+import { waitingSteps } from "./computer-steps";
 import { createNativeSupervisor, type Invoke, type NativeEffect } from "./computer-native";
+
+/** A picture is good for one minute; native measures it itself. */
+const PICTURE_MS = 60_000;
+/** Where an agent wants to click, in points of the window in the picture. */
+export interface ClickPoint { app: string; x: number; y: number }
+const pointSchema = z.object({ app: z.string().min(1), x: z.number().int().nonnegative(), y: z.number().int().nonnegative() });
 
 const ms = z.number().int().positive();
 const workSchema = z.object({
@@ -50,7 +57,7 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
-  | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard";
+  | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod";
 // The texts of src-tauri/src/computer_executor.rs, computer_dispatch.rs and computer_review.rs; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
@@ -68,6 +75,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["the server did not confirm the assignment", "unreachable"],
   ["the enrollment result is unknown", "unreachable"],
   ["another step is in progress on this computer", "busy"],
+  ["there is no fresh picture of the app", "noPicture"],
   ["no window of the app is open on this computer", "noWindow"],
   ["the app does not say which field has the focus", "noField"],
   ["a password field has the focus", "password"],
@@ -75,6 +83,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["what would be done could not be shown on this computer", "unshown"],
   ["the window or the field changed since the approval", "moved"],
   ["this keyboard has no key for the approved combination", "keyboard"],
+  ["an input method is active, or macOS does not name the keyboard", "inputMethod"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
@@ -86,14 +95,50 @@ export interface DispatchPort {
   /** Claim the step and wait for its released work. Null = nothing was released. A text, keys and a
    * scroll need `show`: it draws what the phone was asked, and what it did not draw is not done. */
   next(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, show?: (review: StepReview) => void): Promise<Released | null>;
+  /** A click an agent asked for: ask the phone about its point on the picture just taken here, and wait
+   * for the click step that follows a yes. Null = there is none, and nothing was done. */
+  look(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, point?: (at: ClickPoint) => void): Promise<StepRef | null>;
   /** Drop released work nobody will use. An attempt that has begun is still reported. */
   stop(): void;
 }
 
 export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
+  const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step });
   return {
     stop,
+    async look(controlId, step, signal, refused, point) {
+      if (signal.aborted) return null;
+      const until = Date.now() + PICTURE_MS;
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        const at = pointSchema.parse(await invoke("computer_executor_look", { controlId, step: named(step) }));
+        if (signal.aborted) return null;
+        point?.(at);
+        while (Date.now() < until) {
+          // A list that did not come is asked for again; only the click of this very run ends the wait.
+          const list = await invoke("computer_executor_offers").then(waitingSteps).catch(() => []);
+          if (signal.aborted) return null;
+          const click = list.find(s => s.runId === step.runId && s.stepId !== step.stepId && s.op === "click" && s.app === step.app);
+          if (click) return { runId: click.runId, stepId: click.stepId, app: step.app, op: "click", step: click.step };
+          await new Promise<void>(done => {
+            const end = () => { clearTimeout(timer); signal.removeEventListener("abort", end); done(); };
+            const timer = setTimeout(end, 1_000);
+            signal.addEventListener("abort", end, { once: true });
+          });
+          if (signal.aborted) return null;
+        }
+        stop();
+        refused?.("expired");
+        return null;
+      } catch (e) {
+        stop();
+        refused?.(refusalOf(e));
+        return null;
+      } finally {
+        signal.removeEventListener("abort", stop);
+      }
+    },
     async next(controlId, step, signal, refused, show) {
       if (signal.aborted) return null;
       const read = step.op !== "click";
@@ -116,7 +161,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
       }
       signal.addEventListener("abort", stop, { once: true });
       try {
-        const released = (await invoke("computer_executor_next", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step } })) as Released;
+        const released = (await invoke("computer_executor_next", { controlId, step: named(step) })) as Released;
         if (!read || shown) return released;
         stop();
         refused?.("unshown");
