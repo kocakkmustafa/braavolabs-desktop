@@ -335,12 +335,16 @@ pub(in crate::api_proxy) async fn ask_grant(
     session: &NativeSession,
     assignment: &str,
     request: &str,
+    place: Option<&crate::computer_review::Place>,
 ) -> crate::computer_executor::Ask {
     use crate::computer_executor::Ask;
     let Some((id, mut body)) = bound_phone(state, session) else {
         return Ask::Refused;
     };
     body["requestId"] = json!(request);
+    if let Some(place) = place {
+        body["target"] = json!(place);
+    }
     let route = format!("{EXECUTOR}/assignments/{assignment}/grant");
     let permit = Permit {
         id,
@@ -360,11 +364,24 @@ pub(in crate::api_proxy) async fn ask_grant(
         epoch: session.epoch,
     };
     match post_once(state, &p, backend, &body, &permit).await {
-        Some(r) if r.status().is_success() => Ask::Sent,
+        // The phone was asked in any case: an answer that cannot be read has no review to show.
+        Some(r) if r.status().is_success() => Ask::Sent(sent_review(r).await.map(Box::new)),
         // 408 and 429 can come from a gateway after the request went through: they prove nothing.
         Some(r) if r.status().is_client_error() && !matches!(r.status().as_u16(), 408 | 429) => Ask::Refused,
         _ => Ask::Unknown,
     }
+}
+/// The review in the server's answer. Private text: it is shown, never logged.
+async fn sent_review(mut response: reqwest::Response) -> Option<crate::computer_review::Review> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 65536 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mut answer: Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_value(answer.get_mut("review")?.take()).ok()
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]

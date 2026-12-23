@@ -64,7 +64,7 @@ export function createHandoff(now: () => number) {
     const start = now();
     const budget = Math.min(60000, remainingMs);
     let stalled = false;
-    const timeout = setTimeout(() => {
+    let timeout = setTimeout(() => {
       stalled = true;
       local.abort();
     }, budget);
@@ -141,13 +141,20 @@ export function createHandoff(now: () => number) {
             )
               throw new Error("Retired supervised turn");
             attempted = true;
+            // The approval limits when the input begins. A long text may take longer than that: it
+            // ends with the control session, on Stop, or natively when the approved place is gone.
+            clearTimeout(timeout);
+            timeout = setTimeout(() => local.abort(), Math.max(0, start + remainingMs - now()));
             const running = Promise.resolve(
               host.apply(ticket, AbortSignal.any([signal, delivery])),
             );
             inflight = running.catch(() => undefined);
             const receipt = await running;
             applied =
-              valid(ticket, delivery) &&
+              !signal.aborted &&
+              !delivery.aborted &&
+              current() &&
+              snapshot === JSON.stringify(ticket) &&
               receipt.applied === true &&
               receipt.approvalId === ticket.approvalId &&
               receipt.actionHash === ticket.original.actionHash;

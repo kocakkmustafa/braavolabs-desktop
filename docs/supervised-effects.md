@@ -23,6 +23,14 @@ version 1 of either is refused.
    sent. It then holds the work. `computer-dispatch.ts` gets a copy to build the ticket from; the webview
    can neither supply work nor report an outcome, and `/executor/...` writes and the work read are refused
    for it in `api_proxy.rs`.
+   For a text, keys or a scroll native first reads where the input would go (`computer_review.rs`: app, window,
+   focused field), before the claim. No window, a field the app does not name (for a text), a password field or
+   a name too long to show whole: nothing is claimed, and the screen says which. The server puts that place next
+   to the exact text into the grant the phone signs and sends the same review back; native compares it with its
+   own reading and sends it to the main window (`computer-step-review`). The start screen shows it while the
+   phone is asked (`computer-step-review.ts`), whole, with a mark for every character that shows nothing
+   (`visible-text.ts`, the same file as in the mobile app). What was not shown is not done: native refuses work
+   that is not the shown review, and the webview drops work whose review it could not draw.
 3. `computer_dispatch.rs` decides. It accepts the work only when all of this holds:
    - a dispatch key is pinned in this build and the proof names its `kid`;
    - the ES256 signature verifies over the text built from our own tenant and user;
@@ -45,6 +53,12 @@ version 1 of either is refused.
    (`computer-effects/<effectId>` in the app's config folder, written before any input) and only then
    acts. A second attempt is refused, also after a restart or from a second copy of the app. The window
    is checked again right before the input event (for text: before the first character, and that the app is still in front before every part of it).
+   A key is given by name, and a name has another place on another keyboard. So `computer_keys.rs` asks macOS for
+   the layout that is active at that moment, right before the press, and takes the place that gives the
+   shown character (with cmd held, when the combination has it, because some layouts change then). No such
+   place, or one that is a forbidden combination in another reading: nothing is pressed and the screen says
+   so. Return, Tab, Space, Escape, arrows and F keys have the same place everywhere. All supervised input is sent
+   without the modifier keys the person happens to hold.
 5. Native signs the settlement from what it saw: `succeeded`, or `failed` when nothing had begun. When
    something may have been sent, or it was too late, nothing is settled: the effect stays unknown and the
    owner decides. A known outcome is first written to `computer-settlements/<effectId>.json`; a lost reply
@@ -53,7 +67,7 @@ version 1 of either is refused.
 
 A dispatch that is refused means: no input and no settlement. Stop, a lost lease, another sign-in or the end
 of the control session drops work that has not begun. An attempt that has begun sends no further input from
-then on (a text stops at its next 16 characters) and is still reported.
+then on (a text stops at its next part, at most 16 UTF-16 units, because macOS drops what one event cannot carry) and is still reported.
 
 ## Forget this Mac
 
@@ -96,10 +110,40 @@ Run the second form after every change of the contract on either side. The CI of
   moved, so it counts as unknown and is not settled: the owner has to abandon it.
 - The picture is redacted, so two captures that differ only in small details have the same hash. The click is
   bound to them more tightly by the exact comparison of the screen with native's own preview.
-- Only a click has a review on the phone. The execution grant shows no text, so the platform refuses text, key
-  and scroll until they have a review of their own; this app would carry them out only with a signed dispatch.
-- A key is refused when the field in front is a password field. When macOS cannot say which field is in
-  front, a signed key still goes through, because it was approved for that app.
+- A text, keys and a scroll are approved by the execution grant itself, which shows them (platform
+  `execution-grant.md`, "Readable review"); a click has its own approval with the picture.
+- The place is read again before the first key and must be equal; between the parts of a text the window and the
+  element with the focus must be the same (the title may change while typing). A text that moves the focus
+  itself, for example with a Tab, stops there, and its outcome is not known. The system's own keyboard focus
+  is compared too, because a panel of another app can take the keyboard while the approved app stays in front.
+- The title shown for a text or keys is that of the window the focused element is in. The window number beside
+  it is that of the app's topmost window; with two windows of the same place and size these can be two
+  windows, and the element decides where the input goes.
+- A key that gives its character only with shift (the digits of a French keyboard) or as an accent waiting for a
+  letter is refused, not pressed another way. So is a letter, Space or ctrl with a letter, without cmd, while an input method
+  (Chinese, Japanese, Korean) is active, because the method would make something else of it. Return, Tab, Escape
+  and the arrows are pressed and reach the method first: they can end a word the person left unfinished there. Whether such a method also
+  touches a typed text has not been tried on a real Mac.
+- A keyboard layout that changes in the moment between the look-up and the key is not noticed.
+- The focused element is what is compared. An app that shows another document or conversation in that same element
+  between two parts of a text is not noticed.
+- Between the last check and the key macOS sends there is a moment that nothing can lock. A window that takes
+  the focus exactly then gets that part of the text.
+- An app that reports its focused field only while it is in front cannot be typed into: the place is then
+  another one than the approved one, and nothing is done.
+- "Shown on this Mac" means that native sent the review to the window and the window answered that it drew it.
+  A manipulated webview can hide the review, but cannot change what is typed or what the phone shows.
+- Characters without a picture, long piles of combining signs and mixed writing directions are made visible.
+  Letters that only look alike (Latin and Cyrillic "a") are not marked.
+- A phone session that is ended after the work was released does not stop a text that is being typed. Stop on
+  this Mac does.
+- When the answer with the review is lost, this Mac never showed it. The work is then refused here even after a
+  yes on the phone, and the effect stays unknown until the owner abandons it.
+- A phone with an older app is given no review and can only say no. This Mac cannot see that; the start screen
+  says to update the app when the phone shows nothing.
+- Nothing is typed or pressed while a password field has the focus. When the window itself
+  has the focus, a key can still be approved: the review then says that the app names no field. When macOS
+  names no focus at all (some apps offer no accessibility), neither a text nor a key is possible.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
   nothing is clicked and the step is settled as failed.
 

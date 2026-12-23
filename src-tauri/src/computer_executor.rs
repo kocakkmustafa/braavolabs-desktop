@@ -27,15 +27,17 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
+use crate::computer_review::{Place, Review, UNSHOWN};
 use key::Identity;
 
 pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The answer to one ask for the phone grant.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    /// The phone was asked: never ask again for this effect.
-    Sent,
+    /// The phone was asked: never ask again for this effect. With the review it shows, unless the
+    /// step is a click.
+    Sent(Option<Box<Review>>),
     /// Not asked, or the server refused, for a reason it does not name.
     Refused,
     /// Nobody knows. Only the same request may be repeated: the server takes a request id once.
@@ -46,8 +48,13 @@ pub enum Ask {
 pub trait Port: Send + Sync {
     /// One request below `/executor/v1`. `None` = no answer.
     fn call<'a>(&'a self, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Later<'a, Option<(u16, Value)>>;
-    /// Ask the owner's phone for the execution grant of this assignment's effect.
-    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> Later<'a, Ask>;
+    /// Ask the owner's phone for the execution grant of this assignment's effect. `place`: where a
+    /// text, keys or a scroll would go; none for a click.
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a Place>) -> Later<'a, Ask>;
+    /// Where an input for `app` would go now, read from the system.
+    fn place(&self, app: &str, op: &str) -> Result<Place, &'static str>;
+    /// Show the user here what the phone shows. `false`: it could not be shown.
+    fn show(&self, review: &Review) -> bool;
     /// The same account is signed in and the user's control session still runs.
     fn live(&self) -> bool;
     /// A phone is connected that could be asked. Without one a claim would only use the attempt up.
@@ -154,6 +161,8 @@ struct Claimed {
 struct Held {
     work: Work,
     until: Deadline,
+    /// Where the person was shown that it goes. None for a click.
+    place: Option<Place>,
 }
 
 enum Phase {
@@ -301,8 +310,9 @@ impl Turn {
     }
 
     /// Poll with a fresh signature until the server releases the work under a consumed grant.
-    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer, want: &Chosen) -> Result<Held, &'static str> {
+    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer, want: &Chosen, place: Option<Place>) -> Result<Held, &'static str> {
         let assignment = self.assignment();
+        let mut shown: Option<Review> = None;
         let begun = self.port.mono();
         let limit = if want.op == "click" { CLICK_WAIT } else { WAIT };
         let (mut asked, mut ask_after) = (false, Duration::from_secs(2));
@@ -331,6 +341,11 @@ impl Turn {
                     if !work.is_shown(&want.app, &want.op, &want.step) {
                         return Err("the work is not the step that was shown");
                     }
+                    // Nothing is typed, pressed or scrolled that was not read here, to the character.
+                    // After a lost answer to the ask the phone may have said yes to what nobody saw here.
+                    if place.is_some() && !shown.as_ref().ok_or(UNSHOWN).map(|review| work.is_read(review))? {
+                        return Err("the work is not the step that was shown");
+                    }
                     let window = work.start_within_ms().ok_or(dispatch::NO_GRANT)?.min(LEASE_MS);
                     let until = Deadline::after(sent, sent_wall, window);
                     if proof_ms == 0 || until.left_ms(self.port.mono(), self.port.wall_ms()) == 0 {
@@ -339,13 +354,22 @@ impl Turn {
                     if dispatch::was_attempted(effects, work.effect_id()) {
                         return Err("this effect was already attempted");
                     }
-                    return Ok(Held { work, until });
+                    return Ok(Held { work, until, place });
                 }
                 answer @ (None | Some((204, _))) => {
                     if answer.is_some() && !asked && waited >= ask_after {
                         let request = unclear.clone().map_or_else(random_uuid, Ok)?;
-                        match tokio::time::timeout(NORMAL, self.port.ask(&assignment, &request)).await {
-                            Ok(Ask::Sent) => asked = true,
+                        match tokio::time::timeout(NORMAL, self.port.ask(&assignment, &request, place.as_ref())).await {
+                            Ok(Ask::Sent(review)) => {
+                                asked = true;
+                                if let Some(place) = &place {
+                                    let review = review.filter(|r| r.is_for(&want.app, &want.op, place)).ok_or(UNSHOWN)?;
+                                    if !self.port.show(&review) {
+                                        return Err(UNSHOWN);
+                                    }
+                                    shown = Some(*review);
+                                }
+                            }
                             // A refusal names no reason: it may be the repeat of an ask that did arrive, or
                             // anything else. So it proves nothing. After an ask without a reply only that
                             // same id is ever sent, and the server takes an id once: no second prompt.
@@ -383,6 +407,7 @@ pub struct ExecutorState {
     generation: Arc<AtomicU64>,
     busy: Arc<tokio::sync::Mutex<()>>,
     recovering: Arc<tokio::sync::Mutex<()>>,
+    beginning: Arc<Mutex<()>>,
 }
 
 /// The offered step the user started here, as the start screen showed it.
@@ -418,14 +443,22 @@ impl ExecutorState {
 
     /// The attempt ended before any input: there is nothing to report and nothing is settled.
     pub fn give_up(&self) {
-        self.stop();
         if let Some(turn) = self.current() {
             let mut phase = lock(&turn.phase);
-            // A second, refused request must not silence an attempt that has begun.
-            if !matches!(&*phase, Phase::Running(_)) {
-                *phase = Phase::Over;
+            // A second, refused request must neither silence nor stop an attempt that has begun.
+            if matches!(&*phase, Phase::Running(_)) {
+                return;
             }
+            *phase = Phase::Over;
         }
+        self.stop();
+    }
+
+    /// Take the permit and begin, one request at a time; a refusal gives the work up. A second request
+    /// that is refused thus finds the first either not begun or running, never in between.
+    pub fn attempt<T>(&self, begin: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _one = lock(&self.beginning);
+        begin().inspect_err(|_| self.give_up())
     }
 
     /// Claim the wanted step and wait for its released work.
@@ -454,6 +487,8 @@ impl ExecutorState {
     }
 
     async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen) -> Result<Released, &'static str> {
+        // Read before the claim: a step that has nowhere to go must not use the attempt up.
+        let place = if want.op == "click" { None } else { Some(turn.port.place(&want.app, &want.op)?) };
         let mut offer = offered(&*turn.port, want).await?.ok_or("this step is not offered to a computer")?;
         let mut answer = None;
         for tries in 0..3 {
@@ -475,7 +510,7 @@ impl ExecutorState {
         let claimed = (status == 201).then(|| serde_json::from_value::<Claimed>(body).ok()).flatten().filter(|c| dispatch::is_uuid(&c.assignment_id));
         *lock(&turn.assignment) = claimed.ok_or("the server refused the claim")?.assignment_id;
         turn.start_beating().await?;
-        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want).await?;
+        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want, place).await?;
         let released = Released { computer_id: turn.me.computer_id.clone(), connection_id: turn.connection.clone(), start_within_ms: held.until.left_ms(turn.port.mono(), turn.port.wall_ms()), work: held.work.clone() };
         let mut phase = lock(&turn.phase);
         if !matches!(&*phase, Phase::Waiting) {
@@ -485,12 +520,12 @@ impl ExecutorState {
         Ok(released)
     }
 
-    /// The held work and what is left of its window, for the native check before arming.
-    pub fn held(&self) -> Option<(Executor, Work, u64)> {
+    /// The held work, where it goes and what is left of its window, for the native check before arming.
+    pub fn held(&self) -> Option<(Executor, Work, Option<Place>, u64)> {
         let turn = self.current().filter(|t| !t.over())?;
         let phase = lock(&turn.phase);
         let Phase::Held(h) = &*phase else { return None };
-        Some((turn.executor(), h.work.clone(), h.until.left_ms(turn.port.mono(), turn.port.wall_ms())))
+        Some((turn.executor(), h.work.clone(), h.place.clone(), h.until.left_ms(turn.port.mono(), turn.port.wall_ms())))
     }
 
     /// Last check of the claim, then `spend` records the effect id. From here on it counts as attempted.

@@ -5,20 +5,24 @@
 // every request against its own copy, and signs the settlement from what it saw itself.
 import { z } from "zod";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
+import { REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
 import { createNativeSupervisor, type Invoke, type NativeEffect } from "./computer-native";
 
 const ms = z.number().int().positive();
 const workSchema = z.object({
   status: z.literal("unknown"),
   effectId: z.string().min(1),
+  effectHash: z.string().regex(/^[a-f0-9]{64}$/),
+  grant: z.object({ approvalId: z.string().min(1) }),
   assignmentId: z.string().min(1),
   computerId: z.string().min(1),
   step: z.object({
     input: z.strictObject({
       kind: z.literal("computer.effect"),
       v: z.literal(2),
-      approvalId: z.string().min(1),
-      actionHash: z.string().min(1),
+      // Of the click's own approval. The others are approved by the grant itself.
+      approvalId: z.string().min(1).nullable(),
+      actionHash: z.string().min(1).nullable(),
       app: z.string().min(1),
       op: z.enum(["click", "type", "key", "scroll"]),
       x: z.number().int().nullable(),
@@ -45,8 +49,9 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
 
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
-export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused";
-// The texts of src-tauri/src/computer_executor.rs and computer_dispatch.rs; a test keeps them equal.
+export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
+  | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard";
+// The texts of src-tauri/src/computer_executor.rs, computer_dispatch.rs and computer_review.rs; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
   ["computer execution is not available on this server", "off"],
@@ -63,6 +68,13 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["the server did not confirm the assignment", "unreachable"],
   ["the enrollment result is unknown", "unreachable"],
   ["another step is in progress on this computer", "busy"],
+  ["no window of the app is open on this computer", "noWindow"],
+  ["the app does not say which field has the focus", "noField"],
+  ["a password field has the focus", "password"],
+  ["the names of the window and the field are too long to show", "tooLong"],
+  ["what would be done could not be shown on this computer", "unshown"],
+  ["the window or the field changed since the approval", "moved"],
+  ["this keyboard has no key for the approved combination", "keyboard"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
@@ -71,26 +83,50 @@ export const refusalOf = (error: unknown): Refusal => {
 
 /** The desktop executor client. It settles by itself: nothing here reports an outcome. */
 export interface DispatchPort {
-  /** Claim the step and wait for its released work. Null = nothing was released. */
-  next(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void): Promise<Released | null>;
+  /** Claim the step and wait for its released work. Null = nothing was released. A text, keys and a
+   * scroll need `show`: it draws what the phone was asked, and what it did not draw is not done. */
+  next(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, show?: (review: StepReview) => void): Promise<Released | null>;
   /** Drop released work nobody will use. An attempt that has begun is still reported. */
   stop(): void;
 }
 
-export function nativeDispatchPort(invoke: Invoke): DispatchPort {
+export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
   return {
     stop,
-    async next(controlId, step, signal, refused) {
+    async next(controlId, step, signal, refused, show) {
       if (signal.aborted) return null;
+      const read = step.op !== "click";
+      let shown = false;
+      let quiet: () => void = () => undefined;
+      if (read) {
+        try {
+          if (!show) throw new Error("nowhere to show it");
+          quiet = await listen(REVIEW_EVENT, ({ payload }) => {
+            const review = stepReview(payload);
+            // Only what belongs to this step, and only once: a second one would replace what was read.
+            if (shown || !review || review.app !== step.app || review.op !== step.op) return;
+            try { show(review); shown = true; } catch { /* not on the screen: the work is dropped below */ }
+          });
+        } catch {
+          refused?.("unshown"); // nothing was claimed yet
+          return null;
+        }
+        if (signal.aborted) { quiet(); return null; }
+      }
       signal.addEventListener("abort", stop, { once: true });
       try {
-        return (await invoke("computer_executor_next", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step } })) as Released;
+        const released = (await invoke("computer_executor_next", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step } })) as Released;
+        if (!read || shown) return released;
+        stop();
+        refused?.("unshown");
+        return null;
       } catch (e) {
         refused?.(refusalOf(e));
         return null; // refused, stopped or not answered: native did nothing on this computer
       } finally {
         signal.removeEventListener("abort", stop);
+        quiet();
       }
     },
   };
@@ -113,13 +149,17 @@ export interface DispatchContext {
 export function ticketFor(released: Released, at: DispatchContext): DispatchTicket | null {
   const parsed = workSchema.safeParse(released.work);
   if (!parsed.success) return null;
-  const { effectId, computerId, step: { input }, proof } = parsed.data;
+  const { effectId, effectHash, grant, computerId, step: { input }, proof } = parsed.data;
+  // The approval this effect hangs on: the click's own, else the grant that shows exactly this effect.
+  const click = input.op === "click";
+  if (click !== (input.approvalId !== null) || click !== (input.actionHash !== null)) return null;
+  const [approvalId, actionHash] = [input.approvalId ?? grant.approvalId, input.actionHash ?? `v1:${effectHash}`];
   if (computerId !== released.computerId || input.app !== at.bundleId) return null;
   const expiresAtMs = Math.min(proof.expiresAtMs, at.received + 60_000, at.received + released.startWithinMs);
   if (!(expiresAtMs > at.now)) return null;
   return {
-    approvalId: input.approvalId,
-    original: { actionHash: input.actionHash },
+    approvalId,
+    original: { actionHash },
     step: {
       computerSessionId: at.controlId, bundleId: at.bundleId, assignment: { connectionId: released.connectionId },
       // Inside the turn: the pane refuses a ticket older than its turn. The age of a click's picture is checked natively.
@@ -134,16 +174,16 @@ export function ticketFor(released: Released, at: DispatchContext): DispatchTick
 export function createDispatchTurn(deps: {
   released: Released; invoke: Invoke; controlId: string; bundleId: string; signal: AbortSignal; now: () => number;
   /** Native settled the attempt as failed or too late: it sent no input. Only for the text the user reads. */
-  nothingSent?: () => void;
+  nothingSent?: (why: Refusal) => void;
 }): Supervisor<DispatchTicket, Target> {
   const { released, controlId, bundleId, now } = deps;
   const { connectionId } = released;
   const received = now();
   const native = createNativeSupervisor<DispatchTicket, Target>({
     invoke: async (cmd, args) => {
-      const out = await deps.invoke(cmd, args) as { approvalId?: unknown; applied?: unknown; outcome?: unknown } | undefined;
+      const out = await deps.invoke(cmd, args) as { approvalId?: unknown; applied?: unknown; outcome?: unknown; why?: unknown } | undefined;
       const mine = (args?.input as { approvalId?: unknown } | undefined)?.approvalId;
-      if (cmd === "computer_effect_apply" && out?.applied === false && out.approvalId === mine && (out.outcome === "failed" || out.outcome === "denied")) deps.nothingSent?.();
+      if (cmd === "computer_effect_apply" && out?.applied === false && out.approvalId === mine && (out.outcome === "failed" || out.outcome === "denied")) deps.nothingSent?.(refusalOf(out.why));
       return out;
     },
     now, controlId, signal: deps.signal,

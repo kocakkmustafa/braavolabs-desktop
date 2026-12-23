@@ -88,6 +88,9 @@ mod computer;
 mod computer_dispatch;
 mod computer_executor;
 mod computer_focus;
+#[cfg(any(test, target_os = "macos"))]
+mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
+mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
 mod computer_platform;
 // BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
@@ -5540,7 +5543,12 @@ fn supervised_effect_fails_closed_without_a_verifier_and_is_one_use_per_control(
 fn supervised_effect_is_denied_after_takeover_or_session_end() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let input = EffectInput { control_id: id.clone(), op: "type".into(), x: None, y: None, value: Some("hi".into()), ..computer_dispatch::tests::effect() };
+    let input = EffectInput { control_id: id.clone(), op: "type".into(), x: None, y: None, value: Some("hi".into()), place: Some(computer_review::tests::note()), ..computer_dispatch::tests::effect() };
+    // Nobody was shown where the text goes; and a click has its picture instead.
+    let unshown = EffectInput { place: None, ..input.clone() };
+    assert_eq!(state.arm_effect(&accept_any, &unshown).unwrap_err(), computer_review::UNSHOWN);
+    let click = EffectInput { control_id: id.clone(), place: input.place.clone(), ..computer_dispatch::tests::effect() };
+    assert_eq!(state.arm_effect(&accept_any, &click).unwrap_err(), computer_review::UNSHOWN);
     state.arm_effect(&accept_any, &input).unwrap();
     state.0.lock().unwrap().session.as_mut().unwrap().manual = true;
     assert_eq!(state.take_effect(&input).unwrap_err(), "computer control changed or expired");
@@ -5640,7 +5648,28 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                 if op_owned == "key" && signed && host::focused_secure() == Some(true) { return Err("a key in a password field is refused".into()); }
                 Ok(())
             };
-            let shot_window = state.in_session(&session_id, |s| s.shot_window)?;
+            // A signed text, keys or a scroll go only where the person was shown: all of it before the
+            // first input, the window and the field before every further part of a text.
+            let place = permit.as_ref().and_then(|p| p.place.clone());
+            let exact_place = || -> Result<(), String> {
+                match &place {
+                    Some(p) if computer_review::place(&target, &op_owned)? != *p => Err(computer_review::MOVED.into()),
+                    // The app in front need not have the keyboard: a panel of another app can hold it.
+                    Some(p) if !background && !computer_review::has_keyboard(p, &op_owned) => Err(computer_review::MOVED.into()),
+                    _ => Ok(()),
+                }
+            };
+            let same_place = || -> Result<(), String> {
+                match &place {
+                    Some(p) if !p.holds(&computer_review::place(&target, &op_owned)?) => Err(computer_review::MOVED.into()),
+                    Some(p) if !background && !computer_review::has_keyboard(p, &op_owned) => Err(computer_review::MOVED.into()),
+                    _ => Ok(()),
+                }
+            };
+            let shot_window = match &place {
+                Some(p) => Some(p.window_id),
+                None => state.in_session(&session_id, |s| s.shot_window)?,
+            };
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
             match op_owned.as_str() {
                 "screenshot" => {
@@ -5691,29 +5720,39 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
+                    exact_place()?;
                     in_front()?;
                     computer_dispatch::in_time(until)?;
                     begun.store(true, SeqCst);
-                    deliver.type_text(value.as_deref().unwrap_or(""), || { current()?; in_front() })?;
+                    deliver.type_text(value.as_deref().unwrap_or(""), || { current()?; in_front()?; same_place() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
-                    let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
+                    let combo = value.as_deref().unwrap_or("");
+                    let american = computer_keys::Press::american(combo).ok_or("unknown key combination")?;
+                    // After the window came to the front: macOS can change the layout together with it.
+                    let press = if signed { computer_keys::look_up(worker_app, combo)? } else { american };
+                    // The look-up may have waited for the main thread, so the place is read after it.
+                    exact_place()?;
                     current()?;
                     in_front()?;
                     begun.store(true, SeqCst);
-                    deliver.key(flags, code)?;
+                    deliver.key(press)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
-                    let (px, py) = point()?;
-                    let (px, py) = deliver.window_point(&target, shot_window, None, px, py)?;
+                    let (local_x, local_y) = point()?;
+                    let locate = || deliver.window_point(&target, shot_window, place.as_ref().map(|p| p.spot.size), local_x, local_y);
+                    let (px, py) = locate()?;
                     let (dx, dy) = value
                         .as_deref()
                         .and_then(|v| v.split_once(','))
                         .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
                         .ok_or("scroll needs dx,dy")?;
+                    exact_place()?;
                     current()?;
+                    // Last: a window may have come over the point while the place was read.
+                    if locate()? != (px, py) { return Err("target moved".into()); }
                     begun.store(true, SeqCst);
                     deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
@@ -5844,6 +5883,9 @@ struct EffectInput {
     /// The server's signed work answer. Only the native executor client fills it, never the webview.
     #[serde(skip)]
     dispatch: Option<computer_dispatch::Work>,
+    /// Where the person was shown that a text, keys or a scroll go. Native fills it too.
+    #[serde(skip)]
+    place: Option<computer_review::Place>,
 }
 
 /// The claim's last check before `spend` records the effect id.
@@ -5880,6 +5922,10 @@ impl ComputerState {
         // The window is counted from before the check, so a slow check only shortens it.
         let (started, started_wall) = (std::time::Instant::now(), computer_dispatch::wall_ms());
         let accepted = verifier(input)?;
+        // What nobody was shown a place for is not typed, pressed or scrolled.
+        if (input.op == "click") == input.place.is_some() {
+            return Err(computer_review::UNSHOWN.into());
+        }
         let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
         if !live(&slot) {
             return Err("computer control changed or expired".into());
@@ -5891,6 +5937,7 @@ impl ComputerState {
             app: input.app.clone(), op: input.op.clone(), x: input.x, y: input.y,
             value_digest: computer::value_digest(input.value.as_deref()),
             png_sha256: accepted.png_sha256,
+            place: input.place.clone(),
             expires: end.at, expires_wall_ms: end.wall_ms,
         }).map_err(String::from)
     }
@@ -5930,8 +5977,9 @@ fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerSt
 /// Put the work native itself read next to the webview's request, and cap the window by what is left
 /// of the grant since that read was sent.
 fn attach_work(executor: &computer_executor::ExecutorState, input: &mut EffectInput) -> Option<computer_dispatch::Executor> {
-    let (me, work, left_ms) = executor.held()?;
+    let (me, work, place, left_ms) = executor.held()?;
     input.dispatch = Some(work);
+    input.place = place;
     input.ttl_ms = input.ttl_ms.min(left_ms);
     Some(me)
 }
@@ -5952,12 +6000,19 @@ impl computer_executor::Port for ExecutorPort {
             api_proxy::executor_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, method, &path, body.as_ref(), limit).await
         })
     }
-    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str) -> computer_executor::Later<'a, computer_executor::Ask> {
+    fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a computer_review::Place>) -> computer_executor::Later<'a, computer_executor::Ask> {
         Box::pin(async move {
             let Ok(dir) = config_dir(&self.app) else { return computer_executor::Ask::Refused };
             let backend = make_backend(&dir);
-            api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request).await
+            api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request, place).await
         })
+    }
+    fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
+        computer_review::place(app, op)
+    }
+    // Private text: to the main window only, never to the menu bar window or the log.
+    fn show(&self, review: &computer_review::Review) -> bool {
+        self.app.emit_to(MAIN_WINDOW_LABEL, "computer-step-review", review).is_ok()
     }
     fn live(&self) -> bool {
         self.app.state::<api_proxy::ApiState>().holds(&self.session)
@@ -6057,7 +6112,7 @@ async fn computer_effect_apply(
 ) -> Result<computer::Settlement, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
-    let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome };
+    let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome, why: None };
     let audit = |s: &computer::Settlement, note: &str| {
         if let Ok(mut gate) = gov.0.lock() {
             audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{} {} {} in {}{}{}", s.approval_id, s.action_hash, input.op, input.app, if note.is_empty() { "" } else { " · " }, note), ts);
@@ -6068,10 +6123,12 @@ async fn computer_effect_apply(
     }
     // Refusals that need no permit come first: they end it without spending the effect id on disk.
     let refuse = |note: &str, reason: &str| {
-        let _ = state.take_effect(&input);
-        executor.give_up();
+        let refused = executor.attempt(|| {
+            let _ = state.take_effect(&input);
+            Err(reason.to_string())
+        });
         audit(&settle("denied"), note);
-        Err(reason.to_string())
+        refused
     };
     if !computer_allow(&app).contains(&input.app) {
         return refuse("not in the allowed apps", "app no longer allowed");
@@ -6081,10 +6138,9 @@ async fn computer_effect_apply(
         return refuse("permissions", "computer permissions are not granted");
     }
     let Ok(folder) = config_dir(&app) else { return refuse("no config folder", "the effect could not be recorded; nothing was sent") };
-    let permit = match state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend)) {
+    let permit = match executor.attempt(|| state.begin_effect(&folder.join(computer_executor::EFFECTS), &input, &|id, spend| executor.begin(id, spend))) {
         Ok(p) => p,
         Err(e) => {
-            executor.give_up();
             audit(&settle("denied"), &e);
             return Err(e);
         }
@@ -6102,7 +6158,9 @@ async fn computer_effect_apply(
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let native = result.as_ref().err().cloned();
         let finished = state.finish_action(&input.control_id, false, result);
-        let s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
+        let mut s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
+        // Only for the person at the computer: why nothing was sent.
+        if s.outcome == "failed" { s.why = native.as_deref().and_then(computer_review::why); }
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
         // Native signs what native saw. The webview never reports an outcome.
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }

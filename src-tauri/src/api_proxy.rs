@@ -1368,8 +1368,8 @@ pub(crate) fn executor_phone(state: &ApiState, session: &NativeSession) -> bool 
     owner::enroll::phone_ready(state, session)
 }
 
-pub(crate) async fn executor_ask(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str, request: &str) -> crate::computer_executor::Ask {
-    owner::enroll::ask_grant(state, dir, backend, session, assignment, request).await
+pub(crate) async fn executor_ask(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str, request: &str, place: Option<&crate::computer_review::Place>) -> crate::computer_executor::Ask {
+    owner::enroll::ask_grant(state, dir, backend, session, assignment, request, place).await
 }
 
 /// A freshness fence, never a role, bearer or authorization grant.

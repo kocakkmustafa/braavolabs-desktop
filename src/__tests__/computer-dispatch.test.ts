@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { createDispatchTurn, nativeDispatchPort, REFUSALS, refusalOf, ticketFor, type Released } from "../computer-dispatch";
 import { createHandoff } from "../computer-handoff";
@@ -7,7 +7,8 @@ import { createHandoff } from "../computer-handoff";
 // The platform's own vector of a typed text. Its window is widened here: only the shape counts in the webview.
 const typed = vectors.accepted.find((c) => c.name.startsWith("type"))!.work;
 const vector = { work: { ...typed, proof: { ...typed.proof, expiresAtMs: typed.proof.issuedAtMs + 60_000 } } };
-const { approvalId, actionHash } = typed.step.input;
+// A text is approved by the grant that shows it.
+const [approvalId, actionHash] = [typed.grant.approvalId, `v1:${typed.effectHash}`];
 const now = vector.work.proof.issuedAtMs + 1000;
 const at = { controlId: "ctl", bundleId: "com.apple.Notes", now, received: now };
 type Work = Record<string, unknown> & { step: { input: Record<string, unknown> } };
@@ -45,6 +46,16 @@ describe("ticketFor", () => {
     ["an already settled effect", (w) => { w.status = "settled"; }],
     ["an expired proof", (w) => { w.proof = { ...vector.work.proof, expiresAtMs: now }; }],
   ])("refuses %s", (_name, edit) => expect(ticketFor(released(work(edit)), at)).toBeNull());
+  it("takes the approval of a click from the click, and of the rest from the grant that shows them", () => {
+    const signed = (op: string) => vectors.accepted.find((c) => c.work.step.input.op === op)!.work;
+    const click = signed("click"), key = signed("key");
+    const at2 = { ...at, now: vectors.nowMs, received: vectors.nowMs };
+    expect(ticketFor(released(click), at2)).toMatchObject({ approvalId: click.step.input.approvalId, original: { actionHash: click.step.input.actionHash } });
+    expect(ticketFor(released(key), at2)).toMatchObject({ approvalId: key.grant.approvalId, original: { actionHash: `v1:${key.effectHash}` } });
+    expect(ticketFor(released({ ...click, step: { input: { ...click.step.input, approvalId: null, actionHash: null } } }), at2)).toBeNull();
+    expect(ticketFor(released(work((w) => { w.step.input.approvalId = "p16_own"; w.step.input.actionHash = "v1:x"; })), at)).toBeNull();
+    expect(ticketFor(released(work((w) => { delete w.grant; })), at)).toBeNull();
+  });
   it("reads every vector the platform signs", () => {
     for (const { name, work: w } of vectors.accepted) {
       expect(ticketFor(released(w), { ...at, now: vectors.nowMs, received: vectors.nowMs })?.effect.op, name).toBe(w.step.input.op);
@@ -75,8 +86,8 @@ describe("the native port", () => {
   it("says why nothing was released, and only for a text native really has", async () => {
     // The production part of every native file that can refuse a step.
     const dir = new URL("../../src-tauri/src/", import.meta.url);
-    const files = ["computer_dispatch.rs", "computer_executor.rs", "api_proxy/owner/enroll.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
-    const native = files.map((f) => readFileSync(new URL(f, dir), "utf8").split("#[cfg(test)]\nmod ")[0]).join("\n");
+    const files = ["computer_dispatch.rs", "computer_executor.rs", "computer_review.rs", "api_proxy/owner/enroll.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
+    const native = files.map((f) => readFileSync(new URL(f, dir), "utf8").split(/#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod /)[0]).join("\n");
     for (const [words, why] of REFUSALS) {
       expect(native, words).toContain(`"${words}"`);
       const refused = vi.fn();
@@ -85,6 +96,48 @@ describe("the native port", () => {
     }
     expect(refusalOf(new Error("bad dispatch signature"))).toBe("refused");
     expect(refusalOf("not stopped")).toBe("refused");
+  });
+  const review = { kind: "computer.input.v1", app: STEP.app, op: "type", value: "Milk", x: null, y: null, target: { appName: "Notes", windowId: 3, windowTitle: "List", field: { role: "text area", label: "" } } };
+  const typing = { ...STEP, op: "type" };
+  /** Native tells the window what the phone was asked, then hands the work over. */
+  const reading = (events: unknown[]) => {
+    const names: string[] = [], quiet = vi.fn(), shown = vi.fn(), refused = vi.fn();
+    let on: (e: { payload: unknown }) => void = () => undefined;
+    const port = nativeDispatchPort(async (cmd) => {
+      names.push(cmd);
+      if (cmd === "computer_executor_next") { for (const payload of events) on({ payload }); return released(); }
+      return undefined;
+    }, async (_name, handler) => { on = handler; return quiet; });
+    return { names, quiet, shown, refused, next: (show: ((r: unknown) => void) | undefined = shown) => port.next("ctl", typing, signal().signal, refused, show) };
+  };
+  it("shows once what the phone was asked, and only then passes the work on", async () => {
+    const f = reading([review, { ...review, value: "Beer" }]);
+    expect(await f.next()).toMatchObject({ connectionId: "link" });
+    expect(f.shown.mock.calls).toEqual([[review]]);
+    expect(f.quiet).toHaveBeenCalledOnce();
+    expect(f.refused).not.toHaveBeenCalled();
+  });
+  it.each<[string, unknown[]]>([
+    ["nothing came", []], ["another app", [{ ...review, app: "a.b" }]], ["another kind", [{ ...review, op: "key" }]],
+    ["a part it does not know", [{ ...review, cut: 5 }]], ["no text", [{ ...review, value: "" }]], ["another version", [{ ...review, kind: "computer.input.v2" }]],
+  ])("drops the work of a text it could not show: %s", async (_name, events) => {
+    const f = reading(events);
+    expect(await f.next()).toBeNull();
+    expect(f.names).toEqual(["computer_executor_next", "computer_executor_stop"]);
+    expect(f.refused.mock.calls).toEqual([["unshown"]]);
+    expect(f.quiet).toHaveBeenCalledOnce();
+  });
+  it("drops the work when the screen could not draw it", async () => {
+    const f = reading([review]);
+    await expect(f.next(() => { throw new Error("no screen"); })).resolves.toBeNull();
+    expect(f.names).toContain("computer_executor_stop");
+  });
+  it("claims nothing for a text when this window hears no events or has no place to show it", async () => {
+    const invoke = vi.fn(), refused = vi.fn();
+    expect(await nativeDispatchPort(invoke).next("ctl", typing, signal().signal, refused, vi.fn())).toBeNull();
+    expect(await nativeDispatchPort(invoke, async () => () => undefined).next("ctl", typing, signal().signal, refused)).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(refused.mock.calls).toEqual([["unshown"], ["unshown"]]);
   });
   it("stops native when the wait is cancelled, and does not start when it already was", async () => {
     const cancel = signal();
@@ -133,6 +186,43 @@ function turn(opts: { work?: unknown; arm?: Error; settle?: unknown; apply?: Err
 }
 const answer = (over: object) => ({ approvalId, actionHash, applied: false, outcome: "failed", ...over });
 
+describe("a text that takes longer than its approval (BIL-02 f)", () => {
+  const typing = (takes: number, session: number, current = () => true) => {
+    vi.useFakeTimers({ now });
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd !== "computer_effect_apply") return undefined;
+      await new Promise((r) => setTimeout(r, takes));
+      return { approvalId, actionHash, applied: true, outcome: "applied" };
+    });
+    const host = createDispatchTurn({ released: released(work(), { startWithinMs: 15_000 }), invoke, controlId: "ctl", bundleId: at.bundleId, signal: new AbortController().signal, now: Date.now });
+    const handoff = createHandoff(Date.now);
+    return { handoff, done: handoff.supervise("ctl", at.bundleId, session, current, host) };
+  };
+  afterEach(() => { vi.useRealTimers(); });
+  it("is done when it was typed whole", async () => {
+    const f = typing(70_000, 600_000);
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(await f.done).toBe("applied");
+  });
+  it("is not known after Stop, at the end of the control session, or when the pane has changed", async () => {
+    const stopped = typing(70_000, 600_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    stopped.handoff.cancel();
+    expect(await stopped.done).toBe("unconfirmed");
+    vi.useRealTimers();
+    const ended = typing(70_000, 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await ended.done).toBe("unconfirmed");
+    vi.useRealTimers();
+    let here = true;
+    const moved = typing(70_000, 600_000, () => here);
+    await vi.advanceTimersByTimeAsync(20_000);
+    here = false;
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(await moved.done).toBe("unconfirmed");
+  });
+});
+
 describe("one dispatched turn (fake host)", () => {
   it("asks native for the exact effect, hands it no work of its own and applies once", async () => {
     const f = turn();
@@ -178,6 +268,12 @@ describe("one dispatched turn (fake host)", () => {
     await turn({ ...opts, nothingSent }).run();
     expect(nothingSent).toHaveBeenCalledTimes(times);
   });
+  it.each([["the window or the field changed since the approval", "moved"], ["a password field has the focus", "password"], [undefined, "refused"], ["something new", "refused"]])(
+    "passes on why nothing was sent: %s", async (why, said) => {
+      const nothingSent = vi.fn();
+      await turn({ settle: answer({ why }), nothingSent }).run();
+      expect(nothingSent).toHaveBeenCalledWith(said);
+    });
   it("sends nothing when the turn ended before it began", async () => {
     const f = turn();
     f.parent.abort();
