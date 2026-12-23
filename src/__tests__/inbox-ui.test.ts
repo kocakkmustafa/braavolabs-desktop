@@ -118,6 +118,26 @@ describe("advice on a waiting approval (ONY-07)", () => {
       expect(panel.button("Check before deciding").disabled).toBe(false);
       expect(panel.button("Approve").disabled).toBe(false);
     });
+  it("a failed decision also takes the readings off the screen, a running one included; a new one can be asked", async () => {
+    const host = stubDom(); let release: (() => void) | undefined; let hold = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (url.includes("/advice")) { if (hold) await new Promise<void>(r => { release = r; }); return res(200, body); }
+      if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+      return init.method === "POST" ? res(500, { error: "x" }) : res(200, [A]);
+    }));
+    mountInbox(host as any, cfg(), t).open(); await flush();
+    const panel = host.children[0];
+    const ask = () => panel.button("Check before deciding").handlers.get("click")!();
+    ask(); await flush();
+    expect(said(panel)).toContain("The server would refuse");
+    hold = true; ask(); await flush();
+    panel.button("Reject").handlers.get("click")!(); await flush();
+    release!(); await flush();
+    expect(said(panel)).toContain(t("inbox.error"));
+    expect(said(panel)).not.toContain("The server would refuse");
+    hold = false; ask(); await flush();
+    expect(said(panel)).toContain("The server would refuse");
+  });
   it("carries the time of the reading, and no reading outlives a decision on another card", async () => {
     const host = stubDom(); const B = { ...A, id: "b1", description: "Other" }; let pending = [A, B];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {

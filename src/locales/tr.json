@@ -1111,6 +1111,6 @@
   "advice.provider_key": "sağlayıcı erişimi yok ya da okunamadı",
   "advice.rate_limit": "kısa sürede çok fazla çağrı",
   "advice.agent_tool_list": "ajanın bu aracı kullanma izni",
-  "advice.run_stops": "çağrı çalışana kadarki durdurmalar, anahtarlar ve fiyat değişiklikleri",
+  "advice.run_stops": "çağrı çalışana kadarki durdurmalar, özellik ayarları ve fiyat değişiklikleri",
   "advice.connector_limits": "bağlayıcının kendi sınırları"
 }

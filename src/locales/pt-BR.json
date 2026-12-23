@@ -1111,6 +1111,6 @@
   "advice.provider_key": "o acesso ao provedor está ausente ou não pôde ser lido",
   "advice.rate_limit": "chamadas demais em pouco tempo",
   "advice.agent_tool_list": "se o agente pode usar esta ferramenta",
-  "advice.run_stops": "paradas, chaves e mudanças de preço até a chamada ser executada",
+  "advice.run_stops": "paradas, configurações de recursos e mudanças de preço até a chamada ser executada",
   "advice.connector_limits": "os limites do próprio conector"
 }

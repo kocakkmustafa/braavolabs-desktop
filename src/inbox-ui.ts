@@ -98,7 +98,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   }
 
   // ONY-07: read only on request; never enables, blocks or sends a decision. Kept across polls while the same card is shown.
-  let adviceRows = new Map<string, HTMLElement>();
+  let adviceRows = new Map<string, { control: HTMLElement; forget(): void }>();
   function adviceControl(id: string) {
     const control = document.createElement("div");
     const button = document.createElement("button");
@@ -106,8 +106,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     const detail = document.createElement("div");
     detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
     detail.setAttribute("role", "status");
+    let reading = 0;
     button.addEventListener("click", async () => {
       if (disposed || !isCurrentSession(cfg, owner)) return;
+      const mine = ++reading;
       button.disabled = true;
       detail.textContent = "…";
       let text = t("advice.none");
@@ -116,12 +118,12 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         // The time of the reading stands first: the numbers move on while the card waits.
         if (advice) text = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" }).format(new Date()) + " · " + approvalAdviceText(advice, t);
       } catch { /* Off, gone, forbidden or offline: no advice; the decision buttons stay as they are. */ }
-      if (disposed) return;
+      if (disposed || mine !== reading) return;
       detail.textContent = isCurrentSession(cfg, owner) ? text : "";
       button.disabled = false;
     });
     control.append(button, detail);
-    return control;
+    return { control, forget() { reading += 1; detail.textContent = ""; button.disabled = false; } };
   }
 
   async function refresh(): Promise<void> {
@@ -140,7 +142,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextSpend = new Map<string, HTMLElement>();
     const nextRows = new Map<string, HTMLElement>();
-    const nextAdvice = new Map<string, HTMLElement>();
+    const nextAdvice: typeof adviceRows = new Map();
     const showSources = runSourceEnabled();
     for (const b of INBOX_BUCKETS) {
       const sec = document.createElement("section");
@@ -208,7 +210,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               btn.disabled = true;
               const o = await decider.decide(a, d);
               if (disposed) return;
-              adviceRows.clear(); // a decision moves the budget and the month: no older reading stays beside another card
+              for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
               else { msg.textContent = t(`inbox.${o.reason}`); if (o.reason === "offline" || o.reason === "error") btn.disabled = false; }
               if (o.ok || (o.reason !== "offline" && o.reason !== "error")) {
@@ -222,7 +224,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           const seen = approvalFingerprint(a);
           const advice = adviceRows.get(seen) ?? adviceControl(a.id);
           nextAdvice.set(seen, advice);
-          row.append(advice);
+          row.append(advice.control);
           sec.append(row);
         }
       } else if (!buckets[b].length) {

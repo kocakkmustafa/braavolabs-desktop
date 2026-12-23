@@ -1097,7 +1097,7 @@
   "advice.monthFree": "Agent, diesen Monat: {0}, kein Monatslimit",
   "advice.monthUnknown": "Monatsausgaben oder Monatslimit des Agenten konnten nicht gelesen werden.",
   "advice.unchecked": "Nicht geprüft: {0}",
-  "advice.note": "Nur zur Information, keine Entscheidung: Der Server prüft vor dem Aufruf erneut.",
+  "advice.note": "Nur zur Information: Die Entscheidung bleibt beim Menschen, und der Server prüft vor dem Aufruf erneut.",
   "advice.policy": "eine Richtlinienregel",
   "advice.paid_calls_off": "kostenpflichtige Aufrufe sind aus",
   "advice.agent_paid_off": "kostenpflichtige Aufrufe sind für diesen Agenten aus",
