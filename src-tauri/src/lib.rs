@@ -536,8 +536,14 @@ fn neutral_prefixes(app: &AppHandle, vendor: &str, bin: &str) -> Vec<PathBuf> {
 /// Read a version line from the resolved binary (`<bin> --version`). This reads
 /// ONLY the binary itself — never a token/login file (rule d). A binary present
 /// but without a working `--version` still counts as installed (version None).
-fn read_version(path: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new(path)
+fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
+    let mut cmd = std::process::Command::new(path);
+    // MAL-10: codex writes into its home even for `--version`: give it an empty throwaway one, never the person's.
+    let throwaway = if vendor == "codex" { Some(tempfile::tempdir().ok()?) } else { None };
+    if let Some(dir) = &throwaway {
+        cmd.env("CODEX_HOME", dir.path());
+    }
+    let out = cmd
         .arg("--version")
         .output()
         .ok()?;
@@ -570,7 +576,7 @@ fn spawn_probe(app: AppHandle, vendor: String) -> Result<VendorProbe, String> {
     match resolved {
         None => Ok(VendorProbe { installed: false, path: None, version: None }),
         Some(path) => {
-            let version = read_version(&path);
+            let version = read_version(vendor.trim(), &path);
             Ok(VendorProbe {
                 installed: true,
                 path: Some(path.to_string_lossy().into_owned()),
@@ -2020,6 +2026,18 @@ fn governed_command_blocking(
     if !workdir_allowed(&cwd_path, &allow) {
         return Err("working directory is not in the allowlist".into());
     }
+    // MAL-10: as for a session: a file left in a codex settings folder would be obeyed at the next codex start.
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let person_homes = pty::person_codex_homes(&home, std::env::var("CODEX_HOME").ok());
+    let audit_codex_cwd = || {
+        if let Ok(mut gate) = gov.0.lock() {
+            audit_append(&app, &mut gate, "command.run", "-", "deny", "MAL-10: command cwd in a codex settings folder blocked", ts);
+        }
+    };
+    if let Err(e) = pty::check_pty_cwd(&cwd_path, &home, &person_homes) {
+        audit_codex_cwd();
+        return Err(e);
+    }
 
     // 3. Build the least-privilege OS sandbox for THIS cwd. resolve_policy
     //    realpath-resolves every root (BR-003: symlinks + firmlinks) so a write
@@ -2037,6 +2055,11 @@ fn governed_command_blocking(
             return Err(e);
         }
     };
+    // The folder the sandbox really grants, not only the name that was checked above.
+    if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {
+        audit_codex_cwd();
+        return Err(e);
+    }
     let sandbox_summary = sandbox::describe_sandbox(&resolved);
     let wrapped = match sandbox::wrap_command(&argv, &resolved) {
         Ok(w) => w,
@@ -2274,6 +2297,48 @@ fn pty_spawn(
         return Err("PTY cwd in a system/secrets directory blocked".into());
     }
 
+    // MAL-10 / EK4-03: the sign-in route, also BEFORE the token is spent (a refusal never burns an approval).
+    // codex needs the customer's own key; that variable is passed to the child (its env is otherwise cleared).
+    let own_key_env = match pty::own_key_route(&vendor, &|k| std::env::var(k).ok()) {
+        Ok(e) => e,
+        Err(msg) => {
+            audit_pty("deny", "MAL-10: no subscription sign-in for this vendor without the customer's own key");
+            return Err(msg);
+        }
+    };
+
+    if vendor == "codex" && pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {
+        audit_pty("deny", "MAL-10: caller tried to set the program's login method");
+        return Err("the login method is fixed by Braavolabs and cannot be set in the arguments".into());
+    }
+
+    // The Linux sandbox wrapper (bwrap --clearenv) drops the child env, so the own key would never reach the
+    // program and it would ask for a login itself: fail closed for the key route there.
+    if cfg!(target_os = "linux") && !own_key_env.is_empty() {
+        audit_pty("deny", "MAL-10: own-key route not supported by the Linux PTY sandbox");
+        return Err("codex with your own API key is not supported in the Linux terminal sandbox yet".into());
+    }
+
+    // MAL-10: where the session may work and which home codex gets. Checked here (nothing is created) so that a refusal
+    // burns no approval, and again right before the start.
+    let home = app.path().home_dir().map_err(|e| {
+        audit_pty("error", "pty: home dir unresolved");
+        e.to_string()
+    })?;
+    let person_homes = pty::person_codex_homes(&home, std::env::var("CODEX_HOME").ok());
+    if let Err(e) = pty::check_pty_cwd(std::path::Path::new(&cwd), &home, &person_homes) {
+        audit_pty("deny", "MAL-10: PTY cwd in a codex settings folder blocked");
+        return Err(e);
+    }
+    let own_home = pty::codex_own_home(&home);
+    let is_codex = vendor == "codex";
+    if is_codex {
+        if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {
+            audit_pty("deny", "MAL-10: codex own home is not its own folder");
+            return Err(e);
+        }
+    }
+
     // (b) HOST-AUTHORITATIVE cap — BEFORE the token is spent, so a full host never
     //     burns an approval it can't honour (the TS pre-check is only a UI
     //     throttle). No token is touched on this path.
@@ -2328,22 +2393,37 @@ fn pty_spawn(
     //     network ON + write to the vendor state dir). resolve → validate → wrap,
     //     FAIL-CLOSED: a resolution/validation failure or missing launcher refuses
     //     the run (a vendor CLI is never spawned bare/unsandboxed).
-    let home = match app.path().home_dir() {
+    // MAL-10: codex works in its own private home, never in the person's ~/.codex (the forced API login would log out
+    // a saved ChatGPT login there). The sandbox grants the REAL path of that home instead of the person's vendor dir.
+    let codex_home = match is_codex.then(|| pty::prepare_codex_home(&own_home, &person_homes)).transpose() {
         Ok(h) => h,
         Err(e) => {
-            audit_pty("error", "pty: home dir unresolved");
-            return Err(e.to_string());
+            audit_pty("error", "pty: codex own home refused");
+            return Err(e);
         }
     };
-    let vendor_dir = pty::vendor_state_dir(&vendor, &home);
+    let vendor_dir = codex_home.clone().or_else(|| pty::vendor_state_dir(&vendor, &home));
     let mut policy = pty::pty_policy(&cwd_path, vendor_dir.as_deref());
     // The approved binary may live at a neutral prefix OUTSIDE the system read set
     // (~/.local/bin, ~/.bun/bin, ~/.cargo/bin). Grant read on JUST its parent dir
     // so the sandbox can exec it — process-exec needs file-read on the binary
-    // path; without this a CLI installed under $HOME could not launch.
-    if let Some(parent) = bin_path.parent() {
-        policy.read_roots.push(parent.to_path_buf());
-    }
+    // path; without this a CLI installed under $HOME could not launch. For a codex
+    // installed below ~/.codex/packages that is its release folder only (MAL-10).
+    let bin_path = if is_codex {
+        match pty::codex_program(&bin_path, &person_homes) {
+            Ok((program, folder)) => {
+                policy.read_roots.push(folder);
+                program
+            }
+            Err(e) => {
+                audit_pty("error", "pty: codex program folder refused");
+                return Err(e);
+            }
+        }
+    } else {
+        policy.read_roots.extend(bin_path.parent().map(PathBuf::from));
+        bin_path
+    };
     let resolved = match sandbox::resolve_policy(&policy) {
         Ok(r) => r,
         Err(e) => {
@@ -2351,9 +2431,22 @@ fn pty_spawn(
             return Err(e);
         }
     };
+    // MAL-10: the folder the sandbox really grants, not only the name that was checked at the start.
+    if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {
+        audit_pty("deny", "MAL-10: PTY cwd changed to a codex settings folder");
+        return Err(e);
+    }
     let mut argv = vec![bin_path.to_string_lossy().into_owned()];
+    argv.extend(pty::forced_login_args(&vendor)); // MAL-10: the own key is the login; put FIRST so the caller's text stays text
     argv.extend(norm_args.clone().unwrap_or_default());
-    let wrapped = match sandbox::wrap_command(&argv, &resolved) {
+    // MAL-10: what a codex session could plant for a later start is read-only (rules behind the profile).
+    let wrapped = match sandbox::wrap_command(&argv, &resolved).and_then(|mut w| {
+        pty::guard_session(&mut w, &resolved.write_roots)?;
+        if let Some(h) = &codex_home {
+            pty::guard_codex_session(&mut w, h, &resolved.write_roots[0], bin_path.parent().unwrap_or(h))?;
+        }
+        Ok(w)
+    }) {
         Ok(w) => w,
         Err(e) => {
             audit_pty("error", "pty: sandbox wrap refused");
@@ -2372,11 +2465,26 @@ fn pty_spawn(
         path_val.push(':');
         path_val.push_str(&parent.to_string_lossy());
     }
-    let env = vec![
+    let mut env = vec![
         ("HOME".to_string(), home_str),
         ("PATH".to_string(), path_val),
         ("TERM".to_string(), "xterm-256color".to_string()),
     ];
+    if let Some(h) = &codex_home {
+        env.push(("CODEX_HOME".to_string(), h.to_string_lossy().into_owned()));
+        let tmp = pty::codex_session_tmp(h).to_string_lossy().into_owned();
+        env.push(("TMPDIR".to_string(), tmp.clone()));
+        env.push(("SQLITE_TMPDIR".to_string(), tmp));
+    }
+    env.extend(own_key_env); // MAL-10: the customer's own key variable, only where the table requires it
+
+    // MAL-10: once more right before the start; a link put there since then is not in the sandbox grant either.
+    if is_codex {
+        if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {
+            audit_pty("error", "pty: codex own home changed before the start");
+            return Err(e);
+        }
+    }
 
     // (f) Open the PTY (default 80×24) and spawn the sandbox-wrapped vendor argv.
     let (session_id, reader) = {
@@ -7127,5 +7235,99 @@ mod browser_real_host_tests {
         let loader = live(&src[s..s + src[s..].find("\n}").unwrap()]);
         let lines: Vec<&str> = loader.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).collect();
         assert_eq!(lines, ["load_browser_policy_from(app.path().home_dir().ok().as_deref())"], "loader body is exactly the file read");
+    }
+}
+
+#[cfg(test)]
+mod codex_wiring_tests {
+    //! MAL-10: `pty_spawn` and `governed_command` need a running app, so their calls into `pty.rs` (whose behaviour is
+    //! tested there) are pinned in the source: each check is there, returns its refusal, and stands in the right place.
+
+    /// The code of one function without line comments and without white space.
+    fn body(sig: &str) -> String {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let s = src.find(sig).unwrap_or_else(|| panic!("{sig} missing"));
+        let code = &src[s..s + src[s..].find("\n}").unwrap()];
+        assert!(!code.contains("/*"), "no block comments in the pinned wiring");
+        let live: Vec<&str> = code.lines().map(|l| l.find("//").map_or(l, |i| &l[..i])).collect();
+        live.join("\n").split_whitespace().collect()
+    }
+
+    /// Every step occurs exactly once, in this order. `true` marks a refusal: the block behind the step returns an
+    /// error.
+    fn check(code: &str, steps: &[(String, bool)]) -> Result<(), String> {
+        let mut from = 0;
+        for (step, refuses) in steps {
+            if code.matches(step.as_str()).count() != 1 {
+                return Err(format!("`{step}` must stand there once"));
+            }
+            let at = code.find(step.as_str()).unwrap();
+            if at < from {
+                return Err(format!("`{step}` stands too early"));
+            }
+            from = at + step.len();
+            if *refuses && !code[from..].split('}').next().unwrap().contains("returnErr(") {
+                return Err(format!("`{step}` must refuse"));
+            }
+        }
+        Ok(())
+    }
+
+    fn in_order(sig: &str, steps: &[(&str, bool)]) {
+        let code = body(sig);
+        let steps: Vec<(String, bool)> = steps.iter().map(|(s, r)| (s.split_whitespace().collect(), *r)).collect();
+        check(&code, &steps).unwrap_or_else(|e| panic!("{sig}: {e}"));
+        // Each line taken out once, and each refusal turned into nothing, must be seen.
+        for (step, refuses) in &steps {
+            assert!(check(&code.replace(step.as_str(), ""), &steps).is_err(), "{sig}: `{step}` can be taken out unseen");
+            if *refuses {
+                let (before, after) = code.split_once(step.as_str()).unwrap();
+                let silent = format!("{before}{step}{}", after.replacen("returnErr(", "let_=(", 1));
+                assert!(check(&silent, &steps).is_err(), "{sig}: `{step}` can stop refusing unseen");
+            }
+        }
+    }
+
+    #[test]
+    fn pty_spawn_keeps_every_codex_check_in_its_place() {
+        in_order(
+            "\nfn pty_spawn(",
+            &[
+                ("let own_key_env = match pty::own_key_route(&vendor, &|k| std::env::var(k).ok()) {", true),
+                ("if vendor == \"codex\" && pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {", true),
+                ("if cfg!(target_os = \"linux\") && !own_key_env.is_empty() {", true),
+                ("let person_homes = pty::person_codex_homes(&home, std::env::var(\"CODEX_HOME\").ok());", false),
+                ("if let Err(e) = pty::check_pty_cwd(std::path::Path::new(&cwd), &home, &person_homes) {", true),
+                ("let own_home = pty::codex_own_home(&home); let is_codex = vendor == \"codex\"; if is_codex { if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {", true),
+                // the approval is spent only after the checks above
+                ("try_consume_token(&mut gate, &token, \"pty.spawn\", &binding)", false),
+                ("is_codex.then(|| pty::prepare_codex_home(&own_home, &person_homes)).transpose()", false),
+                ("let vendor_dir = codex_home.clone().or_else(|| pty::vendor_state_dir(&vendor, &home)); let mut policy = pty::pty_policy(&cwd_path, vendor_dir.as_deref());", false),
+                ("match pty::codex_program(&bin_path, &person_homes) {", false),
+                ("if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {", true),
+                ("argv.extend(pty::forced_login_args(&vendor)); argv.extend(norm_args.clone().unwrap_or_default());", false),
+                ("pty::guard_session(&mut w, &resolved.write_roots)?;", false),
+                ("pty::guard_codex_session(&mut w, h, &resolved.write_roots[0], bin_path.parent().unwrap_or(h))?;", false),
+                ("env.push((\"CODEX_HOME\".to_string(), h.to_string_lossy().into_owned()));", false),
+                ("env.extend(own_key_env); if is_codex { if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {", true),
+                ("pty::open_pty_child(&wrapped, &cwd_path, &env, 80, 24)?", false),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_governed_command_never_works_in_a_codex_home() {
+        in_order(
+            "\nfn governed_command_blocking(",
+            &[
+                ("let person_homes = pty::person_codex_homes(&home, std::env::var(\"CODEX_HOME\").ok());", false),
+                ("if let Err(e) = pty::check_pty_cwd(&cwd_path, &home, &person_homes) {", true),
+                ("let resolved = match sandbox::resolve_policy(&policy) {", false),
+                ("if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {", true),
+                ("sandbox::wrap_command(&argv, &resolved)", false),
+                ("try_consume_token(&mut gate, &token, \"command.run\", &detail.binding(\"command.run\"))", false),
+                ("cmd.spawn()", false),
+            ],
+        );
     }
 }

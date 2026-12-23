@@ -347,6 +347,11 @@ textarea {
   color: var(--text-sub);
   line-height: 1.4;
 }
+.laneb-signin {
+  font-size: 0.6875rem;
+  color: var(--text-sub);
+  line-height: 1.4;
+}
 .laneb-btn {
   background: var(--surface-2);
   color: var(--text-1);

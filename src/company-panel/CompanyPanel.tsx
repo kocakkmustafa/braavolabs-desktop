@@ -9,7 +9,7 @@ import type { Translator } from "../i18n";
 import { modelOptions, parseModelRef, providersNeedingModel } from "../daemon-client";
 import {
   budgetLevel, EFFORT_CHOICES, FINDINGS_ROLES, keysAddCommand, parseBudget, parseUrls, PULL_MODEL_COMMAND, SETUP_COMMAND, TEMPLATE_IDS, URL_KEYS, urlKeyTemplate,
-  APPROVAL_POLICIES, WORKER_ENGINES,
+  APPROVAL_POLICIES, HIRE_ENGINES,
   type AgentView, type HireForm, type RoutineView, type TaskEventView, type TaskView,
 } from "./map";
 import { groupByDepartment } from "./departments";
@@ -638,7 +638,7 @@ function HireWorker() {
   const busy = usePanel(s => s.workerBusy);
   const error = usePanel(s => s.workerError);
   const [open, setOpen] = useState(false);
-  const [engine, setEngine] = useState<string>(WORKER_ENGINES[0]);
+  const [engine, setEngine] = useState<string>(HIRE_ENGINES[0]);
   const [workdir, setWorkdir] = useState("");
   const [name, setName] = useState("");
   const [policy, setPolicy] = useState<string>("ask");
@@ -651,7 +651,7 @@ function HireWorker() {
       <div className="rail-section-label">{t("panel.workerHire")}</div>
       <div className="cp-inline">
         <select className="company-input cp-input" aria-label={t("panel.workerLabel")} value={engine} disabled={busy} onChange={e => setEngine(e.target.value)}>
-          {WORKER_ENGINES.map(x => <option key={x} value={x}>{x}</option>)}
+          {HIRE_ENGINES.map(x => <option key={x} value={x}>{x}</option>)}
         </select>
         <input className="company-input cp-input" dir="ltr" aria-label={t("panel.workerFolder")} placeholder={t("panel.workerFolder")} value={workdir} disabled={busy} onChange={e => setWorkdir(e.target.value)} />
         <input className="company-input cp-input" aria-label={t("panel.workerName")} placeholder={t("panel.workerName")} value={name} disabled={busy} onChange={e => setName(e.target.value)} />
