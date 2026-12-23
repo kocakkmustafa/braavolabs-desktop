@@ -1042,6 +1042,7 @@
   "computer.work.noPicture": "{app}의 최신 이미지가 없습니다. 이 Mac에서는 아무 작업도 하지 않았습니다. 작업을 다시 확인하세요.",
   "computer.work.tooLong": "창 또는 입력란의 이름이 너무 길어 전부 표시할 수 없습니다. 이 Mac에서는 아무것도 하지 않았습니다.",
   "computer.work.keyboard": "이 Mac에서 활성화된 키보드에 승인한 키가 없습니다. 이 Mac에서는 아무것도 하지 않았습니다.",
+  "computer.work.inputMethod": "이 Mac에서 일본어나 중국어 등의 입력기가 활성화되어 있거나 macOS가 활성 키보드를 알려 주지 않았습니다. 일반 키보드로 전환한 후 다시 요청하세요. 이 Mac에서는 아무것도 하지 않았습니다.",
   "computer.work.unshown": "이 Mac이 실행될 내용을 정확히 보여 줄 수 없어 아무것도 하지 않았습니다.",
   "computer.work.moved": "창 또는 입력란이 승인한 것과 다릅니다. 이 Mac에서는 아무것도 하지 않았습니다. 단계를 다시 시작하세요.",
   "computer.work.reviewText": "텍스트",

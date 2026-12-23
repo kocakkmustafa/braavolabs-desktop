@@ -210,7 +210,7 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const over of [{}, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
     const point = l("computer.work.point", { app: "Notes", x: "31", y: "42" });
     expect(point).not.toMatch(/computer\.work|\{/);
     for (const part of ["Notes", "31", "42"]) expect(point).toContain(part);
@@ -230,7 +230,7 @@ describe("what is read before a text, keys or a scroll", () => {
     expect(() => show(review)).toThrow(); // late: nobody waits for it any more
     expect(words(f.root)).not.toContain("Bread");
   });
-  it.each(["noWindow", "noField", "password", "tooLong", "unshown", "keyboard"] as const)("says why a step that could not be read was not done: %s", async (why) => {
+  it.each(["noWindow", "noField", "password", "tooLong", "unshown", "keyboard", "inputMethod"] as const)("says why a step that could not be read was not done: %s", async (why) => {
     const f = screen({ start: (p) => { p.refused?.(why); return "denied"; } });
     await f.listed();
     f.press("start");

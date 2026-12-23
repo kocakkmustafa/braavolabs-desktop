@@ -67,6 +67,11 @@ version 1 of either is refused.
    place, or one that is a forbidden combination in another reading: nothing is pressed and the screen says
    so. Return, Tab, Space, Escape, arrows and F keys have the same place everywhere. All supervised input is sent
    without the modifier keys the person happens to hold.
+   A text is not typed while an input method (Japanese, Chinese, Korean) is active, because the method could change
+   it. Native asks macOS before the first part, when nothing has begun (the step is settled as failed and the screen
+   says why), and before every further part. There a refusal leaves what was typed, and the effect is unknown.
+   No answer from macOS within 2 s counts as an input method.
+   Keys approved at this computer, without the phone, are looked up the same way (`computer_dispatch`).
 5. Native signs the settlement from what it saw: `succeeded`, or `failed` when nothing had begun. When
    something may have been sent, or it was too late, nothing is settled: the effect stays unknown and the
    owner decides. A known outcome is first written to `computer-settlements/<effectId>.json`; a lost reply
@@ -130,8 +135,9 @@ Run the second form after every change of the contract on either side. The CI of
 - A key that gives its character only with shift (the digits of a French keyboard) or as an accent waiting for a
   letter is refused, not pressed another way. So is a letter, Space or ctrl with a letter, without cmd, while an input method
   (Chinese, Japanese, Korean) is active, because the method would make something else of it. Return, Tab, Escape
-  and the arrows are pressed and reach the method first: they can end a word the person left unfinished there. Whether such a method also
-  touches a typed text has not been tried on a real Mac.
+  and the arrows are pressed and reach the method first: they can end a word the person left unfinished there.
+- An input method that is switched on between the check and a part of a text gets that part. The check itself has not
+  been tried on a real Mac with such a method. A text approved at this computer, without the phone, is not checked.
 - A keyboard layout that changes in the moment between the look-up and the key is not noticed.
 - The focused element is what is compared. An app that shows another document or conversation in that same element
   between two parts of a text is not noticed.

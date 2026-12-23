@@ -1042,6 +1042,7 @@
   "computer.work.noPicture": "没有 {app} 的最新画面。这台 Mac 上未执行任何操作。请重新检查任务。",
   "computer.work.tooLong": "窗口或输入框的名称过长，无法完整显示。此 Mac 上未执行任何操作。",
   "computer.work.keyboard": "此 Mac 当前使用的键盘没有您批准的按键。此 Mac 上未执行任何操作。",
+  "computer.work.inputMethod": "此 Mac 上正在使用输入法（例如日语或中文），或者 macOS 未说明当前使用的键盘。请切换到普通键盘后重新请求。此 Mac 上未执行任何操作。",
   "computer.work.unshown": "此 Mac 无法向您准确显示将要执行的内容，因此未执行任何操作。",
   "computer.work.moved": "窗口或输入框已不是您批准的那个。此 Mac 上未执行任何操作。请重新启动该步骤。",
   "computer.work.reviewText": "文字",

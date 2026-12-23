@@ -1042,6 +1042,7 @@
   "computer.work.noPicture": "Non c’è un’immagine recente di {app}. Su questo Mac non è stato fatto nulla. Cerca di nuovo le attività.",
   "computer.work.tooLong": "I nomi della finestra o del campo sono troppo lunghi per essere mostrati per intero. Su questo Mac non è stato fatto nulla.",
   "computer.work.keyboard": "La tastiera attiva su questo Mac non ha un tasto per ciò che hai approvato. Su questo Mac non è stato fatto nulla.",
+  "computer.work.inputMethod": "Su questo Mac è attivo un metodo di inserimento, per esempio per il giapponese o il cinese, oppure macOS non ha indicato la tastiera attiva. Passa a una tastiera semplice e ripeti la richiesta. Su questo Mac non è stato fatto nulla.",
   "computer.work.unshown": "Questo Mac non ha potuto mostrarti esattamente ciò che sarebbe stato fatto, quindi non è stato fatto nulla.",
   "computer.work.moved": "La finestra o il campo non è più quello che hai approvato. Su questo Mac non è stato fatto nulla. Avvia di nuovo il passaggio.",
   "computer.work.reviewText": "Testo",

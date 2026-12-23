@@ -5720,18 +5720,22 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
+                    // An input method (Japanese, Chinese) could change the approved text. The question
+                    // waits for the main thread, so everything else is read after it.
+                    let no_method = || if signed { computer_keys::no_input_method(worker_app) } else { Ok(()) };
+                    no_method()?;
                     exact_place()?;
+                    current()?;
                     in_front()?;
                     computer_dispatch::in_time(until)?;
                     begun.store(true, SeqCst);
-                    deliver.type_text(value.as_deref().unwrap_or(""), || { current()?; in_front()?; same_place() })?;
+                    deliver.type_text(value.as_deref().unwrap_or(""), computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() }))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
-                    let combo = value.as_deref().unwrap_or("");
-                    let american = computer_keys::Press::american(combo).ok_or("unknown key combination")?;
+                    let combo = computer_keys::spelling(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
                     // After the window came to the front: macOS can change the layout together with it.
-                    let press = if signed { computer_keys::look_up(worker_app, combo)? } else { american };
+                    let press = computer_keys::look_up(worker_app, &combo, background)?;
                     // The look-up may have waited for the main thread, so the place is read after it.
                     exact_place()?;
                     current()?;
