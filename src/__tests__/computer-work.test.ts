@@ -23,17 +23,18 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const t = makeT("en");
 const offer = { runId: "r", stepId: "s", task: "Send the note", step: "Type it", app: "com.example.notes", op: "type" };
 type Start = (progress: StepProgress, signal: AbortSignal) => StepResult | Promise<StepResult>;
-function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null } = {}) {
+function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null; here?: () => Promise<void> } = {}) {
   const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_offers" ? (opts.offers ?? (() => [offer]))() : opts.forget?.()));
   const start = vi.fn(async (_app: string, _step: object, signal: AbortSignal, progress: StepProgress) => (opts.start ?? (() => "applied" as const))(progress, signal));
-  const work = createWorkScreen({ t, invoke, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
+  const askHere = vi.fn(opts.here ?? (async () => undefined));
+  const work = createWorkScreen({ outside: true, askHere, t, invoke, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
   const root = work.element as unknown as NodeStub;
   const status = root.children[3];
   const button = (key: string) => root.all().find(n => n.tag === "button" && n.textContent === t(`computer.work.${key}`))!;
   const press = (key: string) => button(key).handlers.get("click")!();
   const says = (key: string, vars?: Record<string, string>) => vi.waitFor(() => expect(status.textContent).toBe(t(`computer.work.${key}`, vars)));
   const listed = async () => { await work.refresh(); expect(button("start")).toBeDefined(); };
-  return { work, invoke, start, root, status, button, press, says, listed };
+  return { work, invoke, start, askHere, root, status, button, press, says, listed };
 }
 
 describe("the list of waiting steps", () => {
@@ -258,5 +259,75 @@ describe("forget this Mac", () => {
     f.press("forget");
     await vi.waitFor(() => expect(f.button("forget").disabled).toBe(false));
     expect(f.status.textContent).toBe("");
+  });
+});
+
+describe("a step an outside program names (BIL-11)", () => {
+  const source = { kind: "sdk", label: "Agent SDK" } as const;
+  const named = { runId: "r", stepId: "s", app: offer.app };
+  const signal = () => new AbortController().signal;
+  it("starts the step the server offers, says who asked, and passes the source on", async () => {
+    let said = "";
+    const f = screen({ start: () => { said = f.root.all().map(n => n.textContent).join("\n"); return "applied"; } });
+    expect(await f.work.startFor(named, source, signal())).toEqual({ ok: true });
+    expect(said).toContain(t("computer.outside.step", { name: "Agent SDK" }));
+    expect(f.root.all().map(n => n.textContent).join("\n")).not.toContain("Agent SDK");
+    expect(f.start.mock.calls[0]?.[1]).toEqual({ runId: "r", stepId: "s", app: offer.app, op: "type", step: "Type it", externalSource: source });
+  });
+  it("asks on this Mac first, with the source, and never for a step the user starts here", async () => {
+    let yes = () => {};
+    const f = screen({ here: () => new Promise<void>(r => { yes = r; }) });
+    const run = f.work.startFor(named, source, signal());
+    await vi.waitFor(() => expect(f.askHere).toHaveBeenCalledWith({ runId: "r", stepId: "s", app: offer.app, op: "type", step: "Type it" }, source, expect.any(AbortSignal)));
+    expect(f.start).not.toHaveBeenCalled();
+    yes();
+    expect(await run).toEqual({ ok: true });
+    const own = screen({ here: async () => { throw new Error("never asked"); } });
+    await own.listed();
+    own.press("start");
+    await own.says("done");
+    expect(own.askHere).not.toHaveBeenCalled();
+  });
+  it("sends nothing to the phone after a no here, a Stop, or a hang-up while it was asked", async () => {
+    for (const [reason, says] of [["the user said no on this computer", "refused"], ["stopped", "stopped"]] as const) {
+      const f = screen({ here: async () => { throw reason; } });
+      expect(await f.work.startFor(named, source, signal())).toMatchObject({ ok: false, sent: false });
+      expect(f.start).not.toHaveBeenCalled();
+      await f.says(says);
+    }
+    const gone = new AbortController();
+    const f = screen({ here: async () => { gone.abort(); } });
+    expect(await f.work.startFor(named, source, gone.signal)).toMatchObject({ ok: false, sent: false });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+  it("starts nothing the server does not offer for this app, or that is not allowed now", async () => {
+    const f = screen();
+    for (const other of [{ ...named, stepId: "x" }, { ...named, app: "com.example.mail" }, { ...named, runId: "x" }]) {
+      expect(await f.work.startFor(other, source, signal())).toMatchObject({ ok: false, sent: false });
+    }
+    expect(await screen({ name: () => null }).work.startFor(named, source, signal())).toMatchObject({ ok: false, sent: false });
+    const gone = new AbortController();
+    gone.abort();
+    expect(await f.work.startFor(named, source, gone.signal)).toMatchObject({ ok: false, sent: false });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+  it("says whether something may have been sent", async () => {
+    const end = async (start: Start) => screen({ start }).work.startFor(named, source, signal());
+    expect(await end(() => "stalled")).toMatchObject({ sent: false });
+    expect(await end(p => { p.refused?.("phone"); return "denied"; })).toMatchObject({ sent: false });
+    expect(await end(p => { p.nothingSent?.("moved"); return "unconfirmed"; })).toMatchObject({ sent: false });
+    expect(await end(p => { p.refused?.("unknown"); return "denied"; })).toMatchObject({ sent: true });
+    expect(await end(() => "unconfirmed")).toMatchObject({ sent: true });
+    expect(await end(() => "failed")).toMatchObject({ sent: true });
+    expect(await end(() => { throw Error("x"); })).toMatchObject({ sent: true });
+  });
+  it("ends the wait when the program hangs up, and waits for no second step", async () => {
+    const gone = new AbortController();
+    const f = screen({ start: (_p, stop) => new Promise(r => stop.addEventListener("abort", () => r("denied"))) });
+    const first = f.work.startFor(named, source, gone.signal);
+    await f.says("waiting");
+    expect(await f.work.startFor(named, source, signal())).toMatchObject({ ok: false, sent: false });
+    gone.abort();
+    expect(await first).toMatchObject({ ok: false, sent: false });
   });
 });

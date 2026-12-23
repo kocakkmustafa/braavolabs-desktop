@@ -2949,7 +2949,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           // The budget refused it before any call: the conversation is still good.
           if (refusal) throw new Error(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
-          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) chatConversation.forget();
+          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) {
+            chatConversation.forget();
+            for (const row of scroll.querySelectorAll(".conv-row")) row.remove(); // its close could only fail from now on
+          }
           throw e;
         }
         if (!ownsRun()) return;
@@ -3466,7 +3469,8 @@ function renderConversationControl(scroll: HTMLElement, t: Translator, conv: Ret
     btn.disabled = true;
     void conv.closeAndTotal().then(total => {
       const d = conversationDisplay(total);
-      out.textContent = t(d.key, d.vars);
+      // The count has its own plural string; the total line takes it as text.
+      out.textContent = t(d.key, d.vars && { usd: d.vars.usd, calls: t("chat.convCalls", { calls: d.vars.calls }) });
       if (total === "failed") btn.disabled = false; // retryable; any other answer closed it
       else btn.remove();
     });
