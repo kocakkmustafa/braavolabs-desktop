@@ -15,6 +15,7 @@ import { createComputerReview } from "./computer-review";
 import { externalComputerDriver } from "./computer-external";
 import { createExternalBridge } from "./computer-external-bridge";
 import { createSourcesPanel } from "./computer-sources";
+import { createStallScreen, type StallDeps } from "./computer-stalls";
 import { createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
 
@@ -49,7 +50,7 @@ export const HANDOFF_STALL_MS = 10000;
 /** How long a preview can be used. Native enforces the same limit itself. */
 const PREVIEW_MS = 60_000;
 export type StallKind = "take" | "return" | "agent" | "driver";
-export interface ComputerPaneDeps { framePort?: FramePort; dispatchPort?: DispatchPort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
+export interface ComputerPaneDeps { /** BIL-01: the stuck steps the server knows of. OFF by default. */ stalls?: Pick<StallDeps, "read" | "locale">; framePort?: FramePort; dispatchPort?: DispatchPort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -104,12 +105,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
   let work: ReturnType<typeof createWorkScreen> | undefined;
+  let stuck: ReturnType<typeof createStallScreen> | undefined;
   let outside: { bridge: ReturnType<typeof createExternalBridge>; panel: ReturnType<typeof createSourcesPanel> } | undefined;
   // The user's own session runs and is not in their hands: only then may an outside program ask.
   const live = () => !!state && !disposed && !stopping && !stopFailed && !statusFailed && !handoffPending
     && !state.session?.manual && active(state.session) && now() < sessionUntil;
   /** The session, the apps or the permissions may have changed. */
-  const changed = () => { work?.update(); void outside?.bridge.update(live()); };
+  const changed = () => { work?.update(); stuck?.update(); void outside?.bridge.update(live()); };
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -650,6 +652,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     raise(null);
     if (waiting) effects.stop();
     work?.dispose();
+    stuck?.dispose();
     void outside?.bridge.dispose();
     outside?.panel.dispose();
   }
@@ -757,6 +760,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     },
   }) : undefined;
   if (work) root.append(work.element);
+  // BIL-01, OFF by default. Right below the alert of this Mac's own driver and handover.
+  const stallsOn = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerStalls") === "1"; }
+    catch { return false; }
+  })();
+  if (stallsOn && deps.stalls) {
+    stuck = createStallScreen({ ...deps.stalls, t, invoke, now, active: () => !!state && active(state.session) });
+    alertBox.after(stuck.element);
+    void stuck.poll();
+  }
   // BIL-11: programs outside this app. The flag only shows it; the native build switch is the barrier.
   if (outsideOn) {
     const panel = createSourcesPanel({ t, invoke, steps: !!work });

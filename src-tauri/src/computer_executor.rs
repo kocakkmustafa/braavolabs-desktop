@@ -728,6 +728,24 @@ impl Waiting {
     }
 }
 
+/// The owner gives up waiting for one effect. `Ok(false)`: the server refused, for example because the
+/// computer reported meanwhile or can still report.
+pub async fn give_up(port: &dyn Port, effect: &str, hash: &str) -> Result<bool, &'static str> {
+    let hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let id = effect.len() == 36 && effect.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && effect.split('-').all(hex);
+    if !id || hash.len() != 64 || !hex(hash) {
+        return Err("no such effect");
+    }
+    if !port.live() {
+        return Err("not signed in");
+    }
+    match call(port, "POST", format!("/effects/{effect}/abandon"), Some(serde_json::json!({ "effectHash": hash })), NORMAL).await {
+        Some((200, _)) => Ok(true),
+        Some((409, _)) => Ok(false),
+        _ => Err("no answer"),
+    }
+}
+
 /// The owner's steps that wait for a computer. Claims nothing and needs no computer key.
 pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<Vec<Waiting>, &'static str> {
     if pins.is_empty() {

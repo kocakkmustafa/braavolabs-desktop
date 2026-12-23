@@ -6483,6 +6483,26 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
     out.map(Some).map_err(String::from)
 }
 
+/// BIL-01: the user looked at the computer and gives up waiting for an effect whose result nobody
+/// knows. The server allows it only when no live computer can still report one. Asked natively: after
+/// this the step may run again. `None` = the user said no, `false` = the server refused it.
+#[tauri::command]
+async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, effect_id: String, effect_hash: String, ts: Option<u64>) -> Result<Option<bool>, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (_, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "give_up_effect")).await { return Ok(None); }
+    let out = computer_executor::give_up(&*port, &effect_id, &effect_hash).await;
+    if let Ok(mut gate) = gov.0.lock() {
+        let (outcome, note) = match &out { Ok(true) => ("success", effect_id.as_str()), Ok(false) => ("error", "refused"), Err(e) => ("error", *e) };
+        audit_append(&app, &mut gate, "computer.effect.give_up", "-", outcome, note, ts.unwrap_or(0));
+    }
+    out.map(Some).map_err(String::from)
+}
+
 #[tauri::command]
 fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
@@ -6662,6 +6682,7 @@ pub fn run() {
             computer_executor_look,
             computer_executor_offers,
             computer_executor_forget,
+            computer_effect_give_up,
             computer_executor_stop,
             computer_executor_recover,
             computer_external::computer_external_sources,
