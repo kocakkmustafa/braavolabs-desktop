@@ -110,7 +110,11 @@ export interface DispatchPort {
   stop(): void;
 }
 
-export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen): DispatchPort {
+/** Reads one run of the signed-in user (GET /runs/:id). */
+export type ReadRun = (runId: string, signal: AbortSignal) => Promise<unknown>;
+const endedRun = z.object({ id: z.string(), status: z.enum(["COMPLETED", "FAILED", "CANCELLED"]) });
+
+export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen, readRun?: ReadRun): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
   const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step, ...(step.background ? { background: true } : {}) });
   return {
@@ -122,11 +126,22 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
       const quiet = await listen(PICTURE_EVENT, () => seen?.()).catch(() => () => undefined);
       if (signal.aborted) { quiet(); return null; }
       signal.addEventListener("abort", stop, { once: true });
+      // The server ends the run of the click when the phone says no. Asked beside the list, so that a
+      // slow or missing answer holds nothing up: then the wait ends with the picture, as without it.
+      const reading = new AbortController();
+      let asked = false, over = false;
+      const askRun = () => {
+        if (!readRun || asked) return;
+        asked = true;
+        readRun(step.runId, reading.signal).then(run => { over ||= endedRun.safeParse(run).data?.id === step.runId; })
+          .catch(() => undefined).finally(() => { asked = false; });
+      };
       try {
         const at = pointSchema.parse(await invoke("computer_executor_look", { controlId, step: named(step) }));
         if (signal.aborted) return null;
         point?.(at);
-        while (Date.now() < until) {
+        while (!over && Date.now() < until) {
+          askRun();
           // A list that did not come is asked for again; only the click of this very run ends the wait.
           const list = await invoke("computer_executor_offers").then(waitingSteps).catch(() => []);
           if (signal.aborted) return null;
@@ -148,6 +163,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
         return null;
       } finally {
         signal.removeEventListener("abort", stop);
+        reading.abort();
         quiet();
       }
     },
