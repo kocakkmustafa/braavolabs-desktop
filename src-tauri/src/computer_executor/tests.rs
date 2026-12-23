@@ -798,6 +798,7 @@ fn work_that_is_not_exactly_ours_is_never_held() {
         // Signed by a key this build does not trust.
         let (d, other) = (Desk::new(), TestKey::new());
         let want = Wanted { chosen: chosen(), since: 0 };
+        d.state.phone_saw(RUN, APPROVED, false);
         assert_eq!(d.state.acquire(&[other.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), want).await.unwrap_err(), "bad dispatch signature");
     });
 }
@@ -1272,7 +1273,10 @@ fn the_phone_gets_the_picture_when_it_opened_the_question_and_only_while_it_is_o
                 let d = Desk::new();
                 lock(&d.server.book).answers = answers.to_vec();
                 d.look().await.unwrap();
-                wait(8_000).await;
+                wait(1_000).await;
+                // A lost answer is asked again at once: a yes to a picture nobody here knows of is wasted.
+                assert_eq!(lock(&d.server.book).told, u32::from(answers != [Some(false); 2]));
+                wait(7_000).await;
                 {
                     let b = lock(&d.server.book);
                     assert_eq!((b.pictures.as_slice(), b.stored, b.told), (sent, true, 1), "{end}");
@@ -1321,7 +1325,7 @@ fn a_click_is_not_even_claimed_without_the_picture_on_the_phone() {
             let want = Wanted { chosen: Chosen { run_id: run_id.into(), ..chosen() }, since: d.state.now() };
             let got = d.state.acquire(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), want).await;
             // The work of the test names the approval `ap1`: a yes to another question.
-            assert_eq!(got.unwrap_err(), NO_PICTURE, "{why}");
+            assert_eq!(got.unwrap_err(), if why == "another run" { BUSY } else { NO_PICTURE }, "{why}");
             assert_eq!(d.server.count("claim"), if why == "another question" { 2 } else { 1 }, "{why}");
             assert!(d.state.held().is_none() && d.begin().is_err(), "{why}");
         });

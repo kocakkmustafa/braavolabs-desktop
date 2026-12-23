@@ -2,8 +2,8 @@
 //!
 //! The phone approves a click by the SHA-256 of this picture (`pngSha256`, platform contract
 //! `approval-frame.v1`), and the click is refused unless the preview kept here has that same hash.
-//! So the redaction, the encoding and the hash are native: the webview may carry the picture, but
-//! nothing it says about it counts.
+//! So the redaction, the encoding and the hash are native, and so is the way to the phone: the webview
+//! never has the picture.
 //!
 //! Redaction: one flat colour per block of at least `MIN_CELL` points (not pixels: a Retina screen has
 //! two per point), at most `MAX_COLUMNS` wide, averaged and cut to 16 levels. The layout stays visible;

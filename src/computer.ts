@@ -123,17 +123,20 @@ export interface ComputerDriver {
  * the grant); every other action asks every time. A deny or a reject never reaches the driver.
  */
 export async function governedComputer(
-  action: ComputerAction, app: TargetApp, session: { id: string; readGranted: boolean },
+  action: ComputerAction, app: TargetApp, session: { id: string; readGranted: boolean; /** The way that read was approved for. */ readBehind?: boolean },
   gate: GateFn, driver: ComputerDriver, background = false,
 ): Promise<{ ok: true; result: ComputerResult } | { ok: false; reason: string }> {
   const blocked = blockedReason(app);
   if (blocked) return { ok: false, reason: blocked };
   if (action.op === "key" && BLOCKED_KEYS.includes(normalizeKeys(action.keys))) return { ok: false, reason: `${normalizeKeys(action.keys)} is never sent` };
-  if (action.op === "screenshot" && session.readGranted) return { ok: true, result: await driver.dispatch(action, app, session.id, null, background) };
+  if (action.op === "screenshot" && session.readGranted && !!session.readBehind === background) return { ok: true, result: await driver.dispatch(action, app, session.id, null, background) };
   const { kind, detail } = computerActionToGate(action, app, session.id, background);
   const g = await gate(kind, detail);
   if (!g.ok) return { ok: false, reason: g.reason };
   const result = await driver.dispatch(action, app, session.id, g.token, background);
-  if (action.op === "screenshot" && result.ok) session.readGranted = true;
+  if (action.op === "screenshot" && result.ok) {
+    session.readGranted = true;
+    session.readBehind = background || undefined;
+  }
   return { ok: true, result };
 }

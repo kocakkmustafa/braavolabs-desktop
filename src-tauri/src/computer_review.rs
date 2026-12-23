@@ -298,7 +298,13 @@ pub(crate) mod tests {
         assert!(token.find("background_line(&app").unwrap() < token.find("native_action(").unwrap());
         // The title belongs to the picture, and a new capture ends the question about the one before.
         assert!(native.contains("if signed && host::window_title(window) != frame.title {"));
-        assert!(token.contains("if op == \"screenshot\" { app.state::<computer_executor::ExecutorState>().new_capture(); }"));
+        // The capture before is gone first, and a question asked meanwhile ends with the new one.
+        let (before, after) = token.split_once("native_action(").unwrap();
+        assert!(before.find("|s| s.preview = None").unwrap() < before.find("new_capture();\n").unwrap());
+        assert!(after.find("finish_action(").unwrap() < after.find("new_capture();").unwrap());
+        // A yes to a look in one way is none to the other.
+        assert!(before.contains("s.read_granted && s.read_behind == input.background"));
+        assert!(before.find("try_consume_token(").unwrap() < before.find("|s| s.read_behind = input.background").unwrap());
         // Shown to the main window only, and never written anywhere.
         assert!(lib.contains("emit_to(MAIN_WINDOW_LABEL, \"computer-step-review\""));
         assert!(!lib.contains("emit(\"computer-step-review\""));

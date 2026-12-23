@@ -5682,8 +5682,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
 /// How the audit log names a step that does not take the focus (BIL-07).
 const BEHIND: &str = " in the background";
 
-/// Nobody sees a step in the background happen, so its line is on disk before it is done. No line, no
+/// Nobody sees a step in the background happen, so its line is written before it is done. No line, no
 /// step. The outcome is a second line.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
 fn background_line(app: &AppHandle, gov: &Governance, kind: &str, summary: &str, ts: u64) -> Result<(), String> {
     let saved = gov.0.lock().map(|mut gate| audit_append_saved(app, &mut gate, kind, "-", "started", summary, ts, "").1);
     if matches!(saved, Ok(Ok(()))) { Ok(()) } else { Err(computer_review::NO_LINE.into()) }
@@ -5731,7 +5732,7 @@ async fn computer_dispatch(
             audit("denied", reason);
             return Err(reason.into());
         }
-        s.read_granted
+        s.read_granted && s.read_behind == input.background
     };
     // 2. Policy, before the token is spent.
     let interact_kind = if kind == "computer.interact" { Some(op) } else { None };
@@ -5768,6 +5769,10 @@ async fn computer_dispatch(
             audit("replay-rejected", "");
             return Err("approval token missing, used or for another action".into());
         }
+        // A yes to a look in one way is no yes to a look in the other.
+        if kind == "computer.read" {
+            state.in_session(&input.session_id, |s| s.read_behind = input.background)?;
+        }
     }
     // 4. Act, off the main thread: bring the app forward, re-check, then the event.
     #[cfg(target_os = "macos")]
@@ -5775,7 +5780,9 @@ async fn computer_dispatch(
         let supervised = input.supervised;
         let background = input.background;
         // Whatever comes of it, the capture before it is no longer the one a click may use.
-        if op == "screenshot" { app.state::<computer_executor::ExecutorState>().new_capture(); }
+        let new_capture = || if op == "screenshot" { app.state::<computer_executor::ExecutorState>().new_capture(); };
+        if op == "screenshot" { state.in_session(&input.session_id, |s| s.preview = None)?; }
+        new_capture();
         if background { background_line(&app, &gov, kind, &summary, ts)?; }
         let target = input.app.clone();
         let worker_app = app.clone();
@@ -5783,8 +5790,9 @@ async fn computer_dispatch(
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, None, &std::sync::atomic::AtomicBool::new(false), op_owned, x, y, value))
         .await
-        .map_err(|e| e.to_string())?;
+        .unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         let result = state.finish_action(&input.session_id, kind == "computer.read", result);
+        new_capture(); // a question asked while the capture was made is about none that is left
         match &result {
             Ok(_) => audit("success", ""),
             Err(e) => audit("error", e),

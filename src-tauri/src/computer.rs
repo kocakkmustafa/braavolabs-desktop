@@ -232,6 +232,8 @@ pub struct Session {
     pub started: Instant,
     pub actions: u32,
     pub read_granted: bool,
+    /// BIL-07: whether that read was approved as one in the background. Only such reads need no new yes.
+    pub read_behind: bool,
     /// Id of the window the last screenshot showed; click/scroll are bound to it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
@@ -251,6 +253,7 @@ pub struct SessionView {
     pub max_actions: u32,
     pub remaining_secs: u64,
     pub read_granted: bool,
+    pub read_behind: bool,
     /// What the revision of a capture made now would be, see [`Session::revision`].
     pub revision: u64,
 }
@@ -264,7 +267,7 @@ impl Session {
         id.as_ref().iter().take(6).fold(0, |n, b| (n << 8) | u64::from(*b)) + u64::from(self.actions)
     }
     pub fn new(id: String) -> Self {
-        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None, preview: None, capture_source: None }
+        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, read_behind: false, shot_window: None, preview: None, capture_source: None }
     }
     // A supervised click consumes exactly one successful capture, including
     // on failure to focus or validate the window. No implicit retry.
@@ -351,6 +354,7 @@ impl Session {
             max_actions: SESSION_MAX_ACTIONS,
             remaining_secs: SESSION_MAX_SECS.saturating_sub(self.started.elapsed().as_secs()),
             read_granted: self.read_granted,
+            read_behind: self.read_behind,
             revision: self.revision(),
         }
     }
@@ -383,6 +387,7 @@ pub struct EffectPermit {
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
     pub place: Option<crate::computer_review::Place>,
     /// BIL-07: the phone was asked for a step that does not take the focus. Never carried out the other way.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // read on the macOS input path
     pub background: bool,
     pub expires: Instant,
     /// The same end on the wall clock, which also counts while the Mac sleeps.
@@ -1310,7 +1315,7 @@ mod tests {
         let own = two.revision().to_string();
         // What the platform is told is the capture a click would take, and telling it does not spend it.
         assert_eq!(two.shown("notes"), None, "no picture, no question");
-        two.preview.as_mut().unwrap().picture = Some("c".repeat(64));
+        two.preview.as_mut().unwrap().picture = Some(crate::computer_frame::Picture { png_base64: String::new(), sha256: "c".repeat(64) });
         let shown = two.shown("notes").unwrap();
         assert_eq!((shown.revision.to_string(), shown.window_id, shown.points_width, shown.png_sha256), (own.clone(), 3, 1, "c".repeat(64)));
         assert_eq!(two.shown("mail"), None);

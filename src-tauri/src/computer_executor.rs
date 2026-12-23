@@ -532,13 +532,13 @@ impl ExecutorState {
     /// that picture is taken back.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only macOS captures
     pub fn new_capture(&self) {
-        *lock(&self.question) = None;
         if let Some(turn) = self.current() {
             let mut phase = lock(&turn.phase);
             if matches!(&*phase, Phase::Looking(..)) {
                 *phase = Phase::Over;
             }
         }
+        *lock(&self.question) = None; // last: `look` writes it only while the turn still looks
     }
 
     /// The attempt ended before any input: there is nothing to report and nothing is settled.
@@ -571,6 +571,17 @@ impl ExecutorState {
         }
         // A click is never claimed on a yes to something the phone could not see.
         let question = if want.chosen.op == "click" {
+            // What ends every step is said first: it is the reason the person can do something about.
+            if !row_id(&want.chosen.run_id) || !row_id(&want.chosen.step_id) {
+                return Err("bad step");
+            }
+            if self.now() != want.since {
+                return Err("stopped");
+            }
+            let looking = |t: &Turn| matches!(&*lock(&t.phase), Phase::Looking(run, _) if *run == want.chosen.run_id);
+            if self.current().is_some_and(|t| !t.over() && !looking(&t)) {
+                return Err(BUSY);
+            }
             let q = lock(&self.question).clone().filter(|q| q.run_id == want.chosen.run_id && q.seen);
             Some(q.ok_or(NO_PICTURE)?)
         } else {
@@ -607,7 +618,12 @@ impl ExecutorState {
         let (_busy, turn) = self.open(pins, backend, owner, port, &want, Phase::Looking(want.chosen.run_id.clone(), until)).await?;
         match Self::ask_point(&turn, &want.chosen).await {
             Ok((asked, picture)) => {
+                let phase = lock(&turn.phase);
+                if !matches!(&*phase, Phase::Looking(..)) {
+                    return Err(NO_CAPTURE); // another capture came while the phone was asked
+                }
                 *lock(&self.question) = Some(Question { run_id: want.chosen.run_id, approval_id: asked.approval_id.clone(), background: want.chosen.background, seen: false });
+                drop(phase);
                 tokio::spawn(Self::show_the_phone(self.question.clone(), turn, asked.approval_id, picture));
                 Ok(asked.point)
             }
@@ -622,13 +638,16 @@ impl ExecutorState {
     /// open: a yes, a no, Stop, a new capture and the end of the capture take it back. What cannot be
     /// taken back ends on the server within 60 s.
     async fn show_the_phone(question: Arc<Mutex<Option<Question>>>, turn: Arc<Turn>, approval: String, picture: Picture) {
-        let (mut there, mut maybe, mut round) = (false, false, 0);
+        let (mut there, mut maybe, mut lost, mut round) = (false, false, false, 0);
         while !turn.over() {
-            if !there && round % OFFER_EVERY == 0 {
+            // After a lost answer at once: the phone may show the picture, and a yes would find it missing here.
+            if !there && (lost || round % OFFER_EVERY == 0) {
                 if maybe {
-                    // The server takes a picture once: free the place, then offer it again.
-                    maybe = !matches!(tokio::time::timeout(NORMAL, turn.port.revoke(&approval)).await, Ok(true));
+                    // The server takes a picture once: free the place, then offer it again. A lost offer may
+                    // still arrive later, so from now on this is done before every offer, and at the end.
+                    let _ = tokio::time::timeout(NORMAL, turn.port.revoke(&approval)).await;
                 }
+                lost = false;
                 match tokio::time::timeout(NORMAL, turn.port.deposit(&approval, &picture)).await {
                     Ok(Some(true)) => {
                         there = true;
@@ -638,7 +657,7 @@ impl ExecutorState {
                         turn.port.seen();
                     }
                     Ok(Some(false)) => {}
-                    Ok(None) | Err(_) => maybe = true,
+                    Ok(None) | Err(_) => (maybe, lost) = (true, true),
                 }
             }
             round += 1;
@@ -659,6 +678,9 @@ impl ExecutorState {
             tokio::time::sleep(RETRY * 4 * tries).await;
             if let Some(reason) = turn.blocked() {
                 return Err(reason);
+            }
+            if turn.over() {
+                return Err(NO_CAPTURE); // too old, or another one was made
             }
             // Read again for its age and for the window it shows. The server binds the click to it.
             let shown = Shown { background: want.background, ..turn.port.capture(&want.app)? };

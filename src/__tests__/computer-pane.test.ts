@@ -1135,7 +1135,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     await wait(() => expect(lists).toBe(2));
     w.behind(false);
     second.resolve([{ runId: "r", stepId: "click", task: "Send the note", step: "Press send", app: "com.example.mail", op: "click" }]);
-    await wait(() => expect(w.calls.some(c => c === "computer_executor_next" || c === "computer_executor_stop")).toBe(true));
+    await wait(() => expect(w.calls).toContain("computer_executor_next"));
     for (const [cmd, part] of w.sent) expect([cmd, part.background]).toEqual([cmd, true]);
     w.end();
   });

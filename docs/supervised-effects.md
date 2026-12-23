@@ -45,7 +45,8 @@ version 1 of either is refused.
    webview in `api_proxy.rs`), and the server takes it only once the phone has opened that question and only when
    its hash is the signed one. Until then the phone can say no, but not yes. The picture is taken back when the
    look ends: a yes, a no, Stop, a new capture, the end of the session or of the 60 s. What cannot be taken back
-   (a crash, no network) ends on the server after 60 s. The picture lives in memory only: it is never in a
+   (a sign-out, a crash, no network) can no longer be opened by the phone: at once after a sign-out, after the
+   lease of 15 s otherwise. Its bytes end on the server after 60 s. The picture lives in memory only: it is never in a
    file, a log, an error or an answer to the webview.
    The click is claimed only when the phone had that picture, and done only when the signed work names that same
    question. A new capture makes the yes to the old one worthless.
@@ -185,6 +186,8 @@ Run the second form after every change of the contract on either side. The CI of
 - A window whose title changes by itself (a clock or a counter in it) can lose its approval between the picture
   and the click. Then nothing is clicked.
 - When the phone opens the question and the server then does not take the picture, the phone can only say no.
+- When the server took the picture but its answer was lost, it is offered again at once. A yes that comes in
+  between is refused here, because this computer cannot know that the phone had the picture.
 - For a click an agent asked for both answers on the phone have to come within the 60 s of one preview.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
   nothing is clicked and the step is settled as failed.

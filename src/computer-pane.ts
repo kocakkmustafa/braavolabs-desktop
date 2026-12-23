@@ -23,7 +23,7 @@ export interface ComputerStatus {
   screenRecording: boolean;
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
-  session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
+  session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean; readBehind?: boolean } | null;
 }
 
 /** The host command for an already-gated action: the same fields the gate bound. */
@@ -94,7 +94,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   if (review) root.append(review.element);
 
   let state: ComputerStatus | null = null;
-  const session = { id: "", readGranted: false };
+  const session: { id: string; readGranted: boolean; readBehind?: boolean } = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
   let work: ReturnType<typeof createWorkScreen> | undefined;
@@ -298,6 +298,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       session.id = s.session.controlId ?? s.session.id;
       review?.setActive(ready);
       session.readGranted = s.session.readGranted;
+      session.readBehind = s.session.readBehind || undefined;
       sessionUntil = now() + s.session.remainingSecs * 1000;
       expiry = setTimeout(() => {
         handoffPending = undefined;

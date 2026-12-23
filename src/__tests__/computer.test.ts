@@ -104,6 +104,14 @@ describe("governedComputer", () => {
     expect(calls).toEqual([{ op: "screenshot", token: "tok" }, { op: "screenshot", token: null }, { op: "click", token: "tok" }, { op: "click", token: "tok" }]);
   });
 
+  it("a yes to read in front is none to read in the background, and the reverse", async () => {
+    const { d, calls } = driver();
+    const gate = vi.fn(async () => ({ ok: true as const, token: "tok" }));
+    const session = { id: "cs_1", readGranted: false };
+    for (const background of [false, false, true, true, false]) await governedComputer({ op: "screenshot" }, notes, session, gate, d, background);
+    expect(calls.map(c => c.token)).toEqual(["tok", null, "tok", null, "tok"]);
+  });
+
   it("never reaches the driver on a deny, a reject or a launcher key", async () => {
     const { d, calls } = driver();
     const session = { id: "cs_1", readGranted: true };
