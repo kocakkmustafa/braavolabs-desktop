@@ -682,6 +682,8 @@
   "inbox.reject": "Odrzuć",
   "inbox.offline": "Jesteś offline: zdecyduj po powrocie online.",
   "inbox.changed": "Treść się zmieniła; nie zatwierdzono. Odśwież i sprawdź ponownie.",
+  "inbox.rules": "Reguły przestrzeni roboczej nie pozwalają już na to działanie; nie zatwierdzono. Odrzuć je.",
+  "inbox.rulesUnread": "Nie udało się sprawdzić reguł przestrzeni roboczej; nie zatwierdzono. Spróbuj ponownie.",
   "inbox.gone": "To zatwierdzenie nie oczekuje już na decyzję.",
   "inbox.already": "Decyzja w tej sprawie już zapadła.",
   "inbox.error": "Nie udało się wysłać decyzji.",

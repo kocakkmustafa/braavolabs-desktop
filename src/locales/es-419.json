@@ -657,6 +657,8 @@
   "inbox.reject": "Rechazar",
   "inbox.offline": "Sin conexión: decide cuando vuelvas a estar en línea.",
   "inbox.changed": "El contenido cambió; no se aprobó. Actualiza y revisa de nuevo.",
+  "inbox.rules": "Las reglas del espacio de trabajo ya no permiten esta acción; no se aprobó. Recházala.",
+  "inbox.rulesUnread": "No se pudieron comprobar las reglas del espacio de trabajo; no se aprobó. Inténtalo de nuevo.",
   "inbox.gone": "Esta aprobación ya no está pendiente.",
   "inbox.already": "Esta aprobación ya fue decidida.",
   "inbox.error": "No se pudo enviar la decisión.",

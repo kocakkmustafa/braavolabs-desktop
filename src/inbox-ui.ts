@@ -212,8 +212,11 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               if (disposed) return;
               for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
-              else { msg.textContent = t(`inbox.${o.reason}`); if (o.reason === "offline" || o.reason === "error") btn.disabled = false; }
-              if (o.ok || (o.reason !== "offline" && o.reason !== "error")) {
+              else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
+              else msg.textContent = t(`inbox.${o.reason}`);
+              const again = !o.ok && (o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
+              if (again) btn.disabled = false;
+              else {
                 const keep = msg.textContent;
                 await refresh();
                 if (keep) msg.textContent = keep; // message is set AFTER the redraw
