@@ -1035,6 +1035,8 @@
   "computer.work.noWindow": "Tidak ada jendela {app} yang terbuka, jadi tidak ada tempat untuk melakukannya. Tidak ada yang dilakukan di Mac ini. Buka jendelanya lalu mulai lagi langkahnya.",
   "computer.work.noField": "{app} tidak menyebutkan kolom mana yang aktif. Tidak ada yang dilakukan di Mac ini. Klik kolom tempat teks itu lalu mulai lagi langkahnya.",
   "computer.work.password": "Kolom kata sandi sedang aktif. Tugas tidak pernah mengetik di sana. Tidak ada yang dilakukan di Mac ini.",
+  "computer.work.point": "Ponsel Anda bertanya dua kali: pertama apakah {x}, {y} di {app} adalah tempat yang benar, lalu untuk klik itu sendiri. Sampai saat itu tidak ada yang terjadi di Mac ini.",
+  "computer.work.noPicture": "Tidak ada gambar terbaru dari {app}. Tidak ada yang dilakukan di Mac ini. Periksa tugas lagi.",
   "computer.work.tooLong": "Nama jendela atau kolom terlalu panjang untuk ditampilkan seluruhnya. Tidak ada yang dilakukan di Mac ini.",
   "computer.work.keyboard": "Papan ketik yang aktif di Mac ini tidak memiliki tombol untuk yang Anda setujui. Tidak ada yang dilakukan di Mac ini.",
   "computer.work.unshown": "Mac ini tidak dapat menampilkan dengan tepat apa yang akan dilakukan, jadi tidak ada yang dilakukan.",

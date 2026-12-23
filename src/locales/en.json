@@ -1010,6 +1010,8 @@
   "computer.work.noWindow": "No window of {app} is open, so there is nowhere to do this. Nothing was done on this Mac. Open the window and start the step again.",
   "computer.work.noField": "{app} does not say which field is active. Nothing was done on this Mac. Click the field the text belongs in and start the step again.",
   "computer.work.password": "A password field is active. Tasks never type there. Nothing was done on this Mac.",
+  "computer.work.point": "Your phone is asked twice: first whether {x}, {y} in {app} is the right place, then for the click itself. Nothing happens on this Mac until then.",
+  "computer.work.noPicture": "There is no fresh picture of {app}. Nothing was done on this Mac. Check for tasks again.",
   "computer.work.tooLong": "The names of the window or the field are too long to show in full. Nothing was done on this Mac.",
   "computer.work.keyboard": "The keyboard that is active on this Mac has no key for what you approved. Nothing was done on this Mac.",
   "computer.work.unshown": "This Mac could not show you exactly what would be done, so nothing was done.",

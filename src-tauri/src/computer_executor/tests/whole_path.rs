@@ -178,6 +178,7 @@ struct Platform {
     http: reqwest::Client,
     given: Value,
     shown: Mutex<Vec<Review>>,
+    captured: Mutex<Option<Shown>>,
 }
 
 impl Platform {
@@ -219,6 +220,21 @@ impl Port for Platform {
             }
         })
     }
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Point, bool>> {
+        Box::pin(async move {
+            let mut body = self.given["phone"].clone();
+            body["requestId"] = json!(request);
+            body["preview"] = json!(shown);
+            match self.send("POST", &format!("/assignments/{assignment}/click"), Some(body), Some(self.text("handle")), NORMAL).await {
+                Some((201, mut answer)) => serde_json::from_value(answer["click"].take()).map_err(|_| false),
+                Some((409, _)) => Err(true),
+                _ => Err(false),
+            }
+        })
+    }
+    fn capture(&self, _app: &str) -> Result<Shown, &'static str> {
+        lock(&self.captured).clone().map(|s| Shown { window_title: note().window_title, ..s }).ok_or(NO_CAPTURE)
+    }
     fn live(&self) -> bool {
         true
     }
@@ -236,7 +252,7 @@ impl Port for Platform {
 fn with_the_real_platform() {
     let folder = std::path::PathBuf::from(std::env::var("BRAAVO_WHOLE_PATH").expect("the folder with given.json"));
     let given: Value = serde_json::from_slice(&fs::read(folder.join("given.json")).unwrap()).unwrap();
-    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default() });
+    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default(), captured: Default::default() });
     assert!(port.text("url").starts_with("http://127.0.0.1:"), "only a server of a test on this computer");
     let (kid, public_key) = (port.text("kid"), port.text("publicKey"));
     let pins = [DispatchPin { kid: &kid, public_key: &public_key }];
@@ -256,19 +272,32 @@ fn with_the_real_platform() {
         let op = port.text("op");
         tell("computer.json", json!({ "computerId": me.computer_id, "pngSha256": picture(0), "revision": mac.revision }));
         // The phone approves the click, then the step is offered: the start screen's list.
-        let step = tokio::time::timeout(Duration::from_secs(40), async {
-            loop {
-                if let Some(step) = waiting(&pins, &*port).await.unwrap().pop() {
-                    return step;
-                }
-                wait(200).await;
+        let offer = |op: String| {
+            let (pins, port) = (&pins, &port);
+            async move {
+                let step = tokio::time::timeout(Duration::from_secs(40), async {
+                    loop {
+                        if let Some(step) = waiting(pins, &**port).await.unwrap().pop() {
+                            return step;
+                        }
+                        wait(200).await;
+                    }
+                }).await.expect("the step is offered");
+                assert_eq!((step.app.as_deref(), step.op.as_deref()), (Some(APP), Some(op.as_str())));
+                // The webview starts a row of that list as it was shown.
+                let mut row = serde_json::to_value(&step).unwrap();
+                row.as_object_mut().unwrap().remove("task");
+                serde_json::from_value::<Chosen>(row).unwrap()
             }
-        }).await.expect("the step is offered");
-        assert_eq!((step.app.as_deref(), step.op.as_deref()), (Some(APP), Some(op.as_str())));
-        // The webview starts a row of that list as it was shown.
-        let mut row = serde_json::to_value(&step).unwrap();
-        row.as_object_mut().unwrap().remove("task");
-        let chosen: Chosen = serde_json::from_value(row).unwrap();
+        };
+        // An agent asked for it: a click first waits for this computer's own capture.
+        if port.given["proposed"] == json!(true) && op == "click" {
+            let look = offer(LOOK.into()).await;
+            *lock(&port.captured) = mac.state.shown(&mac.control, APP);
+            let want = Wanted { chosen: look, since: executor.now() };
+            assert_eq!(executor.look(&pins, &store, owner.clone(), port.clone(), want).await, Ok(Point { app: APP.into(), x: 3, y: 4 }));
+        }
+        let chosen = offer(op.clone()).await;
         let (outcome, settled) = whole_path(&mut mac, &pins, (&executor, &store), owner.clone(), port.clone(), &folder, chosen).await.unwrap();
         if op != "click" {
             let shown = lock(&port.shown);

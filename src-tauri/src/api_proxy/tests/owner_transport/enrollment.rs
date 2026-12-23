@@ -481,6 +481,29 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
             });
             assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST, None).await, want);
         }
+        // Only the server's own word for it says that the review is too long.
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(409).body(r#"{"error":"review_too_long"}"#.to_owned()).unwrap().into());
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST, None).await, Ask::TooLong);
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(409).body(r#"{"error":"conflict"}"#.to_owned()).unwrap().into());
+        assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST, None).await, Ask::Refused);
+        // The point of a click an agent asked for: the same phone, and the capture instead of a place.
+        let shown = crate::computer_executor::Shown { computer_session_id: "control".into(), window_id: 3, window_title: "List".into(), revision: 7, png_sha256: "c".repeat(64), points_width: 64, points_height: 48, age_ms: 5 };
+        s.owner_fake = Some(|req| {
+            assert_eq!(req.url().as_str(), format!("{BASE}/executor/v1/assignments/a1/click"));
+            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+            let hash = format!("{:x}", Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes()));
+            assert_eq!(body, json!({"relaySessionId":"relay_one","requestId":REQUEST,"deviceId":"phone","keyId":"key","challengeHash":hash,
+                "preview":{"computerSessionId":"control","windowId":3,"windowTitle":"List","revision":7,"pngSha256":"c".repeat(64),"pointsWidth":64,"pointsHeight":48,"ageMs":5}}));
+            tauri::http::Response::builder().status(201).body(json!({"approvalId":"p16_1","click":{"app":"a.b","x":3,"y":4}}).to_string()).unwrap().into()
+        });
+        let point = crate::computer_executor::Point { app: "a.b".into(), x: 3, y: 4 };
+        assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Ok(point));
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(201).body("{}".to_owned()).unwrap().into());
+        assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Err(false), "asked, but nobody knows about what");
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into());
+        assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Err(true));
+        s.owner_fake = Some(refused);
+        assert_eq!(executor_ask_click(&s, &d, &b, &at(1), "a1", REQUEST, &shown).await, Err(true));
         call(&s, &d, &b, json!({"op":"cancel"})).await;
         assert!(!executor_phone(&s, &at(0)), "the pairing ended");
     });

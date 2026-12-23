@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Refusal } from "../computer-dispatch";
 import { renderStepReview } from "../computer-step-review";
-import { createWorkScreen, waitingSteps, type StepProgress, type StepResult } from "../computer-work";
+import { waitingSteps } from "../computer-steps";
+import { createWorkScreen, type StepProgress, type StepResult } from "../computer-work";
 import { LOCALES, makeT } from "../i18n";
 
 class NodeStub {
@@ -135,6 +136,22 @@ describe("how a step ends", () => {
     f.press("cancel");
     await f.says("unknown", { app: "Notes" });
   });
+  it("shows a click an agent asked for like any click, and says which point the phone is asked about", async () => {
+    let end!: (r: StepResult) => void;
+    let progress!: StepProgress;
+    const f = screen({ offers: () => [{ ...offer, op: "look" }], start: (p) => { progress = p; return new Promise(r => { end = r; }); } });
+    await f.listed();
+    expect(f.root.all().map(n => n.textContent)).toContain(t("computer.work.click", { app: "Notes" }));
+    f.press("start");
+    await f.says("waiting");
+    expect(f.start.mock.calls[0][1]).toMatchObject({ op: "look" });
+    progress.point!({ app: offer.app, x: 3, y: 4 });
+    await f.says("point", { app: "Notes", x: "3", y: "4" });
+    end("applied");
+    await f.says("done");
+    progress.point!({ app: offer.app, x: 5, y: 6 }); // late
+    await f.says("done");
+  });
   it("aborts the wait when it goes away, and writes nothing afterwards", async () => {
     let gone = false;
     const f = screen({ start: (_p, signal) => new Promise(r => signal.addEventListener("abort", () => { gone = true; r("denied"); })) });
@@ -193,7 +210,10 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const over of [{}, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    const point = l("computer.work.point", { app: "Notes", x: "31", y: "42" });
+    expect(point).not.toMatch(/computer\.work|\{/);
+    for (const part of ["Notes", "31", "42"]) expect(point).toContain(part);
   });
   it("is on the screen while the step waits, and gone when it ends", async () => {
     let end!: (r: StepResult) => void;

@@ -1372,6 +1372,10 @@ pub(crate) async fn executor_ask(state: &ApiState, dir: &Path, backend: &dyn Sec
     owner::enroll::ask_grant(state, dir, backend, session, assignment, request, place).await
 }
 
+pub(crate) async fn executor_ask_click(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str, request: &str, shown: &crate::computer_executor::Shown) -> Result<crate::computer_executor::Point, bool> {
+    owner::enroll::ask_click(state, dir, backend, session, assignment, request, shown).await
+}
+
 /// A freshness fence, never a role, bearer or authorization grant.
 #[tauri::command]
 pub fn library_epoch(window: tauri::WebviewWindow, state: State<'_, ApiState>) -> Result<String, String> {
