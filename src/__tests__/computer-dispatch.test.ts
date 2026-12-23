@@ -105,14 +105,14 @@ describe("the native port", () => {
   describe("a click an agent asked for", () => {
     const look = { ...STEP, op: "look" };
     const click = { runId: "r", stepId: "s2", task: "T", step: "Write", app: STEP.app, op: "click" };
-    const asking = (lists: unknown[], at: unknown = { app: STEP.app, x: 3, y: 4 }, asked: Parameters<ReturnType<typeof nativeDispatchPort>["look"]>[1] = look, listen?: Parameters<typeof nativeDispatchPort>[1]) => {
+    const asking = (lists: unknown[], at: unknown = { app: STEP.app, x: 3, y: 4 }, asked: Parameters<ReturnType<typeof nativeDispatchPort>["look"]>[1] = look, listen?: Parameters<typeof nativeDispatchPort>[1], readRun?: Parameters<typeof nativeDispatchPort>[2]) => {
       const names: string[] = [], point = vi.fn(), refused = vi.fn(), seen = vi.fn(), active = signal();
       const port = nativeDispatchPort(async (cmd, args) => {
         names.push(cmd);
         if (cmd === "computer_executor_look") { expect(args).toEqual({ controlId: "ctl", step: asked }); if (at instanceof Error) throw at; return at; }
         if (cmd === "computer_executor_offers") { const next = lists.length > 1 ? lists.shift() : lists[0]; if (next instanceof Error) throw next; return next; }
         return undefined;
-      }, listen);
+      }, listen, readRun);
       return { names, point, refused, seen, active, look: () => port.look("ctl", asked, active.signal, refused, point, seen) };
     };
     afterEach(() => { vi.useRealTimers(); });
@@ -147,6 +147,15 @@ describe("the native port", () => {
       expect(await f.look()).toMatchObject({ stepId: "s2" });
       expect(f.seen).not.toHaveBeenCalled();
     });
+    it("keeps the outside program on the look and on the click that follows", async () => {
+      const externalSource = { kind: "sdk", label: "Agent SDK" } as const;
+      const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_look" ? { app: STEP.app, x: 3, y: 4 } : [click]));
+      const next = await nativeDispatchPort(invoke).look("ctl", { ...look, externalSource }, signal().signal);
+      expect(next).toEqual({ ...STEP, stepId: "s2", externalSource });
+      expect(invoke.mock.calls[0]?.[1]).toEqual({ controlId: "ctl", step: look, externalSource });
+      await nativeDispatchPort(invoke).next("ctl", next!, signal().signal);
+      expect(invoke.mock.calls.at(-1)?.[1]).toEqual({ controlId: "ctl", step: { ...STEP, stepId: "s2" }, externalSource });
+    });
     it("ends with the picture when no click follows", async () => {
       vi.useFakeTimers();
       const f = asking([[]]);
@@ -156,6 +165,29 @@ describe("the native port", () => {
       expect(f.refused.mock.calls).toEqual([["expired"]]);
       expect(f.names.at(-1)).toBe("computer_executor_stop");
       expect(vi.getTimerCount()).toBe(0);
+    });
+    it("a no on the phone ends the wait at once", async () => {
+      vi.useFakeTimers();
+      const answers: unknown[] = [{ id: "r", status: "RUNNING" }, { id: "other", status: "CANCELLED" }, { id: "r", status: "CANCELLED" }];
+      const readRun = vi.fn(async (_id: string, _signal: AbortSignal) => answers.shift());
+      const f = asking([[]], undefined, look, undefined, readRun);
+      const got = f.look();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(await got).toBeNull();
+      expect(f.refused.mock.calls).toEqual([["expired"]]);
+      expect(f.names.at(-1)).toBe("computer_executor_stop");
+      expect(readRun.mock.calls.map(c => c[0])).toEqual(["r", "r", "r"]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+    it.each(["silent", "failing"])("a %s run answer holds nothing up", async how => {
+      vi.useFakeTimers();
+      const signals: AbortSignal[] = [];
+      const f = asking([[], [], [click]], undefined, look, undefined, (_id, s) => { signals.push(s); return how === "silent" ? new Promise(() => undefined) : Promise.reject(new Error("offline")); });
+      const got = f.look();
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(await got).toMatchObject({ stepId: "s2" });
+      expect(signals).toHaveLength(how === "silent" ? 1 : 3);
+      expect(signals.every(s => s.aborted)).toBe(true);
     });
     it("Stop ends the wait at once", async () => {
       vi.useFakeTimers();

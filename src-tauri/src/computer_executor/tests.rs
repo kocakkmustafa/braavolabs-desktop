@@ -1287,10 +1287,11 @@ fn the_phone_gets_the_picture_when_it_opened_the_question_and_only_while_it_is_o
                     "capture" => d.state.new_capture(),
                     "sign-out" => d.server.live.store(false, SeqCst),
                     _ => {
-                        let mut b = lock(&d.server.book);
-                        (b.op, b.connection, b.sequence) = ("click", None, 0);
-                        b.edit = Box::new(|w| w["step"]["input"]["approvalId"] = json!(LOOKED));
-                        drop(b);
+                        {
+                            let mut b = lock(&d.server.book);
+                            (b.op, b.connection, b.sequence) = ("click", None, 0);
+                            b.edit = Box::new(|w| w["step"]["input"]["approvalId"] = json!(LOOKED));
+                        }
                         d.next().await.unwrap();
                     }
                 }

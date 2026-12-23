@@ -66,6 +66,10 @@ mod make {
 
     /// Every pixel shows the block that the capture has at that place.
     pub(super) fn draw(b: &Blocks) -> Option<(u32, u32, Vec<u8>)> {
+        // One colour for every block, no more and no less: a short list would put blocks at wrong places.
+        if b.rgb.len() != b.columns * b.rows * 3 {
+            return None;
+        }
         let long = b.width.max(b.height);
         let side = |n: usize| ((n * LONG_EDGE) as f64 / long as f64).round() as usize;
         let (width, height) = (side(b.width), side(b.height));

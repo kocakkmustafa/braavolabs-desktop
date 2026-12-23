@@ -290,21 +290,24 @@ pub(crate) mod tests {
         let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_string();
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         assert!(apply.contains("let background = permit.background;"));
-        assert!(apply.contains("native_action(&worker_app, target, control, true, background, Some(permit),"));
+        assert!(apply.contains("native_action(&worker_app, target, control, None, true, background, Some(permit),"));
         assert!(apply.find("background_line(&app").unwrap() < apply.find("Ok(()) => tauri::async_runtime::spawn_blocking").unwrap());
         assert_eq!(apply.matches("native_action(").count(), 1);
         let token = part("\nasync fn computer_dispatch(", "\n#[derive(Deserialize, Clone)]");
         assert!(token.find("try_consume_token(").unwrap() < token.find("background_line(&app").unwrap());
         assert!(token.find("background_line(&app").unwrap() < token.find("native_action(").unwrap());
         // The title belongs to the picture, and a new capture ends the question about the one before.
-        assert!(native.contains("if signed && host::window_title(window) != frame.title {"));
+        assert!(native.contains("if (permit.is_some() || outside.is_some()) && preview.as_ref().is_some_and(|(_, frame)| shot_window.map(host::window_title).as_ref() != Some(&frame.title)) {"));
+        assert_eq!(native.matches("same_title()?;").count(), 2, "a click and a scroll");
         // The capture before is gone first, and a question asked meanwhile ends with the new one.
         let (before, after) = token.split_once("native_action(").unwrap();
         assert!(before.find("|s| s.preview = None").unwrap() < before.find("new_capture();\n").unwrap());
-        assert!(after.find("finish_action(").unwrap() < after.find("new_capture();").unwrap());
+        assert!(after.find("finish_action_for(").unwrap() < after.find("new_capture();").unwrap());
         // A yes to a look in one way is none to the other.
-        assert!(before.contains("s.read_granted && s.read_behind == input.background"));
+        assert!(before.contains("s.read_open_for(source.as_ref()) && s.read_behind == input.background"));
         assert!(before.find("try_consume_token(").unwrap() < before.find("|s| s.read_behind = input.background").unwrap());
+        // Nor does a look from outside, which is always in front, change what the user said yes to here.
+        assert!(before.contains("if source.is_none() { state.in_session(&input.session_id, |s| s.read_behind = input.background)?; }"));
         // Shown to the main window only, and never written anywhere.
         assert!(lib.contains("emit_to(MAIN_WINDOW_LABEL, \"computer-step-review\""));
         assert!(!lib.contains("emit(\"computer-step-review\""));

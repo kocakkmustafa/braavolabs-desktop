@@ -3,6 +3,7 @@
 // key is pinned. Everything here is a shape check. The authority is native: Rust claims, reads and
 // verifies the server's work (src-tauri/src/computer_executor.rs, computer_dispatch.rs), checks
 // every request against its own copy, and signs the settlement from what it saw itself.
+import type { ExternalSource } from "./computer-external";
 import { z } from "zod";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { PICTURE_EVENT, REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
@@ -54,7 +55,9 @@ export interface Released {
 /** The run step the user started on this computer, as it was shown. Native refuses signed work that is another. */
 export interface StepRef { runId: string; stepId: string; app: string; op: string; step: string;
   /** BIL-07: without bringing the app to the front. The phone is asked for exactly that. */
-  background?: true }
+  background?: true;
+  /** BIL-11: the outside program that named it. It approves nothing. */
+  externalSource?: ExternalSource }
 
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
@@ -110,9 +113,16 @@ export interface DispatchPort {
   stop(): void;
 }
 
-export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen): DispatchPort {
+/** Reads one run of the signed-in user (GET /runs/:id). */
+export type ReadRun = (runId: string, signal: AbortSignal) => Promise<unknown>;
+const endedRun = z.object({ id: z.string(), status: z.enum(["COMPLETED", "FAILED", "CANCELLED"]) });
+
+export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen, readRun?: ReadRun): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
   const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step, ...(step.background ? { background: true } : {}) });
+  // BIL-11: with the source, native refuses the step unless this Mac asked about it first. Without it,
+  // native refuses only while a program asks for a step of that run.
+  const from = (step: StepRef) => (step.externalSource ? { externalSource: step.externalSource } : {});
   return {
     stop,
     async look(controlId, step, signal, refused, point, seen) {
@@ -122,16 +132,27 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
       const quiet = await listen(PICTURE_EVENT, () => seen?.()).catch(() => () => undefined);
       if (signal.aborted) { quiet(); return null; }
       signal.addEventListener("abort", stop, { once: true });
+      // The server ends the run of the click when the phone says no. Asked beside the list, so that a
+      // slow or missing answer holds nothing up: then the wait ends with the picture, as without it.
+      const reading = new AbortController();
+      let asked = false, over = false;
+      const askRun = () => {
+        if (!readRun || asked) return;
+        asked = true;
+        readRun(step.runId, reading.signal).then(run => { over ||= endedRun.safeParse(run).data?.id === step.runId; })
+          .catch(() => undefined).finally(() => { asked = false; });
+      };
       try {
-        const at = pointSchema.parse(await invoke("computer_executor_look", { controlId, step: named(step) }));
+        const at = pointSchema.parse(await invoke("computer_executor_look", { controlId, step: named(step), ...from(step) }));
         if (signal.aborted) return null;
         point?.(at);
-        while (Date.now() < until) {
+        while (!over && Date.now() < until) {
+          askRun();
           // A list that did not come is asked for again; only the click of this very run ends the wait.
           const list = await invoke("computer_executor_offers").then(waitingSteps).catch(() => []);
           if (signal.aborted) return null;
           const click = list.find(s => s.runId === step.runId && s.stepId !== step.stepId && s.op === "click" && s.app === step.app);
-          if (click) return { runId: click.runId, stepId: click.stepId, app: step.app, op: "click", step: click.step, ...(step.background ? { background: true } : {}) };
+          if (click) return { runId: click.runId, stepId: click.stepId, app: step.app, op: "click", step: click.step, ...(step.background ? { background: true } : {}), ...from(step) };
           await new Promise<void>(done => {
             const end = () => { clearTimeout(timer); signal.removeEventListener("abort", end); done(); };
             const timer = setTimeout(end, 1_000);
@@ -148,6 +169,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
         return null;
       } finally {
         signal.removeEventListener("abort", stop);
+        reading.abort();
         quiet();
       }
     },
@@ -173,7 +195,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
       }
       signal.addEventListener("abort", stop, { once: true });
       try {
-        const released = (await invoke("computer_executor_next", { controlId, step: named(step) })) as Released;
+        const released = (await invoke("computer_executor_next", { controlId, step: named(step), ...from(step) })) as Released;
         if (!read || shown) return released;
         stop();
         refused?.("unshown");
