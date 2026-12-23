@@ -1372,8 +1372,16 @@ pub(crate) async fn executor_ask(state: &ApiState, dir: &Path, backend: &dyn Sec
     owner::enroll::ask_grant(state, dir, backend, session, assignment, request, place).await
 }
 
-pub(crate) async fn executor_ask_click(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str, request: &str, shown: &crate::computer_executor::Shown) -> Result<crate::computer_executor::Point, bool> {
+pub(crate) async fn executor_ask_click(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, assignment: &str, request: &str, shown: &crate::computer_executor::Shown) -> Result<crate::computer_executor::Asked, bool> {
     owner::enroll::ask_click(state, dir, backend, session, assignment, request, shown).await
+}
+
+pub(crate) async fn executor_deposit(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, approval: &str, picture: &crate::computer_frame::Picture) -> Option<bool> {
+    owner::enroll::deposit(state, dir, backend, session, approval, picture).await
+}
+
+pub(crate) async fn executor_revoke(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, approval: &str) -> bool {
+    owner::enroll::revoke(state, dir, backend, session, approval).await
 }
 
 /// A freshness fence, never a role, bearer or authorization grant.
@@ -1440,6 +1448,10 @@ fn prepare_in(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, req: &A
     let mut parts = norm.split('/').filter(|part| !part.is_empty());
     if parts.next() == Some("executor") && (method != Method::GET || parts.next_back() == Some("effect")) {
         return Err("The computer executor is native".into());
+    }
+    // The picture of a click goes from native to the phone and is not for a renderer.
+    if norm.split('/').find(|part| !part.is_empty()) == Some("approval-frames") {
+        return Err("The picture for the phone is native".into());
     }
     Ok(Prepared { pairing_id, dir: dir.to_path_buf(), base, url, method, norm, epoch })
 }

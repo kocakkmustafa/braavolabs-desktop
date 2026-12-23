@@ -168,6 +168,9 @@ export interface ActionDetail {
   app?: string;
   x?: number;
   y?: number;
+  /** computer.* (BIL-07): the step does not bring the app to the front. Bound into the token, so an
+   * approval for the front is none for the background and the other way round. */
+  background?: boolean;
   /** git.commit / git.push / github.pr: exact branch, PR base, repository slug, title, description, files, draft flag. Bound into the token. */
   branch?: string;
   base?: string;
@@ -517,6 +520,7 @@ function bindingKey(kind: string, detail: ActionDetail): string {
     d.body ?? null,
     d.files ?? null,
     d.draft ?? null,
+    d.background === true,
     d.externalSource ? [d.externalSource.kind, d.externalSource.label] : null,
     d.revision ?? null,
   ]);
