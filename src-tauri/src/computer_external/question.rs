@@ -26,9 +26,10 @@ fn allowed(response: NSModalResponse) -> bool {
     response == NSAlertSecondButtonReturn
 }
 
+type End = Box<dyn Fn()>;
 thread_local! {
     /// How to end each open question. Only the main thread has any.
-    static OPEN: RefCell<HashMap<u64, Box<dyn Fn()>>> = RefCell::default();
+    static OPEN: RefCell<HashMap<u64, End>> = RefCell::default();
 }
 
 /// The question on the screen, or waiting behind another one. It goes away with this value, and no

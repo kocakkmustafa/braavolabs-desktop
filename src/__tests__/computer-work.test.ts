@@ -278,7 +278,7 @@ describe("a step an outside program names (BIL-11)", () => {
     let yes = () => {};
     const f = screen({ here: () => new Promise<void>(r => { yes = r; }) });
     const run = f.work.startFor(named, source, signal());
-    await vi.waitFor(() => expect(f.askHere).toHaveBeenCalledWith({ runId: "r", stepId: "s", app: offer.app, op: "type", step: "Type it" }, source));
+    await vi.waitFor(() => expect(f.askHere).toHaveBeenCalledWith({ runId: "r", stepId: "s", app: offer.app, op: "type", step: "Type it" }, source, expect.any(AbortSignal)));
     expect(f.start).not.toHaveBeenCalled();
     yes();
     expect(await run).toEqual({ ok: true });

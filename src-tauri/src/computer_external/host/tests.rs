@@ -268,18 +268,58 @@ fn a_request_that_was_cut_off_after_it_began_is_never_called_off() {
             let stream = mac.send(&line(&token)).await;
             mac.event().await;
             let call = mac.state.open(&who).unwrap();
-            assert!(mac.state.is_open(&call) && !mac.state.passed(&call, "run", "app"));
-            assert!(mac.state.pass(&call, "run", "app") && mac.state.passed(&call, "run", "app"));
-            assert!(!mac.state.passed(&call, "other", "app") && !mac.state.passed(&call, "run", "other"), "one run in one app");
+            assert!(mac.state.is_open(&call));
             if begun {
                 assert!(mac.state.begin(&call));
             }
             mac.listen().unwrap(); // the page was loaded again
             assert!(!mac.state.is_open(&call) && !mac.state.begin(&call), "nothing more is sent for it");
-            assert!(!mac.state.passed(&call, "run", "app") && !mac.state.pass(&call, "run", "app"));
             assert_eq!(answer(stream).await["code"], if begun { "unconfirmed" } else { "off" });
             mac.event().await;
         }
+    });
+}
+
+#[test]
+fn a_yes_on_this_mac_is_for_one_step_of_one_request_and_only_once() {
+    run(async {
+        let mut mac = Mac::new();
+        let token = mac.add("sdk", "a").unwrap().token;
+        let other = mac.add("mcp", "b").unwrap().token;
+        mac.listen().unwrap();
+        let ask = |token: &str| format!("{}\n", json!({ "version": "external-computer.v1", "token": token, "requestId": "r1", "action": { "op": "step", "runId": "run", "stepId": "s1" } }));
+        let step = |id: &str, op: &str, app: &str| serde_json::from_value::<Chosen>(json!({ "runId": "run", "stepId": id, "app": app, "op": op, "step": "a" })).unwrap();
+        let (one, look) = (step("s1", "key", "app"), step("s1", "look", "app"));
+        assert!(!mac.state.names_run("run"));
+        let _first = mac.send(&ask(&token)).await;
+        mac.event().await;
+        let _picture = mac.send(&line(&other)).await;
+        mac.event().await;
+        let state = &mac.state;
+        let call = state.open(&source("sdk", "a").unwrap()).unwrap();
+        let picture = state.open(&source("mcp", "b").unwrap()).unwrap();
+        assert!(state.names_run("run") && !state.names_run("other"));
+        assert!(state.asks_for(&call, &one) && !state.asks_for(&call, &step("s2", "key", "app")), "only the step it named");
+        assert!(!state.asks_for(&picture, &one), "it asked for a picture");
+
+        assert!(!state.take_pass(&call, &one), "nobody was asked");
+        assert!(state.pass(&call, &one) && !state.take_pass(&picture, &one), "another program");
+        assert!(state.take_pass(&call, &one) && !state.take_pass(&call, &one), "once");
+        for wrong in [step("s2", "key", "app"), step("s1", "type", "app"), step("s1", "key", "b")] {
+            assert!(state.pass(&call, &one) && !state.take_pass(&call, &wrong) && !state.take_pass(&call, &one), "{wrong:?}");
+        }
+        assert!(state.pass(&call, &one) && state.asks_for(&call, &one) && !state.take_pass(&call, &one), "asked again, the first yes is gone");
+
+        let click = step("s2", "click", "app");
+        assert!(state.pass(&call, &look) && !state.take_pass(&call, &click), "the look comes first");
+        for (next, ok) in [(step("s2", "type", "app"), false), (step("s2", "click", "b"), false), (click.clone(), true)] {
+            assert!(state.pass(&call, &look) && state.take_pass(&call, &look));
+            assert_eq!(state.take_pass(&call, &next), ok, "{next:?}");
+            assert!(!state.take_pass(&call, &click), "one click");
+        }
+        assert!(state.pass(&call, &one));
+        mac.listen().unwrap(); // the page was loaded again
+        assert!(!state.take_pass(&call, &one) && !state.pass(&call, &one) && !state.asks_for(&call, &one) && !state.names_run("run"));
     });
 }
 

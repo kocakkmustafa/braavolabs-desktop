@@ -6360,7 +6360,7 @@ fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, contr
 }
 
 /// BIL-11: an outside program named a step. The phone's signed question has no place for the program,
-/// so this Mac names it first. Yes here approves nothing: it only lets this run go to the phone while
+/// so this Mac names it first. Yes here approves nothing: it only lets this step go to the phone while
 /// the request is open. The question goes away with the request, a Stop or the session.
 #[tauri::command]
 async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, step: computer_executor::Chosen, external_source: computer::ExternalSource) -> Result<(), String> {
@@ -6368,6 +6368,7 @@ async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, st
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let outside = app.state::<computer_external::ExternalState>();
     let call = outside.open(&external_source).ok_or("invalid request from outside this app")?;
+    if !outside.asks_for(&call, &step) { return Err("invalid request from outside this app".into()); }
     let question = computer_external::step_text(&external_source, &step)?;
     let audit = |outcome: &str| if let Ok(mut gate) = app.state::<Governance>().0.lock() {
         audit_append(&app, &mut gate, "computer.interact", "-", outcome, &format!("{} start a step that waits for this computer", external_source.tag()), computer_dispatch::wall_ms());
@@ -6384,17 +6385,21 @@ async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, st
     }
     let wanted = || outside.is_open(&call) && executor.now() == since && state.in_control(&control_id);
     let answer = computer_external::while_wanted(native_confirm(&app, Some(&window), &question), wanted).await;
-    let passed = answer == Some(true) && outside.pass(&call, &step.run_id, &step.app);
+    let passed = answer == Some(true) && outside.pass(&call, &step);
     audit(if passed { "passed to the phone" } else { "rejected" });
     if passed { Ok(()) } else { Err(if answer == Some(false) { "the user said no on this computer" } else { "stopped" }.into()) }
 }
 
-/// The open request behind a step an outside program named, once this Mac has asked for that run.
-/// None: the user started the step here.
+/// The open request behind a step an outside program named, once this Mac has asked about it. That yes
+/// is used up here. None: the user started the step here, and no program asks for its run.
 fn outside_step(app: &AppHandle, source: Option<&computer::ExternalSource>, step: &computer_executor::Chosen) -> Result<Option<String>, String> {
-    let Some(source) = source else { return Ok(None) };
     let outside = app.state::<computer_external::ExternalState>();
-    outside.open(source).filter(|call| source.valid() && outside.passed(call, &step.run_id, &step.app)).map(Some).ok_or_else(|| "invalid request from outside this app".into())
+    let no = || String::from("invalid request from outside this app");
+    let Some(source) = source else {
+        if outside.names_run(&step.run_id) { return Err(no()); }
+        return Ok(None);
+    };
+    outside.open(source).filter(|call| source.valid() && outside.take_pass(call, step)).map(Some).ok_or_else(no)
 }
 
 /// Claim the run step the user started here and wait for its released, signed work.

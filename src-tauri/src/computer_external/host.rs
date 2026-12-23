@@ -1,6 +1,7 @@
 //! The macOS side of computer_external.rs: who may ask, the socket, and the requests open now.
 
 use crate::computer::ExternalSource;
+use crate::computer_executor::Chosen;
 use futures_util::future::{select, Either};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -121,8 +122,26 @@ struct Call {
     asks: bool,
     /// Something may have been sent for it.
     begun: Arc<AtomicBool>,
-    /// The run and the app the user let go to the phone for this request.
-    passed: Option<(String, String)>,
+    /// The run and the step it named, when it asked for a step.
+    names: Option<(String, String)>,
+    /// What the user let go to the phone for this request.
+    passed: Option<Passed>,
+}
+
+/// One yes on this Mac, used up by the first try.
+enum Passed {
+    /// Exactly the step the question showed.
+    Step(Chosen),
+    /// The click that follows the look the question showed: its run and its app.
+    Click(String, String),
+}
+impl Passed {
+    fn covers(&self, step: &Chosen) -> bool {
+        match self {
+            Self::Step(shown) => shown == step,
+            Self::Click(run, app) => step.op == "click" && step.run_id == *run && step.app == *app,
+        }
+    }
 }
 
 /// Hands an event to the main window. False when there is none.
@@ -244,12 +263,30 @@ impl ExternalState {
     pub fn begin(&self, call: &str) -> bool {
         hold(&self.0.calls).get(call).map(|call| call.begun.store(true, SeqCst)).is_some()
     }
-    /// The user said on this Mac that this run may go to the phone. False: the request is over.
-    pub fn pass(&self, call: &str, run: &str, app: &str) -> bool {
-        hold(&self.0.calls).get_mut(call).map(|call| call.passed = Some((run.into(), app.into()))).is_some()
+    /// Before the question on this Mac: the request named exactly this step. An earlier yes ends here.
+    pub fn asks_for(&self, call: &str, step: &Chosen) -> bool {
+        hold(&self.0.calls).get_mut(call).is_some_and(|call| {
+            call.passed = None;
+            call.names.as_ref().is_some_and(|(run, id)| *run == step.run_id && *id == step.step_id)
+        })
     }
-    pub fn passed(&self, call: &str, run: &str, app: &str) -> bool {
-        hold(&self.0.calls).get(call).and_then(|call| call.passed.as_ref()).is_some_and(|(r, a)| r == run && a == app)
+    /// The user said on this Mac that this step may go to the phone. False: the request is over.
+    pub fn pass(&self, call: &str, step: &Chosen) -> bool {
+        hold(&self.0.calls).get_mut(call).map(|call| call.passed = Some(Passed::Step(step.clone()))).is_some()
+    }
+    /// Uses the yes up, also when it was for something else. After a look one click of its run is left.
+    pub fn take_pass(&self, call: &str, step: &Chosen) -> bool {
+        hold(&self.0.calls).get_mut(call).is_some_and(|call| {
+            let ok = call.passed.take().is_some_and(|passed| passed.covers(step));
+            if ok && step.op == "look" {
+                call.passed = Some(Passed::Click(step.run_id.clone(), step.app.clone()));
+            }
+            ok
+        })
+    }
+    /// A program asks for a step of this run right now, so the page may not call it the user's own.
+    pub fn names_run(&self, run: &str) -> bool {
+        hold(&self.0.calls).values().any(|call| call.names.as_ref().is_some_and(|(r, _)| r == run))
     }
     /// One more request of this program, unless it has asked too often.
     fn may_ask(&self, source: &str) -> bool {
@@ -381,7 +418,9 @@ impl ExternalState {
         if !self.may_ask(&record.id) {
             return Some(refusal("busy", "too many requests; wait a minute"));
         }
-        let asks = request.get("action").and_then(|a| a.get("op")).and_then(Value::as_str) != Some("session");
+        let action = |key: &str| request.get("action").and_then(|a| a.get(key)).and_then(Value::as_str);
+        let asks = action("op") != Some("session");
+        let names = if action("op") == Some("step") { action("runId").zip(action("stepId")).map(|(r, s)| (r.to_string(), s.to_string())) } else { None };
         request.insert("source".into(), json!({ "kind": record.kind, "label": record.label }));
         let Ok(id) = random(16) else { return Some(refusal("off", "no random numbers")) };
         let (answer, answered) = oneshot::channel();
@@ -392,7 +431,7 @@ impl ExternalState {
             if asks && calls.values().any(|call| call.asks && call.source == record.id) {
                 return Some(refusal("busy", "another request of this program is open"));
             }
-            calls.insert(id.clone(), Call { source: record.id.clone(), who, answer, asks, begun: begun.clone(), passed: None });
+            calls.insert(id.clone(), Call { source: record.id.clone(), who, answer, asks, begun: begun.clone(), names, passed: None });
         }
         // Between the read of the list and the line above the access may have been removed, or all of it closed.
         let still = hold(&self.0.server).is_some() && read(file).is_ok_and(|all| all.contains(&record));

@@ -105,7 +105,8 @@ export interface DispatchPort {
 export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
   const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step });
-  // BIL-11: native refuses the step of an outside program unless this Mac asked for its run first.
+  // BIL-11: with the source, native refuses the step unless this Mac asked about it first. Without it,
+  // native refuses only while a program asks for a step of that run.
   const from = (step: StepRef) => (step.externalSource ? { externalSource: step.externalSource } : {});
   return {
     stop,

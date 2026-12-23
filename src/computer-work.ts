@@ -22,7 +22,7 @@ export interface StepProgress {
 
 export interface WorkScreenDeps {
   /** BIL-11: the question on this Mac that names an outside program. Rejects when the answer is no. */
-  askHere?: (step: StepRef, source: ExternalSource) => Promise<void>;
+  askHere?: (step: StepRef, source: ExternalSource, signal: AbortSignal) => Promise<void>;
   /** BIL-11: outside programs may start a step here, so there is a line that names them. */
   outside?: boolean;
   t: Translator;
@@ -118,7 +118,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       const chosen = { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step };
       // The phone cannot say that a program from outside asks: this Mac asks first, natively, and names it.
       const no = (e: unknown) => { why = refusalOf(e); return false; };
-      const asked = !source || !!deps.askHere && await deps.askHere(chosen, source).then(() => !mine.signal.aborted, no);
+      const asked = !source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no);
       if (!asked) result = "denied";
       else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },

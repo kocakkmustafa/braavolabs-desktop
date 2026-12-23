@@ -28,10 +28,16 @@ impl ExternalState {
     pub fn is_open(&self, _: &str) -> bool {
         false
     }
-    pub fn pass(&self, _: &str, _: &str, _: &str) -> bool {
+    pub fn asks_for(&self, _: &str, _: &crate::computer_executor::Chosen) -> bool {
         false
     }
-    pub fn passed(&self, _: &str, _: &str, _: &str) -> bool {
+    pub fn pass(&self, _: &str, _: &crate::computer_executor::Chosen) -> bool {
+        false
+    }
+    pub fn take_pass(&self, _: &str, _: &crate::computer_executor::Chosen) -> bool {
+        false
+    }
+    pub fn names_run(&self, _: &str) -> bool {
         false
     }
     pub fn close(&self) {}
@@ -67,6 +73,9 @@ pub fn step_text(source: &crate::computer::ExternalSource, step: &crate::compute
 /// The answer, or None as soon as nobody wants it any more.
 pub async fn while_wanted(ask: impl std::future::Future<Output = bool>, wanted: impl Fn() -> bool) -> Option<bool> {
     use futures_util::future::{select, Either};
+    if !wanted() {
+        return None; // it never comes on the screen
+    }
     let over = async {
         while wanted() {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -233,8 +242,8 @@ mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let body = |name: &str| lib.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
         for (name, order) in [
-            ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "step_text(", "PINNED.is_empty()", "computer_executor::waiting(", ".is(&step)", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
-            ("\nfn outside_step(", &["return Ok(None)", "outside.open(source)", "outside.passed(call, &step.run_id, &step.app)"][..]),
+            ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "outside.asks_for(&call, &step)", "step_text(", "PINNED.is_empty()", "computer_executor::waiting(", ".is(&step)", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
+            ("\nfn outside_step(", &["outside.names_run(&step.run_id)", "return Ok(None)", "outside.open(source)", "outside.take_pass(call, step)"][..]),
             ("\nasync fn computer_executor_next(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?", ".begin(&call)", "executor.acquire("][..]),
             ("\nasync fn computer_executor_look(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?;", "executor.look("][..]),
         ] {

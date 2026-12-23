@@ -1360,7 +1360,7 @@ describe("programs outside this app (BIL-11)", () => {
     none.pane.dispose();
   });
 
-  it("a step is asked about on this Mac first, and the phone only after a yes, also when the focus comes back late", async () => {
+  it("a step is asked about on this Mac first, and the phone only after a yes, also when the focus comes back shortly after it", async () => {
     const step = { action: { op: "step", runId: "r", stepId: "s" } };
     const flags = [OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"];
     const offers = () => [{ runId: "r", stepId: "s", task: "Send", step: "Type it", app: app.bundleId, op: "type" }];
@@ -1378,6 +1378,23 @@ describe("programs outside this app (BIL-11)", () => {
       for (const name of names) expect(w.calls.find(c => c[0] === name)?.[1]).toMatchObject({ controlId: "two", step: { runId: "r", stepId: "s" }, externalSource: source });
       w.pane.dispose();
     }
+  });
+
+  it("Cancel takes the question on this Mac back, and the phone is not asked", async () => {
+    let no: (why: string) => void = () => undefined;
+    const w = await outside([OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"], { externalSource: true, session: { id: "two", controlId: "two", manual: false, actions: 0, maxActions: 50, remainingSecs: 30, readGranted: true } }, {
+      computer_executor_offers: () => [{ runId: "r", stepId: "s", task: "Send", step: "Type it", app: app.bundleId, op: "type" }],
+      computer_external_step: () => new Promise((_, reject) => { no = reject; }),
+      computer_executor_stop: () => no("stopped"),
+    });
+    void w.ask({ action: { op: "step", runId: "r", stepId: "s" } });
+    await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_step")).toBe(true), 3_000);
+    expect(w.calls.some(c => c[0] === "computer_executor_stop")).toBe(false);
+    (w.pane.element as unknown as NodeStub).all().find(n => n.tag === "button" && n.textContent === "Stop waiting")!.handlers.get("click")!();
+    await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_reply")).toBe(true), 3_000);
+    expect(w.calls.some(c => c[0] === "computer_executor_stop")).toBe(true);
+    expect(w.calls.some(c => c[0] === "computer_executor_next")).toBe(false);
+    w.pane.dispose();
   });
 
   it("a step for the phone needs the other flags too, and goes away with the pane", async () => {

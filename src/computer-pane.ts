@@ -734,8 +734,11 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   })();
   work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
     outside: outsideOn,
-    askHere: async (step, externalSource) => {
-      await invoke("computer_external_step", { controlId: session.id, step, externalSource });
+    askHere: async (step, externalSource, signal) => {
+      const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); }; // takes the question away
+      signal.addEventListener("abort", stop, { once: true });
+      try { await invoke("computer_external_step", { controlId: session.id, step, externalSource }); }
+      finally { signal.removeEventListener("abort", stop); }
       // The focus that comes back from the native dialog makes this pane read the host again.
       await new Promise(r => setTimeout(r, FOCUS_BACK_MS));
       await join();

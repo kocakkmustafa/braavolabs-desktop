@@ -446,7 +446,7 @@ pub struct ExecutorState {
 }
 
 /// The offered step the user started here, as the start screen showed it.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Chosen {
     pub run_id: String,
