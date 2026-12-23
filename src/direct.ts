@@ -151,8 +151,9 @@ export async function directChat(
         body: JSON.stringify(spec.body(model, question, o.maxOutputTokens)), signal,
       });
       // With a reservation the status of a refusal counts even when its body is no JSON (a proxy's page).
+      // Not a 400: its text may say that tokens were made.
       const json = await boundedJson(res, signal).catch(error => {
-        if (res.ok || !o.maxOutputTokens || signal.aborted) throw error;
+        if (res.ok || res.status === 400 || !o.maxOutputTokens || signal.aborted) throw error;
         return undefined;
       });
       signal.throwIfAborted();

@@ -164,6 +164,14 @@ it("takes the reservation back when a proxy refuses with a page that is no JSON"
   await expect(directChat("anthropic", randomUUID(), "m", "q", { fetchImpl: page as never, maxOutputTokens: 5 })).rejects.toMatchObject({ name: "DirectApiError", status: 413 });
 });
 
+it("a 400 is free unless it says tokens were made or cannot be read", async () => {
+  const long = setup({ provider: { status: 400, body: { error: { message: "input length and `max_tokens` exceed context limit" } } } });
+  await expect(long.run()).rejects.toMatchObject({ status: 400 }); await idle();
+  expect(long.paths().at(-1)).toBe("/spend/session-holds/ID/cancel");
+  const cut = async () => ({ status: 400, ok: false, statusText: "", json: async () => { throw new Error("socket"); }, headers: { get: () => null } });
+  await expect(directChat("openai", randomUUID(), "m", "q", { fetchImpl: cut as never, maxOutputTokens: 5 })).rejects.not.toMatchObject({ name: "DirectApiError" });
+});
+
 it("a plain 404 after a lost answer is no yes", async () => {
   const s = setup({ reserve: ["throw", { status: 404, body: { error: "Not found" } }] });
   await expect(s.run()).rejects.toMatchObject({ code: "unclear" }); await idle();
@@ -183,6 +191,8 @@ it("the providers without a default limit get one only with a reservation", asyn
   const s = setup({ name: "openai", model: "gpt-4o-mini", provider: { status: 200, body } });
   expect(await s.run()).toMatchObject({ content: "ok", usage: { inputTokens: 9, outputTokens: 2 } });
   expect(s.sent[0].max_completion_tokens).toBe(HELD_OUTPUT_TOKENS);
+  await idle(); // the dated name OpenAI answers with has the same price: settled
+  expect(s.paths().at(-1)).toBe("/spend/session-holds/ID/settle");
   const plain: any[] = [];
   const out = await directChat("openai", randomUUID(), "gpt-4o-mini", "x", { fetchImpl: async (_u: string, init: any) => { plain.push(JSON.parse(init.body)); return reply(200, body); } });
   expect(plain).toEqual([{ model: "gpt-4o-mini", messages: [{ role: "user", content: "x" }] }]);

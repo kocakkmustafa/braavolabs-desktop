@@ -175,8 +175,11 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
       if (reason.value.trim().length < 3) { say("usageReport.reasonNeeded"); reason.focus(); return; }
       say();
       asked = typed;
-      const total = typed.reduce((sum, a) => sum + BigInt(a.micros), 0n).toString();
-      confirmText.textContent = t(typed.some(a => a.entry.row.costMicros === null) ? "usageReport.askSettle" : "usageReport.askCorrect", { n: typed.length, amount: dollars(total) });
+      // New costs and corrections are named apart: a correction replaces an amount that counts already.
+      const question = (key: string, part: typeof asked) => part.length === 0 ? [] :
+        [t(key, { n: part.length, amount: dollars(part.reduce((sum, a) => sum + BigInt(a.micros), 0n).toString()) })];
+      confirmText.textContent = [...question("usageReport.askSettle", typed.filter(a => a.entry.row.costMicros === null)),
+        ...question("usageReport.askCorrect", typed.filter(a => a.entry.row.costMicros !== null))].join(" ");
       confirm.setAttribute("aria-label", confirmText.textContent);
       confirm.hidden = false;
       confirmNo.focus();
@@ -213,7 +216,7 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
           a.entry.row = { ...a.entry.row, costMicros: got.costMicros };
           a.entry.now.textContent = costText(a.entry.row);
           a.entry.note.textContent = t("usageReport.changed");
-        } else if (got.kind === "forbidden") { say("usageReport.forbidden"); return; }
+        } else if (got.kind === "forbidden") { say("usageReport.forbidden"); if (saved) status.textContent += ` ${t("usageReport.done", { n: saved, total: work.length })}`; return; }
         else a.entry.note.textContent = t(got.kind === "missing" ? "usageReport.result.missing" : got.kind === "invalid" ? "usageReport.rejected" : "usageReport.result.unclear");
       }
       say("usageReport.done", { n: saved, total: work.length });

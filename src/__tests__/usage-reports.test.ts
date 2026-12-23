@@ -169,7 +169,9 @@ it("saves many costs in one request, only after the question, and says what is l
   expect(s.root.textContent).toContain("Saved: 2 of 2. Still waiting: 1.");
   // A cost typed wrongly can be corrected on the same row, together with a new one.
   s.type("w0", "0.5");
-  s.type("w1", "1"); s.save(); await s.confirm();
+  s.type("w1", "1"); s.save();
+  expect(s.root.textContent).toContain("Save the cost of these calls: 1? Total $1.00. A saved cost counts against the budgets. Correct the cost of these calls: 1? New total $0.50.");
+  await s.confirm();
   expect(s.root.textContent).toContain("Saved: 2 of 2. No call is waiting any more.");
   expect(s.posts().slice(1).map(p => p.path)).toEqual(["/spend/usage-reports/settlements", "/spend/usage-reports/w0/correction"]);
   expect(s.posts()[2].body).toMatchObject({ expectedCostMicros: "250000", costMicros: "500000" });

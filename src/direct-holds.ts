@@ -31,9 +31,11 @@ const REASONS: Record<string, HoldRefusal> = {
 const NOT_BILLED = new Set([400, 401, 403, 404, 413, 422, 429]);
 /** A 400 about the output limit can come after tokens were made: not certain, so not cancelled. */
 const surelyFree = (error: unknown) => error instanceof DirectApiError && NOT_BILLED.has(error.status) &&
-  !(error.status === 400 && /output limit|max_(completion_|output_)?tokens/i.test(error.message));
-/** The model asked for, or a dated Claude snapshot of it: the same price. Any other name may cost more (the server's rule, spend-policy.md). */
-const samePrice = (asked: string, served?: string) => !served || served === asked || (asked.startsWith("claude-") && served.replace(/-\d{8}$/, "") === asked);
+  !(error.status === 400 && /output limit was reached|could not finish/i.test(error.message));
+/** Snapshots with the price of their alias in the server's table: OpenAI names them in its answers. */
+const SNAPSHOTS: Record<string, string> = { "gpt-4o-mini-2024-07-18": "gpt-4o-mini" };
+/** The model asked for, or a snapshot of it at the same price. Any other name may cost more (the server's rule, spend-policy.md). */
+const samePrice = (asked: string, served?: string) => !served || served === asked || (Object.hasOwn(SNAPSHOTS, served) && SNAPSHOTS[served] === asked) || (asked.startsWith("claude-") && served.replace(/-\d{8}$/, "") === asked);
 
 /** The text for a server refusal of a paid chat call: nothing was sent. */
 const SERVER_CODES: Record<string, HoldRefusal> = {
