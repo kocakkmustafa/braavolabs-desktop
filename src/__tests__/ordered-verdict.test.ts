@@ -1,28 +1,31 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   enforceOrderedVerdict,
   governOrderedTool,
-  readOrderedVerdict,
+  readOrderedCard,
 } from "../ordered-verdict";
 
-const scope = {
-  tenantId: "t_demo",
-  accountId: "u_demo",
-  companyId: "c_demo",
-  agentId: "a_demo",
-  installationId: "i_demo",
-  toolName: "mcp_demo_read",
-};
+const scope = { approvalId: "ap_demo", toolName: "mcp_demo_read" };
 const auth = "a".repeat(64);
 const verdict = {
-  version: "ordered-verdict.v1",
+  version: "ordered-card.v1",
   ...scope,
+  state: "current",
+  effect: "require-approval",
+  baseline: "require-approval",
+  restriction: "require-approval",
   authorizationRevision: auth,
   policyRevision: "7",
-  effect: "require-approval",
+};
+const changed = {
+  version: "ordered-card.v1",
+  ...scope,
+  state: "changed",
+  effect: "deny",
 };
 const cfg = () =>
-  ({ apiUrl: "https://braavolabs.com/api/v1", token: "synthetic" }) as any;
+  ({ apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() }) as any;
 const headers = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "private, no-store",
@@ -44,22 +47,23 @@ function serve(bodies: unknown[], extra: Record<string, string> = {}) {
 }
 
 describe("EK2-03 desktop ordered verdict", () => {
-  it("reads twice, fresh, and returns the server verdict without a grant", async () => {
-    const fetchImpl = serve([verdict, verdict]);
+  it.each([
+    verdict,
+    { ...verdict, effect: "deny" },
+    { ...verdict, effect: "deny", baseline: "deny", restriction: "deny" },
+    changed,
+  ])("reads twice, fresh, and returns the server verdict %#", async (body) => {
+    const fetchImpl = serve([body, body]);
     await expect(
-      readOrderedVerdict(
-        cfg(),
-        { ...scope, expectedPolicy: "7", expectedRevision: auth },
-        { fetchImpl },
-      ),
-    ).resolves.toEqual({ ...verdict, authorized: false });
+      readOrderedCard(cfg(), scope, { fetchImpl }),
+    ).resolves.toEqual(body);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const [url, init] = fetchImpl.mock.calls[0] as [
       string,
       { cache: string; redirect: string },
     ];
     expect(url).toBe(
-      "https://braavolabs.com/api/v1/marketplace/tool-authority/ordered?companyId=c_demo&agentId=a_demo&installationId=i_demo&toolName=mcp_demo_read",
+      "https://braavolabs.com/api/v1/approvals/ap_demo/ordered",
     );
     expect(init).toMatchObject({ cache: "no-store", redirect: "error" });
   });
@@ -68,28 +72,35 @@ describe("EK2-03 desktop ordered verdict", () => {
     { policyRevision: "8" },
     { authorizationRevision: "b".repeat(64) },
     { effect: "deny" },
-  ])("refuses a verdict that moved between reads %#", async (patch) => {
-    const fetchImpl = serve([verdict, { ...verdict, ...patch }]);
+  ])("never answers from a reading that moved %#", async (patch) => {
+    const moved = { ...verdict, ...patch };
+    // It moves once: the new reading counts, when it is seen twice.
+    const once = serve([verdict, moved, moved]);
     await expect(
-      readOrderedVerdict(cfg(), scope, { fetchImpl }),
+      readOrderedCard(cfg(), scope, { fetchImpl: once }),
+    ).resolves.toEqual(moved);
+    expect(once).toHaveBeenCalledTimes(3);
+    // It moves every time: no answer after four readings.
+    const always = serve([verdict, moved, verdict, moved, moved]);
+    await expect(
+      readOrderedCard(cfg(), scope, { fetchImpl: always }),
     ).rejects.toThrow();
+    expect(always).toHaveBeenCalledTimes(4);
   });
 
-  it("refuses a stale pin", async () => {
-    await expect(
-      readOrderedVerdict(
-        cfg(),
-        { ...scope, expectedPolicy: "6" },
-        { fetchImpl: serve([verdict]) },
-      ),
-    ).rejects.toThrow();
-    await expect(
-      readOrderedVerdict(
-        cfg(),
-        { ...scope, expectedRevision: "c".repeat(64) },
-        { fetchImpl: serve([verdict]) },
-      ),
-    ).rejects.toThrow();
+  it("refuses a verdict weaker than its restriction, or a restriction weaker than its baseline", async () => {
+    for (const patch of [
+      { restriction: "deny" },
+      { baseline: "deny" },
+      { effect: "deny", baseline: "deny" },
+      { baseline: "deny", restriction: "deny" },
+    ]) {
+      const body = { ...verdict, ...patch };
+      await expect(
+        readOrderedCard(cfg(), scope, { fetchImpl: serve([body, body]) }),
+      ).rejects.toThrow();
+      expect(enforceOrderedVerdict({}, body)).toBe("deny");
+    }
   });
 
   it.each([
@@ -97,16 +108,23 @@ describe("EK2-03 desktop ordered verdict", () => {
     { effect: "allow" },
     { policyRevision: "0" },
     { policyRevision: 7 },
-    { tenantId: "other" },
+    { approvalId: "ap_other" },
+    { state: "changed" },
+    { state: "other" },
+    { restriction: "inherit" },
+    { baseline: undefined },
     { toolName: "mcp_demo_write" },
     { granted: true },
-    { version: "ordered-verdict.v2" },
+    { version: "ordered-card.v2" },
   ])(
     "withholds malformed, unrelated or relaxing verdicts %#",
     async (patch) => {
       await expect(
-        readOrderedVerdict(cfg(), scope, {
-          fetchImpl: serve([{ ...verdict, ...patch }]),
+        readOrderedCard(cfg(), scope, {
+          fetchImpl: serve([
+            { ...verdict, ...patch },
+            { ...verdict, ...patch },
+          ]),
         }),
       ).rejects.toThrow();
     },
@@ -120,8 +138,8 @@ describe("EK2-03 desktop ordered verdict", () => {
     ];
     for (const extra of extras) {
       await expect(
-        readOrderedVerdict(cfg(), scope, {
-          fetchImpl: serve([verdict], extra),
+        readOrderedCard(cfg(), scope, {
+          fetchImpl: serve([verdict, verdict], extra),
         }),
       ).rejects.toThrow();
     }
@@ -131,7 +149,7 @@ describe("EK2-03 desktop ordered verdict", () => {
       " ".repeat(4096) + text,
     ]) {
       await expect(
-        readOrderedVerdict(cfg(), scope, { fetchImpl: serve([bad]) }),
+        readOrderedCard(cfg(), scope, { fetchImpl: serve([bad, bad]) }),
       ).rejects.toThrow();
     }
   });
@@ -139,14 +157,14 @@ describe("EK2-03 desktop ordered verdict", () => {
   it("refuses other API roots and a missing sign-in before any read", async () => {
     const fetchImpl = serve([verdict]);
     await expect(
-      readOrderedVerdict(
+      readOrderedCard(
         { ...cfg(), apiUrl: "https://example.org/api/v1" },
         scope,
         { fetchImpl },
       ),
     ).rejects.toThrow();
     await expect(
-      readOrderedVerdict({ ...cfg(), token: undefined }, scope, { fetchImpl }),
+      readOrderedCard({ ...cfg(), token: undefined }, scope, { fetchImpl }),
     ).rejects.toThrow();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -155,11 +173,11 @@ describe("EK2-03 desktop ordered verdict", () => {
     const config = cfg();
     let calls = 0;
     const fetchImpl = vi.fn(async () => {
-      if (++calls === 1) config.token = "rotated";
+      if (++calls === 1) config.token = randomUUID();
       return new Response(JSON.stringify(verdict), { headers });
     });
     await expect(
-      readOrderedVerdict(config, scope, { fetchImpl }),
+      readOrderedCard(config, scope, { fetchImpl }),
     ).rejects.toThrow();
   });
 
@@ -185,5 +203,12 @@ describe("EK2-03 desktop ordered verdict", () => {
       ),
     ).toBe("require-approval");
     expect(enforceOrderedVerdict({}, { ...verdict, extra: 1 })).toBe("deny");
+    expect(
+      enforceOrderedVerdict(
+        { authorizationRevision: "c".repeat(64) },
+        verdict,
+      ),
+    ).toBe("deny");
+    expect(governOrderedTool("auto-allow", {}, changed)).toBe("deny");
   });
 });

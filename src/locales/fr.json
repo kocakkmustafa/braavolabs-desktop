@@ -657,6 +657,8 @@
   "inbox.reject": "Refuser",
   "inbox.offline": "Hors ligne : décidez une fois reconnecté.",
   "inbox.changed": "Contenu modifié ; non approuvé. Actualisez et revérifiez.",
+  "inbox.rules": "Les règles de l’espace de travail n’autorisent plus cette action ; non approuvé. Refusez-la plutôt.",
+  "inbox.rulesUnread": "Impossible de vérifier les règles de l’espace de travail ; non approuvé. Réessayez.",
   "inbox.gone": "Cette approbation n’est plus en attente.",
   "inbox.already": "Cette approbation a déjà été décidée.",
   "inbox.error": "La décision n’a pas pu être envoyée.",

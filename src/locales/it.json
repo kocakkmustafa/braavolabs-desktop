@@ -682,6 +682,8 @@
   "inbox.reject": "Rifiuta",
   "inbox.offline": "Sei offline: decidi quando torni online.",
   "inbox.changed": "Contenuto cambiato; non approvato. Aggiorna e ricontrolla.",
+  "inbox.rules": "Le regole dell’area di lavoro non consentono più questa azione; non approvata. Rifiutala.",
+  "inbox.rulesUnread": "Impossibile verificare le regole dell’area di lavoro; non approvata. Riprova.",
   "inbox.gone": "Questa approvazione non è più in attesa.",
   "inbox.already": "Su questa approvazione è già stata presa una decisione.",
   "inbox.error": "Impossibile inviare la decisione.",

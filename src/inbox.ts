@@ -17,11 +17,14 @@
  *      no request; the UI says "decide once online". A network failure while deciding is
  *      treated the same way.
  *  (d) Behind a flag, default OFF.
+ *  (e) EK2-03, own flag, default OFF: before a connector card is approved, the platform's ordered rules for it are read. A rule
+ *      that forbids the call, or one that cannot be read, sends no approval. Rejecting is always possible.
  */
 
 import { isWebhookTrigger, n8nReview } from "./external-automation";
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
+import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
 import { INBOX_BUCKETS, type InboxBucket, type JobRunRow } from "./jobTypes";
 
 // ── flag (default OFF; same `bv.*` localStorage convention as prefs.ts) ─────
@@ -92,7 +95,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -142,6 +145,20 @@ async function fetchPending(id: string, d: DecideDeps, signal?: AbortSignal): Pr
   return null;
 }
 
+/** The platform's own refusal of an approval (EK2-03). */
+const RULES = new Map<string | undefined, "rules" | "rulesUnread">([["ORDERED_RULES_REFUSED", "rules"], ["ORDERED_RULES_BUSY", "rulesUnread"]]);
+
+/** null = the ordered rules still let this connector card ask. A lost connection is thrown on, like everywhere else here. */
+async function orderedRefusal(a: PlatformApproval, toolName: string, d: DecideDeps, signal: AbortSignal): Promise<"rules" | "rulesUnread" | null> {
+  try {
+    const card = await readOrderedCard(d.cfg, { approvalId: a.id, toolName }, { fetchImpl: d.fetchImpl, signal });
+    return governOrderedTool("require-approval", {}, card) === "require-approval" ? null : "rules";
+  } catch (e) {
+    if (isNetworkFailure(e)) throw e;
+    return "rulesUnread";
+  }
+}
+
 /**
  * One decision controller per app session: tracks in-flight and settled ids so the same
  * approval is decided at most once (no second record, no double POST).
@@ -158,13 +175,18 @@ export function createDecider(d: DecideDeps) {
       const external = decision === "APPROVED" && seen.type === "EXTERNAL_CONTROL";
       const controlReview = external ? n8nReview(seen) : null;
       if (external && !controlReview && !isWebhookTrigger(seen)) return { ok: false, reason: "changed" };
-      const session = external ? captureSession(d.cfg) : null;
+      const connectorTool = decision === "APPROVED" && isOrderedRulesEnabled() && seen.metadata?.toolName?.startsWith("mcp_")
+        ? seen.metadata.toolName : null;
+      const session = external || connectorTool ? captureSession(d.cfg) : null;
       const fingerprint = approvalFingerprint(seen);
       if (decision === "APPROVED") {
         const now = await fetchPending(seen.id, d, signal);
         if (!now || !isOpenNow(now, d.now?.() ?? Date.now())) return { ok: false, reason: "gone" };
         if (approvalFingerprint(now) !== fingerprint || approvalFingerprint(seen) !== fingerprint ||
             (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
+        const refused = connectorTool ? await orderedRefusal(now, connectorTool, d, signal) : null;
+        if (refused) return { ok: false, reason: refused };
+        if (session && !isCurrentSession(d.cfg, session)) return { ok: false, reason: "changed" };
       }
       await decideApproval(
         d.cfg,
@@ -178,7 +200,7 @@ export function createDecider(d: DecideDeps) {
       if (e instanceof ApiError) {
         if (e.status === 409) { settled.add(seen.id); return { ok: false, reason: "already", message: e.message }; }
         if (e.status === 404) return { ok: false, reason: "gone", message: e.message };
-        return { ok: false, reason: "error", message: e.message };
+        return { ok: false, reason: RULES.get(e.code) ?? "error", message: e.message };
       }
       // Network failure / timeout: never approve locally. Anything else (e.g. unparseable 2xx): unknown outcome.
       return isNetworkFailure(e) ? { ok: false, reason: "offline" } : { ok: false, reason: "error" };

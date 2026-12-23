@@ -657,6 +657,8 @@
   "inbox.reject": "Reddet",
   "inbox.offline": "Çevrimdışısın: çevrimiçi olunca karar ver.",
   "inbox.changed": "İçerik değişti; onaylanmadı. Yenile ve tekrar bak.",
+  "inbox.rules": "Çalışma alanı kuralları bu işleme artık izin vermiyor; onaylanmadı. Bunun yerine reddet.",
+  "inbox.rulesUnread": "Çalışma alanı kuralları kontrol edilemedi; onaylanmadı. Tekrar dene.",
   "inbox.gone": "Bu onay artık bekleyen değil.",
   "inbox.already": "Bu onaya zaten karar verilmiş.",
   "inbox.error": "Karar gönderilemedi.",
