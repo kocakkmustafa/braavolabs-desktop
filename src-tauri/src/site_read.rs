@@ -20,6 +20,7 @@ use tauri::{AppHandle, Manager, State};
 use crate::{api_proxy, browser::{self, CdpConnection, PageGate}, computer_executor::key::Owner, BrowserHostState, Governance};
 
 pub(crate) mod server;
+pub(crate) mod session;
 use server::{Asks, Grant, Live, Server, Use};
 
 /// The switch of every command here: only a build made with `BRAAVO_SITE_READ=1` has it on.
@@ -549,9 +550,10 @@ pub async fn site_read_page(app: AppHandle, window: tauri::WebviewWindow, gov: S
 
 /// Saves a revocation. The ledger line is best effort: it must never hold a revocation back.
 #[tauri::command]
-pub async fn site_read_revoke(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, asks: State<'_, Asks>, actor: Actor) -> Result<(), String> {
+pub async fn site_read_revoke(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, asks: State<'_, Asks>, browser: State<'_, BrowserHostState>, actor: Actor) -> Result<(), String> {
     admit(&window)?;
     asks.end(&actor.decision_id);
+    session::end_for(&browser, &actor.decision_id);
     let saved = revocations(&app)?.add(&actor);
     let outcome = if saved.is_ok() { "revoked-local" } else { "revoke-not-saved" };
     let _ = ledger(&app, &gov, "site.read", outcome, &summary(&actor.decision_id, None, None));

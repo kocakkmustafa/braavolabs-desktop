@@ -347,7 +347,7 @@ struct Guard {
     session: Option<crate::site_session::SiteSessionGrant>,
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(u64::MAX)
 }
 
@@ -378,18 +378,11 @@ impl CdpConnection {
 
     /// Bind the connection to one consented site session (BIL-09). Needs a guarded
     /// connection: an unguarded one cannot enforce egress, so binding fails closed.
-    #[allow(dead_code)] // BIL-09: not mounted until the server consent route lands
     pub fn bind_site_session(&mut self, grant: crate::site_session::SiteSessionGrant) -> Result<(), String> {
         match &mut self.guard {
             Some(g) => { g.session = Some(grant); Ok(()) }
             None => Err("site session needs request interception".into()),
         }
-    }
-
-    /// Revoke the bound site session (no-op when none is bound); from then on every request but about:blank is refused.
-    #[allow(dead_code)] // BIL-09: see bind_site_session
-    pub fn revoke_site_session(&mut self) {
-        if let Some(s) = self.guard.as_ref().and_then(|g| g.session.as_ref()) { s.revoke(); }
     }
 
     /// Drain the interception failures recorded since the last call.
@@ -1338,13 +1331,14 @@ mod tests {
             drop(unguarded);
             join_server(srv2).await;
             let mut conn = CdpConnection::connect_guarded_with(&url, BrowserPolicy::default(), shared(Ok(vec![ip("8.8.8.8")]))).await.unwrap();
-            conn.bind_site_session(grant()).unwrap();
+            let bound = grant();
+            conn.bind_site_session(bound.clone()).unwrap();
             // a page on another origin is refused and parked on about:blank
             let reason = conn.check_page().await.unwrap().expect("page outside the site must be refused");
             assert!(reason.contains("outside the consented site session"), "{reason}");
             *href.lock().unwrap() = "https://app.example.com/home".to_string();
             assert_eq!(conn.check_page().await.unwrap(), None);
-            conn.revoke_site_session();
+            bound.revoke();
             assert!(conn.check_page().await.unwrap().is_some(), "revoked session refuses the consented page too");
             drop(conn);
             let _ = log;
