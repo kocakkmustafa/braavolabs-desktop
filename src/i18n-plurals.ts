@@ -49,7 +49,24 @@ const windows: Record<Locale, Forms> = {
   hi: { other: "पिछले {days} दिन" },
   "zh-Hans": { other: "最近 {days} 天" },
 };
+const chatCalls: Record<Locale, Forms> = {
+  en: { one: "{calls} call", other: "{calls} calls" },
+  tr: { other: "{calls} çağrı" },
+  "es-419": { one: "{calls} llamada", other: "{calls} llamadas" },
+  "pt-BR": { one: "{calls} chamada", other: "{calls} chamadas" },
+  de: { one: "{calls} Aufruf", other: "{calls} Aufrufe" },
+  fr: { one: "{calls} appel", other: "{calls} appels" },
+  ja: { other: "{calls}件の呼び出し" },
+  ar: { zero: "لا استدعاءات ({calls})", one: "استدعاء واحد ({calls})", two: "استدعاءان ({calls})", few: "{calls} استدعاءات", many: "{calls} استدعاءً", other: "{calls} استدعاء" },
+  it: { one: "{calls} chiamata", other: "{calls} chiamate" },
+  ko: { other: "호출 {calls}회" },
+  id: { other: "{calls} panggilan" },
+  pl: { other: "wywołań: {calls}" },
+  hi: { other: "{calls} कॉल" },
+  "zh-Hans": { other: "{calls} 次调用" },
+};
 export const PLURAL_MESSAGES = {
+  "chat.convCalls": { argument: "calls", messages: chatCalls },
   "chat.thinking": { argument: "n", messages: thinking },
   "kill.doneApprovals": { argument: "n", messages: approvals },
   "rail.savingsWindow": { argument: "days", messages: windows },
