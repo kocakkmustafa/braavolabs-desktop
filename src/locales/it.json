@@ -1115,6 +1115,8 @@
   "receipt.match.unavailable": "Corrispondenza non disponibile",
   "bundlePolicy.revision": "Revisione della policy {revision}",
   "bundlePolicy.changed": "La policy condivisa è cambiata. Revisione attesa {expected}, revisione attuale {revision}. Rileggila prima di farci affidamento.",
+  "login.adultsOnly": "Braavolabs è riservato a chi ha almeno 18 anni.",
+  "login.errClosed": "Questo account è chiuso perché Braavolabs è riservato a chi ha almeno 18 anni. Puoi ancora scaricare i tuoi dati ed eliminare il tuo account. Per farlo, accedi su app.braavolabs.com.",
   "scopeBudget.title": "Limiti mensili per progetti e agenti",
   "scopeBudget.note": "Limiti conservati sul server per le chiamate a pagamento. 0 disattiva le chiamate a pagamento; non equivale a nessun limite.",
   "scopeBudget.item": "Progetto o agente",

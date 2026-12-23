@@ -1115,6 +1115,8 @@
   "receipt.match.unavailable": "核对结果不可用",
   "bundlePolicy.revision": "策略修订版 {revision}",
   "bundlePolicy.changed": "共享策略已更改。预期修订版 {expected}，当前修订版 {revision}。请重新读取后再依赖它。",
+  "login.adultsOnly": "Braavolabs 仅面向年满 18 周岁的用户。",
+  "login.errClosed": "此账户已关闭，因为 Braavolabs 仅面向年满 18 周岁的用户。你仍可以下载自己的数据并删除账户。请在 app.braavolabs.com 登录后操作。",
   "scopeBudget.title": "项目和智能体的每月限额",
   "scopeBudget.note": "保存在服务器上的付费调用限额。0 会关闭付费调用，这与没有限额不同。",
   "scopeBudget.item": "项目或智能体",

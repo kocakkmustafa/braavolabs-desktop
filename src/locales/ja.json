@@ -1090,6 +1090,8 @@
   "receipt.match.unavailable": "照合結果を取得できません",
   "bundlePolicy.revision": "ポリシーのリビジョン {revision}",
   "bundlePolicy.changed": "共有ポリシーが変更されました。想定リビジョン {expected}、現在のリビジョン {revision}。利用する前にもう一度読み込んでください。",
+  "login.adultsOnly": "Braavolabsは18歳以上の方のみを対象としています。",
+  "login.errClosed": "Braavolabsは18歳以上の方のみを対象としているため、このアカウントは閉鎖されました。データのダウンロードとアカウントの削除は引き続き行えます。app.braavolabs.com でサインインして行ってください。",
   "scopeBudget.title": "プロジェクトとエージェントの月間上限",
   "scopeBudget.note": "有料呼び出しについてサーバーに保存される上限です。0 は有料呼び出しを停止します。上限なしとは異なります。",
   "scopeBudget.item": "プロジェクトまたはエージェント",

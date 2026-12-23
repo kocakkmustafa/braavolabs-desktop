@@ -1090,6 +1090,8 @@
   "receipt.match.unavailable": "Conferência indisponível",
   "bundlePolicy.revision": "Revisão da política {revision}",
   "bundlePolicy.changed": "A política compartilhada mudou. Revisão esperada {expected}, revisão atual {revision}. Leia novamente antes de confiar nela.",
+  "login.adultsOnly": "O Braavolabs é apenas para pessoas com 18 anos ou mais.",
+  "login.errClosed": "Esta conta foi encerrada porque o Braavolabs é apenas para pessoas com 18 anos ou mais. Você ainda pode baixar seus dados e excluir sua conta. Para isso, entre em app.braavolabs.com.",
   "scopeBudget.title": "Limites mensais de projetos e agentes",
   "scopeBudget.note": "Limites mantidos no servidor para chamadas pagas. 0 desativa as chamadas pagas; não é o mesmo que não ter limite.",
   "scopeBudget.item": "Projeto ou agente",

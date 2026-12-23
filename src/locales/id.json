@@ -1115,6 +1115,8 @@
   "receipt.match.unavailable": "Pencocokan tidak tersedia",
   "bundlePolicy.revision": "Revisi kebijakan {revision}",
   "bundlePolicy.changed": "Kebijakan bersama telah berubah. Revisi yang diharapkan {expected}, revisi saat ini {revision}. Baca lagi sebelum mengandalkannya.",
+  "login.adultsOnly": "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
+  "login.errClosed": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu. Untuk melakukannya, masuk di app.braavolabs.com.",
   "scopeBudget.title": "Batas bulanan untuk proyek dan agen",
   "scopeBudget.note": "Batas panggilan berbayar yang disimpan di server. 0 mematikan panggilan berbayar; ini tidak sama dengan tanpa batas.",
   "scopeBudget.item": "Proyek atau agen",

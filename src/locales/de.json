@@ -1090,6 +1090,8 @@
   "receipt.match.unavailable": "Abgleich nicht verfügbar",
   "bundlePolicy.revision": "Richtlinienrevision {revision}",
   "bundlePolicy.changed": "Die gemeinsame Richtlinie hat sich geändert. Erwartete Revision {expected}, aktuelle Revision {revision}. Lesen Sie sie erneut, bevor Sie sich darauf verlassen.",
+  "login.adultsOnly": "Braavolabs ist nur für Personen ab 18 Jahren.",
+  "login.errClosed": "Dieses Konto ist geschlossen, weil Braavolabs nur für Personen ab 18 Jahren ist. Du kannst deine Daten weiterhin herunterladen und dein Konto löschen. Melde dich dafür auf app.braavolabs.com an.",
   "scopeBudget.title": "Monatliche Limits für Projekte und Agenten",
   "scopeBudget.note": "Auf dem Server gespeicherte Limits für kostenpflichtige Aufrufe. 0 schaltet kostenpflichtige Aufrufe ab; das ist nicht dasselbe wie kein Limit.",
   "scopeBudget.item": "Projekt oder Agent",

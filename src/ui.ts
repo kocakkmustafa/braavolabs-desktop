@@ -385,7 +385,7 @@ export interface UiDeps {
   defaultApiUrl?: string;
   /** Persist secrets after login/refresh/logout. */
   persist: (c: Config) => Promise<void> | void;
-  onSignedOut: () => void;
+  onSignedOut: (reason?: "closed") => void;
   onSignOutError?: (message: string) => void;
 }
 
@@ -558,7 +558,7 @@ function themeSelector(deps: UiDeps): HTMLElement {
 }
 
 // ── login view ────────────────────────────────────────────────────────────
-export function renderLogin(deps: UiDeps): void {
+export function renderLogin(deps: UiDeps, reason?: "closed"): void {
   const { root, cfg, t } = deps;
   invalidateSession(cfg);
   runWorkspaceTeardown();
@@ -575,6 +575,10 @@ export function renderLogin(deps: UiDeps): void {
   const errBox = el("div", "login-error");
   errBox.setAttribute("role", "alert");
   errBox.style.display = "none";
+  if (reason === "closed") {
+    errBox.textContent = t("login.errClosed");
+    errBox.style.display = "block";
+  }
 
   const emailInput = el("input");
   emailInput.type = "email";
@@ -654,13 +658,13 @@ export function renderLogin(deps: UiDeps): void {
       ).then((r) => ({ ok: true as const, data: r }))
         .catch((e: unknown) =>
           e instanceof ApiError
-            ? { ok: false as const, status: e.status, message: e.message }
-            : { ok: false as const, status: 0, message: String(e) },
+            ? { ok: false as const, status: e.status, message: e.message, code: e.code }
+            : { ok: false as const, status: 0, message: String(e), code: undefined },
         );
 
       if (!isCurrentSession(cfg, owner)) return;
       if (!res.ok) {
-        const view = toLoginError({ status: res.status, body: { error: res.message } });
+        const view = toLoginError({ status: res.status, body: { error: res.message, code: res.code } });
         errBox.textContent = mapLoginErrorText(t, view);
         errBox.style.display = "block";
         return;
@@ -706,6 +710,7 @@ export function renderLogin(deps: UiDeps): void {
     field("login.password", pwInput),
     advancedApiField(),
     btn,
+    el("div", "login-rule", t("login.adultsOnly")),
   );
   wrap.append(card);
   root.append(wrap);
@@ -715,6 +720,8 @@ function mapLoginErrorText(t: Translator, view: ReturnType<typeof toLoginError>)
   switch (view?.kind) {
     case "network":
       return t("login.errNetwork");
+    case "closed":
+      return t("login.errClosed");
     case "invalid":
       return t("login.errInvalid");
     case "locked":
@@ -1895,7 +1902,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     secAppearance.append(setRow(t("service.title"), t("service.note"), controls), service.status);
   }
   const secPrivacy = el("div", "sheet-sec");
-  secPrivacy.append(setRow(t("settings.telemetry"), t("settings.telemetrySub")));
+  secPrivacy.append(setRow(t("settings.telemetry"), t("settings.telemetrySub")), el("div", "set-sub", t("login.adultsOnly")));
 
   // Sol sayfa listesi + sağ sayfa paneli (Ilık Grafit D13–D24). Yalnız koda karşılığı
   // olan sayfalar var; her mevcut ayar tam olarak bir sayfada durur.

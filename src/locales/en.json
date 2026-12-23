@@ -1090,6 +1090,8 @@
   "receipt.match.unavailable": "Match unavailable",
   "bundlePolicy.revision": "Policy revision {revision}",
   "bundlePolicy.changed": "The shared policy changed. Expected revision {expected}, current revision {revision}. Read it again before you rely on it.",
+  "login.adultsOnly": "Braavolabs is only for people aged 18 and over.",
+  "login.errClosed": "This account is closed because Braavolabs is only for people aged 18 and over. You can still download your data and delete your account. To do this, sign in at app.braavolabs.com.",
   "scopeBudget.title": "Monthly limits for projects and agents",
   "scopeBudget.note": "Limits kept on the server for paid calls. 0 turns paid calls off; that is not the same as no limit.",
   "scopeBudget.item": "Project or agent",

@@ -1090,6 +1090,8 @@
   "receipt.match.unavailable": "المطابقة غير متاحة",
   "bundlePolicy.revision": "مراجعة السياسة {revision}",
   "bundlePolicy.changed": "تغيّرت السياسة المشتركة. المراجعة المتوقعة {expected}، المراجعة الحالية {revision}. اقرأها مجددًا قبل الاعتماد عليها.",
+  "login.adultsOnly": "Braavolabs مخصص لمن بلغوا 18 عامًا فأكثر فقط.",
+  "login.errClosed": "أُغلق هذا الحساب لأن Braavolabs مخصص لمن بلغوا 18 عامًا فأكثر. لا يزال بإمكانك تنزيل بياناتك وحذف حسابك. للقيام بذلك، سجّل الدخول على app.braavolabs.com.",
   "scopeBudget.title": "الحدود الشهرية للمشاريع والوكلاء",
   "scopeBudget.note": "حدود محفوظة على الخادم للاستدعاءات المدفوعة. القيمة 0 توقف الاستدعاءات المدفوعة، وهذا ليس مثل عدم وجود حد.",
   "scopeBudget.item": "مشروع أو وكيل",
