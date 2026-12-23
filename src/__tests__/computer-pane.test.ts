@@ -92,6 +92,7 @@ describe("the system the host names", () => {
     const on = (locale: "tr" | "pl" | "ko" | "ar" | "de") => wordsFor(makeT(locale), () => ({ os: "linuxX11" }));
     expect(on("tr")("computer.work.start")).toBe("Bu bilgisayarda başlat");
     expect(on("pl")("computer.work.stopped")).toContain("tym komputerze");
+    expect(on("pl")("computer.work.none")).toContain("na ten komputer");
     expect(on("ko")("computer.work.none")).toContain("이 PC를");
     expect(on("ar")("computer.work.title")).toBe("مهام لهذا الكمبيوتر");
     expect(on("de")("computer.work.title")).toMatch(/PC/);

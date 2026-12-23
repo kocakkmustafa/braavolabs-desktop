@@ -22,7 +22,9 @@ pub fn app_id(os: Os, path: &str) -> Option<(String, String)> {
     let file = path.rsplit(|c| c == '/' || (windows && c == '\\')).next().filter(|f| !f.is_empty())?;
     let whole = if windows { path.to_lowercase() } else { path.to_string() };
     let hash: String = Sha256::digest(whole.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
-    let plain: String = file.to_lowercase().chars().take(80).map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    // The words of banks and wallets are looked for in the id too, so letters like ü keep their base.
+    let base = |c: char| match c { 'ü' => 'u', 'ı' => 'i', 'ş' => 's', 'ç' => 'c', 'ö' => 'o', 'ğ' => 'g', c => c };
+    let plain: String = file.to_lowercase().chars().map(base).take(80).map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
     let name = if windows { file.rsplit_once('.').map_or(file, |(name, _)| name) } else { file };
     Some((format!("{}{plain}.{hash}", if windows { "win." } else { "linux." }), name.to_string()))
 }
@@ -33,24 +35,29 @@ pub const BLOCKED_PROGRAMS: &[&str] = &[
     // Windows
     "applicationframehost", "cmd", "conhost", "consent", "control", "credentialuibroker", "dllhost", "explorer", "lockapp", "logonui", "mmc", "msconfig", "mshta", "msiexec",
     "openconsole", "powershell", "powershell_ise", "pwsh", "regedit", "rundll32", "searchhost", "securityhealthsystray", "shellexperiencehost", "startmenuexperiencehost",
-    "systemsettings", "taskmgr", "windowsterminal", "wscript", "cscript", "wt", "bash", "wsl", "python", "pythonw", "java", "javaw", "node",
+    "systemsettings", "taskmgr", "windowsterminal", "wscript", "cscript", "wt", "bash", "wsl", "java", "javaw", "node",
+    "mintty", "git-bash", "conemu", "conemu64", "cmder", "putty", "kitty_portable", "mobaxterm", "securecrt", "ttermpro", "nu", "ubuntu", "debian", "regedt32", "mstsc", "vmconnect", "anydesk",
+    "teamviewer", "rustdesk", "autohotkey", "autohotkey64", "autohotkey32", "autohotkeyu64", "procexp", "procexp64", "processhacker", "systeminformer",
     // Linux
-    "sh", "zsh", "fish", "dash", "xterm", "urxvt", "konsole", "gnome-terminal", "gnome-terminal-server", "ptyxis", "kgx", "gnome-console", "xfce4-terminal", "mate-terminal", "lxterminal",
+    "rofi", "dmenu", "krunner", "xfce4-appfinder", "lxpolkit", "busybox", "remmina", "sh", "zsh", "fish", "dash", "xterm", "urxvt", "konsole", "gnome-terminal", "gnome-terminal-server", "ptyxis", "kgx", "gnome-console", "xfce4-terminal", "mate-terminal", "lxterminal",
     "qterminal", "terminator", "tilix", "guake", "yakuake", "foot", "st", "gnome-control-center", "gnome-shell", "plasmashell", "kwin_x11", "gnome-software", "plasma-discover",
     "synaptic", "seahorse", "kwalletmanager", "gnome-system-monitor", "plasma-systemmonitor", "gnome-disks", "gparted", "polkit-gnome-authentication-agent-1",
     "polkit-kde-authentication-agent-1", "pinentry", "pinentry-gtk-2", "pinentry-qt", "pinentry-gnome3", "gcr-prompter", "gjs", "gjs-console", "perl", "ruby",
     // both
-    "alacritty", "kitty", "wezterm", "wezterm-gui", "ghostty", "hyper", "warp", "tabby", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keepassxc", "yubioath-desktop", "authenticator",
+    "alacritty", "kitty", "wezterm", "wezterm-gui", "ghostty", "hyper", "warp", "tabby", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keepassxc", "keeper", "keeperpasswordmanager", "nordpass", "enpass", "roboform", "protonpass", "proton pass", "yubioath-desktop", "authenticator",
     "braavolabs", "braavolabs-desktop",
     // one program that runs many others: its path does not say which app it is
-    "electron", "dotnet", "mono", "wine", "wine-preloader", "wine64", "wine64-preloader", "qemu-system-x86_64", "ssh", "sshd", "xpra", "sudo", "su", "pkexec", "tmux", "screen",
+    "electron", "dotnet", "mono", "wine", "wine-preloader", "wine64", "wine64-preloader", "ssh", "sshd", "xpra", "sudo", "su", "pkexec", "tmux", "screen",
 ];
 
 /// Web browsers by file name: web pages go through the Braavo browser instead.
 pub const BROWSER_PROGRAMS: &[&str] = &[
     "chrome", "google-chrome", "chromium", "chromium-browser", "firefox", "firefox-bin", "firefox-esr", "msedge", "microsoft-edge", "iexplore", "brave", "brave-browser", "opera", "vivaldi",
-    "vivaldi-bin", "zen", "zen-bin", "librewolf", "waterfox", "tor", "epiphany", "falkon", "arc",
+    "vivaldi-bin", "zen", "zen-bin", "librewolf", "waterfox", "tor", "epiphany", "falkon", "arc", "browser", "yandex-browser", "duckduckgo", "floorp", "mullvadbrowser", "mullvad-browser", "seamonkey", "palemoon", "maxthon", "thorium", "thorium-browser",
 ];
+
+/// Families whose names carry a version or a letter behind them ("python3.13t"): never controlled.
+pub const BLOCKED_FAMILIES: &[&str] = &["python", "qemu-", "ld-linux", "ld-musl"];
 
 /// The file name in an id of `app_id`, without ".exe".
 fn program(id: &str) -> Option<&str> {
@@ -69,7 +76,7 @@ pub fn never(id: &str) -> Option<bool> {
     if in_list(BROWSER_PROGRAMS) {
         return Some(true);
     }
-    in_list(BLOCKED_PROGRAMS).then_some(false)
+    (in_list(BLOCKED_PROGRAMS) || BLOCKED_FAMILIES.iter().any(|f| name.starts_with(f))).then_some(false)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -211,7 +218,7 @@ mod tests {
     #[test]
     fn shells_system_tools_and_browsers_are_never_controlled() {
         let blocked = |os, path| crate::computer::blocked_reason(Some(&app_id(os, path).unwrap().0), None);
-        for path in [r"C:\Windows\System32\cmd.exe", r"C:\x\PowerShell.exe", r"C:\Windows\regedit.exe", r"C:\p\1Password.exe", r"C:\py\python3.12.exe", r"C:\b\MyBank.exe"] {
+        for path in [r"C:\Windows\System32\cmd.exe", r"C:\x\PowerShell.exe", r"C:\Windows\regedit.exe", r"C:\p\1Password.exe", r"C:\py\python3.12.exe", r"C:\b\MyBank.exe", r"C:\b\Cüzdan.exe", r"C:\py\python3.13t.exe"] {
             assert!(blocked(Os::Windows, path).is_some(), "{path}");
         }
         for path in ["/usr/bin/xterm", "/usr/bin/python3.12", "/usr/libexec/gnome-terminal-server", "/usr/bin/keepassxc", "/usr/bin/bash"] {

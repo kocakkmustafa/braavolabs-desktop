@@ -27,17 +27,18 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitiali
 use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2, IUIAutomationElement, UIA_PaneControlTypeId, UIA_WindowControlTypeId};
+use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2, IUIAutomationElement, UIA_IsPasswordPropertyId, UIA_PaneControlTypeId, UIA_WindowControlTypeId};
+use windows::Win32::System::Variant::VT_BOOL;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, SendInput, VkKeyScanExW, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    GetAsyncKeyState, GetKeyboardLayout, SendInput, VkKeyScanExW, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, GetKeyState, MapVirtualKeyExW, MAPVK_VK_TO_CHAR,
 };
 use windows::Win32::UI::Input::Ime::ImmIsIME;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, SM_SWAPBUTTON, SW_RESTORE,
-    WDA_NONE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, SM_SWAPBUTTON, SW_RESTORE, WDA_NONE,
+    WS_EX_TOOLWINDOW, GetClassNameW, IsHungAppWindow, ShowWindowAsync, SystemParametersInfoW, SPI_GETMOUSEWHEELROUTING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 const HELD: &str = "a key or a mouse button is held down; nothing was sent";
@@ -133,6 +134,15 @@ fn reachable(pid: i32) -> Result<(), String> {
     }
 }
 
+/// A window of a terminal. Windows names the program that runs in a console as its owner, so the list of
+/// programs alone does not find it.
+fn console(window: HWND) -> bool {
+    let mut name = [0u16; 128];
+    // SAFETY: the buffer is as long as the slice says.
+    let len = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
+    matches!(String::from_utf16_lossy(&name[..len]).as_str(), "" | "ConsoleWindowClass" | "PseudoConsoleWindow" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "PuTTY" | "VirtualConsoleClass")
+}
+
 fn pid_of(window: HWND) -> u32 {
     let mut pid = 0;
     // SAFETY: `pid` lives through the call.
@@ -143,7 +153,7 @@ fn pid_of(window: HWND) -> u32 {
 pub fn frontmost() -> Option<(String, String)> {
     // SAFETY: no arguments; null when no window is in front.
     let front = unsafe { GetForegroundWindow() };
-    (!front.is_invalid()).then(|| app_of(pid_of(front))).flatten()
+    (!front.is_invalid() && !console(front)).then(|| app_of(pid_of(front))).flatten()
 }
 
 /// All top-level windows, front to back.
@@ -178,7 +188,7 @@ fn info(window: HWND) -> Option<WindowInfo> {
         Some(WindowInfo {
             id: id_of(window),
             owner_pid: pid_of(window) as i32,
-            layer: i32::from(tool),
+            layer: i32::from(tool || console(window)),
             on_screen: true,
             alpha: 1.0, // a see-through window still counts as a cover
             sharing: i32::from(shared),
@@ -225,8 +235,9 @@ pub fn bring_forward(app: &str) -> bool {
     let Some(window) = window else { return false };
     // SAFETY: a window handle of a moment ago; one that is gone makes the calls fail.
     unsafe {
+        // Neither call waits for the program behind the window, which may hang.
         if IsIconic(window).as_bool() {
-            let _ = ShowWindow(window, SW_RESTORE);
+            let _ = ShowWindowAsync(window, SW_RESTORE);
         }
         let _ = SetForegroundWindow(window);
     }
@@ -263,7 +274,8 @@ impl Drop for Com {
 struct Focused {
     element: Element,
     pid: i32,
-    password: bool,
+    /// None when the element does not say. Windows answers "no" for it unless asked this way.
+    password: Option<bool>,
     /// The window itself has the focus, not a field in it.
     window: bool,
     role: String,
@@ -284,8 +296,11 @@ fn focused() -> Option<Focused> {
         Some(Focused {
             element: identity(&el)?,
             pid: el.CurrentProcessId().ok()?,
-            // An element that does not answer this question is not named either.
-            password: el.CurrentIsPassword().ok()?.as_bool(),
+            password: {
+                let said = el.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true).ok()?;
+                let said = &said.Anonymous.Anonymous;
+                (said.vt == VT_BOOL).then(|| said.Anonymous.boolVal.as_bool())
+            },
             window: kind == UIA_WindowControlTypeId || (kind == UIA_PaneControlTypeId && label.trim().is_empty()),
             role: el.CurrentLocalizedControlType().map(|t| t.to_string()).unwrap_or_default(),
             label,
@@ -321,7 +336,8 @@ pub fn focused_is_secure() -> bool {
     !accessibility_granted() || focused_secure().unwrap_or(true)
 }
 pub fn focused_secure() -> Option<bool> {
-    focused().map(|f| f.password)
+    // A window or a bare pane does not say which field in it has the keyboard.
+    focused().filter(|f| !f.window).and_then(|f| f.password)
 }
 pub fn system_focus() -> Option<Element> {
     focused().map(|f| f.element)
@@ -340,7 +356,7 @@ pub fn focused_field(window: &WindowInfo) -> Result<Focus, &'static str> {
         return Err(NO_WINDOW);
     }
     let f = focused().ok_or(NO_FIELD)?;
-    if f.password {
+    if f.password == Some(true) {
         return Err(PASSWORD);
     }
     // A field shown by another process than the one of the window is not proven to be in it.
@@ -376,7 +392,17 @@ pub fn target_window(app: &str) -> Result<WindowInfo, String> {
 /// A PNG of this very window, never of the screen. None for a window that shows itself to no capture
 /// and for a picture of one colour, which is what a protected or a sleeping window gives.
 pub fn supervised_frame(id: u32) -> Option<Vec<u8>> {
-    if id == 0 || !screen_granted() {
+    // PrintWindow waits for the program behind the window, which may hang: the thread is left alone then.
+    let (done, picture) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(frame(id));
+    });
+    picture.recv_timeout(Duration::from_secs(5)).ok().flatten()
+}
+
+fn frame(id: u32) -> Option<Vec<u8>> {
+    // SAFETY: a plain question about a window.
+    if id == 0 || !screen_granted() || unsafe { IsHungAppWindow(hwnd(id)) }.as_bool() {
         return None;
     }
     let win = info(hwnd(id)).filter(|w| w.sharing != 0)?;
@@ -476,7 +502,27 @@ fn may_send() -> Result<(), String> {
 fn send(events: &[INPUT]) -> Result<(), String> {
     // SAFETY: a slice of whole INPUT values and their size.
     let sent = unsafe { SendInput(events, size_of::<INPUT>() as i32) };
-    if sent as usize == events.len() { Ok(()) } else { Err("Windows did not take the input".into()) }
+    if sent as usize == events.len() {
+        return Ok(());
+    }
+    // What went down comes up again.
+    for event in events.iter().take(sent as usize).rev() {
+        let mut up = *event;
+        // SAFETY: the type says which part of the union is set.
+        unsafe {
+            if up.r#type == INPUT_KEYBOARD && !up.Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP) {
+                up.Anonymous.ki.dwFlags |= KEYEVENTF_KEYUP;
+            } else if up.r#type == INPUT_MOUSE && up.Anonymous.mi.dwFlags.contains(MOUSEEVENTF_LEFTDOWN) {
+                up.Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            } else if up.r#type == INPUT_MOUSE && up.Anonymous.mi.dwFlags.contains(MOUSEEVENTF_RIGHTDOWN) {
+                up.Anonymous.mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+            } else {
+                continue;
+            }
+            SendInput(&[up], size_of::<INPUT>() as i32);
+        }
+    }
+    Err("Windows did not take the input".into())
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, amount: i32) -> INPUT {
@@ -498,7 +544,7 @@ fn is_at(x: f64, y: f64) -> bool {
     unsafe { GetCursorPos(&mut at) }.is_ok() && (at.x, at.y) == (x as i32, y as i32)
 }
 
-pub fn click(x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+pub fn click(_app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     // SAFETY: reads a setting. With swapped buttons the right one is the main one.
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
     let (down, up) = if (kind == "right_click") != swapped { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
@@ -516,7 +562,7 @@ pub fn click(x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String
     Ok(())
 }
 
-pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     super::type_chunks(text, current, |s| {
         may_send()?;
         let events: Vec<INPUT> = match s {
@@ -532,8 +578,13 @@ pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result
     })
 }
 
-pub fn key(press: Press) -> Result<(), String> {
+pub fn key(_app: &str, press: &Press, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    current()?;
     may_send()?;
+    // SAFETY: reads the state of a key.
+    if press.held.iter().all(|vk| *vk == 0x10) && unsafe { GetKeyState(0x14) } & 1 != 0 {
+        return Err("Caps Lock is on; nothing was sent".into());
+    }
     let extra = if press.extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
     let mut events: Vec<INPUT> = press.held.iter().map(|vk| keyboard(*vk, 0, KEYBD_EVENT_FLAGS(0))).collect();
     events.extend([keyboard(press.vk, 0, extra), keyboard(press.vk, 0, extra | KEYEVENTF_KEYUP)]);
@@ -542,9 +593,21 @@ pub fn key(press: Press) -> Result<(), String> {
 }
 
 /// Windows counts in notches of 120; 100 pixels of an approved scroll are one.
-pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
+pub fn scroll(_app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    // With another setting the wheel goes to whatever has the keyboard. 2: to what is under the pointer.
+    let mut route = 0u32;
+    // SAFETY: this setting is one number.
+    let known = unsafe { SystemParametersInfoW(SPI_GETMOUSEWHEELROUTING, 0, Some((&mut route as *mut u32).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
+    if !known || route != 2 {
+        return Err("Windows does not send the wheel to the window under the pointer; nothing was sent".into());
+    }
     nothing_held()?;
     point_at(x, y)?;
+    current()?;
+    nothing_held()?;
+    if !is_at(x, y) {
+        return Err("the pointer was moved; the action was cancelled".into());
+    }
     let events: Vec<INPUT> = [(MOUSEEVENTF_WHEEL, -dy), (MOUSEEVENTF_HWHEEL, dx)].into_iter().filter(|(_, by)| *by != 0).map(|(flag, by)| mouse(flag, by * 6 / 5)).collect();
     if events.is_empty() { Ok(()) } else { send(&events) }
 }
@@ -568,7 +631,12 @@ pub fn key_for(c: char) -> Option<u16> {
     let mut units = [0u16; 2];
     let [unit] = c.encode_utf16(&mut units) else { return None };
     // SAFETY: a character and a layout.
-    let found = unsafe { VkKeyScanExW(*unit, layout()?) };
+    let layout = layout()?;
+    let found = unsafe { VkKeyScanExW(*unit, layout) };
+    // A dead key writes nothing by itself and changes the next letter.
+    if unsafe { MapVirtualKeyExW(found as u32 & 0xFF, MAPVK_VK_TO_CHAR, Some(layout)) } & 0x8000_0000 != 0 {
+        return None;
+    }
     // The high byte names the modifiers it needs; -1 is no key at all.
     (found >> 8 == 0).then_some(found as u16 & 0xFF)
 }

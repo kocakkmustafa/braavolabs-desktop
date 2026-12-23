@@ -21,7 +21,7 @@ use crate::computer_platform::{current_os, Os};
 use crate::computer_review::{Element, NO_KEY};
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::protocol::{randr, res, screensaver, xkb, xproto::*, xtest};
+use x11rb::protocol::{composite, randr, res, screensaver, xkb, xproto::*, xtest};
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
@@ -40,7 +40,6 @@ const MOTION: u8 = 6;
 struct X {
     c: RustConnection,
     root: Window,
-    number: usize,
 }
 
 /// A window of a program, and the outermost one around it, which is often the frame of the desktop.
@@ -50,15 +49,31 @@ struct Top {
     outer: Window,
 }
 
+/// What a click meets: compared before the last look and again with the server held.
+#[derive(PartialEq)]
+struct Aim {
+    outer: Window,
+    client: Window,
+    place: (f64, f64, f64, f64),
+}
+
 impl X {
     /// Only for a session that is X11 itself: under Wayland an X server sees only some of the windows.
     fn open() -> Option<X> {
         if current_os() != Os::LinuxX11 {
             return None;
         }
+        // A display of another machine names the processes of that machine.
+        if !std::env::var("DISPLAY").is_ok_and(|d| d.starts_with(':') || d.starts_with("unix")) {
+            return None;
+        }
         let (c, number) = x11rb::connect(None).ok()?;
+        // An app can be started without the variables that tell of a Wayland session.
+        if c.query_extension(b"XWAYLAND").ok()?.reply().ok()?.present {
+            return None;
+        }
         let root = c.setup().roots.get(number)?.root;
-        Some(X { c, root, number })
+        Some(X { c, root })
     }
 
     fn atom(&self, name: &str) -> Option<Atom> {
@@ -120,6 +135,36 @@ impl X {
         let child = self.c.translate_coordinates(self.root, self.root, x, y).ok()?.reply().ok()?.child;
         (child != NONE).then_some(child)
     }
+    /// What a click at this point meets now. None when it is no window of `app`, or when a window of
+    /// another program lies in it there.
+    fn aim(&self, app: &str, x: i16, y: i16) -> Option<Aim> {
+        let outer = self.hit(x, y)?;
+        let client = self.top(outer).client?;
+        let pid = self.pid(client)?;
+        let mut deepest = client;
+        for _ in 0..32 {
+            match self.c.translate_coordinates(self.root, deepest, x, y).ok()?.reply().ok()?.child {
+                NONE => break,
+                child => deepest = child,
+            }
+        }
+        (self.pid(deepest) == Some(pid) && app_of(pid)?.0 == app).then_some(Aim { outer, client, place: self.place(client)? })
+    }
+    /// The window in front that also has the keyboard, and its process.
+    fn front(&self) -> Option<(Window, u32)> {
+        let active = self.active()?;
+        let focus = self.c.get_input_focus().ok()?.reply().ok()?.focus;
+        // 0 and 1 are "nothing" and "whatever is under the pointer".
+        if focus <= 1 || self.client_around(focus) != Some(active) {
+            return None;
+        }
+        // A window of another program inside this one has the keyboard for itself.
+        let pid = self.pid(active)?;
+        (self.pid(focus) == Some(pid)).then_some((active, pid))
+    }
+    fn front_of(&self, app: &str) -> Option<(Window, u32)> {
+        self.front().filter(|(_, pid)| app_of(*pid).is_some_and(|(id, _)| id == app))
+    }
     fn active(&self) -> Option<Window> {
         self.number_of(self.root, "_NET_ACTIVE_WINDOW").filter(|w| *w != NONE)
     }
@@ -164,6 +209,10 @@ impl X {
     /// All windows on the screen, front to back. A frame follows the program's window in it: what is on
     /// the frame of another window is covered too.
     fn windows(&self) -> Vec<WindowInfo> {
+        self.windows_and(false)
+    }
+    /// `overlays`: also the see-through ones over the whole screen. Their pixels are in a picture of it.
+    fn windows_and(&self, overlays: bool) -> Vec<WindowInfo> {
         let order = self.outer();
         let whole = self.place(self.root);
         let mut out = Vec::new();
@@ -186,12 +235,24 @@ impl X {
                 let hit = self.hit((info.width / 2.0) as i16, (info.height / 2.0) as i16);
                 hit.map_or(true, |hit| order.iter().position(|w| *w == hit).is_some_and(|below| below > at))
             };
-            if !(top.client.is_none() && over_all && below()) {
+            if overlays || !(top.client.is_none() && over_all && below()) {
                 out.push(info);
             }
         }
         out.retain(|w| w.width > 0.0 && w.height > 0.0);
         out
+    }
+
+    /// The picture a compositor keeps of the outermost window around `client`, where `client` lies in it,
+    /// and that window. None when the server keeps none: a claim to be a compositor is not enough.
+    fn own_picture(&self, client: Window) -> Option<(u32, i16, i16, Window)> {
+        composite::query_version(&self.c, 0, 2).ok()?.reply().ok()?;
+        let outer = self.outer().into_iter().find(|w| self.top(*w).client == Some(client))?;
+        let picture = self.c.generate_id().ok()?;
+        composite::name_window_pixmap(&self.c, outer, picture).ok()?.check().ok()?;
+        let at = self.c.translate_coordinates(client, outer, 0, 0).ok()?.reply().ok()?;
+        let border = i16::try_from(self.c.get_geometry(outer).ok()?.reply().ok()?.border_width).ok()?;
+        Some((picture, at.dst_x.checked_add(border)?, at.dst_y.checked_add(border)?, outer))
     }
 
     /// Nobody holds the keyboard or the pointer. Asked with a window that is never shown: the server
@@ -261,16 +322,20 @@ impl X {
     }
 
     fn press(&self, press: &Press) -> Result<(), String> {
-        for code in &press.held {
-            self.fake(PRESS, *code, 0, 0)?;
+        let mut down = Vec::new();
+        let mut done = Ok(());
+        for code in press.held.iter().chain([&press.code]) {
+            done = self.fake(PRESS, *code, 0, 0);
+            if done.is_err() {
+                break;
+            }
+            down.push(*code);
         }
-        let sent = self.fake(PRESS, press.code, 0, 0);
         // What went down comes up again, whatever happened between.
-        let mut up = self.fake(RELEASE, press.code, 0, 0);
-        for code in press.held.iter().rev() {
-            up = self.fake(RELEASE, *code, 0, 0).and(up);
+        for code in down.iter().rev() {
+            done = self.fake(RELEASE, *code, 0, 0).and(done);
         }
-        sent.and(up)
+        done
     }
 }
 
@@ -279,7 +344,7 @@ fn bits(mods: ModMask) -> u8 {
 }
 
 fn ready() -> bool {
-    X::open().is_some_and(|x| x.ready())
+    X::open().is_some_and(|x| x.ready()) && tree::session_here()
 }
 
 /// X11 has no permission of its own for input or captures; the allowed apps are the only consent.
@@ -371,23 +436,16 @@ pub fn bring_forward(app: &str) -> bool {
 
 // ── focus ───────────────────────────────────────────────────────────────────
 
-/// The window in front that also has the keyboard, and its process.
 fn front() -> Option<(Window, u32)> {
-    let x = X::open()?;
-    let active = x.active()?;
-    let focus = x.c.get_input_focus().ok()?.reply().ok()?.focus;
-    // 0 and 1 are "nothing" and "whatever is under the pointer".
-    if focus <= 1 || x.client_around(focus) != Some(active) {
-        return None;
-    }
-    Some((active, x.pid(active)?))
+    X::open()?.front()
 }
 
 pub fn focused_is_secure() -> bool {
     !accessibility_granted() || focused_secure().unwrap_or(true)
 }
 pub fn focused_secure() -> Option<bool> {
-    tree::focused(front()?.1).map(|f| f.password)
+    // A tree that names only the window does not say which field in it has the keyboard.
+    tree::focused(front()?.1).filter(|f| !f.window).map(|f| f.password)
 }
 pub fn system_focus() -> Option<Element> {
     tree::focused(front()?.1).map(|f| f.element)
@@ -440,28 +498,30 @@ fn overlap(a: &WindowInfo, b: &WindowInfo) -> bool {
 pub fn supervised_frame(id: u32) -> Option<Vec<u8>> {
     let x = X::open().filter(|x| id != 0 && x.ready())?;
     let look = |x: &X| -> Option<(Vec<WindowInfo>, WindowInfo)> {
-        let windows = x.windows();
+        let windows = x.windows_and(true);
         let window = windows.iter().find(|w| w.id == id)?.clone();
         Some((windows, window))
     };
     let (windows, win) = look(&x)?;
-    // With a compositor every window has a picture of its own. Without one the server reads the screen:
-    // then nothing may lie on top of the window, and all of it must be on a display.
-    let composed = x.atom(&format!("_NET_WM_CM_S{}", x.number)).and_then(|a| x.c.get_selection_owner(a).ok()?.reply().ok()).is_some_and(|r| r.owner != NONE);
+    // With a compositor the outermost window has a picture of its own, which the server gives only then.
+    // Without one the server reads the screen: then nothing may lie on top of the window.
+    let own = x.own_picture(id);
+    let composed = own.is_some();
     if !composed && windows.iter().take_while(|w| w.id != id).any(|w| overlap(w, &win)) {
         return None;
     }
+    let (from, at_x, at_y, seen) = own.unwrap_or((id, 0, 0, id));
     let (w, h) = (win.width as u32, win.height as u32);
     if !(1..=16_384).contains(&w) || !(1..=16_384).contains(&h) || u64::from(w) * u64::from(h) > 64_000_000 {
         return None;
     }
-    let shown = x.c.get_window_attributes(id).ok()?.reply().ok()?;
+    let shown = x.c.get_window_attributes(seen).ok()?.reply().ok()?;
     let setup = x.c.setup();
     let colours = setup.roots.iter().flat_map(|s| &s.allowed_depths).flat_map(|d| &d.visuals).find(|v| v.visual_id == shown.visual)?;
     if (colours.red_mask, colours.green_mask, colours.blue_mask) != (0xff_0000, 0xff00, 0xff) || setup.image_byte_order != ImageOrder::LSB_FIRST {
         return None;
     }
-    let image = x.c.get_image(ImageFormat::Z_PIXMAP, id, 0, 0, w as u16, h as u16, !0).ok()?.reply().ok()?;
+    let image = x.c.get_image(ImageFormat::Z_PIXMAP, from, at_x, at_y, w as u16, h as u16, !0).ok()?.reply().ok()?;
     let mut rgba = image.data;
     // Any other layout of the bytes has another length, or a depth that is not eight bits a colour.
     if !matches!(image.depth, 24 | 32) || rgba.len() != w as usize * h as usize * 4 {
@@ -523,12 +583,13 @@ fn may_send(x: &X) -> Result<(), String> {
     x.nothing_held()
 }
 
-pub fn click(x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+/// `current` says whether the approved window is still the one at the point. What is there is noted
+/// before that and must be the same when the server is held, so nothing can come between.
+pub fn click(app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let (px, py) = whole(x, y)?;
     let server = X::open().ok_or(BUSY)?;
+    let aim = server.aim(app, px, py).ok_or(COVERED)?;
     current()?;
-    // Whoever gets a click there now must still get it after the pointer moved.
-    let whose = server.hit(px, py).ok_or(COVERED)?;
     let button = physical(&server, if kind == "right_click" { 3 } else { 1 })?;
     may_send(&server)?;
     server.fake(MOTION, 0, px, py)?;
@@ -539,7 +600,7 @@ pub fn click(x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String
             if server.at() != Some((px, py)) {
                 return Err("the pointer was moved; the action was cancelled".into());
             }
-            if server.hit(px, py) != Some(whose) {
+            if server.aim(app, px, py).as_ref() != Some(&aim) {
                 return Err(COVERED.into());
             }
             let down = server.fake(BUTTON_PRESS, button, 0, 0);
@@ -571,8 +632,11 @@ fn keys_of(board: &Board, c: char) -> Option<Press> {
     }
 }
 
-pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+/// The window with the keyboard is noted before `current` judges it, and must be the same when the server
+/// is held. The field in it is not asked again there: the app cannot answer while the server is held.
+pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let x = X::open().ok_or(BUSY)?;
+    let front = x.front_of(app).ok_or(crate::computer_review::MOVED)?;
     // All of it or nothing: a text this keyboard cannot write is not begun.
     let board = x.board().ok_or(NO_KEY)?;
     if text.chars().any(|c| keys_of(&board, c).is_none()) {
@@ -581,6 +645,9 @@ pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result
     super::type_chunks(text, current, |part| {
         x.alone(|| {
             may_send(&x)?;
+            if x.front_of(app) != Some(front) {
+                return Err(crate::computer_review::MOVED.into());
+            }
             // The layout can change between two parts.
             let board = x.board().ok_or(NO_KEY)?;
             let part = if part == "\r\n" { "\n" } else { part };
@@ -592,22 +659,31 @@ pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result
     })
 }
 
-/// The keys of an approved combination in the layout that is active now.
-pub fn keys_for(wanted: &crate::computer_keys::Wanted) -> Option<Press> {
+/// Whether the layout that is active now has the keys of an approved combination.
+pub fn has_keys(wanted: &crate::computer_keys::Wanted) -> bool {
+    X::open().and_then(|x| x.board()).is_some_and(|board| keys_for(&board, wanted).is_some())
+}
+
+fn keys_for(board: &Board, wanted: &crate::computer_keys::Wanted) -> Option<Press> {
     use crate::computer_keys::Name;
     let mods = [(wanted.ctrl, CONTROL), (wanted.alt, ALT), (wanted.shift, SHIFT)].iter().filter(|(on, _)| *on).fold(0, |all, (_, bit)| all | bit);
-    let board = X::open()?.board()?;
     match wanted.key {
         Name::Sym(sym) => board.combination(mods, |s| s == sym),
         Name::Char(c) => board.combination(mods, |s| !(0xff80..=0xffb9).contains(&s) && character(s) == Some(c)),
     }
 }
 
-pub fn key(press: Press) -> Result<(), String> {
+pub fn key(app: &str, wanted: &crate::computer_keys::Wanted, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let x = X::open().ok_or(BUSY)?;
+    let front = x.front_of(app).ok_or(crate::computer_review::MOVED)?;
+    current()?;
     x.alone(|| {
         may_send(&x)?;
-        x.press(&press)
+        if x.front_of(app) != Some(front) {
+            return Err(crate::computer_review::MOVED.into());
+        }
+        // The layout can have changed since the combination was looked up.
+        x.press(&keys_for(&x.board().ok_or(NO_KEY)?, wanted).ok_or(NO_KEY)?)
     })
 }
 
@@ -617,14 +693,15 @@ pub fn notches(dx: i32, dy: i32) -> Vec<(u8, u32)> {
     [(if dy < 0 { 4 } else { 5 }, count(dy)), (if dx < 0 { 6 } else { 7 }, count(dx))].into_iter().filter(|(_, n)| *n != 0).collect()
 }
 
-pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
+pub fn scroll(app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let (px, py) = whole(x, y)?;
     let server = X::open().ok_or(BUSY)?;
-    let whose = server.hit(px, py).ok_or(COVERED)?;
+    let aim = server.aim(app, px, py).ok_or(COVERED)?;
+    current()?;
     server.alone(|| {
         may_send(&server)?;
         server.fake(MOTION, 0, px, py)?;
-        if server.at() != Some((px, py)) || server.hit(px, py) != Some(whose) {
+        if server.at() != Some((px, py)) || server.aim(app, px, py).as_ref() != Some(&aim) {
             return Err(COVERED.into());
         }
         for (button, times) in notches(dx, dy) {

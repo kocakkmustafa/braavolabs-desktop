@@ -5333,13 +5333,23 @@ fn open_release_page(url: String) -> Result<(), String> {
     external::open_in_browser(&url)
 }
 
+// Only macOS has permissions of its own; elsewhere these are the answers for a locked screen.
+#[cfg(target_os = "macos")]
+const NO_CAPTURE: &str = "Screen Recording is not allowed for Braavolabs yet (System Settings → Privacy & Security)";
+#[cfg(target_os = "macos")]
+const NO_INPUT: &str = "Accessibility is not allowed for Braavolabs yet (System Settings → Privacy & Security)";
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const NO_CAPTURE: &str = "the screen is locked or another program holds it; nothing was done";
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const NO_INPUT: &str = NO_CAPTURE;
+
 #[tauri::command]
 fn computer_open_settings(pane: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         computer::host::open_settings(&pane)
     }
-    #[cfg(not(native_computer))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = pane;
         Err(computer_platform::unsupported_message(computer_platform::current_os()))
@@ -5925,8 +5935,10 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             let in_front = || -> Result<(), String> {
                 if background { return Ok(()); } // computer_focus has its own guard
                 if host::frontmost().map_or(true, |(id, _)| id != target) { return Err(format!("{target} is no longer in front")); }
-                if op_owned == "type" && host::focused_secure().unwrap_or(signed) { return Err("typing into a password field is refused".into()); }
-                if op_owned == "key" && signed && host::focused_secure() == Some(true) { return Err("a key in a password field is refused".into()); }
+                if op_owned == "type" && host::focused_secure().unwrap_or(signed || !cfg!(target_os = "macos")) { return Err("typing into a password field is refused".into()); }
+                // A single character is text too; off macOS a tree often names no field at all.
+                let writes = !cfg!(target_os = "macos") && value.as_deref().is_some_and(|v| v.strip_prefix("shift+").unwrap_or(v).chars().count() == 1);
+                if op_owned == "key" && signed && host::focused_secure().unwrap_or(writes) { return Err("a key in a password field is refused".into()); }
                 Ok(())
             };
             // A signed text, keys or a scroll go only where the person was shown: all of it before the
@@ -6067,7 +6079,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                     in_front()?;
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.key(press)?;
+                    // On Windows and Linux the driver asks this again, bound to the window it sends to.
+                    deliver.key(press, || { in_front()?; exact_place() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
@@ -6086,7 +6099,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), || { in_front()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }
@@ -6178,10 +6191,10 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
     #[cfg(native_computer)]
     {
         if kind == "computer.read" && !computer::host::screen_granted() {
-            return Err("Screen Recording is not allowed for Braavolabs yet (System Settings → Privacy & Security)".into());
+            return Err(NO_CAPTURE.into());
         }
         if kind == "computer.interact" && !computer::host::accessibility_granted() {
-            return Err("Accessibility is not allowed for Braavolabs yet (System Settings → Privacy & Security)".into());
+            return Err(NO_INPUT.into());
         }
     }
     // 3. Token, bound exactly as computerActionToGate minted it.

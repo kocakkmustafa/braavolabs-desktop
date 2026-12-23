@@ -23,7 +23,7 @@ const NAMES: ReadonlyArray<readonly [RegExp, string]> = [
   [/الـ Mac(?![A-Za-z])/g, "الكمبيوتر"], [/جهاز Mac(?![A-Za-z])/g, "جهاز الكمبيوتر"], // ar
   [/Mac’teki/g, "bilgisayardaki"], [/Mac’ten/g, "bilgisayardan"], [/Mac’te/g, "bilgisayarda"], // tr
   [/Mac’in/g, "bilgisayarın"], [/Mac’i/g, "bilgisayarı"], [/([Bb]u) Mac(?![A-Za-z’])/g, "$1 bilgisayar"],
-  [/Macu(?![a-z])/g, "komputerze"], [/Maca(?![a-z])/g, "komputera"], [/([Tt]en) Mac(?![A-Za-z])/g, "$1 komputer"], // pl
+  [/na tego Maca(?![a-z])/g, "na ten komputer"], [/Macu(?![a-z])/g, "komputerze"], [/Maca(?![a-z])/g, "komputera"], [/([Tt]en) Mac(?![A-Za-z])/g, "$1 komputer"], // pl
   [/Mac을/g, "PC를"], [/Mac이/g, "PC가"], [/Mac은/g, "PC는"], // ko
   [/Macs(?![A-Za-z])/g, "PCs"], // de
   [/(?<![A-Za-z])Mac(?![A-Za-z])/g, "PC"],

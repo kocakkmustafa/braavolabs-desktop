@@ -79,27 +79,27 @@ pub use mac::Deliver;
 
 /// Windows and Linux keep no focus for an app that is not in front, so a step there is done in front or not at all.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-pub struct Deliver(());
+pub struct Deliver(String);
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl Deliver {
-    pub fn begin(_target: &str, _session: &str, background: bool, _op: &str, _value: Option<&str>) -> Result<Deliver, String> {
-        if background { Err(crate::computer_review::NOT_BEHIND.into()) } else { Ok(Deliver(())) }
+    pub fn begin(target: &str, _session: &str, background: bool, _op: &str, _value: Option<&str>) -> Result<Deliver, String> {
+        if background { Err(crate::computer_review::NOT_BEHIND.into()) } else { Ok(Deliver(target.to_string())) }
     }
     pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
         crate::computer::host::window_point(target, captured, size, x, y)
     }
     pub fn click(&self, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::click(x, y, kind, current)
+        crate::computer::host::click(&self.0, x, y, kind, current)
     }
     pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::type_text(text, current)
+        crate::computer::host::type_text(&self.0, text, current)
     }
-    pub fn key(&self, press: crate::computer_keys::Press) -> Result<(), String> {
-        crate::computer::host::key(press)
+    pub fn key(&self, press: crate::computer_keys::Press, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::key(&self.0, &press, current)
     }
-    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
-        crate::computer::host::scroll(x, y, dx, dy)
+    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::scroll(&self.0, x, y, dx, dy, current)
     }
     pub fn focused_is_secure(&self) -> bool {
         crate::computer::host::focused_is_secure()
@@ -228,7 +228,7 @@ mod mac {
             })
         }
 
-        pub fn key(&self, press: crate::computer_keys::Press) -> Result<(), String> {
+        pub fn key(&self, press: crate::computer_keys::Press, _current: impl Fn() -> Result<(), String>) -> Result<(), String> {
             let Deliver::Pid(bg) = self else { return host::key(press) };
             for down in [true, false] {
                 bg.post(&host::key_event(press, down)?)?;
@@ -236,7 +236,7 @@ mod mac {
             Ok(())
         }
 
-        pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
+        pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, _current: impl Fn() -> Result<(), String>) -> Result<(), String> {
             let Deliver::Pid(bg) = self else { return host::scroll(x, y, dx, dy) };
             let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, -dy, -dx, 0).map_err(|_| "scroll event")?;
             e.set_flags(CGEventFlags::empty());

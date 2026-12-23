@@ -138,12 +138,13 @@ pub struct Wanted {
     pub key: Name,
 }
 #[cfg(target_os = "linux")]
-pub type Press = crate::computer_board::Press;
+pub type Press = Wanted;
 
 /// What an approved combination means on Linux. Refused there, because the desktop takes it for itself or
 /// it means another thing than on the keyboard of the words: cmd (the Super key), "delete" (backspace on a
 /// Mac), ctrl with alt (a terminal, another desktop, the end of the session), alt with Tab, Escape or
-/// Space, alt with an F key but F4 (alt+F2 starts programs), ctrl+Escape, and ctrl with F1 to F4.
+/// Space, alt with ` (another window) or forward delete (removes a workspace), alt with an F key but F4
+/// (alt+F2 starts programs), ctrl+Escape, and ctrl with an F key (workspaces, overviews).
 #[cfg(any(test, target_os = "linux"))]
 pub fn wanted(combo: &str) -> Result<Wanted, &'static str> {
     if !is_signed_combo(combo) {
@@ -156,8 +157,8 @@ pub fn wanted(combo: &str) -> Result<Wanted, &'static str> {
     if flags & CMD != 0
         || name == "delete"
         || ctrl && alt
-        || alt && (matches!(name, "tab" | "escape" | "space") || f.is_some_and(|n| n != 4))
-        || ctrl && (name == "escape" || f.is_some_and(|n| n <= 4))
+        || alt && (matches!(name, "tab" | "escape" | "space" | "`" | "forwarddelete") || f.is_some_and(|n| n != 4))
+        || ctrl && (name == "escape" || f.is_some())
     {
         return Err(NO_KEY);
     }
@@ -179,7 +180,8 @@ pub fn look_up(_app: &tauri::AppHandle, combo: &str, _background: bool) -> Resul
     if needs_plain_layout(combo) && !host::plain_layout() {
         return Err(INPUT_METHOD.into());
     }
-    Ok(host::keys_for(&wanted(combo)?).ok_or(NO_KEY)?)
+    let wanted = wanted(combo)?;
+    if host::has_keys(&wanted) { Ok(wanted) } else { Err(NO_KEY.into()) }
 }
 
 #[cfg(target_os = "windows")]
@@ -322,7 +324,7 @@ mod tests {
         assert_eq!(wanted("alt+f4"), want(false, true, false, Name::Sym(0xffc1)));
         assert_eq!(wanted("f"), want(false, false, false, Name::Char('f')));
         assert_eq!(wanted("return"), want(false, false, false, Name::Sym(0xff0d)));
-        for combo in ["cmd+s", "delete", "ctrl+delete", "ctrl+alt+e", "ctrl+alt+left", "alt+tab", "alt+shift+tab", "alt+escape", "alt+space", "alt+f2", "ctrl+escape", "ctrl+f1", "ctrl+space",
+        for combo in ["cmd+s", "delete", "ctrl+delete", "ctrl+alt+e", "ctrl+alt+left", "alt+tab", "alt+shift+tab", "alt+escape", "alt+space", "alt+`", "alt+forwarddelete", "alt+f2", "ctrl+escape", "ctrl+f1", "ctrl+f8", "ctrl+space",
             "ctrl+.", "shift+ctrl+a", "", "ctrl"] {
             assert_eq!(wanted(combo), Err(NO_KEY), "{combo}");
         }

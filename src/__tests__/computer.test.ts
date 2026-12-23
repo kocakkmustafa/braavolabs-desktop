@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BLOCKED_APPS, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys,
+  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys,
   type ComputerAction, type ComputerDriver,
 } from "../computer";
 import { classifyAction, createMemoryGovernance } from "../governance";
@@ -33,11 +33,12 @@ describe("never-controllable apps", () => {
     expect(BLOCKED_PROGRAMS.length).toBeGreaterThan(50);
     expect(programs("BLOCKED_PROGRAMS")).toEqual([...BLOCKED_PROGRAMS]);
     expect(programs("BROWSER_PROGRAMS")).toEqual([...BROWSER_PROGRAMS]);
+    expect(programs("BLOCKED_FAMILIES")).toEqual([...BLOCKED_FAMILIES]);
   });
 
   it("knows the programs of Windows and Linux by their file name", () => {
     const id = (system: string, file: string) => ({ bundleId: `${system}.${file}.0123456789abcdef01234567` });
-    for (const app of [id("win", "cmd.exe"), id("win", "PowerShell.exe"), id("win", "python3.12.exe"), id("linux", "xterm"), id("linux", "python3.12"), id("linux", "gnome-terminal-server")]) {
+    for (const app of [id("win", "cmd.exe"), id("win", "PowerShell.exe"), id("win", "python3.12.exe"), id("win", "python3.13t.exe"), id("linux", "xterm"), id("linux", "python3.12"), id("linux", "gnome-terminal-server")]) {
       expect(blockedReason(app), app.bundleId).toMatch(/cannot be controlled/);
     }
     for (const app of [id("win", "chrome.exe"), id("linux", "firefox-esr")]) expect(blockedReason(app), app.bundleId).toMatch(/Braavo browser/);

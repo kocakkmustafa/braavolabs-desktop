@@ -4,7 +4,7 @@
 //! switched on for a program that keeps it off.
 
 use crate::computer_review::Element;
-use gio::glib::{ToVariant, Variant};
+use gio::glib::{ToVariant, Variant, VariantTy};
 use gio::prelude::*;
 use gio::{BusType, Cancellable, DBusCallFlags, DBusConnection, DBusConnectionFlags};
 use std::time::{Duration, Instant};
@@ -43,9 +43,41 @@ struct Tree {
     until: Instant,
 }
 
-fn call(bus: &DBusConnection, to: &Node, interface: &str, method: &str, with: Option<&Variant>, until: Instant) -> Option<Variant> {
+fn call(bus: &DBusConnection, to: &Node, interface: &str, method: &str, with: Option<&Variant>, answer: &str, until: Instant) -> Option<Variant> {
+    // An answer of another type is an error here, so no program can send one that breaks the reading.
+    let answer = VariantTy::new(answer).ok()?;
     let left = until.checked_duration_since(Instant::now())?.as_millis().clamp(1, 1_000) as i32;
-    bus.call_sync(Some(&to.0), &to.1, interface, method, with, None, DBusCallFlags::NONE, left, None::<&Cancellable>).ok()
+    bus.call_sync(Some(&to.0), &to.1, interface, method, with, Some(answer), DBusCallFlags::NONE, left, None::<&Cancellable>).ok()
+}
+
+/// Ends what has no time limit of its own, the connecting, after TIME.
+struct Limit(Cancellable, #[allow(dead_code)] std::sync::mpsc::Sender<()>); // dropped: the timer ends
+impl Limit {
+    fn start() -> Limit {
+        let (keep, gone) = std::sync::mpsc::channel::<()>();
+        let stop = Cancellable::new();
+        let timer = stop.clone();
+        std::thread::spawn(move || {
+            if gone.recv_timeout(TIME) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                timer.cancel();
+            }
+        });
+        Limit(stop, keep)
+    }
+}
+
+/// False when the login service says that this session is locked or not the one on the screen: a lock on
+/// another terminal holds nothing in this X server. A computer without that service has no such answer.
+pub fn session_here() -> bool {
+    let until = Instant::now() + TIME;
+    let limit = Limit::start();
+    let Ok(system) = gio::bus_get_sync(BusType::System, Some(&limit.0)) else { return true };
+    let session = Node("org.freedesktop.login1".into(), "/org/freedesktop/login1/session/auto".into());
+    let says = |name: &str| {
+        let with = ("org.freedesktop.login1.Session", name).to_variant();
+        call(&system, &session, "org.freedesktop.DBus.Properties", "Get", Some(&with), "(v)", until)?.try_child_value(0)?.as_variant()?.get::<bool>()
+    };
+    says("Active") != Some(false) && says("LockedHint") != Some(true)
 }
 
 fn node(pair: &Variant) -> Option<Node> {
@@ -56,27 +88,28 @@ fn node(pair: &Variant) -> Option<Node> {
 impl Tree {
     fn open() -> Option<Tree> {
         let until = Instant::now() + TIME;
-        let session = gio::bus_get_sync(BusType::Session, None::<&Cancellable>).ok()?;
-        let address = call(&session, &Node("org.a11y.Bus".into(), "/org/a11y/bus".into()), "org.a11y.Bus", "GetAddress", None, until)?.get::<(String,)>()?.0;
+        let limit = Limit::start();
+        let session = gio::bus_get_sync(BusType::Session, Some(&limit.0)).ok()?;
+        let address = call(&session, &Node("org.a11y.Bus".into(), "/org/a11y/bus".into()), "org.a11y.Bus", "GetAddress", None, "(s)", until)?.get::<(String,)>()?.0;
         let flags = DBusConnectionFlags::AUTHENTICATION_CLIENT | DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
-        let bus = DBusConnection::for_address_sync(&address, flags, None, None::<&Cancellable>).ok()?;
+        let bus = DBusConnection::for_address_sync(&address, flags, None, Some(&limit.0)).ok()?;
         Some(Tree { bus, until })
     }
-    fn ask(&self, of: &Node, method: &str, with: Option<&Variant>) -> Option<Variant> {
-        call(&self.bus, of, ACCESSIBLE, method, with, self.until)
+    fn ask(&self, of: &Node, method: &str, answer: &str) -> Option<Variant> {
+        call(&self.bus, of, ACCESSIBLE, method, None, answer, self.until)
     }
     fn word(&self, of: &Node, method: &str) -> Option<String> {
-        self.ask(of, method, None)?.get::<(String,)>().map(|(w,)| w).filter(|w| !w.trim().is_empty())
+        self.ask(of, method, "(s)")?.get::<(String,)>().map(|(w,)| w).filter(|w| !w.trim().is_empty())
     }
     fn name(&self, of: &Node) -> Option<String> {
         let with = (ACCESSIBLE, "Name").to_variant();
-        let value = call(&self.bus, of, "org.freedesktop.DBus.Properties", "Get", Some(&with), self.until)?.try_child_value(0)?;
+        let value = call(&self.bus, of, "org.freedesktop.DBus.Properties", "Get", Some(&with), "(v)", self.until)?.try_child_value(0)?;
         value.as_variant()?.str().map(str::to_string).filter(|n| !n.trim().is_empty())
     }
     /// Its own name, or the one of the text that stands beside it.
     fn label(&self, of: &Node) -> String {
         let beside = || {
-            let set = self.ask(of, "GetRelationSet", None)?.try_child_value(0)?;
+            let set = self.ask(of, "GetRelationSet", "(a(ua(so)))")?.try_child_value(0)?;
             let relation = set.iter().find(|r| r.child_value(0).get::<u32>() == Some(LABELLED_BY))?;
             let target = relation.child_value(1).iter().next()?;
             self.name(&node(&target)?)
@@ -85,7 +118,7 @@ impl Tree {
     }
     fn pid(&self, of: &Node) -> Option<u32> {
         let bus = Node(DBUS.into(), "/org/freedesktop/DBus".into());
-        call(&self.bus, &bus, DBUS, "GetConnectionUnixProcessID", Some(&(of.0.as_str(),).to_variant()), self.until)?.get::<(u32,)>().map(|(pid,)| pid)
+        call(&self.bus, &bus, DBUS, "GetConnectionUnixProcessID", Some(&(of.0.as_str(),).to_variant()), "(u)", self.until)?.get::<(u32,)>().map(|(pid,)| pid)
     }
 }
 
@@ -98,11 +131,11 @@ trait Look {
 impl Look for Tree {
     type Node = Node;
     fn states(&self, of: &Node) -> Option<u64> {
-        let (words,) = self.ask(of, "GetState", None)?.get::<(Vec<u32>,)>()?;
+        let (words,) = self.ask(of, "GetState", "(au)")?.get::<(Vec<u32>,)>()?;
         Some(u64::from(*words.first()?) | u64::from(words.get(1).copied().unwrap_or(0)) << 32)
     }
     fn children(&self, of: &Node) -> Option<Vec<Node>> {
-        let all = self.ask(of, "GetChildren", None)?.try_child_value(0)?;
+        let all = self.ask(of, "GetChildren", "(a(so))")?.try_child_value(0)?;
         Some(all.iter().filter_map(|pair| node(&pair)).collect())
     }
 }
@@ -153,7 +186,7 @@ pub fn focused(pid: u32) -> Option<Focused> {
     }
     let [window] = &active[..] else { return None };
     let at = innermost(&tree, window.clone())?;
-    let role = tree.ask(&at, "GetRole", None)?.get::<(u32,)>()?.0;
+    let role = tree.ask(&at, "GetRole", "(u)")?.get::<(u32,)>()?.0;
     Some(Focused {
         element: Element(format!("{} {}", at.0, at.1)),
         password: role == PASSWORD_TEXT,
@@ -167,14 +200,15 @@ pub fn focused(pid: u32) -> Option<Focused> {
 /// the session was set up with counts as active.
 pub fn plain_layout() -> bool {
     let until = Instant::now() + TIME;
-    let Ok(session) = gio::bus_get_sync(BusType::Session, None::<&Cancellable>) else { return false };
+    let limit = Limit::start();
+    let Ok(session) = gio::bus_get_sync(BusType::Session, Some(&limit.0)) else { return false };
     let runs = |name: &str| {
         let bus = Node(DBUS.into(), "/org/freedesktop/DBus".into());
-        call(&session, &bus, DBUS, "NameHasOwner", Some(&(name,).to_variant()), until).and_then(|r| r.get::<(bool,)>()).map_or(true, |(on,)| on)
+        call(&session, &bus, DBUS, "NameHasOwner", Some(&(name,).to_variant()), "(b)", until).and_then(|r| r.get::<(bool,)>()).map_or(true, |(on,)| on)
     };
     if runs("org.fcitx.Fcitx5") {
         let fcitx = Node("org.fcitx.Fcitx5".into(), "/controller".into());
-        let now = call(&session, &fcitx, "org.fcitx.Fcitx.Controller1", "CurrentInputMethod", None, until).and_then(|r| r.get::<(String,)>());
+        let now = call(&session, &fcitx, "org.fcitx.Fcitx.Controller1", "CurrentInputMethod", None, "(s)", until).and_then(|r| r.get::<(String,)>());
         return now.is_some_and(|(name,)| name.starts_with("keyboard-"));
     }
     if runs("org.fcitx.Fcitx") || runs("org.fcitx.Fcitx-0") {
