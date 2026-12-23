@@ -43,7 +43,7 @@ impl Mac {
     fn showing(shown: Vec<u8>) -> Self {
         let state = ComputerState::default();
         let control = state.start("0").unwrap().control_id;
-        let frame = Preview { app: APP.into(), size: (64.0, 48.0), captured: Instant::now(), digest: Preview::fingerprint(&shown), title: note().window_title, picture: computer_frame::redacted(&shown, 1.0) };
+        let frame = Preview { app: APP.into(), size: (64.0, 48.0), captured: Instant::now(), digest: Preview::fingerprint(&shown), title: note().window_title, picture: computer_frame::redacted(&shown, 1.0), place: None };
         let taken = ComputerOut { ok: true, window_id: Some(3), points_width: Some(64.0), points_height: Some(48.0), frame: Some(frame), ..Default::default() };
         let revision = state.finish_action(&control, true, Ok(taken)).unwrap().revision.unwrap();
         Mac { state, control, on_screen: shown, clicks: 0, sent: vec![], behind: vec![], place: note(), revision }
