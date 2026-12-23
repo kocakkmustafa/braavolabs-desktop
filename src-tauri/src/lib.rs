@@ -5622,9 +5622,10 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                 "key" => {
                     let combo = value.as_deref().unwrap_or("");
                     let american = computer_keys::Press::american(combo).ok_or("unknown key combination")?;
-                    exact_place()?;
-                    // As late as possible: macOS can change the layout together with the window.
+                    // After the window came to the front: macOS can change the layout together with it.
                     let press = if signed { computer_keys::look_up(worker_app, combo)? } else { american };
+                    // The look-up may have waited for the main thread, so the place is read after it.
+                    exact_place()?;
                     current()?;
                     in_front()?;
                     begun.store(true, SeqCst);

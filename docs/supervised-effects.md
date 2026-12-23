@@ -120,8 +120,10 @@ Run the second form after every change of the contract on either side. The CI of
   it is that of the app's topmost window; with two windows of the same place and size these can be two
   windows, and the element decides where the input goes.
 - A key that gives its character only with shift (the digits of a French keyboard) or as an accent waiting for a
-  letter is refused, not pressed another way. An input method (Chinese, Japanese) that is composing gets the key
-  first and may make something else of it.
+  letter is refused, not pressed another way. So is a letter without cmd or ctrl while an input method (Chinese,
+  Japanese, Korean) is active, because the method would make something else of it. Whether such a method also
+  touches a typed text has not been tried on a real Mac.
+- A keyboard layout that changes in the moment between the look-up and the key is not noticed.
 - Between the last check and the key macOS sends there is a moment that nothing can lock. A window that takes
   the focus exactly then gets that part of the text.
 - An app that reports its focused field only while it is in front cannot be typed into: the place is then

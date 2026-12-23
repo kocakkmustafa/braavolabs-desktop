@@ -8,6 +8,8 @@ use crate::computer_review::NO_KEY;
 
 const CMD: u64 = 0x0010_0000;
 const SHIFT: u64 = 0x0002_0000;
+const CTRL: u64 = 0x0004_0000;
+const ALT: u64 = 0x0008_0000;
 
 /// What is sent: modifiers, the place on the keyboard, and the kind of keyboard it was looked up for.
 #[cfg(target_os = "macos")]
@@ -47,8 +49,17 @@ pub fn find(combo: &str, gives: impl Fn(u16, u64) -> Option<String>) -> Result<(
         .find(|code| {
             [0, CMD, SHIFT, CMD | SHIFT].iter().filter_map(|with| gives(*code, *with)).all(|other| !key_blocked(&format!("{modifiers}+{other}")))
         })
+        // With alt a key can be an accent that waits: it would change the letter after it.
+        .filter(|code| flags & ALT == 0 || flags & (CMD | CTRL) != 0 || gives(*code, flags & (ALT | SHIFT)).is_some())
         .map(|code| (flags, code))
         .ok_or(NO_KEY)
+}
+
+/// A plain letter goes to the input method (Korean, Japanese, Chinese) when one is active, which makes
+/// something else of it. With cmd or ctrl it is a shortcut, and a named key is itself.
+pub fn needs_plain_layout(combo: &str) -> bool {
+    let name = combo.rsplit_once('+').map_or(combo, |(_, name)| name);
+    name.chars().count() == 1 && !parse_combo(combo).is_some_and(|(flags, _)| flags & (CMD | CTRL) != 0)
 }
 
 /// Looks the key up on the main thread: macOS answers questions about the layout only there.
@@ -65,15 +76,18 @@ pub fn look_up(app: &tauri::AppHandle, combo: &str) -> Result<Press, String> {
 
 #[cfg(target_os = "macos")]
 pub mod mac {
-    use super::{find, Press};
+    use super::{find, needs_plain_layout, Press};
     use crate::computer_review::NO_KEY;
     use core_foundation::base::{CFType, CFTypeRef, TCFType};
     use core_foundation::data::{CFData, CFDataRef};
-    use core_foundation::string::CFStringRef;
+    use core_foundation::string::{CFString, CFStringRef};
 
     #[link(name = "Carbon", kind = "framework")]
     extern "C" {
         static kTISPropertyUnicodeKeyLayoutData: CFStringRef;
+        static kTISPropertyInputSourceType: CFStringRef;
+        static kTISTypeKeyboardLayout: CFStringRef;
+        fn TISCopyCurrentKeyboardInputSource() -> CFTypeRef;
         fn TISCopyCurrentKeyboardLayoutInputSource() -> CFTypeRef;
         fn TISGetInputSourceProperty(source: CFTypeRef, key: CFStringRef) -> CFTypeRef;
         fn LMGetKbdType() -> u8;
@@ -85,6 +99,9 @@ pub mod mac {
     pub fn active(combo: &str) -> Result<Press, &'static str> {
         // SAFETY: a Copy result is owned once; a Get result is retained while it is used.
         unsafe {
+            if needs_plain_layout(combo) && !plain_layout() {
+                return Err(NO_KEY);
+            }
             let source = TISCopyCurrentKeyboardLayoutInputSource();
             if source.is_null() {
                 return Err(NO_KEY);
@@ -92,6 +109,17 @@ pub mod mac {
             let source = CFType::wrap_under_create_rule(source);
             in_layout(combo, source.as_CFTypeRef(), LMGetKbdType())
         }
+    }
+
+    /// The person types with a keyboard layout itself, not with an input method on top of one.
+    unsafe fn plain_layout() -> bool {
+        let source = TISCopyCurrentKeyboardInputSource();
+        if source.is_null() {
+            return false;
+        }
+        let source = CFType::wrap_under_create_rule(source);
+        let kind = TISGetInputSourceProperty(source.as_CFTypeRef(), kTISPropertyInputSourceType);
+        !kind.is_null() && CFString::wrap_under_get_rule(kind as CFStringRef) == CFString::wrap_under_get_rule(kTISTypeKeyboardLayout)
     }
 
     /// # Safety
@@ -107,8 +135,8 @@ pub mod mac {
     }
 
     unsafe fn gives(layout: &CFData, board: u8, code: u16, flags: u64) -> Option<String> {
-        // Carbon's modifier bits: cmd 1, shift 2.
-        let held = u32::from(flags & super::CMD != 0) | u32::from(flags & super::SHIFT != 0) << 1;
+        // Carbon's modifier bits: cmd 1, shift 2, option 8.
+        let held = u32::from(flags & super::CMD != 0) | u32::from(flags & super::SHIFT != 0) << 1 | u32::from(flags & super::ALT != 0) << 3;
         let (mut dead, mut len, mut out) = (0u32, 0usize, [0u16; 8]);
         // Key down (0) with no options, so an accent that waits for a letter gives nothing.
         let err = UCKeyTranslate(layout.bytes().as_ptr(), code, 0, held, u32::from(board), 0, &mut dead, out.len(), &mut len, out.as_mut_ptr());
@@ -170,6 +198,19 @@ mod tests {
     }
 
     #[test]
+    fn an_accent_that_waits_and_an_input_method_are_no_key() {
+        // As on an American keyboard: alt+e is an accent for the next letter, alt+a is a letter.
+        let accent = |code: u16, flags: u64| if flags & ALT != 0 && code == key_code("e").unwrap() { None } else { board(&[])(code, flags) };
+        assert_eq!(find("alt+e", accent), Err(NO_KEY));
+        assert_eq!(find("alt+shift+e", accent), Err(NO_KEY));
+        assert_eq!(find("alt+a", accent), Ok((ALT, 0)));
+        assert_eq!(find("cmd+alt+e", accent).ok(), parse_combo("cmd+alt+e"), "a shortcut, no letter");
+        for (combo, plain) in [("a", true), ("shift+a", true), ("alt+a", true), ("cmd+a", false), ("ctrl+a", false), ("return", false), ("shift+tab", false)] {
+            assert_eq!(needs_plain_layout(combo), plain, "{combo}");
+        }
+    }
+
+    #[test]
     fn what_is_forbidden_stays_forbidden_after_the_look_up() {
         for combo in ["cmd+shift+q", "cmd+ctrl+q", "cmd+alt+shift+q", "cmd+space", "ctrl+space", "cmd+alt+escape"] {
             for layout in [&[][..], FRENCH, TURKISH] {
@@ -186,10 +227,10 @@ mod tests {
 
     /// Pressing needs a real keyboard, so the order is pinned in the source.
     #[test]
-    fn a_signed_key_is_looked_up_right_before_it_is_pressed() {
+    fn the_place_is_read_after_the_look_up_and_right_before_the_press() {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let key = lib.split_once("\nfn native_action(").unwrap().1.split_once("\"key\" => {").unwrap().1.split_once("deliver.key(press)").unwrap().0;
-        let order = ["exact_place()?;", "computer_keys::look_up(worker_app, combo)?", "current()?;", "in_front()?;", "begun.store(true"].map(|s| key.rfind(s).expect(s));
+        let order = ["computer_keys::look_up(worker_app, combo)?", "exact_place()?;", "current()?;", "in_front()?;", "begun.store(true"].map(|s| key.rfind(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         assert!(key.contains("if signed { computer_keys::look_up"));
     }

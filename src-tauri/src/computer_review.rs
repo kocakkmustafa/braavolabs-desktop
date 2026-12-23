@@ -257,6 +257,13 @@ pub(crate) mod tests {
         let scroll = after("                _ => {").split_once("deliver.scroll(").unwrap().0;
         let order = ["exact_place()?;", "current()?;", "if locate()? != (px, py)", "begun.store(true"].map(|s| scroll.rfind(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
+        // No key the person holds joins the input, and the title is that of the window with the focus.
+        let host = include_str!("computer.rs").replace("\r\n", "\n");
+        let body = |name: &str| host.split_once(&format!("pub fn {name}(")).unwrap().1.split_once("\n    }\n").unwrap().0.to_string();
+        assert!(body("type_text").find("e.set_flags(CGEventFlags::empty());").unwrap() < body("type_text").find("e.post(").unwrap());
+        assert_eq!(body("scroll").matches("set_flags(CGEventFlags::empty())").count(), 2);
+        assert!(body("focused_field").contains("ax_string(inside.as_CFTypeRef(), \"AXTitle\")"));
+        assert!(include_str!("computer_review.rs").contains("host::focused_field(&window).map(|(field, element, title)|"));
         // Shown to the main window only, and never written anywhere.
         assert!(lib.contains("emit_to(MAIN_WINDOW_LABEL, \"computer-step-review\""));
         assert!(!lib.contains("emit(\"computer-step-review\""));

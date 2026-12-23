@@ -305,7 +305,7 @@ mod tests {
         let d = Deliver::begin(&target, "smoke", true, "key", Some("return")).expect("target running");
         let win = host::target_window(&target).expect("window"); let (x, y) = d.window_point(&target, Some(win.id), None, 40.0, 40.0).expect("window point");
         d.click(x, y, "click", || Ok(())).expect("click");
-        d.key(0, 36).expect("key");
+        d.key(crate::computer_keys::Press::american("return").expect("known key")).expect("key");
         d.scroll(x, y, 0, 10).expect("scroll");
         let after = host::frontmost().map(|f| f.0);
         println!("frontmost after: {after:?}");
