@@ -121,6 +121,15 @@ describe("the native port", () => {
       expect(f.names).toEqual(["computer_executor_look", ...Array(4).fill("computer_executor_offers")]);
       expect(f.refused).not.toHaveBeenCalled();
     });
+    it("keeps the outside program on the look and on the click that follows", async () => {
+      const externalSource = { kind: "sdk", label: "Agent SDK" } as const;
+      const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_look" ? { app: STEP.app, x: 3, y: 4 } : [click]));
+      const next = await nativeDispatchPort(invoke).look("ctl", { ...look, externalSource }, signal().signal);
+      expect(next).toEqual({ ...STEP, stepId: "s2", externalSource });
+      expect(invoke.mock.calls[0]?.[1]).toEqual({ controlId: "ctl", step: look, externalSource });
+      await nativeDispatchPort(invoke).next("ctl", next!, signal().signal);
+      expect(invoke.mock.calls.at(-1)?.[1]).toEqual({ controlId: "ctl", step: { ...STEP, stepId: "s2" }, externalSource });
+    });
     it("ends with the picture when no click follows", async () => {
       vi.useFakeTimers();
       const f = asking([[]]);

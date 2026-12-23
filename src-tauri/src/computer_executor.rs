@@ -166,13 +166,13 @@ struct AboutEffect {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiting {
-    run_id: String,
-    step_id: String,
-    task: String,
-    step: String,
+    pub(crate) run_id: String,
+    pub(crate) step_id: String,
+    pub(crate) task: String,
+    pub(crate) step: String,
     /// `None`: a step this app cannot carry out.
-    app: Option<String>,
-    op: Option<String>,
+    pub(crate) app: Option<String>,
+    pub(crate) op: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -446,7 +446,7 @@ pub struct ExecutorState {
 }
 
 /// The offered step the user started here, as the start screen showed it.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Chosen {
     pub run_id: String,
@@ -718,6 +718,13 @@ impl ExecutorState {
             drop_outcomes(folder, &computer);
         }
         Ok(left)
+    }
+}
+
+impl Waiting {
+    /// `step` is this offer, in every word the user was shown.
+    pub fn is(&self, step: &Chosen) -> bool {
+        self.run_id == step.run_id && self.step_id == step.step_id && self.app.as_ref() == Some(&step.app) && self.op.as_ref() == Some(&step.op) && self.step == step.step
     }
 }
 

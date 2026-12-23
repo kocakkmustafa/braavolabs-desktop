@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createExternalComputerIntake, externalComputerDriver, type ExternalComputerDriver, type ExternalDeps, type ExternalSource } from "../computer-external";
+import { createExternalComputerIntake, externalComputerDriver, NOTHING_SENT, type ExternalComputerDriver, type ExternalDeps, type ExternalSource } from "../computer-external";
 import type { ComputerAction } from "../computer";
 import { createMemoryGovernance, type ActionDetail } from "../governance";
 
@@ -93,7 +93,7 @@ describe("external computer intake", () => {
   it("returns pixels only for a screenshot", async () => {
     const s = setup();
     const out = await s.handle(base());
-    expect(out.ok && out.result.png).toBeUndefined();
+    expect(out).toEqual({ ok: true, requestId: "r1", result: { ok: true } });
   });
 
   it("serializes: a second request while the user decides is refused", async () => {
@@ -120,6 +120,7 @@ describe("external computer intake", () => {
     expect(await s.handle(base({ requestId: "a" }))).toMatchObject({ code: "denied" });
     t += 1000;
     expect(await s.handle(base({ requestId: "b", issuedAtMs: t }))).toMatchObject({ code: "busy" });
+    expect(await s.handle(base({ requestId: "o", issuedAtMs: t, source: { kind: "mcp", label: "other" } }))).toMatchObject({ code: "denied" });
     t += 10_000;
     expect(await s.handle(base({ requestId: "c", issuedAtMs: t }))).toMatchObject({ code: "denied" });
   });
@@ -137,8 +138,7 @@ describe("external computer intake", () => {
     const driver: ExternalComputerDriver = { dispatch: vi.fn(async () => ({ ok: true, png: "p", error: "e", scale: 2 })) };
     const s = setup({ driver });
     const out = await s.handle(base({ action: { op: "screenshot" } }));
-    expect(out.ok && (out.result as { scale?: number; error?: string }).scale).toBeUndefined();
-    expect(out.ok && (out.result as { error?: string }).error).toBeUndefined();
+    expect(out.ok && "result" in out && Object.keys(out.result).sort()).toEqual(["height", "ok", "png", "pointsHeight", "pointsWidth", "revision", "width"]);
   });
 
   it("tells the gate and the host the same source", async () => {
@@ -230,6 +230,9 @@ describe("external computer intake", () => {
     expect(await gov.consume(await mint(pane), "computer.read", external)).toBe(false);
     expect(await gov.consume(await mint(external), "computer.read", { ...external, externalSource: { kind: "mcp", label: "Agent SDK" } })).toBe(false);
     expect(await gov.consume(await mint(external), "computer.read", external)).toBe(true);
+    const key: ActionDetail = { ...external, interactKind: "key", value: "enter", revision: "7" };
+    const pressed = (await gov.approve((await gov.request("computer.interact", key)).actionId)).token;
+    expect(await gov.consume(pressed, "computer.interact", { ...key, revision: "8" })).toBe(false);
   });
 
   it("with real governance the token is bound to the exact action and spends once", async () => {
@@ -249,5 +252,84 @@ describe("external computer intake", () => {
     await s.handle(base({ requestId: "r2" }));
     expect(await gov.consume(seen!.token, seen!.kind as never, seen!.detail as never)).toBe(true);
     expect(await gov.consume(seen!.token, seen!.kind as never, seen!.detail as never)).toBe(false);
+  });
+
+  it("types only what the dialog can show whole: one line, single spaces, nothing invisible", async () => {
+    const s = setup();
+    let n = 0;
+    const type = (text: string) => s.handle(base({ requestId: `t${n++}`, action: { op: "type", text, revision: 3 } }));
+    for (const bad of ["", " a", "a ", "a  b", "a\nb", "a\tb", "a\u00a0b", "a\u200bb", "a\u202eb", "a\ufe0fb", "a\u17b4b", "a\u2800b", "a\u2028b", "a\u0000b", "x".repeat(3_001)]) {
+      expect(await type(bad)).toMatchObject({ code: "malformed" });
+    }
+    expect(s.gate).not.toHaveBeenCalled();
+    for (const good of ["Milk and eggs", "\u0130stanbul'da \u00e7ay", "\u4f60\u597d", "x".repeat(3_000)]) expect(await type(good)).toMatchObject({ ok: true });
+  });
+
+  it("every input needs the number of a picture, and the gate binds it", async () => {
+    const s = setup();
+    const ops = [{ op: "double_click", x: 1, y: 2 }, { op: "right_click", x: 1, y: 2 }, { op: "type", text: "a" }, { op: "key", keys: "enter" }, { op: "scroll", x: 1, y: 2, dx: 0, dy: 5 }];
+    for (const [i, action] of ops.entries()) {
+      expect(await s.handle(base({ requestId: `a${i}`, action }))).toMatchObject({ code: "malformed" });
+      expect(await s.handle(base({ requestId: `z${i}`, action: { ...action, revision: 0 } }))).toMatchObject({ code: "malformed" });
+      expect(await s.handle(base({ requestId: `b${i}`, action: { ...action, revision: 9 } }))).toMatchObject({ ok: true });
+    }
+    expect(s.gate.mock.calls.map(c => (c[1] as ActionDetail).revision)).toEqual(ops.map(() => "9"));
+  });
+
+  it("a launcher key is blocked without a question", async () => {
+    const s = setup();
+    expect(await s.handle(base({ action: { op: "key", keys: "cmd+space", revision: 3 } }))).toMatchObject({ code: "blocked" });
+    expect(s.gate).not.toHaveBeenCalled();
+  });
+
+  it("tells a program its session without asking anybody, and only while it is live", async () => {
+    const ask = { version: "external-computer.v1", requestId: "q", issuedAtMs: NOW, source: { kind: "mcp", label: "x" }, action: { op: "session" } };
+    const s = setup();
+    expect(await s.handle(ask)).toEqual({ ok: true, requestId: "q", session: { id: "cs_1", apps: ["com.apple.Notes"] } });
+    expect(await s.handle(ask)).toMatchObject({ code: "replayed" });
+    expect(s.gate).not.toHaveBeenCalled();
+    expect(await setup({ session: () => null }).handle(ask)).toMatchObject({ code: "no-session" });
+    expect(await s.handle({ ...ask, requestId: "q2", sessionId: "cs_1" })).toMatchObject({ code: "malformed" });
+  });
+
+  it("says when an input may have happened, and only the host's own word says it did not", async () => {
+    const fail = (message: string) => ({ driver: { dispatch: vi.fn(async () => { throw new Error(message); }) } });
+    expect(await setup(fail(`${NOTHING_SENT}take a new screenshot`)).handle(base())).toMatchObject({ code: "denied", reason: "take a new screenshot" });
+    expect(await setup(fail("the connection broke")).handle(base())).toMatchObject({ code: "unconfirmed" });
+    expect(await setup(fail("the connection broke")).handle(base({ action: { op: "screenshot" } }))).toMatchObject({ code: "denied" });
+  });
+
+  describe("a step the phone approves", () => {
+    const step = base({ action: { op: "step", runId: "run1", stepId: "s1" } });
+    it("is off without the signed path and never falls back to the local question", async () => {
+      const s = setup();
+      expect(await s.handle(step)).toMatchObject({ code: "off" });
+      expect(s.gate).not.toHaveBeenCalled();
+      expect(s.calls).toEqual([]);
+    });
+    it("names the step, the app and the source, and is not asked for here", async () => {
+      const signedStep = vi.fn(async () => ({ ok: true as const }));
+      const s = setup({ signedStep });
+      expect(await s.handle(step)).toEqual({ ok: true, requestId: "r1", result: { ok: true } });
+      expect(signedStep).toHaveBeenCalledWith({ runId: "run1", stepId: "s1", app: "com.apple.Notes" }, { kind: "sdk", label: "Agent SDK" }, expect.any(AbortSignal));
+      expect(s.gate).not.toHaveBeenCalled();
+    });
+    it("reports not done, not known and a fault as what they are, waits 10 seconds after each, and frees the next request", async () => {
+      const out = vi.fn<NonNullable<ExternalDeps["signedStep"]>>()
+        .mockResolvedValueOnce({ ok: false, sent: false, reason: "not offered" })
+        .mockResolvedValueOnce({ ok: false, sent: true, reason: "no answer" })
+        .mockRejectedValueOnce(new Error("x"));
+      let t = NOW;
+      const s = setup({ signedStep: out, now: () => t });
+      const ends = [{ code: "denied", reason: "not offered" }, { code: "unconfirmed" }, { code: "unconfirmed" }];
+      for (const [n, end] of ends.entries()) {
+        expect(await s.handle({ ...step, requestId: `r${n}`, issuedAtMs: t })).toMatchObject(end);
+        t += 9_999;
+        expect(await s.handle({ ...step, requestId: `early${n}`, issuedAtMs: t })).toMatchObject({ code: "busy" });
+        expect(out).toHaveBeenCalledTimes(n + 1);
+        t += 1;
+      }
+      expect(await s.handle(base({ requestId: "r4", issuedAtMs: t }))).toMatchObject({ ok: true });
+    });
   });
 });
