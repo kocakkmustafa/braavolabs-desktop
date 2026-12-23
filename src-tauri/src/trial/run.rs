@@ -48,7 +48,14 @@ impl TrialState {
         TrialView { available: true, network, run: slot.run.as_ref().map(Run::view), ended: slot.ended }
     }
 
-    /// The app that may be driven while it runs, beside the user's own list.
+    /// The app that may be driven now, beside the user's own list. Control goes by bundle id, so not
+    /// while another copy with the same id is open: that one is the user's.
+    pub fn driven(&self) -> Option<String> {
+        let (id, pid) = self.slot().run.as_ref().filter(|r| r.pid != 0).map(|r| (r.bundle_id.clone(), r.pid))?;
+        alone(&computer::host::pids_of(&id), pid).then_some(id)
+    }
+
+    /// The app that runs.
     pub fn bundle_id(&self) -> Option<String> {
         self.slot().run.as_ref().filter(|r| r.pid != 0).map(|r| r.bundle_id.clone())
     }
@@ -103,6 +110,10 @@ impl Run {
     fn view(&self) -> RunView {
         RunView { name: self.name.clone(), bundle_id: self.bundle_id.clone(), network: self.network, remaining_secs: TRIAL_MAX.saturating_sub(self.started.elapsed()).as_secs() }
     }
+}
+
+fn alone(open: &[i32], trial: i32) -> bool {
+    open.iter().all(|pid| *pid == trial)
 }
 
 fn setting(dir: &Path) -> PathBuf {

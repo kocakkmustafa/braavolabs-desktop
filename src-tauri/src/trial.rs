@@ -51,6 +51,9 @@ impl TrialState {
     pub fn bundle_id(&self) -> Option<String> {
         None
     }
+    pub fn driven(&self) -> Option<String> {
+        None
+    }
     pub fn stop_and_wait(&self) {}
 }
 

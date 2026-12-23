@@ -25,6 +25,7 @@ class NodeStub {
 }
 const app = { bundleId: "com.example.notes", name: "Notes" };
 const OUTSIDE = "bv.flags.computerExternal";
+const TRIAL = "bv.flags.appTrial";
 const image = { ok: true, png: "synthetic", width: 1, height: 1 };
 const approved = { ok: true, token: "synthetic" } as const;
 const STEP = { runId: "r", stepId: "s", app: app.bundleId, op: "click", step: "Write" };
@@ -625,7 +626,7 @@ describe("stuck-state alert", () => {
 
 describe("local computer control", () => {
   it.each(["stop", "allowlist"])("refreshes when %s completes before a delayed return", async operation => {
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE ? null : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE || k === TRIAL ? null : "1") });
     const { state, pane, root, handoff } = await setup();
     Object.assign(state.session!, { controlId: "paused", manual: true });
     await pane.refresh();
@@ -956,7 +957,7 @@ describe("supervised preview step", () => {
 describe("one supervised computer turn (synthetic only)", () => {
   async function fixture() {
     vi.useFakeTimers();
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE ? null : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE || k === TRIAL ? null : "1") });
     const f = await setup();
     Object.assign(f.state.session!, { controlId: "one", manual: false, remainingSecs: 120 });
     await f.pane.refresh();
@@ -998,7 +999,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   it.each([["1", "released", "applied"], [null, "released", "denied"], ["1", "refused", "denied"], ["1", "stopped", "denied"]])("applies a signed dispatch only with its flag (%s) and work native has %s", async (flag, native, want) => {
     const f = await fixture();
     vi.setSystemTime(vector.work.proof.issuedAtMs);
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.computerEffect" ? flag : k === OUTSIDE ? null : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.computerEffect" ? flag : k === OUTSIDE || k === TRIAL ? null : "1") });
     const work = structuredClone(vector.work);
     work.step.input.app = app.bundleId;
     const calls: string[] = [];
@@ -1053,7 +1054,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   async function workPane(off: string[] = [], over: (cmd: string) => unknown = () => undefined) {
     const f = await fixture();
     vi.setSystemTime(vector.work.proof.issuedAtMs);
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (off.includes(k) || k === OUTSIDE ? null : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (off.includes(k) || k === OUTSIDE || k === TRIAL ? null : "1") });
     const other = { bundleId: "com.example.mail", name: "Mail", blocked: null };
     f.state.apps.push(other);
     f.state.allowApps = [app.bundleId, other.bundleId];
@@ -1146,6 +1147,23 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(w.calls).not.toContain("computer_executor_next");
     w.end();
   });
+  it.each([true, false])("the app trial is there only with its flag, and starts in the running session: %s", async (flag) => {
+    const f = await setup();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (flag && key === TRIAL ? "1" : null) });
+    const invoke = vi.fn(async (cmd: string, _args?: unknown) => cmd === "computer_status" ? structuredClone(f.state) : cmd === "app_trial_status" ? { available: true, network: false, run: null, ended: null } : null);
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke, now: () => 5 });
+    await pane.refresh();
+    const start = (pane.element as unknown as NodeStub).all().find(n => n.textContent === "Choose an app and start");
+    expect(!!start).toBe(flag);
+    expect(invoke.mock.calls.some(c => c[0].startsWith("app_trial"))).toBe(flag);
+    if (start) {
+      expect(start.disabled).toBe(false);
+      start.handlers.get("click")!();
+      expect(invoke).toHaveBeenCalledWith("app_trial_start", { controlId: "one", ts: 5 });
+    }
+    pane.dispose();
+    f.pane.dispose();
+  });
   it.each(["bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"])("shows no start screen without %s", async (flag) => {
     const w = await workPane([flag]);
     expect(w.button("Check for tasks")).toBeUndefined();
@@ -1182,7 +1200,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   });
   it("stops waiting for a dispatch when the pane goes away, and waits for one at a time", async () => {
     const f = await fixture();
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE ? null : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE || k === TRIAL ? null : "1") });
     const calls: string[] = [];
     const answer = deferred<unknown>();
     const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd) => {

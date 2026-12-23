@@ -5265,7 +5265,7 @@ fn computer_policy_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn computer_allow(app: &AppHandle) -> Vec<String> {
-    with_trial(computer_allow_stored(app), app.state::<trial::TrialState>().bundle_id())
+    with_trial(computer_allow_stored(app), app.state::<trial::TrialState>().driven())
 }
 
 /// The user's own list.

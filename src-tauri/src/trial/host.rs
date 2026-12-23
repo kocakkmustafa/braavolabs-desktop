@@ -216,11 +216,14 @@ impl Drop for Private {
 
 /// Folders of runs that Braavolabs could not clean up itself (it was killed). At app start.
 pub fn sweep(base: &Path) {
-    for parent in std::iter::once(base.to_path_buf()).chain(user_dirs()) {
-        for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
-            let ours = e.file_name().to_str().and_then(|n| n.strip_prefix(PREFIX)).is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
-            if ours { let _ = std::fs::remove_dir_all(e.path()); }
-        }
+    sweep_in(base);
+    for parent in user_dirs() { sweep_in(&parent); }
+}
+
+fn sweep_in(parent: &Path) {
+    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let ours = e.file_name().to_str().and_then(|n| n.strip_prefix(PREFIX)).is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        if ours { let _ = std::fs::remove_dir_all(e.path()); }
     }
 }
 
@@ -380,4 +383,4 @@ pub fn launch(app: &TrialApp, how: Launch, stop: Arc<AtomicBool>, wanted: impl F
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
