@@ -121,6 +121,8 @@ struct Call {
     asks: bool,
     /// Something may have been sent for it.
     begun: Arc<AtomicBool>,
+    /// The run and the app the user let go to the phone for this request.
+    passed: Option<(String, String)>,
 }
 
 /// Hands an event to the main window. False when there is none.
@@ -241,6 +243,13 @@ impl ExternalState {
     /// Right before something is sent for this request. False: it is over, so nothing may be sent.
     pub fn begin(&self, call: &str) -> bool {
         hold(&self.0.calls).get(call).map(|call| call.begun.store(true, SeqCst)).is_some()
+    }
+    /// The user said on this Mac that this run may go to the phone. False: the request is over.
+    pub fn pass(&self, call: &str, run: &str, app: &str) -> bool {
+        hold(&self.0.calls).get_mut(call).map(|call| call.passed = Some((run.into(), app.into()))).is_some()
+    }
+    pub fn passed(&self, call: &str, run: &str, app: &str) -> bool {
+        hold(&self.0.calls).get(call).and_then(|call| call.passed.as_ref()).is_some_and(|(r, a)| r == run && a == app)
     }
     /// One more request of this program, unless it has asked too often.
     fn may_ask(&self, source: &str) -> bool {
@@ -383,7 +392,7 @@ impl ExternalState {
             if asks && calls.values().any(|call| call.asks && call.source == record.id) {
                 return Some(refusal("busy", "another request of this program is open"));
             }
-            calls.insert(id.clone(), Call { source: record.id.clone(), who, answer, asks, begun: begun.clone() });
+            calls.insert(id.clone(), Call { source: record.id.clone(), who, answer, asks, begun: begun.clone(), passed: None });
         }
         // Between the read of the list and the line above the access may have been removed, or all of it closed.
         let still = hold(&self.0.server).is_some() && read(file).is_ok_and(|all| all.contains(&record));

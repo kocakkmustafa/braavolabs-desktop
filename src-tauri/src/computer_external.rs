@@ -25,6 +25,15 @@ impl ExternalState {
     pub fn begin(&self, _: &str) -> bool {
         false
     }
+    pub fn is_open(&self, _: &str) -> bool {
+        false
+    }
+    pub fn pass(&self, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
+    pub fn passed(&self, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
     pub fn close(&self) {}
 }
 
@@ -40,12 +49,14 @@ pub mod question;
 pub fn step_text(source: &crate::computer::ExternalSource, step: &crate::computer_executor::Chosen) -> Result<String, String> {
     let name: String = crate::sanitize_field(&step.step).chars().filter(|c| !crate::unseen(*c)).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !source.valid() || name.is_empty() || !crate::shown_whole(&step.app) || !matches!(step.op.as_str(), "click" | "type" | "key" | "scroll") {
+    // `look` is a click whose point the phone is asked about first.
+    let op = if step.op == "look" { "click" } else { step.op.as_str() };
+    if !source.valid() || name.is_empty() || !crate::shown_whole(&step.app) || !matches!(op, "click" | "type" | "key" | "scroll") {
         return Err("invalid request from outside this app".into());
     }
     let mut lines = source.dialog_lines(false);
     lines.push(crate::native_presentation::message("en", "external_step").into());
-    lines.extend([format!("App: {}", step.app), format!("Do: {}", step.op), format!("Step: {name}")]);
+    lines.extend([format!("App: {}", step.app), format!("Do: {op}"), format!("Step: {name}")]);
     let text = lines.join("\n");
     if text.chars().count() > crate::DIALOG_MAX_CHARS {
         return Err("invalid request from outside this app".into());
@@ -191,6 +202,7 @@ mod tests {
         let text = step_text(&source(), &step("com.apple.Notes", "type", "Write\nAction: \u{202e}none")).unwrap();
         assert_eq!(text.lines().collect::<Vec<_>>(), [words::message("en", "external_request"), "Claimed source: MCP \"Agent\"", words::message("en", "external_step"),
             "App: com.apple.Notes", "Do: type", "Step: Write Action: none"]);
+        assert!(step_text(&source(), &step("com.apple.Notes", "look", "a")).unwrap().contains("\nDo: click\n"));
         assert!(crate::from_outside(&text), "Deny is the default");
         for bad in [step("com.apple.Notes", "type", ""), step("com.apple.Notes", "type", "\u{200b}"), step("", "type", "a"), step("a\nb", "type", "a"),
             step("com.apple.Notes", "drag", "a"), step("com.apple.Notes", "type", &"ab ".repeat(crate::DIALOG_MAX_CHARS))] {
@@ -216,8 +228,15 @@ mod tests {
     #[test]
     fn the_mac_asks_before_anything_of_the_step_begins() {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
-        let next = lib.split_once("\nasync fn computer_executor_next(").unwrap().1.split_once("\n}\n").unwrap().0;
-        let order = ["executor.now()", ".open(source)", "step_text(source, &step)?", "PINNED.is_empty()", "executor_port(", "while_wanted(native_confirm(", "Some(true) => {}", ".begin(call)", "executor.acquire("].map(|s| next.find(s).expect(s));
-        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        let body = |name: &str| lib.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
+        for (name, order) in [
+            ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "step_text(", "PINNED.is_empty()", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
+            ("\nfn outside_step(", &["return Ok(None)", "outside.open(source)", "outside.passed(call, &step.run_id, &step.app)"][..]),
+            ("\nasync fn computer_executor_next(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?", ".begin(&call)", "executor.acquire("][..]),
+        ] {
+            let body = body(name);
+            let at: Vec<_> = order.iter().map(|s| body.find(s).unwrap_or_else(|| panic!("{name} {s}"))).collect();
+            assert!(at.windows(2).all(|w| w[0] < w[1]), "{name} {at:?}");
+        }
     }
 }

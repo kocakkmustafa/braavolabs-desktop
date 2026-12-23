@@ -1231,7 +1231,7 @@ describe("programs outside this app (BIL-11)", () => {
     version: "external-computer.v1", requestId: `r${Math.random()}`.replace(".", ""), issuedAtMs: Date.now(), source: { kind: "sdk", label: "Agent SDK" },
     sessionId: "two", app: { bundleId: app.bundleId }, action: { op: "screenshot" }, ...over,
   });
-  async function outside(flags: string[] = [OUTSIDE], host: Partial<ComputerStatus> = { externalSource: true }) {
+  async function outside(flags: string[] = [OUTSIDE], host: Partial<ComputerStatus> = { externalSource: true }, answers: Record<string, () => unknown> = {}) {
     const focus = new EventTarget();
     vi.stubGlobal("addEventListener", focus.addEventListener.bind(focus));
     vi.stubGlobal("removeEventListener", focus.removeEventListener.bind(focus));
@@ -1249,6 +1249,7 @@ describe("programs outside this app (BIL-11)", () => {
       if (cmd === "computer_status") return structuredClone(state);
       calls.push([cmd, args]);
       if (cmd === "computer_external_sources") return [];
+      if (answers[cmd]) return answers[cmd]();
       return cmd === "computer_dispatch" ? image : undefined;
     } });
     await pane.refresh();
@@ -1260,7 +1261,7 @@ describe("programs outside this app (BIL-11)", () => {
     };
     const listens = () => calls.filter(c => c[0] === "computer_external_listen").map(c => c[1]?.on);
     const root = pane.element as unknown as NodeStub;
-    return { pane, state, calls, gate, on, ask, listens, shows: (text: string) => root.all().some(n => n.textContent.includes(text)) };
+    return { pane, state, calls, gate, on, ask, listens, focus: () => focus.dispatchEvent(new Event("focus")), shows: (text: string) => root.all().some(n => n.textContent.includes(text)) };
   }
 
   it("OFF: nothing is shown, asked of native or listened to", async () => {
@@ -1301,6 +1302,26 @@ describe("programs outside this app (BIL-11)", () => {
     const none = await outside([OUTSIDE], { externalSource: true, session: null });
     expect(none.listens()).toEqual([]);
     none.pane.dispose();
+  });
+
+  it("a step is asked about on this Mac first, and the phone only after a yes, also when the focus comes back late", async () => {
+    const step = { action: { op: "step", runId: "r", stepId: "s" } };
+    const flags = [OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"];
+    const offers = () => [{ runId: "r", stepId: "s", task: "Send", step: "Type it", app: app.bundleId, op: "type" }];
+    for (const yes of [true, false]) {
+      const w: Awaited<ReturnType<typeof outside>> = await outside(flags, { externalSource: true, session: { id: "two", controlId: "two", manual: false, actions: 0, maxActions: 50, remainingSecs: 30, readGranted: true } }, {
+        computer_executor_offers: offers,
+        computer_external_step: () => { if (!yes) throw "the user said no on this computer"; setTimeout(() => w.focus(), 20); },
+        computer_executor_next: () => { throw "no phone is connected to approve the step"; },
+      });
+      void w.ask(step);
+      await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_reply")).toBe(true), 3_000);
+      const names = w.calls.map(c => c[0]).filter(c => c === "computer_external_step" || c === "computer_executor_next");
+      expect(names).toEqual(yes ? ["computer_external_step", "computer_executor_next"] : ["computer_external_step"]);
+      const source = { kind: "sdk", label: "Agent SDK" };
+      for (const name of names) expect(w.calls.find(c => c[0] === name)?.[1]).toMatchObject({ controlId: "two", step: { runId: "r", stepId: "s" }, externalSource: source });
+      w.pane.dispose();
+    }
   });
 
   it("a step for the phone needs the other flags too, and goes away with the pane", async () => {

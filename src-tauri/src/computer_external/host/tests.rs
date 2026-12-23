@@ -268,12 +268,15 @@ fn a_request_that_was_cut_off_after_it_began_is_never_called_off() {
             let stream = mac.send(&line(&token)).await;
             mac.event().await;
             let call = mac.state.open(&who).unwrap();
-            assert!(mac.state.is_open(&call));
+            assert!(mac.state.is_open(&call) && !mac.state.passed(&call, "run", "app"));
+            assert!(mac.state.pass(&call, "run", "app") && mac.state.passed(&call, "run", "app"));
+            assert!(!mac.state.passed(&call, "other", "app") && !mac.state.passed(&call, "run", "other"), "one run in one app");
             if begun {
                 assert!(mac.state.begin(&call));
             }
             mac.listen().unwrap(); // the page was loaded again
             assert!(!mac.state.is_open(&call) && !mac.state.begin(&call), "nothing more is sent for it");
+            assert!(!mac.state.passed(&call, "run", "app") && !mac.state.pass(&call, "run", "app"));
             assert_eq!(answer(stream).await["code"], if begun { "unconfirmed" } else { "off" });
             mac.event().await;
         }

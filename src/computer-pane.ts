@@ -124,6 +124,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     try { return globalThis.localStorage?.getItem("bv.flags.computerHandoff") === "1"; }
     catch { return false; }
   })();
+  const FOCUS_BACK_MS = 300;
   const authority = (s: ComputerStatus["session"]) => s?.controlId ?? s?.id;
   let takeOver: (() => void) | undefined;
   let preview = 0;
@@ -708,6 +709,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   })();
   work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
     outside: outsideOn,
+    askHere: async (step, externalSource) => {
+      await invoke("computer_external_step", { controlId: session.id, step, externalSource });
+      // The focus that comes back from the native dialog makes this pane read the host again.
+      await new Promise(r => setTimeout(r, FOCUS_BACK_MS));
+      await join();
+    },
     t, invoke, now, appName,
     start: async (bundle, step, signal, progress) => {
       if (state && target?.id !== bundle && appName(bundle) !== null) {

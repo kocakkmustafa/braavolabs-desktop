@@ -6344,22 +6344,43 @@ fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, contr
     Ok((owner, std::sync::Arc::new(ExecutorPort { app: app.clone(), session, control })))
 }
 
+/// BIL-11: an outside program named a step. The phone's signed question has no place for the program,
+/// so this Mac names it first. Yes here approves nothing: it only lets this run go to the phone while
+/// the request is open. The question goes away with the request, a Stop or the session.
+#[tauri::command]
+async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, step: computer_executor::Chosen, external_source: computer::ExternalSource) -> Result<(), String> {
+    let since = executor.now(); // before anything slow: a Stop from here on counts
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    let outside = app.state::<computer_external::ExternalState>();
+    let call = outside.open(&external_source).ok_or("invalid request from outside this app")?;
+    let question = computer_external::step_text(&external_source, &step)?;
+    let audit = |outcome: &str| if let Ok(mut gate) = app.state::<Governance>().0.lock() {
+        audit_append(&app, &mut gate, "computer.interact", "-", outcome, &format!("{} start a step that waits for this computer", external_source.tag()), computer_dispatch::wall_ms());
+    };
+    audit("asked");
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); } // nobody is asked for nothing
+    let wanted = || outside.is_open(&call) && executor.now() == since && state.in_control(&control_id);
+    let answer = computer_external::while_wanted(native_confirm(&app, Some(&window), &question), wanted).await;
+    if answer.is_none() { dismiss_approval_sheet(&window); }
+    let passed = answer == Some(true) && outside.pass(&call, &step.run_id, &step.app);
+    audit(if passed { "passed to the phone" } else { "rejected" });
+    if passed { Ok(()) } else { Err(if answer == Some(false) { "the user said no on this computer" } else { "stopped" }.into()) }
+}
+
+/// The open request behind a step an outside program named, once this Mac has asked for that run.
+/// None: the user started the step here.
+fn outside_step(app: &AppHandle, source: Option<&computer::ExternalSource>, step: &computer_executor::Chosen) -> Result<Option<String>, String> {
+    let Some(source) = source else { return Ok(None) };
+    let outside = app.state::<computer_external::ExternalState>();
+    outside.open(source).filter(|call| source.valid() && outside.passed(call, &step.run_id, &step.app)).map(Some).ok_or_else(|| "invalid request from outside this app".into())
+}
+
 /// Claim the run step the user started here and wait for its released, signed work.
 #[tauri::command]
 async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, step: computer_executor::Chosen, external_source: Option<computer::ExternalSource>) -> Result<computer_executor::Released, String> {
     let since = executor.now(); // before anything slow: a Stop from here on counts
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    // An outside program may name a step. It approves nothing: only the phone's signature does.
-    let mut outside_call = None;
-    let mut question = String::new();
-    if let Some(source) = &external_source {
-        outside_call = app.state::<computer_external::ExternalState>().open(source);
-        if !source.valid() || outside_call.is_none() { return Err("invalid request from outside this app".into()); }
-        question = computer_external::step_text(source, &step)?;
-        if let Ok(mut gate) = app.state::<Governance>().0.lock() {
-            audit_append(&app, &mut gate, "computer.interact", "-", "asked", &format!("{} start a step that waits for this computer", source.tag()), computer_dispatch::wall_ms());
-        }
-    }
+    let outside_call = outside_step(&app, external_source.as_ref(), &step)?;
     // First of all: without a pinned key no secret is read and nothing is sent.
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
     // Never take an attempt this computer could not carry out.
@@ -6371,25 +6392,9 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     if !state.in_control(&control_id) { return Err("computer control changed or expired".into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
-    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id.clone()))?;
-    if let (Some(source), Some(call)) = (&external_source, &outside_call) {
-        // The phone's signed question has no place for the program, so this Mac names it first. Yes here
-        // only lets the phone be asked. The question goes away with the request, a Stop or the session.
-        let outside = app.state::<computer_external::ExternalState>();
-        let wanted = || outside.is_open(call) && executor.now() == since && state.in_control(&control_id);
-        let answer = computer_external::while_wanted(native_confirm(&app, Some(&window), &question), wanted).await;
-        if answer.is_none() { dismiss_approval_sheet(&window); }
-        if let Ok(mut gate) = app.state::<Governance>().0.lock() {
-            audit_append(&app, &mut gate, "computer.interact", "-", if answer == Some(true) { "passed to the phone" } else { "rejected" }, &format!("{} start a step that waits for this computer", source.tag()), computer_dispatch::wall_ms());
-        }
-        match answer {
-            Some(true) => {}
-            Some(false) => return Err("the user said no on this computer".into()),
-            None => return Err("stopped".into()),
-        }
-        // From here on the step may be done, and a program that is cut off is told so.
-        if !outside.begin(call) { return Err("invalid request from outside this app".into()); }
-    }
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id))?;
+    // From here on the step may be done, and a program that is cut off is told so.
+    if outside_call.is_some_and(|call| !app.state::<computer_external::ExternalState>().begin(&call)) { return Err("invalid request from outside this app".into()); }
     let want = computer_executor::Wanted { chosen: step, since };
     executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
 }
@@ -6610,6 +6615,7 @@ pub fn run() {
             computer_external::computer_external_remove,
             computer_external::computer_external_listen,
             computer_external::computer_external_reply,
+            computer_external_step,
             git_changed_files,
             hunks::git_hunks,
             hunks::git_stage_hunk,

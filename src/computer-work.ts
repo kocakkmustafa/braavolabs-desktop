@@ -1,7 +1,7 @@
 // BIL-02: the start screen for steps that wait for this Mac. OFF with the computer effect flag.
 // It lists what the server offers, starts one step when the user says so, and says honestly how it
 // ended. It decides nothing: the claim, the phone's grant and every check are native.
-import type { Refusal, StepRef } from "./computer-dispatch";
+import { refusalOf, type Refusal, type StepRef } from "./computer-dispatch";
 import type { ExternalSource, ExternalStep, StepOutcome } from "./computer-external";
 import { renderStepReview, type StepReview } from "./computer-step-review";
 import type { Translator } from "./i18n";
@@ -29,6 +29,8 @@ export interface StepProgress {
 }
 
 export interface WorkScreenDeps {
+  /** BIL-11: the question on this Mac that names an outside program. Rejects when the answer is no. */
+  askHere?: (step: StepRef, source: ExternalSource) => Promise<void>;
   /** BIL-11: outside programs may start a step here, so there is a line that names them. */
   outside?: boolean;
   t: Translator;
@@ -132,7 +134,12 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     render();
     let result: StepResult = "failed";
     try {
-      result = await deps.start(step.app, { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step, ...(source ? { externalSource: source } : {}) }, mine.signal, {
+      const chosen = { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step };
+      // The phone cannot say that a program from outside asks: this Mac asks first, natively, and names it.
+      const no = (e: unknown) => { why = refusalOf(e); return false; };
+      const asked = !source || !!deps.askHere && await deps.askHere(chosen, source).then(() => !mine.signal.aborted, no);
+      if (!asked) result = "denied";
+      else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
         nothingSent: (reason) => { untouched = true; why = reason; },
