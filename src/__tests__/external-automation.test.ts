@@ -34,6 +34,18 @@ describe("n8n inbox", () => {
     expect(await d.decide(row, "APPROVED")).toMatchObject({ ok: false });
     expect(posts).toEqual([]);
   });
+  it("accepts the same review of a Make scenario, and no other platform", async () => {
+    const make = { ...row, description: "PAUSE MAKE · conn · wf · job" };
+    const { d, posts } = setup(make);
+    await d.decide(make, "APPROVED");
+    expect(posts).toEqual([{ decision: "APPROVED", controlReview: review }]);
+    for (const description of ["PAUSE ZAPIER · conn · wf · job", "RESUME MAKE · conn · wf · job", "PAUSE MAKE · conn · other · job"]) {
+      const other = { ...make, description };
+      const refused = setup(other);
+      expect(await refused.d.decide(other, "APPROVED")).toMatchObject({ ok: false });
+      expect(refused.posts).toEqual([]);
+    }
+  });
   it("refuses old cards, misleading text, or a session switch", async () => {
     const { d, posts } = setup(row, true);
     for (const seen of [row, { ...row, controlReview: undefined }, { ...row, description: "Resume" }]) {

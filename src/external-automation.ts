@@ -15,7 +15,8 @@ export function n8nReview(row: PlatformApproval) {
   const r = parsed.data;
   if (row.type !== "EXTERNAL_CONTROL" || row.status !== "PENDING" ||
       row.id !== r.approvalId || row.runId !== r.runId ||
-      row.description !== `${r.action} N8N · ${r.connectionId} · ${r.targetId} · ${r.runId}`) return null;
+      // The platform pins Make pause and resume the same way under its switch MAKE_RUN_AUTHORITY (ENT-10).
+      !["N8N", "MAKE"].some(platform => row.description === `${r.action} ${platform} · ${r.connectionId} · ${r.targetId} · ${r.runId}`)) return null;
   return r;
 }
 
