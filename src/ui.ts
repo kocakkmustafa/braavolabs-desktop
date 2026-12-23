@@ -31,6 +31,8 @@ import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
+import { scopeStopEnabled } from "./scope-stop";
+import { mountScopeStop } from "./scope-stop-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
@@ -1115,6 +1117,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
       t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      readRun: (id, signal) => apiFetch("/runs/" + encodeURIComponent(id), { cfg, save: deps.persist, signal }),
       gate: (kind, detail, signal, takeOver) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && !signal?.aborted, signal, takeOver),
     });
     activeComputerStop = computerPane.stop;
@@ -1873,10 +1876,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     ? mountUsageReports({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   activeUsageAbort = usageReports?.close;
+  // ONY-05: the server's Stop; build flag OFF, nothing mounts and nothing is sent. The local Stop does not close it.
+  const scopeStop = cfg.token && scopeStopEnabled()
+    ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
+    ...(scopeStop ? [scopeStop.root] : []),
     ...(scopeBudgets ? [scopeBudgets.root] : []),
     ...(usageReports ? [usageReports.root] : []),
   );
@@ -1946,6 +1954,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
     if (settingsOpen && currentPage === "approvals") usageReports?.open(); else usageReports?.close();
+    if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -3318,6 +3327,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    scopeStop?.close();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
     usageReports?.close();

@@ -215,6 +215,8 @@ fn list_cannot_prove_pair_and_generic_proxy_cannot_enroll() {
             "/device-pairing/v1/issue",
             "//device-pairing/v1/list",
             "/device-pairing/v1/delegation/decide",
+            "/approval-frames/v1/deposit",
+            "//approval-frames/v1/revoke",
         ] {
             assert!(prepare_in(&s, &d, &b, &request("test", BASE, "POST", path)).is_err());
         }
@@ -487,23 +489,52 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
         s.owner_fake = Some(|_| tauri::http::Response::builder().status(409).body(r#"{"error":"conflict"}"#.to_owned()).unwrap().into());
         assert_eq!(executor_ask(&s, &d, &b, &at(0), "a1", REQUEST, None).await, Ask::Refused);
         // The point of a click an agent asked for: the same phone, and the capture instead of a place.
-        let shown = crate::computer_executor::Shown { computer_session_id: "control".into(), window_id: 3, window_title: "List".into(), revision: 7, png_sha256: "c".repeat(64), points_width: 64, points_height: 48, age_ms: 5 };
+        let shown = crate::computer_executor::Shown { computer_session_id: "control".into(), window_id: 3, window_title: "List".into(), revision: 7, png_sha256: "c".repeat(64), points_width: 64, points_height: 48, age_ms: 5, background: true, picture: Some(crate::computer_frame::Picture { png_base64: "AAAA".into(), sha256: "c".repeat(64) }) };
         s.owner_fake = Some(|req| {
             assert_eq!(req.url().as_str(), format!("{BASE}/executor/v1/assignments/a1/click"));
             let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
             let hash = format!("{:x}", Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes()));
             assert_eq!(body, json!({"relaySessionId":"relay_one","requestId":REQUEST,"deviceId":"phone","keyId":"key","challengeHash":hash,
-                "preview":{"computerSessionId":"control","windowId":3,"windowTitle":"List","revision":7,"pngSha256":"c".repeat(64),"pointsWidth":64,"pointsHeight":48,"ageMs":5}}));
+                "preview":{"computerSessionId":"control","windowId":3,"windowTitle":"List","revision":7,"pngSha256":"c".repeat(64),"pointsWidth":64,"pointsHeight":48,"ageMs":5,"background":true}}), "never with the picture");
             tauri::http::Response::builder().status(201).body(json!({"approvalId":"p16_1","click":{"app":"a.b","x":3,"y":4}}).to_string()).unwrap().into()
         });
         let point = crate::computer_executor::Point { app: "a.b".into(), x: 3, y: 4 };
-        assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Ok(point));
+        assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Ok(crate::computer_executor::Asked { approval_id: "p16_1".into(), point }));
         s.owner_fake = Some(|_| tauri::http::Response::builder().status(201).body("{}".to_owned()).unwrap().into());
         assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Err(false), "asked, but nobody knows about what");
         s.owner_fake = Some(|_| tauri::http::Response::builder().status(409).body(String::new()).unwrap().into());
         assert_eq!(executor_ask_click(&s, &d, &b, &at(0), "a1", REQUEST, &shown).await, Err(true));
         s.owner_fake = Some(refused);
         assert_eq!(executor_ask_click(&s, &d, &b, &at(1), "a1", REQUEST, &shown).await, Err(true));
+        // The picture goes on its own route, in the name of the same owner session, and comes back by it.
+        let picture = shown.picture.unwrap();
+        assert_eq!(executor_deposit(&s, &d, &b, &at(1), "p16_1", &picture).await, Some(false));
+        assert!(!executor_revoke(&s, &d, &b, &at(1), "p16_1").await);
+        s.owner_fake = Some(|req| {
+            assert_eq!(req.url().as_str(), format!("{BASE}/approval-frames/v1/deposit"));
+            assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
+            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body, json!({"approvalId":"p16_1","mediaType":"image/png","redacted":true,"pngBase64":"AAAA"}));
+            tauri::http::Response::builder().status(201).body(json!({"approvalId":"p16_1","pngSha256":"c".repeat(64)}).to_string()).unwrap().into()
+        });
+        assert_eq!(executor_deposit(&s, &d, &b, &at(0), "p16_1", &picture).await, Some(true));
+        for (status, want) in [(201u16, None), (404, Some(false)), (429, None), (500, None)] {
+            s.owner_fake = Some(match status {
+                201 => |_| tauri::http::Response::builder().status(201).body(json!({"pngSha256":"d".repeat(64)}).to_string()).unwrap().into(),
+                404 => |_| tauri::http::Response::builder().status(404).body(String::new()).unwrap().into(),
+                429 => |_| tauri::http::Response::builder().status(429).body(String::new()).unwrap().into(),
+                _ => |_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into(),
+            });
+            assert_eq!(executor_deposit(&s, &d, &b, &at(0), "p16_1", &picture).await, want, "{status}");
+            assert_eq!(executor_revoke(&s, &d, &b, &at(0), "p16_1").await, status == 201);
+        }
+        s.owner_fake = Some(|req| {
+            assert_eq!(req.url().as_str(), format!("{BASE}/approval-frames/v1/revoke"));
+            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body, json!({"approvalId":"p16_1"}));
+            tauri::http::Response::builder().status(200).body("{}".to_owned()).unwrap().into()
+        });
+        assert!(executor_revoke(&s, &d, &b, &at(0), "p16_1").await);
         call(&s, &d, &b, json!({"op":"cancel"})).await;
         assert!(!executor_phone(&s, &at(0)), "the pairing ended");
     });
