@@ -2445,7 +2445,7 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .sheet .usage-reports-item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
 .sheet .usage-reports-item .key-input { width: 9rem; }
 .sheet .usage-reports-id { overflow-wrap: anywhere; user-select: text; }
-.sheet .scope-budgets-row .usage-reports-reason { width: 20rem; max-width: 100%; }
+.sheet .scope-budgets-row .usage-reports-reason { width: 20rem; max-width: 100%; direction: inherit; unicode-bidi: plaintext; }
 .sheet .key-row, .sheet .mcp-row, .sheet .mcp-tool-row, .sheet .keys-sec, .sheet .mcp-sec { border: 0; background: var(--surface-card); border-radius: var(--r-card); }
 .sheet .keys-sec, .sheet .mcp-sec { background: transparent; }
 .sheet .mcp-call-btn, .sheet .key-remove { border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); }

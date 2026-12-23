@@ -43,20 +43,25 @@ const count = (v: unknown): string | null =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" && /^[0-9]{1,18}$/.test(v) ? v : null;
 
 /** The typed amount in micro-USD, exact, or "empty" (never a zero) or "invalid". */
-export function typedMicros(raw: string): { micros: string } | "empty" | "invalid" {
+export function typedMicros(raw: string, locale = "en"): { micros: string } | "empty" | "invalid" {
   const v = raw.trim().replace(/^\$\s*/, "");
   if (!raw.trim()) return "empty";
   const m = /^(\d{1,7})(?:[.,](\d{1,6}))?$/.exec(v);
-  // "1,234" could be a thousand or a decimal: the one form that would be guessed is refused.
-  if (!m || /^[1-9]\d{0,2},\d{3}$/.test(v)) return "invalid";
+  // "1,234" (or "1.234" where the comma is the decimal sign) could mean a thousand: refused, never guessed.
+  const guess = decimalSign(locale) === "," ? /^[1-9]\d{0,2}\.\d{3}$/ : /^[1-9]\d{0,2},\d{3}$/;
+  if (!m || guess.test(v)) return "invalid";
   const total = BigInt(m[1]) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0"));
   return total > MAX_MICROS ? "invalid" : { micros: total.toString() };
 }
 
-/** Exact dollars of a micro-USD amount: at least two decimals, never rounded. */
-export function usdOf(amount: string): string {
+/** Latin digits everywhere: the amounts are typed that way too. */
+const decimalSign = (locale: string) =>
+  new Intl.NumberFormat(locale, { numberingSystem: "latn" }).formatToParts(1.5).find(p => p.type === "decimal")?.value === "," ? "," : ".";
+
+/** Exact dollars of a micro-USD amount in the reader's own notation: at least two decimals, never rounded. */
+export function usdOf(amount: string, locale = "en"): string {
   const v = BigInt(amount), rest = (v % 1_000_000n).toString().padStart(6, "0").replace(/0{1,4}$/, "");
-  return `${v / 1_000_000n}.${rest}`;
+  return `${new Intl.NumberFormat(locale, { numberingSystem: "latn" }).format(v / 1_000_000n)}${decimalSign(locale)}${rest}`;
 }
 
 function rowOf(raw: any, list: ReportList): ReportRow {

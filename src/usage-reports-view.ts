@@ -8,6 +8,8 @@ import { getLocale } from "./i18n";
 import { createUsageReports, MAX_SETTLEMENTS, typedMicros, usdOf, type ReportList, type ReportRow } from "./usage-reports";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
+/** Pages read by themselves while they hold nothing that waits; "Show more" goes on from there. */
+const SETTLED_PAGES = 10;
 const LISTS: ReportList[] = ["waiting", "known", "refused"];
 
 export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean; fetchImpl?: RequestOpts["fetchImpl"] }) {
@@ -40,7 +42,7 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
   }
 
   function build(api: ReturnType<typeof createUsageReports>, live: () => boolean) {
-    type Entry = { row: ReportRow; input?: HTMLInputElement; now: HTMLElement; note: HTMLElement; done: boolean };
+    type Entry = { row: ReportRow; input?: HTMLInputElement; now: HTMLElement; note: HTMLElement };
     let entries: Entry[] = [], next: string | null = null, busy = false;
     /** What the open question is about: exactly these amounts are sent, not what is typed meanwhile. */
     let asked: { entry: Entry; micros: string }[] = [];
@@ -66,7 +68,7 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
     const confirmYes = button(t("usageReport.save"), () => void write());
     const confirmNo = button(t("panel.cancel"), () => { drop(); save.focus(); });
     confirm.append(confirmText, confirmYes, confirmNo);
-    const list = el("div", "usage-reports-list"); list.setAttribute("role", "list");
+    const list = el("div", "usage-reports-list"); list.setAttribute("role", "list"); list.tabIndex = 0; // scrolls by keyboard
     const status = el("div", "set-sub"); status.setAttribute("role", "status");
     const pick = el("div", "scope-budgets-row"); pick.append(which, again);
     const act = el("div", "scope-budgets-row"); act.append(reason, save);
@@ -75,17 +77,18 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
     const mode = () => which.value as ReportList;
     const say = (key?: string, vars?: Record<string, string | number>) => { status.textContent = key ? t(key, vars) : ""; };
     const number = (v: string) => BigInt(v).toLocaleString(getLocale());
-    const dollars = (v: string) => `$${usdOf(v)}`;
+    const dollars = (v: string) => `$${usdOf(v, getLocale())}`;
 
     function drop() { asked = []; confirm.hidden = true; }
     function sync() {
-      const writes = mode() !== "refused" && entries.some(e => !e.done);
+      const writes = entries.some(e => e.input);
+      list.setAttribute("aria-label", t(`usageReport.list.${mode()}`));
       which.disabled = again.disabled = more.disabled = busy;
       more.hidden = next === null;
       act.hidden = !writes;
       reason.disabled = save.disabled = busy || !writes;
       confirmYes.disabled = confirmNo.disabled = busy;
-      for (const e of entries) if (e.input) e.input.disabled = busy || e.done;
+      for (const e of entries) if (e.input) e.input.disabled = busy;
     }
     const costText = (row: ReportRow) => row.costMicros === null ? t("usageReport.costUnknown") : t("usageReport.cost", { amount: dollars(row.costMicros) });
     function add(row: ReportRow) {
@@ -96,40 +99,41 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
       const who = el("span", "set-sub", row.by ? t("usageReport.by", { person: row.by }) : "");
       const call = el("span", "set-sub usage-reports-id", row.callId); call.dir = "ltr";
       const now = el("span", "set-sub"); const note = el("span", "set-sub"); note.setAttribute("aria-live", "polite");
-      const entry: Entry = { row, now, note, done: false };
+      const entry: Entry = { row, now, note };
       if (row.refused) {
         now.textContent = t(row.refused.storedSince ? "usageReport.storedSince" : `usageReport.refused.${row.refused.reason ?? "other"}`);
       } else {
         now.textContent = costText(row);
-        entry.done = mode() === "waiting" && row.costMicros !== null; // settled already: the statement is final
-        if (!entry.done) {
-          const input = entry.input = el("input", "key-input"); input.type = "text"; input.inputMode = "decimal"; input.autocomplete = "off";
-          input.placeholder = "USD"; input.setAttribute("aria-label", t("usageReport.amountOf", { model: row.model, call: row.callId }));
-          input.addEventListener("input", () => { note.textContent = ""; drop(); });
-          input.addEventListener("keydown", e => {
-            if (e.key !== "Enter" || e.isComposing || e.repeat) return;
-            e.preventDefault();
-            if (!busy && live()) ask();
-          });
-        }
+        // A cost already stated here can be corrected here: "known" lists only what the server priced.
+        const input = entry.input = el("input", "key-input"); input.type = "text"; input.inputMode = "decimal"; input.autocomplete = "off";
+        input.placeholder = "USD"; input.setAttribute("aria-label", t("usageReport.amountOf", { model: row.model, call: row.callId }));
+        input.addEventListener("input", () => { note.textContent = ""; drop(); });
+        input.addEventListener("keydown", e => {
+          if (e.key !== "Enter" || e.isComposing || e.repeat) return;
+          e.preventDefault();
+          if (!busy && live()) ask();
+        });
       }
       item.append(title, el("span", "set-sub", facts.join(" · ")), who, call, now, ...(entry.input ? [entry.input] : []), note);
       entries.push(entry);
       list.append(item);
     }
 
-    async function run(task: () => Promise<void>) {
+    async function run(task: () => Promise<HTMLElement | undefined | void>) {
       if (busy || !live()) return;
       // Disabling a control drops the keyboard focus; give it back afterwards.
       const focused = document.activeElement as HTMLElement | null, inside = !!focused && root.contains(focused);
       busy = true; say(); sync();
-      try { await task(); } catch { if (live()) say("usageReport.failed"); }
+      let landing: HTMLElement | undefined | void;
+      try { landing = await task(); } catch { if (live()) say("usageReport.failed"); }
       finally {
         busy = false;
         if (live()) {
           sync();
           const at = document.activeElement;
-          if (inside && (!at || at === document.body)) (focused && root.contains(focused) && !(focused as HTMLInputElement).disabled && !confirm.contains(focused) ? focused : which).focus();
+          // A hidden control cannot take the focus back: then the first new row does, or the list choice.
+          const usable = !!focused && root.contains(focused) && !(focused as HTMLInputElement).disabled && !focused.hidden && !confirm.contains(focused);
+          if (inside && (!at || at === document.body || at === focused)) (usable ? focused! : landing || which).focus();
         }
       }
     }
@@ -137,13 +141,20 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
     const load = (after?: string) => run(async () => {
       drop();
       if (!after) { entries = []; next = null; list.replaceChildren(); }
-      const page = await api.load(mode(), after);
-      if (!live()) return;
-      next = page.next;
-      // Reports arrive while pages are read: one call stays one row.
-      const seen = new Set(entries.map(e => e.row.callId));
-      for (const row of page.rows) if (mode() === "refused" || !seen.has(row.callId)) add(row);
+      const had = entries.length;
+      // Newest first, settled ones included: an old call that still waits must not hide behind them.
+      for (let i = 0, at = after; i < SETTLED_PAGES; i++) {
+        const page = await api.load(mode(), at);
+        if (!live()) return;
+        next = page.next;
+        // Reports arrive while pages are read: one call stays one row.
+        const seen = new Set(entries.map(e => e.row.callId));
+        for (const row of page.rows) if (mode() === "refused" || !seen.has(row.callId)) add(row);
+        if (mode() !== "waiting" || !next || page.rows.some(r => r.costMicros === null)) break;
+        at = next;
+      }
       if (!entries.length) say(`usageReport.none.${mode()}`);
+      return after ? entries[had]?.input ?? list : undefined;
     });
 
     /** Checks everything first: with one wrong amount nothing is sent. */
@@ -152,8 +163,8 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
       const typed: typeof asked = [];
       let wrong: Entry | undefined;
       for (const entry of entries) {
-        if (!entry.input || entry.done) continue;
-        const v = typedMicros(entry.input.value);
+        if (!entry.input) continue;
+        const v = typedMicros(entry.input.value, getLocale());
         if (v === "empty") continue;
         if (v === "invalid") { entry.note.textContent = t("usageReport.invalid"); wrong ??= entry; continue; }
         typed.push({ entry, micros: v.micros });
@@ -165,14 +176,14 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
       say();
       asked = typed;
       const total = typed.reduce((sum, a) => sum + BigInt(a.micros), 0n).toString();
-      confirmText.textContent = t(mode() === "waiting" ? "usageReport.askSettle" : "usageReport.askCorrect", { n: typed.length, amount: dollars(total) });
+      confirmText.textContent = t(typed.some(a => a.entry.row.costMicros === null) ? "usageReport.askSettle" : "usageReport.askCorrect", { n: typed.length, amount: dollars(total) });
       confirm.setAttribute("aria-label", confirmText.textContent);
       confirm.hidden = false;
       confirmNo.focus();
     }
 
-    const finish = (e: Entry, micros: string, final: boolean) => {
-      e.row = { ...e.row, costMicros: micros }; e.done = final;
+    const finish = (e: Entry, micros: string) => {
+      e.row = { ...e.row, costMicros: micros };
       e.now.textContent = costText(e.row); e.note.textContent = t("usageReport.saved");
       if (e.input) e.input.value = "";
     };
@@ -180,25 +191,24 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
       const work = asked, why = reason.value.trim();
       drop();
       if (!work.length) return;
-      let saved = 0;
-      if (mode() === "waiting") {
-        const got = await api.settle(work.map(a => ({ callId: a.entry.row.callId, costMicros: a.micros })), why);
+      let saved = 0, left: number | null = null;
+      const first = work.filter(a => a.entry.row.costMicros === null), again = work.filter(a => a.entry.row.costMicros !== null);
+      if (first.length) {
+        const got = await api.settle(first.map(a => ({ callId: a.entry.row.callId, costMicros: a.micros })), why);
         if (!live()) return;
         if (typeof got === "string") { say(`usageReport.${got === "invalid" ? "rejected" : got}`); return; }
-        for (const a of work) {
+        left = got.remaining;
+        for (const a of first) {
           const result = got.results.get(a.entry.row.callId);
-          if (result === "settled") { finish(a.entry, a.micros, true); saved++; }
+          if (result === "settled") { finish(a.entry, a.micros); saved++; }
           else a.entry.note.textContent = t(`usageReport.result.${result ?? "unclear"}`);
         }
-        say("usageReport.done", { n: saved, total: work.length });
-        if (saved === work.length && got.remaining !== null) status.textContent += ` ${t(got.remaining ? "usageReport.remaining" : "usageReport.allDone", { n: got.remaining })}`;
-        return;
       }
-      for (const a of work) {
+      for (const a of again) {
         const seen = a.entry.row.costMicros!;
         const got = await api.correct(a.entry.row.callId, seen, a.micros, why).catch(() => ({ kind: "unknown" }) as const);
         if (!live()) return;
-        if (got.kind === "saved") { finish(a.entry, a.micros, false); saved++; }
+        if (got.kind === "saved") { finish(a.entry, a.micros); saved++; }
         else if (got.kind === "changed") {
           a.entry.row = { ...a.entry.row, costMicros: got.costMicros };
           a.entry.now.textContent = costText(a.entry.row);
@@ -207,6 +217,7 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
         else a.entry.note.textContent = t(got.kind === "missing" ? "usageReport.result.missing" : got.kind === "invalid" ? "usageReport.rejected" : "usageReport.result.unclear");
       }
       say("usageReport.done", { n: saved, total: work.length });
+      if (saved === work.length && left !== null) status.textContent += ` ${t(left ? "usageReport.remaining" : "usageReport.allDone", { n: left })}`;
     });
 
     which.addEventListener("change", () => void load());
