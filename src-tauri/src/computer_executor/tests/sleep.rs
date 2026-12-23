@@ -98,10 +98,10 @@ fn a_lost_race_is_repeated_once_and_a_second_sleep_ends_the_telling_of_the_wake(
         d.state.sleeping(&power).await;
         assert_eq!(events(&d), ["sleep", "sleep"]);
         d.server.fault("power", Dropped);
-        tokio::join!(power.woke(), async {
+        futures_util::future::join(power.woke(), async {
             wait(1_000).await;
             d.state.sleeping(&power).await; // no turn any more, but it sleeps
-        });
+        }).await;
         assert_eq!(events(&d), ["sleep", "sleep", "wake"]);
         power.woke().await;
         assert_eq!(events(&d), ["sleep", "sleep", "wake", "wake"]);

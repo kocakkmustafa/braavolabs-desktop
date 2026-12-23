@@ -440,7 +440,7 @@ fn sleep_with_the_real_platform() {
             power.woke().await;
             fs::write(folder.join("awake"), "").unwrap();
         };
-        let (released, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(executor.acquire(&pins, &store, owner, port.clone(), &folder, want), nights) }).await.unwrap();
+        let (released, ()) = tokio::time::timeout(Duration::from_secs(60), futures_util::future::join(executor.acquire(&pins, &store, owner, port.clone(), &folder, want), nights)).await.unwrap();
         assert_eq!(released.err(), Some("stopped"));
         assert!(executor.held().is_none());
     });
