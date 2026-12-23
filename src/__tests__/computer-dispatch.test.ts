@@ -79,6 +79,11 @@ describe("the native port", () => {
     expect(await nativeDispatchPort(invoke).next("ctl", STEP, signal().signal)).toBe(answer);
     expect(invoke.mock.calls).toEqual([["computer_executor_next", { controlId: "ctl", step: STEP }]]);
   });
+  it("names the background only when the step was started in it", async () => {
+    const invoke = vi.fn(async () => released());
+    await nativeDispatchPort(invoke).next("ctl", { ...STEP, background: true }, signal().signal);
+    expect(invoke.mock.calls).toEqual([["computer_executor_next", { controlId: "ctl", step: { ...STEP, background: true } }]]);
+  });
   it("reads a native refusal as nothing released", async () => {
     const invoke = vi.fn(async () => { throw new Error("no platform dispatch key is pinned in this build"); });
     expect(await nativeDispatchPort(invoke).next("ctl", STEP, signal().signal)).toBeNull();
@@ -100,15 +105,15 @@ describe("the native port", () => {
   describe("a click an agent asked for", () => {
     const look = { ...STEP, op: "look" };
     const click = { runId: "r", stepId: "s2", task: "T", step: "Write", app: STEP.app, op: "click" };
-    const asking = (lists: unknown[], at: unknown = { app: STEP.app, x: 3, y: 4 }) => {
-      const names: string[] = [], point = vi.fn(), refused = vi.fn(), active = signal();
+    const asking = (lists: unknown[], at: unknown = { app: STEP.app, x: 3, y: 4 }, asked: Parameters<ReturnType<typeof nativeDispatchPort>["look"]>[1] = look, listen?: Parameters<typeof nativeDispatchPort>[1]) => {
+      const names: string[] = [], point = vi.fn(), refused = vi.fn(), seen = vi.fn(), active = signal();
       const port = nativeDispatchPort(async (cmd, args) => {
         names.push(cmd);
-        if (cmd === "computer_executor_look") { expect(args).toEqual({ controlId: "ctl", step: look }); if (at instanceof Error) throw at; return at; }
+        if (cmd === "computer_executor_look") { expect(args).toEqual({ controlId: "ctl", step: asked }); if (at instanceof Error) throw at; return at; }
         if (cmd === "computer_executor_offers") { const next = lists.length > 1 ? lists.shift() : lists[0]; if (next instanceof Error) throw next; return next; }
         return undefined;
-      });
-      return { names, point, refused, active, look: () => port.look("ctl", look, active.signal, refused, point) };
+      }, listen);
+      return { names, point, refused, seen, active, look: () => port.look("ctl", asked, active.signal, refused, point, seen) };
     };
     afterEach(() => { vi.useRealTimers(); });
     it("shows the point and waits for the click of the same run, whatever else the list says", async () => {
@@ -120,6 +125,27 @@ describe("the native port", () => {
       expect(f.point.mock.calls).toEqual([[{ app: STEP.app, x: 3, y: 4 }]]);
       expect(f.names).toEqual(["computer_executor_look", ...Array(4).fill("computer_executor_offers")]);
       expect(f.refused).not.toHaveBeenCalled();
+    });
+    it("in the background the click that follows is a background click too", async () => {
+      const f = asking([[click]], undefined, { ...look, background: true });
+      expect(await f.look()).toEqual({ ...STEP, stepId: "s2", background: true });
+    });
+    it("says when the phone has the picture, and listens no longer than the look", async () => {
+      let on: () => void = () => undefined;
+      const quiet = vi.fn(), names: string[] = [];
+      const f = asking([[click]], undefined, look, async (name, handler) => { names.push(name); on = () => handler({ payload: null }); return quiet; });
+      const got = f.look();
+      await vi.waitFor(() => expect(names).toEqual(["computer-picture-sent"]));
+      expect(f.seen).not.toHaveBeenCalled();
+      on();
+      expect(f.seen).toHaveBeenCalledOnce();
+      await got;
+      expect(quiet).toHaveBeenCalledOnce();
+    });
+    it("a window that hears no events still asks: native waits for the picture itself", async () => {
+      const f = asking([[click]], undefined, look, async () => { throw new Error("no events"); });
+      expect(await f.look()).toMatchObject({ stepId: "s2" });
+      expect(f.seen).not.toHaveBeenCalled();
     });
     it("keeps the outside program on the look and on the click that follows", async () => {
       const externalSource = { kind: "sdk", label: "Agent SDK" } as const;

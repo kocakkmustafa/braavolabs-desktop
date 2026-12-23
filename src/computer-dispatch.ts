@@ -6,7 +6,7 @@
 import type { ExternalSource } from "./computer-external";
 import { z } from "zod";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
-import { REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
+import { PICTURE_EVENT, REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
 import { waitingSteps } from "./computer-steps";
 import { createNativeSupervisor, type Invoke, type NativeEffect } from "./computer-native";
 
@@ -53,12 +53,17 @@ export interface Released {
 }
 
 /** The run step the user started on this computer, as it was shown. Native refuses signed work that is another. */
-export interface StepRef { runId: string; stepId: string; app: string; op: string; step: string; /** BIL-11: the outside program that named it. It approves nothing. */ externalSource?: ExternalSource }
+export interface StepRef { runId: string; stepId: string; app: string; op: string; step: string;
+  /** BIL-07: without bringing the app to the front. The phone is asked for exactly that. */
+  background?: true;
+  /** BIL-11: the outside program that named it. It approves nothing. */
+  externalSource?: ExternalSource }
 
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
-  | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod";
+  | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod"
+  | "phonePicture" | "notBehind" | "tookFocus" | "noLine";
 // The texts of src-tauri/src/computer_executor.rs, computer_dispatch.rs and computer_review.rs; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
@@ -85,6 +90,10 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["the window or the field changed since the approval", "moved"],
   ["this keyboard has no key for the approved combination", "keyboard"],
   ["an input method is active, or macOS does not name the keyboard", "inputMethod"],
+  ["the phone did not have the picture of this window", "phonePicture"],
+  ["this step cannot be done in the background", "notBehind"],
+  ["the app came to the front by itself, so background control stopped for this session", "tookFocus"],
+  ["the step could not be written to the audit log", "noLine"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
@@ -97,23 +106,27 @@ export interface DispatchPort {
    * scroll need `show`: it draws what the phone was asked, and what it did not draw is not done. */
   next(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, show?: (review: StepReview) => void): Promise<Released | null>;
   /** A click an agent asked for: ask the phone about its point on the picture just taken here, and wait
-   * for the click step that follows a yes. Null = there is none, and nothing was done. */
-  look(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, point?: (at: ClickPoint) => void): Promise<StepRef | null>;
+   * for the click step that follows a yes. `seen`: the phone has that picture; before that it cannot say
+   * yes. Null = there is none, and nothing was done. */
+  look(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, point?: (at: ClickPoint) => void, seen?: () => void): Promise<StepRef | null>;
   /** Drop released work nobody will use. An attempt that has begun is still reported. */
   stop(): void;
 }
 
 export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
-  const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step });
+  const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step, ...(step.background ? { background: true } : {}) });
   // BIL-11: with the source, native refuses the step unless this Mac asked about it first. Without it,
   // native refuses only while a program asks for a step of that run.
   const from = (step: StepRef) => (step.externalSource ? { externalSource: step.externalSource } : {});
   return {
     stop,
-    async look(controlId, step, signal, refused, point) {
+    async look(controlId, step, signal, refused, point, seen) {
       if (signal.aborted) return null;
       const until = Date.now() + PICTURE_MS;
+      // Only for the text on this screen: native itself waits for the picture.
+      const quiet = await listen(PICTURE_EVENT, () => seen?.()).catch(() => () => undefined);
+      if (signal.aborted) { quiet(); return null; }
       signal.addEventListener("abort", stop, { once: true });
       try {
         const at = pointSchema.parse(await invoke("computer_executor_look", { controlId, step: named(step), ...from(step) }));
@@ -124,7 +137,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
           const list = await invoke("computer_executor_offers").then(waitingSteps).catch(() => []);
           if (signal.aborted) return null;
           const click = list.find(s => s.runId === step.runId && s.stepId !== step.stepId && s.op === "click" && s.app === step.app);
-          if (click) return { runId: click.runId, stepId: click.stepId, app: step.app, op: "click", step: click.step, ...from(step) };
+          if (click) return { runId: click.runId, stepId: click.stepId, app: step.app, op: "click", step: click.step, ...(step.background ? { background: true } : {}), ...from(step) };
           await new Promise<void>(done => {
             const end = () => { clearTimeout(timer); signal.removeEventListener("abort", end); done(); };
             const timer = setTimeout(end, 1_000);
@@ -141,6 +154,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen)
         return null;
       } finally {
         signal.removeEventListener("abort", stop);
+        quiet();
       }
     },
     async next(controlId, step, signal, refused, show) {

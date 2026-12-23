@@ -39,6 +39,17 @@ version 1 of either is refused.
    60 s at most. After the yes the platform offers the click as the next step of the same run, and it takes the
    path above, with its own question on the phone and the same preview. Without a fresh preview, or with
    another window in front than the one in it, nothing is claimed.
+   The phone sees what it decides about (BIL-05). The title of the window is read right before and right after the
+   capture; when it changed, that capture has no picture. The title is in the signed question. Native offers the
+   picture every 3 s (`/approval-frames/v1/deposit`, in the name of the signed-in owner session; refused for the
+   webview in `api_proxy.rs`), and the server takes it only once the phone has opened that question and only when
+   its hash is the signed one. Until then the phone can say no, but not yes. The picture is taken back when the
+   look ends: a yes, a no, Stop, a new capture, the end of the session or of the 60 s. What cannot be taken back
+   (a sign-out, a crash, no network) can no longer be opened by the phone: at once after a sign-out, after the
+   lease of 15 s otherwise. Its bytes end on the server after 60 s. The picture lives in memory only: it is never in a
+   file, a log, an error or an answer to the webview.
+   The click is claimed only when the phone had that picture, and done only when the signed work names that same
+   question. A new capture makes the yes to the old one worthless.
 3. `computer_dispatch.rs` decides. It accepts the work only when all of this holds:
    - a dispatch key is pinned in this build and the proof names its `kid`;
    - the ES256 signature verifies over the text built from our own tenant and user;
@@ -56,7 +67,7 @@ version 1 of either is refused.
    value is the preview revision, which starts at another number in every control session, so an approval
    for one session's picture cannot fit another session. The
    webview only carries it. The click is refused when the preview native holds has another hash, and,
-   as before, when the screen no longer equals that preview.
+   as before, when the screen no longer equals that preview. So it is when the window has another title.
 4. `computer_effect_apply` takes the permit, records the effect id on disk
    (`computer-effects/<effectId>` in the app's config folder, written before any input) and only then
    acts. A second attempt is refused, also after a restart or from a second copy of the app. The window
@@ -77,6 +88,17 @@ version 1 of either is refused.
    owner decides. A known outcome is first written to `computer-settlements/<effectId>.json`; a lost reply
    is resent or read back, and what is still open is sent after a restart (`computer_executor_recover`)
    by the same account, and only if this computer's key sealed the record. None of this repeats an input.
+
+## In the background (BIL-07, OFF)
+
+With `bv.flags.computerBackground` = `1` the session box has a box "Work in the background". A step started with
+it does not bring the app to the front. It is part of every approval: the token of the native dialog is bound to
+it, and for a step from the platform the phone is asked for exactly that and the signed review or question says
+so. Native takes it from what was approved, not from the start screen, so a step approved for the front never runs
+in the background and the other way round. Before such a step native writes one line in the audit log (started,
+with the app and the kind of action, never the text) and afterwards one with the outcome. When the first line
+cannot be written, nothing is done. What macOS cannot do in the background is refused with the reason and is not
+done in front instead.
 
 A dispatch that is refused means: no input and no settlement. Stop, a lost lease, another sign-in or the end
 of the control session drops work that has not begun. An attempt that has begun sends no further input from
@@ -99,7 +121,8 @@ the server of the tests, and against the real platform code when the platform re
 
 1. here: `cargo test --lib --no-run` prints the path of the test program;
 2. in the platform repo, with its test databases: `DESKTOP_TEST_BINARY=<that path>` and
-   `vitest run src/modules/run/__tests__/computer-whole-path.db.test.ts`.
+   `vitest run src/modules/run/__tests__/computer-whole-path.db.test.ts` and the same with
+   `computer-proposal.db.test.ts` (an agent's click with its picture and title, in front and in the background).
 
 Run the second form after every change of the contract on either side. The CI of either repo alone skips it.
 
@@ -158,6 +181,13 @@ Run the second form after every change of the contract on either side. The CI of
 - Nothing is typed or pressed while a password field has the focus. When the window itself
   has the focus, a key can still be approved: the review then says that the app names no field. When macOS
   names no focus at all (some apps offer no accessibility), neither a text nor a key is possible.
+- The blocks of the picture hide text by design, also that of buttons. The phone shows where in the window the
+  point is, and the app and title in words; it cannot show what a button says.
+- A window whose title changes by itself (a clock or a counter in it) can lose its approval between the picture
+  and the click. Then nothing is clicked.
+- When the phone opens the question and the server then does not take the picture, the phone can only say no.
+- When the server took the picture but its answer was lost, it is offered again at once. A yes that comes in
+  between is refused here, because this computer cannot know that the phone had the picture.
 - For a click an agent asked for both answers on the phone have to come within the 60 s of one preview.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
   nothing is clicked and the step is settled as failed.
@@ -169,8 +199,7 @@ Run the second form after every change of the contract on either side. The CI of
   fetched, configured or read from a file. When rotating, keep the old `kid` for one release.
 - **Steps to run.** The platform writes a step when an agent asks for one action (`COMPUTER_ACTIONS`, off by
   default). Without that switch the list stays empty.
-- **The picture on the phone.** The redacted picture of a preview is kept here (`approval-frame.ts`), but nothing
-  sends it yet. The phone names the app and the point of a click, but neither its picture nor the title of its
-  window (the review holds only the window's number). `COMPUTER_ACTIONS` stays off until it does.
+- **The picture on the phone.** The platform switch `APPROVAL_FRAMES` has to be on together with
+  `COMPUTER_ACTIONS`, and the phone needs an app that can show the picture. Without either no click is possible.
 - **Windows and Linux.** The client refuses to claim anything outside macOS.
 - **macOS device proof.** No real input event was sent by a supervised effect in any test.
