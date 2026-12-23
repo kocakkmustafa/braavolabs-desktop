@@ -111,6 +111,7 @@ mod external;
 
 // ── Secret backend abstraction ───────────────────────────────────────────────
 
+#[cfg(any(target_os = "macos", target_os = "windows"))] // the key stores that take one
 const VAULT_SERVICE: &str = "braavolabs-desktop";
 // The stored-session account names live inside `api_proxy::gate` (YENI-17 r7).
 #[cfg(test)]
