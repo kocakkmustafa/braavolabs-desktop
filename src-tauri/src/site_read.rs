@@ -492,13 +492,14 @@ pub async fn site_read_claim(app: AppHandle, window: tauri::WebviewWindow, asks:
 /// The person decides here about a question asked here. The dialog is native and names the site and
 /// how long it lasts; an approval is signed with this computer's key. False: refused or no answer.
 #[tauri::command]
-pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, asks: State<'_, Asks>, executor: State<'_, crate::computer_executor::ExecutorState>, decision_id: String) -> Result<bool, String> {
+pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, executor: State<'_, crate::computer_executor::ExecutorState>, decision_id: String) -> Result<bool, String> {
     admit(&window)?;
+    let epoch = browser.stop_epoch()?;
     let session = Session::open(&app)?;
     let open = asks.open(&session, &decision_id, crate::now_ms()).ok_or("not asked here")?;
     let yes = crate::native_confirm(&app, Some(&window), &dialog(&open)).await;
-    // It may have ended while the dialog was open.
-    let yes = yes && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
+    // It may have ended while the dialog was open, or everything was stopped.
+    let yes = yes && browser.stop_epoch() == Ok(epoch) && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
     let client = if yes {
         let dir = crate::config_dir(&app)?;
         let backend = crate::make_backend(&dir);
@@ -553,8 +554,10 @@ pub async fn site_read_page(app: AppHandle, window: tauri::WebviewWindow, gov: S
 pub async fn site_read_revoke(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, asks: State<'_, Asks>, browser: State<'_, BrowserHostState>, actor: Actor) -> Result<(), String> {
     admit(&window)?;
     asks.end(&actor.decision_id);
-    session::end_for(&browser, &actor.decision_id);
-    let saved = revocations(&app)?.add(&actor);
+    let saved = revocations(&app).and_then(|all| all.add(&actor));
+    // After it is saved: a browser that is just being opened looks there. One end ends every
+    // permission of the person on the server, so whatever is open ends here too.
+    session::end_all(&browser);
     let outcome = if saved.is_ok() { "revoked-local" } else { "revoke-not-saved" };
     let _ = ledger(&app, &gov, "site.read", outcome, &summary(&actor.decision_id, None, None));
     saved

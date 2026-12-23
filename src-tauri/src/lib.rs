@@ -2995,7 +2995,7 @@ impl BrowserHostState {
         if s.profile.is_none() {
             // Never adopt the old unscoped config profile or reuse a directory
             // after restart. The host owns selection, independent of JWT claims.
-            s.profile = Some(private_profile(root)?);
+            s.profile = Some(private_profile(root, "session-")?);
         }
         let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
         let running = match &mut s.process {
@@ -3018,7 +3018,7 @@ impl BrowserHostState {
     }
 }
 
-fn private_profile(root: &std::path::Path) -> Result<tempfile::TempDir, String> {
+fn private_profile(root: &std::path::Path, prefix: &str) -> Result<tempfile::TempDir, String> {
     let parent = root.join("browser-profile");
     std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
     let mut builder = tempfile::Builder::new();
@@ -3027,7 +3027,7 @@ fn private_profile(root: &std::path::Path) -> Result<tempfile::TempDir, String> 
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let profile = builder.prefix("session-").tempdir_in(parent)
+    let profile = builder.prefix(prefix).tempdir_in(parent)
         .map_err(|_| "cannot create private browser profile")?;
     if profile.path().to_str().is_none() {
         return Err("unsupported browser profile path".into());
@@ -6811,6 +6811,12 @@ pub fn run() {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if let tauri::RunEvent::MenuEvent(ref menu) = event {
                 session_menu::dispatch(app_handle, &menu.id().0);
+            }
+            // The quit command of macOS ends the app without an exit request.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    site_read::session::end_all(&state);
+                }
             }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).

@@ -76,9 +76,28 @@ fn close_if(browser: &BrowserHostState, which: impl FnOnce(&Site) -> bool) -> bo
     gone.is_some()
 }
 
-/// The permission was revoked here.
-pub(super) fn end_for(browser: &BrowserHostState, decision_id: &str) {
-    close_if(browser, |site| site.decision_id == decision_id);
+/// A permission was revoked here, or the app ends.
+pub(crate) fn end_all(browser: &BrowserHostState) {
+    close_if(browser, |_| true);
+}
+
+/// Start of the folder name of a site browser's profile. The ordinary one has another.
+const PROFILE: &str = "site-";
+
+/// Deletes profiles that a crash left behind; they can hold a copied sign-in. No site session lasts
+/// longer than [`MAX_GRANT_MS`], so one twice as old belongs to nobody, not even to a second running
+/// copy of the app. An age that cannot be told is no reason to delete.
+fn sweep(root: &Path, now: std::time::SystemTime) {
+    let Ok(all) = std::fs::read_dir(root.join("browser-profile")) else { return };
+    for entry in all.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(PROFILE)) {
+        // Not followed: a link here is not ours.
+        let Ok(meta) = entry.metadata() else { continue };
+        let born = meta.created().or_else(|_| meta.modified());
+        let old = born.ok().and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age > Duration::from_millis(2 * MAX_GRANT_MS));
+        if meta.is_dir() && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Why this site session is over, if it is.
@@ -107,13 +126,15 @@ pub struct Wish {
     sign_in: bool,
 }
 
+type Spawn = dyn Fn(&Path, &[String]) -> Result<Child, String> + Sync;
+
 struct Host<'a> {
     browser: &'a BrowserHostState,
     root: &'a Path,
     policy: BrowserPolicy,
     resolver: SharedResolver,
     dial: Dial,
-    spawn: &'a (dyn Fn(&Path, &[String]) -> Result<Child, String> + Sync),
+    spawn: &'a Spawn,
     revoked: &'a (dyn Fn(&str) -> bool + Sync),
     /// (outcome, summary). Without the first line in the ledger nothing is opened.
     audit: &'a (dyn Fn(&str, &str) -> Result<(), String> + Sync),
@@ -129,6 +150,31 @@ fn dialog(grant: &SiteSessionGrant, minutes: u64, sign_in: bool) -> String {
         lines.push(text("site_signin"));
     }
     lines.join("\n")
+}
+
+/// Milliseconds that are left, when everything still holds.
+async fn allowed<C: ServerCheck>(host: &Host<'_>, check: &C, wish: &Wish, epoch: u64, line: &str) -> Result<u64, String> {
+    let target = &wish.target;
+    let refuse = |why: &str| {
+        let _ = (host.audit)(why, line);
+        Err("site session refused".to_string())
+    };
+    if (host.revoked)(&target.decision_id) {
+        return refuse("revoked-local");
+    }
+    if !check.allowed(target, Use::Look).await {
+        return refuse("server-denied");
+    }
+    if (host.revoked)(&target.decision_id) {
+        return refuse("revoked-local");
+    }
+    if host.browser.stop_epoch() != Ok(epoch) {
+        return refuse("stopped");
+    }
+    match target.expires_at.saturating_sub(browser::now_ms()) {
+        0 => refuse("expired"),
+        left => Ok(left.min(wish.minutes * 60_000)),
+    }
 }
 
 /// From the wish to an open, bound, connected browser. `Ok(None)`: the person said no.
@@ -151,31 +197,7 @@ async fn start<C: ServerCheck, F: std::future::Future<Output = bool>>(host: &Hos
         }
         s.stop_epoch
     };
-    // Milliseconds that are left, when everything still holds.
-    let allowed = async || -> Result<u64, String> {
-        let refuse = |why: &str| {
-            let _ = (host.audit)(why, &line);
-            Err("site session refused".to_string())
-        };
-        if (host.revoked)(&target.decision_id) {
-            return refuse("revoked-local");
-        }
-        if !check.allowed(target, Use::Look).await {
-            return refuse("server-denied");
-        }
-        if (host.revoked)(&target.decision_id) {
-            return refuse("revoked-local");
-        }
-        if host.browser.stop_epoch() != Ok(epoch) {
-            return refuse("stopped");
-        }
-        let now = browser::now_ms();
-        match target.expires_at.checked_sub(now) {
-            Some(left) if left > 0 => Ok(left.min(wish.minutes * 60_000)),
-            _ => refuse("expired"),
-        }
-    };
-    let left = allowed().await?;
+    let left = allowed(host, check, wish, epoch, &line).await?;
     // Read once here so that the dialog shows the canonical sites, and what cannot be shown is refused.
     let shown = SiteSessionGrant::new(&target.origin, &extra, browser::now_ms(), left)?;
     if !confirm(dialog(&shown, wish.minutes, wish.sign_in)).await {
@@ -183,13 +205,20 @@ async fn start<C: ServerCheck, F: std::future::Future<Output = bool>>(host: &Hos
         return Ok(None);
     }
     // The dialog may have been open for long.
-    let left = allowed().await?;
-    let cookies = if wish.sign_in { sign_in(host.browser, shown.origin()).await? } else { vec![] };
+    let left = allowed(host, check, wish, epoch, &line).await?;
+    let cookies = if wish.sign_in { sign_in(host.browser, shown.origin(), &shown.extra_origins()).await? } else { vec![] };
     (host.audit)(if wish.sign_in { "started-signed-in" } else { "started" }, &line).map_err(|_| "site session refused")?;
-    let grant = SiteSessionGrant::new(&target.origin, &extra, browser::now_ms(), left)?;
+    // Reading the sign-in took time: the end of the permission does not move with it.
+    let now = browser::now_ms();
+    let grant = SiteSessionGrant::new(&target.origin, &extra, now, left.min(target.expires_at.saturating_sub(now)))?;
     let proxy = Proxy::start(grant.clone(), host.policy.clone(), host.resolver.clone(), host.dial.clone()).await?;
     let site = Site { id: 0, decision_id: target.decision_id.clone(), signed_in: wish.sign_in, grant: grant.clone(), proxy, ordinary: (None, None) };
     let opened = match open(host, epoch, site) {
+        // Revoked since the last look, when there was nothing open yet that could be ended.
+        Ok((id, _)) if (host.revoked)(&target.decision_id) => {
+            close_if(host.browser, |site| site.id == id);
+            Err("site session refused".into())
+        }
         Ok((id, profile)) => match connect(host, id, &profile, grant, cookies).await {
             Ok(()) => Ok(id),
             Err(e) => {
@@ -217,7 +246,7 @@ fn open(host: &Host<'_>, epoch: u64, mut site: Site) -> Result<(u64, std::path::
     if s.dispatch_active() || s.opening.as_ref().is_some_and(|tx| !tx.is_closed()) {
         return Err("browser busy".into());
     }
-    let profile = crate::private_profile(host.root)?;
+    let profile = crate::private_profile(host.root, PROFILE)?;
     let process = BrowserProcess((host.spawn)(profile.path(), &site_proxy::browser_args(site.proxy.port()))?);
     BrowserHostState::disconnect(&mut s);
     // Every start and stop has its own number.
@@ -248,7 +277,7 @@ async fn connect(host: &Host<'_>, id: u64, profile: &Path, grant: SiteSessionGra
 }
 
 /// The cookies that the ordinary Braavo browser would send to this site, ready to be set again.
-async fn sign_in(browser: &BrowserHostState, origin: &str) -> Result<Vec<Value>, String> {
+async fn sign_in(browser: &BrowserHostState, origin: &str, extra: &[String]) -> Result<Vec<Value>, String> {
     let mut flight = browser.begin_dispatch()?.ok_or("the Braavo browser is not connected")?;
     let mut stop = flight.cancel.clone();
     let asked = {
@@ -262,13 +291,14 @@ async fn sign_in(browser: &BrowserHostState, origin: &str) -> Result<Vec<Value>,
         return Err("browser disconnected".into());
     }
     let all = asked.as_ref().and_then(|a| a["cookies"].as_array()).filter(|all| all.len() <= MAX_COOKIES).ok_or("the sign-in could not be read")?;
-    Ok(all.iter().filter_map(|c| cookie(c, origin)).collect())
+    Ok(all.iter().filter_map(|c| cookie(c, origin, extra)).collect())
 }
 
 /// One cookie of `Network.getCookies` as `Network.setCookies` takes it. A cookie of the host alone
 /// has no leading dot and must stay one: it is set by address, without a domain. Cookies that belong
-/// to this site inside another one (`partitionKey`) are left out.
-fn cookie(c: &Value, origin: &str) -> Option<Value> {
+/// to this site inside another one (`partitionKey`) are left out. One that would also go to another
+/// consented site is kept to the first: the person agreed to a sign-in there only.
+fn cookie(c: &Value, origin: &str, extra: &[String]) -> Option<Value> {
     if c.get("partitionKey").is_some_and(|k| !k.is_null()) {
         return None;
     }
@@ -277,7 +307,8 @@ fn cookie(c: &Value, origin: &str) -> Option<Value> {
         "name": name, "value": value, "path": c["path"].as_str().unwrap_or("/"),
         "secure": c["secure"] == json!(true), "httpOnly": c["httpOnly"] == json!(true), "url": format!("{origin}/"),
     });
-    if domain.starts_with('.') {
+    let wide = |host: &str| host.ends_with(domain) || host == &domain[1..];
+    if domain.starts_with('.') && !extra.iter().filter_map(|o| o.strip_prefix("https://")).any(wide) {
         out["domain"] = json!(domain);
     }
     if let Some(same_site) = c["sameSite"].as_str() {
@@ -357,9 +388,16 @@ pub async fn site_session_start(app: AppHandle, window: tauri::WebviewWindow, go
 
 /// The open site session, or null.
 #[tauri::command]
-pub async fn site_session_state(window: tauri::WebviewWindow, browser: State<'_, BrowserHostState>) -> Result<Value, String> {
+pub async fn site_session_state(app: AppHandle, window: tauri::WebviewWindow, browser: State<'_, BrowserHostState>) -> Result<Value, String> {
     admit(&window)?;
-    Ok(state(&browser))
+    let now = state(&browser);
+    // The screen asks once at its start, and again only while something is open.
+    if now.is_null() {
+        if let Ok(root) = app.path().app_cache_dir() {
+            sweep(&root, std::time::SystemTime::now());
+        }
+    }
+    Ok(now)
 }
 
 /// Ends it. The browser and its profile are gone afterwards.

@@ -82,14 +82,17 @@ A "task" or "always" permission can open a browser of its own for that site, for
   is not a clear yes (a network fault too), Stop, sign-out, the time, and a closed browser. The time runs on
   the monotonic clock and on the wall clock; a wall clock set back by more than 5 seconds ends it.
 - **Sign-in only when chosen.** The cookies the ordinary Braavo browser would send to that site are copied. They
-  are not logged, not handed to the webview, and deleted with the temporary profile.
-- **The ordinary Braavo browser waits** and comes back afterwards. The two are never driven at once.
+  are not logged, not handed to the webview, and deleted with the temporary profile. One that would also go to
+  another allowed host is set for the first site alone.
+- **The ordinary Braavo browser waits** with its windows and comes back afterwards; its connection has to be
+  opened again. The two are never driven at once.
 
 Limits:
 
 - A consented site can pass data on by itself; no limit in the browser sees that.
-- If the app or the computer crashes, the temporary profile stays on disk until the system clears its
-  temporary folder. It can hold the copied sign-in.
+- If the app or the computer crashes, the temporary profile stays in the app's cache folder. It can hold the
+  copied sign-in. It is deleted when the screen is opened again and the profile is more than two hours old.
+- On a managed computer a company rule for the browser's proxy or WebRTC can win over the start options.
 - If the monotonic clock stops while the computer sleeps, the wall clock still ends the session on waking.
 
 ## Before the switches may change

@@ -56,7 +56,7 @@ fn asked(id: &str) -> Value {
 }
 
 fn grant() -> Value {
-    json!({ "baseline": "ask", "restriction": "ask", "mode": "ask", "costMicros": 0, "thresholdMicros": 0 })
+    json!({ "baseline": "inherit", "restriction": "inherit", "mode": "ask", "costMicros": 0, "thresholdMicros": 0 })
 }
 
 /// A taken "once" named d1.
@@ -183,7 +183,7 @@ fn only_a_clear_yes_of_the_server_allows_a_saved_permission() {
             // Exactly the contract's fields: anything else is a 400 there.
             let log = s.log.lock().unwrap();
             assert_eq!(log[0].1, json!({ "decisionId": "d1", "authority": { "companyId": "c1", "agentId": "a1", "runId": "r1", "planVersion": 1, "role": "MEMBER",
-                "authorizationRevision": "role1", "policyRevision": "42", "toolName": "browser.read", "origin": ORIGIN, "baseline": "ask", "restriction": "ask", "mode": "ask",
+                "authorizationRevision": "role1", "policyRevision": "42", "toolName": "browser.read", "origin": ORIGIN, "baseline": "inherit", "restriction": "inherit", "mode": "ask",
                 "costMicros": 0, "thresholdMicros": 0 } }));
         }
         let s = Script::default();

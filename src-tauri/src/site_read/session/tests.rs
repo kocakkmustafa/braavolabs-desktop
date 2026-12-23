@@ -17,7 +17,7 @@ fn target(edit: impl Fn(&mut Value)) -> Value {
         "decisionId": "d1", "tenantId": "t1", "userId": "u1", "companyId": "c1", "agentId": "a1", "runId": "r1", "planVersion": 1,
         "role": "MEMBER", "authorizationRevision": "role1", "policyRevision": "42", "actionHash": format!("v1:{}", "a".repeat(64)),
         "toolName": "browser.read", "origin": SITE, "expiresAt": browser::now_ms() + 600_000, "what": "dom",
-        "grant": { "baseline": "ask", "restriction": "ask", "mode": "ask", "costMicros": 0, "thresholdMicros": 0 },
+        "grant": { "baseline": "inherit", "restriction": "inherit", "mode": "ask", "costMicros": 0, "thresholdMicros": 0 },
     });
     edit(&mut v);
     v
@@ -86,6 +86,8 @@ struct Rig {
     ledger: Mutex<Vec<String>>,
     ledger_broken: AtomicBool,
     revoked: AtomicBool,
+    /// Revoked at this look at the saved ones, counted down. 0: never.
+    revoked_after: AtomicUsize,
     dialogs: Mutex<Vec<String>>,
     word: Word,
     /// Arguments of the site browser, and its DevTools log.
@@ -117,7 +119,7 @@ impl Rig {
             }
         });
         Rig {
-            browser: Default::default(), root: tempfile::tempdir().unwrap(), ledger: Default::default(), ledger_broken: Default::default(), revoked: Default::default(), dialogs: Default::default(),
+            browser: Default::default(), root: tempfile::tempdir().unwrap(), ledger: Default::default(), ledger_broken: Default::default(), revoked: Default::default(), revoked_after: Default::default(), dialogs: Default::default(),
             word: Default::default(), args: Default::default(), seen, port, dial: Arc::new(move |_| Box::pin(TcpStream::connect(to))),
         }
     }
@@ -146,7 +148,13 @@ impl Rig {
             std::fs::write(profile.join("DevToolsActivePort"), format!("{}\n", self.port)).unwrap();
             Ok(process())
         };
-        let revoked = |_: &str| self.revoked.load(Ordering::SeqCst);
+        let revoked = |_: &str| {
+            let left = self.revoked_after.load(Ordering::SeqCst);
+            if left > 0 {
+                self.revoked_after.store(left - 1, Ordering::SeqCst);
+            }
+            self.revoked.load(Ordering::SeqCst) || left == 1
+        };
         let host = Host { browser: &self.browser, root: self.root.path(), policy: BrowserPolicy::default(), resolver: public(), dial: self.dial.clone(), spawn: &spawn, revoked: &revoked, audit: &audit };
         start(&host, &self.word, wish, |text| {
             self.dialogs.lock().unwrap().push(text);
@@ -251,9 +259,18 @@ fn nothing_opens_without_a_saved_permission_a_yes_and_a_ledger_line() {
         assert!(rig.start(&wish(|_| {}), || { rig.revoked.store(true, Ordering::SeqCst); true }).await.is_err());
         rig.revoked.store(false, Ordering::SeqCst);
         assert!(rig.start(&wish(|_| {}), || { rig.browser.request_disconnect().unwrap(); true }).await.is_err());
+        // A revocation after the last look at it and before there is anything to end.
+        rig.revoked_after.store(5, Ordering::SeqCst);
+        assert!(rig.start(&wish(|_| {}), || true).await.is_err());
+        assert_eq!(rig.revoked_after.load(Ordering::SeqCst), 0);
+        assert!(rig.idle() && rig.pid().is_none() && rig.profiles() == 0 && !rig.args.lock().unwrap().is_empty());
+        assert!(rig.seen.lock().unwrap().is_empty(), "the browser was never spoken to");
+        rig.revoked.store(false, Ordering::SeqCst);
+        rig.args.lock().unwrap().clear();
+        rig.ledger.lock().unwrap().clear();
         rig.ledger_broken.store(true, Ordering::SeqCst);
         assert!(rig.start(&wish(|_| {}), || true).await.is_err());
-        assert_eq!(rig.dialogs.lock().unwrap().len(), 5);
+        assert_eq!(rig.dialogs.lock().unwrap().len(), 6);
         assert!(rig.idle() && rig.args.lock().unwrap().is_empty() && rig.pid().is_none());
         assert_eq!(rig.outcomes().iter().filter(|o| o.starts_with("started")).count(), 0);
         assert!(serde_json::from_value::<Wish>(json!({ "target": target(|_| {}), "minutes": 5, "allow": true })).is_err());
@@ -269,12 +286,10 @@ fn stop_sign_out_a_revocation_and_a_closed_browser_each_end_it_at_once() {
             let port = rig.proxy_port();
             let (mut open, _) = tunnel(port, "app.example.com").await;
             let site = rig.pid().unwrap();
-            end_for(&rig.browser, "another-decision");
-            assert!(!rig.idle());
             let expected = match how {
                 "stop" => { assert_eq!(rig.browser.request_disconnect().unwrap(), crate::DisconnectOutcome::Dropped); "ended" }
                 "sign-out" => { rig.browser.retire_owner(); "ended" }
-                "revoke" => { end_for(&rig.browser, "d1"); "ended" }
+                "revoke" => { end_all(&rig.browser); "ended" }
                 "end" => { assert!(close_if(&rig.browser, |_| true)); "ended" }
                 "process" => { rig.browser.0.lock().unwrap().process.as_mut().unwrap().0.kill().unwrap(); "closed" }
                 "connection" => { let flight = rig.browser.begin_dispatch().unwrap().unwrap(); rig.browser.end_dispatch(flight, false); "closed" }
@@ -325,6 +340,27 @@ fn the_sign_in_goes_along_only_when_the_person_chose_it() {
         assert_eq!(state(&rig.browser)["signedIn"], json!(true));
         assert_eq!(rig.outcomes(), ["started-signed-in"]);
     });
+}
+
+#[test]
+fn a_sign_in_stays_with_the_first_site_and_an_old_profile_is_deleted() {
+    let wide = json!({ "name": "wide", "value": "w", "domain": ".example.com", "secure": true });
+    for (extra, kept) in [("https://cdn.example.net", true), ("https://notexample.com", true), ("https://cdn.example.com", false), ("https://example.com", false)] {
+        assert_eq!(cookie(&wide, SITE, &[extra.into()]).unwrap().get("domain").is_some(), kept, "{extra}");
+    }
+    let root = tempfile::tempdir().unwrap();
+    let all = root.path().join("browser-profile");
+    for name in ["site-a", "session-b"] {
+        std::fs::create_dir_all(all.join(name).join("Default")).unwrap();
+    }
+    let left = || std::fs::read_dir(&all).unwrap().count();
+    let now = std::time::SystemTime::now();
+    sweep(root.path(), now + Duration::from_millis(MAX_GRANT_MS));
+    sweep(root.path(), now - Duration::from_secs(60));
+    assert_eq!(left(), 2, "it may be in use");
+    sweep(root.path(), now + Duration::from_millis(2 * MAX_GRANT_MS + 60_000));
+    assert!(left() == 1 && all.join("session-b").exists());
+    sweep(&root.path().join("none"), now);
 }
 
 // ── a real browser ───────────────────────────────────────────────────────────

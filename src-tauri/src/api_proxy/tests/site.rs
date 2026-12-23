@@ -77,6 +77,7 @@ fn from_the_question_to_the_server_revoke_the_next_use_is_refused() {
         crate::site_read::tests::whole_path(&site, now, value!({ "channel": "desktop" }), &|| at.store(REVOKED, Ordering::SeqCst)).await;
         // Signed out: the same session asks nothing more.
         let sent = server.hits().len();
+        *state.epoch_guard() += 1;
         state.retire_controls();
         assert!(site.post("/site-permissions/v1/check", &value!({}), Duration::from_secs(5)).await.is_none());
         assert_eq!(server.hits().len(), sent);
