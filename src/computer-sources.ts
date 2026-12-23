@@ -1,5 +1,6 @@
 // BIL-11: the programs outside this app that the user lets ask for computer control. Adding one makes
-// a key that is shown once; native keeps only its digest. OFF with the external computer flag.
+// a key that is shown once; native keeps only its digest. Hidden without the external computer flag;
+// only the native build switch protects.
 import type { Translator } from "./i18n";
 
 export interface OutsideProgram { id: string; kind: string; label: string }

@@ -87,7 +87,7 @@ mod daemon;
 mod computer;
 mod computer_dispatch;
 mod computer_executor;
-mod computer_external; // BIL-11: programs outside this app; nothing listens without the pane's flag
+mod computer_external; // BIL-11: programs outside this app; nothing listens without the switch of the build
 mod computer_focus;
 #[cfg(any(test, target_os = "macos"))]
 mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
@@ -6594,7 +6594,7 @@ pub fn run() {
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
-        .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it, behind its flag
+        .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview

@@ -757,7 +757,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     },
   }) : undefined;
   if (work) root.append(work.element);
-  // BIL-11: programs outside this app. OFF by default: without the flag nothing listens on this Mac.
+  // BIL-11: programs outside this app. The flag only shows it; the native build switch is the barrier.
   if (outsideOn) {
     const panel = createSourcesPanel({ t, invoke, steps: !!work });
     outside = {

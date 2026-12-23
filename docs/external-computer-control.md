@@ -117,4 +117,5 @@ computer effect flag is on too. An external action that is not such a step canno
 - Letters written from right to left, mixed with digits or signs, can stand in the dialog in another order than
   they are typed. Characters that turn the order around are refused.
 - A program that opens new connections without a pause can still push others out before they show their key.
-- After the 120 s the native dialog can stay open for a while. A late Allow does nothing.
+- The native question ends with the request. When the session ends without a Stop (signed out, expired, taken over
+  by hand) the page ends the request; if the page hangs, the question can stay for up to 120 s. Allow then does nothing.

@@ -1,5 +1,5 @@
 // BIL-11: the way from the native listener (src-tauri/src/computer_external.rs) to the intake and
-// back. OFF: the computer pane makes one only behind its flag, and it listens only while the user's
+// back. OFF: the computer pane makes one only behind its flag (no barrier: that is the native build switch), and it listens only while the user's
 // own session is live. Native authenticates the program and names it; nothing here does.
 import { z } from "zod";
 import { createExternalComputerIntake, type ExternalDeps, type ExternalOutcome } from "./computer-external";
