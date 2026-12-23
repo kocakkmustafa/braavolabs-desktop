@@ -31,6 +31,14 @@ version 1 of either is refused.
    phone is asked (`computer-step-review.ts`), whole, with a mark for every character that shows nothing
    (`visible-text.ts`, the same file as in the mobile app). What was not shown is not done: native refuses work
    that is not the shown review, and the webview drops work whose review it could not draw.
+   A click an agent asked for (platform `executor-contract.md`, "Proposed by an agent") is offered as `look`: the
+   agent named a point, but nobody has seen a picture yet. Start then takes the pane's normal supervised preview
+   (same gate, same allowed apps). Native claims the look (`computer_executor_look`), tells the platform which
+   control session, window, revision and picture hash that preview has, and the phone is asked whether the point
+   is the right one. The screen shows the point. A look carries no work: the lease ends with the preview, after
+   60 s at most. After the yes the platform offers the click as the next step of the same run, and it takes the
+   path above, with its own question on the phone and the same preview. Without a fresh preview, or with
+   another window in front than the one in it, nothing is claimed.
 3. `computer_dispatch.rs` decides. It accepts the work only when all of this holds:
    - a dispatch key is pinned in this build and the proof names its `kid`;
    - the ES256 signature verifies over the text built from our own tenant and user;
@@ -144,6 +152,7 @@ Run the second form after every change of the contract on either side. The CI of
 - Nothing is typed or pressed while a password field has the focus. When the window itself
   has the focus, a key can still be approved: the review then says that the app names no field. When macOS
   names no focus at all (some apps offer no accessibility), neither a text nor a key is possible.
+- For a click an agent asked for both answers on the phone have to come within the 60 s of one preview.
 - A yes on the phone that comes after the preview has expired finds no click to make: the effect id is spent,
   nothing is clicked and the step is settled as failed.
 
@@ -152,6 +161,10 @@ Run the second form after every change of the contract on either side. The CI of
 - **Key custody (founder).** No platform dispatch key exists. `PINNED` in `computer_dispatch.rs` is empty,
   which refuses everything. The public key is added there, by `kid`, in a release build; it is never
   fetched, configured or read from a file. When rotating, keep the old `kid` for one release.
-- **Steps to run.** Nothing on the platform writes `computer.effect` steps yet, so the list stays empty.
+- **Steps to run.** The platform writes a step when an agent asks for one action (`COMPUTER_ACTIONS`, off by
+  default). Without that switch the list stays empty.
+- **The picture on the phone.** The redacted picture of a preview is kept here (`approval-frame.ts`), but nothing
+  sends it yet. The phone names the app and the point of a click, but neither its picture nor the title of its
+  window (the review holds only the window's number). `COMPUTER_ACTIONS` stays off until it does.
 - **Windows and Linux.** The client refuses to claim anything outside macOS.
 - **macOS device proof.** No real input event was sent by a supervised effect in any test.

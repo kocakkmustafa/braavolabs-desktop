@@ -1038,6 +1038,8 @@
   "computer.work.noWindow": "{app} 没有打开的窗口，因此没有可执行的位置。此 Mac 上未执行任何操作。请打开窗口，然后重新启动该步骤。",
   "computer.work.noField": "{app} 未说明哪个输入框处于活动状态。此 Mac 上未执行任何操作。请点击要输入文字的输入框，然后重新启动该步骤。",
   "computer.work.password": "当前活动的是密码输入框。任务绝不会在其中输入。此 Mac 上未执行任何操作。",
+  "computer.work.point": "手机会询问两次：先确认 {app} 中的 {x}, {y} 是否是正确的位置，再确认点击本身。在此之前，这台 Mac 上不会发生任何事。",
+  "computer.work.noPicture": "没有 {app} 的最新画面。这台 Mac 上未执行任何操作。请重新检查任务。",
   "computer.work.tooLong": "窗口或输入框的名称过长，无法完整显示。此 Mac 上未执行任何操作。",
   "computer.work.keyboard": "此 Mac 当前使用的键盘没有您批准的按键。此 Mac 上未执行任何操作。",
   "computer.work.unshown": "此 Mac 无法向您准确显示将要执行的内容，因此未执行任何操作。",

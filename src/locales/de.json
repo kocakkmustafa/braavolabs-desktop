@@ -1013,6 +1013,8 @@
   "computer.work.noWindow": "Kein Fenster von {app} ist geöffnet, also gibt es keinen Ort dafür. Auf diesem Mac wurde nichts getan. Öffne das Fenster und starte den Schritt erneut.",
   "computer.work.noField": "{app} sagt nicht, welches Feld aktiv ist. Auf diesem Mac wurde nichts getan. Klicke in das Feld, in das der Text gehört, und starte den Schritt erneut.",
   "computer.work.password": "Ein Passwortfeld ist aktiv. Aufgaben schreiben dort nie. Auf diesem Mac wurde nichts getan.",
+  "computer.work.point": "Dein Telefon fragt zweimal: zuerst, ob {x}, {y} in {app} die richtige Stelle ist, dann nach dem Klick selbst. Bis dahin passiert auf diesem Mac nichts.",
+  "computer.work.noPicture": "Es gibt kein aktuelles Bild von {app}. Auf diesem Mac wurde nichts getan. Suche erneut nach Aufgaben.",
   "computer.work.tooLong": "Der Name des Fensters oder des Feldes ist zu lang, um ihn ganz zu zeigen. Auf diesem Mac wurde nichts getan.",
   "computer.work.keyboard": "Die aktive Tastatur dieses Mac hat keine Taste für das, was du freigegeben hast. Auf diesem Mac wurde nichts getan.",
   "computer.work.unshown": "Dieser Mac konnte dir nicht genau zeigen, was getan würde. Deshalb wurde nichts getan.",

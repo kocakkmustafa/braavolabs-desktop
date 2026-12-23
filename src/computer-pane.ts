@@ -512,7 +512,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       shot.hidden = false;
       if (stepEnabled && width && height && revision) {
         clickTarget = { app, width, height, revision };
-        say(t("computer.choosePoint"));
+        // While the phone is asked about an agent's point there is none to choose here.
+        say(waiting ? "" : t("computer.choosePoint"));
         return;
       }
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
@@ -540,7 +541,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const down = pressed;
       pressed = undefined;
       const selected = clickTarget;
-      if (!event.isTrusted || !selected || selected !== down || event.button !== 0 || shot.hidden || !shot.complete || !shot.naturalWidth
+      if (!event.isTrusted || waiting || !selected || selected !== down || event.button !== 0 || shot.hidden || !shot.complete || !shot.naturalWidth
         || disposed || stopping || stopFailed || deps.stopping?.() || savingApps || handoffPending
         || !session.id || !state || !canRead(state, selected.app.bundleId)
         || revisionOf(state.session) !== selected.revision || previewApp !== selected.app.bundleId) return;
@@ -675,6 +676,30 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (result !== "applied") effects.stop();
     return result;
   }
+  // BIL-02 f: a click an agent asked for. Nobody can approve a point without the picture it is on, so
+  // this Mac takes its normal preview first and the phone is asked about the point. The click itself
+  // is the next step of that run, with its own approval, and uses the same preview.
+  async function applyClick(bundle: string, look: StepRef, signal: AbortSignal, progress: StepProgress) {
+    const control = session.id;
+    const current = currentFor(control, bundle);
+    if (!effectsOn() || waiting || signal.aborted || !current()) return "denied" as const;
+    waiting = true;
+    let click: StepRef | null = null;
+    try {
+      await screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name });
+      if (signal.aborted || !current()) return "denied" as const;
+      if (clickTarget?.app.bundleId !== bundle) { progress.refused?.("noPicture"); return "denied" as const; }
+      click = await effects.look(control, look, signal, progress.refused, progress.point);
+    } finally { waiting = false; }
+    if (!click) return "denied" as const;
+    if (signal.aborted || !current()) {
+      // The pane was left or read again meanwhile, and the preview went with that: say so and end the turn.
+      if (!signal.aborted) progress.refused?.("noPicture");
+      effects.stop();
+      return "denied" as const;
+    }
+    return applyDispatch(bundle, click, signal, progress);
+  }
   // The start screen of the steps that wait for this Mac. The step runs in the app it names, so
   // that app must be the selected one; choosing it here is the same choice as in the list above.
   const appName = (id: string) => (state && !state.session?.manual && !!session.id && canRead(state, id)
@@ -690,7 +715,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         if (state.session) state.session.remainingSecs = Math.max(0, Math.floor((sessionUntil - now()) / 1000));
         renderSession(state);
       }
-      return applyDispatch(bundle, step, signal, progress);
+      return step.op === "look" ? applyClick(bundle, step, signal, progress) : applyDispatch(bundle, step, signal, progress);
     },
   }) : undefined;
   if (work) root.append(work.element);
