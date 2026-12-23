@@ -5537,20 +5537,18 @@ fn outside_place(state: &ComputerState, kind: &str, detail: &ActionDetail) -> Re
     if kind != "computer.interact" || detail.external_source.is_none() { return Ok(vec![]); }
     let (op, app) = (detail.interact_kind.as_deref().unwrap_or(""), detail.app.as_deref().unwrap_or(""));
     let picture = if op == "click" { &detail.value } else { &detail.revision };
-    let (place, window) = {
+    let (place, title) = {
         let cur = state.0.lock().map_err(|_| "computer state poisoned")?;
         let s = cur.session.as_ref().filter(|s| !s.manual && Some(s.control_id.as_str()) == detail.selector.as_deref()).ok_or("computer-control session ended")?;
-        (s.preview_for(app, picture.as_deref(), detail.external_source.as_ref())?.place.clone(), s.shot_window_for(detail.external_source.as_ref()))
+        let shown = s.preview_for(app, picture.as_deref(), detail.external_source.as_ref())?;
+        (shown.place.clone(), shown.title.clone())
     };
     // Named by the app or by a web page in it: shown on one line, with nothing unseen in it.
     let plain = |text: &str| sanitize_field(&text.chars().map(|c| if unseen(c) { '\u{fffd}' } else { c }).collect::<String>());
     // A name the app does not give is said, never left blank.
     let window_line = |title: &str| Some(plain(title)).filter(|t| !t.is_empty()).map_or_else(|| native_presentation::message("en", "window_unnamed").to_string(), |t| format!("Window: {t}"));
     if !matches!(op, "type" | "key") {
-        #[cfg(target_os = "macos")]
-        let title = window.map(computer::host::window_title).unwrap_or_default();
-        #[cfg(not(target_os = "macos"))]
-        let title = window.map(|id| id.to_string()).unwrap_or_default();
+        // The title of the picture, which the input path compares with the window right before the input.
         return Ok(vec![window_line(&title)]);
     }
     let place = place.ok_or(computer_review::NO_FIELD)?;
@@ -5824,14 +5822,14 @@ fn the_dialog_says_where_an_outside_text_or_key_goes() {
     let id = state.start("0").unwrap().id;
     let source = computer::ExternalSource { kind: computer::SourceKind::Sdk, label: "Agent SDK".into() };
     let taken = |place: Option<computer_review::Place>| {
-        let frame = computer::Preview { app: "com.apple.Notes".into(), size: (10.0, 10.0), captured: std::time::Instant::now(), digest: computer::Preview::fingerprint(b"a"), title: String::new(), picture: None, place };
+        let frame = computer::Preview { app: "com.apple.Notes".into(), size: (10.0, 10.0), captured: std::time::Instant::now(), digest: computer::Preview::fingerprint(b"a"), title: "As pictured".into(), picture: None, place };
         state.finish_action_for(&id, true, Some(&source), Ok(ComputerOut { ok: true, window_id: Some(3), frame: Some(frame), ..Default::default() })).unwrap().revision.unwrap().to_string()
     };
     let asked = |op: &str, revision: &str| ActionDetail { app: Some("com.apple.Notes".into()), selector: Some(id.clone()), interact_kind: Some(op.into()), value: Some("hi".into()),
         revision: Some(revision.into()), external_source: Some(source.clone()), ..Default::default() };
     let kind = "computer.interact";
     let field = computer_review::Field { role: "text area".into(), label: "To\u{202e}\nApp: x".into() };
-    let place = computer_review::Place { app_name: "Notes".into(), window_id: 3, window_title: "Chat with Ada".into(), field: Some(field), spot: Default::default() };
+    let place = computer_review::Place { app_name: "Notes".into(), window_id: 3, window_title: "Chat with Ada".into(), field: Some(field), background: false, spot: Default::default() };
     let now = taken(Some(place.clone()));
     let mut detail = asked("type", &now);
     detail.outside_place = outside_place(&state, kind, &detail).unwrap();
@@ -5845,7 +5843,7 @@ fn the_dialog_says_where_an_outside_text_or_key_goes() {
     assert!(outside_place(&state, kind, &asked("type", &now)).is_err());
     assert_eq!(outside_place(&state, kind, &asked("key", &now)).unwrap(), ["Window: Chat with Ada"]);
     let now = taken(None);
-    assert!(outside_place(&state, kind, &asked("key", &now)).is_err() && outside_place(&state, kind, &asked("scroll", &now)).unwrap().len() == 1);
+    assert!(outside_place(&state, kind, &asked("key", &now)).is_err() && outside_place(&state, kind, &asked("scroll", &now)).unwrap() == ["Window: As pictured"], "the title of the picture");
 }
 
 /// The input path needs a real screen, so its order is pinned in the source.
@@ -5976,6 +5974,12 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                 }
             };
+            // The title a person was shown with the picture is still the title of the window. It need not be
+            // in the picture itself.
+            let same_title = || -> Result<(), String> {
+                if (permit.is_some() || outside.is_some()) && preview.as_ref().is_some_and(|(_, frame)| shot_window.map(host::window_title).as_ref() != Some(&frame.title)) { return Err(computer_review::MOVED.into()); }
+                Ok(())
+            };
             // From here on something may have been sent, and a program that is cut off is told so.
             let may_begin = || -> Result<(), String> {
                 if outside.is_some_and(|o| !worker_app.state::<computer_external::ExternalState>().begin(&o.call)) { return Err("the program took its request back".into()); }
@@ -6029,8 +6033,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                             if locate()? != (px, py) { return Err("preview changed".into()); }
                             current()?;
                             same_picture()?;
-                            // The phone approved this title too. It need not be in the capture itself.
-                            if permit.is_some() && preview.as_ref().is_some_and(|(_, frame)| shot_window.map(host::window_title).as_ref() != Some(&frame.title)) { return Err(computer_review::MOVED.into()); }
+                            same_title()?;
                         }
                         if locate()? != (px, py) { return Err("target moved".into()); }
                         current()?;
@@ -6080,6 +6083,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                         .ok_or("scroll needs dx,dy")?;
                     same_picture()?;
                     exact_place()?;
+                    same_title()?;
                     current()?;
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
@@ -6203,12 +6207,13 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         // Whatever comes of it, the capture before it is no longer the one a click may use.
         let new_capture = || if op == "screenshot" { app.state::<computer_executor::ExecutorState>().new_capture(); };
         if op == "screenshot" {
-            // A yes to a look in one way is no yes to a look in the other.
-            state.in_session(&input.session_id, |s| s.read_behind = input.background)?;
+            // A yes to a look in one way is no yes to a look in the other. A look from outside opens nothing for
+            // the pane, so it changes nothing here either.
+            if source.is_none() { state.in_session(&input.session_id, |s| s.read_behind = input.background)?; }
             state.in_session(&input.session_id, |s| s.preview = None)?;
         }
         new_capture();
-        if background { background_line(&app, &gov, kind, &summary, ts)?; }
+        if background { background_line(&app, gov, kind, &summary, ts)?; }
         let target = input.app.clone();
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
