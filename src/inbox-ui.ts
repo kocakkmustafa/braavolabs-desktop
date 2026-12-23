@@ -7,10 +7,11 @@ import { chatPanel } from "./run-chat-ui";
 import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
-import { createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
+import { approvalFingerprint, createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
 import { observedSources, runSourceEnabled } from "./run-attribution";
 import { evidenceText, readEvidence } from "./server-evidence";
-import { apiFetch, getRunReceipt, listApprovals, listRuns, captureSession, isCurrentSession } from "./client";
+import { approvalAdviceText, parseApprovalAdvice } from "./approval-advice";
+import { apiFetch, getApprovalAdvice, getRunReceipt, listApprovals, listRuns, captureSession, isCurrentSession } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
 const POLL_MS = 30_000;
@@ -96,6 +97,35 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     return control;
   }
 
+  // ONY-07: read only on request; never enables, blocks or sends a decision. Kept across polls while the same card is shown.
+  let adviceRows = new Map<string, { control: HTMLElement; forget(): void }>();
+  function adviceControl(id: string) {
+    const control = document.createElement("div");
+    const button = document.createElement("button");
+    button.textContent = t("advice.read");
+    const detail = document.createElement("div");
+    detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+    detail.setAttribute("role", "status");
+    let reading = 0;
+    button.addEventListener("click", async () => {
+      if (disposed || !isCurrentSession(cfg, owner)) return;
+      const mine = ++reading;
+      button.disabled = true;
+      detail.textContent = "…";
+      let text = t("advice.none");
+      try {
+        const advice = parseApprovalAdvice(id, await getApprovalAdvice(cfg, id, { save, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) }));
+        // The time of the reading stands first: the numbers move on while the card waits.
+        if (advice) text = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" }).format(new Date()) + " · " + approvalAdviceText(advice, t);
+      } catch { /* Off, gone, forbidden or offline: no advice; the decision buttons stay as they are. */ }
+      if (disposed || mine !== reading) return;
+      detail.textContent = isCurrentSession(cfg, owner) ? text : "";
+      button.disabled = false;
+    });
+    control.append(button, detail);
+    return { control, forget() { reading += 1; detail.textContent = ""; button.disabled = false; } };
+  }
+
   async function refresh(): Promise<void> {
     if (!decider || !notifier) return;
     if (disposed) return;
@@ -112,6 +142,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextSpend = new Map<string, HTMLElement>();
     const nextRows = new Map<string, HTMLElement>();
+    const nextAdvice: typeof adviceRows = new Map();
     const showSources = runSourceEnabled();
     for (const b of INBOX_BUCKETS) {
       const sec = document.createElement("section");
@@ -179,6 +210,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               btn.disabled = true;
               const o = await decider.decide(a, d);
               if (disposed) return;
+              for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
               else { msg.textContent = t(`inbox.${o.reason}`); if (o.reason === "offline" || o.reason === "error") btn.disabled = false; }
               if (o.ok || (o.reason !== "offline" && o.reason !== "error")) {
@@ -189,6 +221,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             });
             row.append(btn);
           }
+          const seen = approvalFingerprint(a);
+          const advice = adviceRows.get(seen) ?? adviceControl(a.id);
+          nextAdvice.set(seen, advice);
+          row.append(advice.control);
           sec.append(row);
         }
       } else if (!buckets[b].length) {
@@ -200,6 +236,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     }
     spendRows = nextSpend;
     evidenceRows = nextRows;
+    adviceRows = nextAdvice;
   }
 
   async function pickRun(cursor?: string) {
@@ -248,6 +285,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       spendRows.clear();
       readers.clear();
       evidenceRows.clear();
+      adviceRows.clear();
       if (timer) clearInterval(timer);
       timer = undefined;
       panel.remove();
