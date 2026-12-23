@@ -15,8 +15,8 @@ import { resolveGovernance } from "./governance";
 import { resolveMcpBridge } from "./mcp";
 import { detectLocale, makeT, applyLocale } from "./i18n";
 import { renderLogin, renderWorkspace, type UiDeps } from "./ui";
-import { verifyHistoryIdentity } from "./client";
-import { retrySignOutClear } from "./session";
+import { onAccountClosed, verifyHistoryIdentity } from "./client";
+import { performSignOut, retrySignOutClear } from "./session";
 import { clearAllSessions } from "./sessions";
 
 async function boot(): Promise<void> {
@@ -66,19 +66,24 @@ async function boot(): Promise<void> {
       });
       root.prepend(warning, retry);
     },
-    onSignedOut: () => {
+    onSignedOut: (reason) => {
       // Transcripts + the cached account email are plain user content, but they
       // are THIS user's content — the next account on this machine must not
       // find them in the sidebar. renderLogin() also tears the workspace down
       // (companion bridge + governance decorator), see runWorkspaceTeardown.
       const historyCleared = clearAllSessions();
-      renderLogin(deps);
+      renderLogin(deps, reason);
       if (!historyCleared) {
         const warning = document.createElement("p"); warning.setAttribute("role", "alert");
         warning.textContent = t("sessions.clearFailed"); root.prepend(warning);
       }
     },
   };
+  let closed = false;
+  onAccountClosed(cfg, () => {
+    closed = true;
+    performSignOut(cfg, { ...deps, onSignedOut: () => deps.onSignedOut("closed") });
+  });
 
   const invoke = (globalThis as any).__TAURI__?.core?.invoke;
   let nativeLocaleFailed = false;
@@ -88,7 +93,7 @@ async function boot(): Promise<void> {
   if (cfg.token) {
     root.textContent = t("sessions.verifying");
     await verifyHistoryIdentity(cfg, { save: persist });
-    if (cfg.token) await renderWorkspace(deps); else renderLogin(deps);
+    if (cfg.token) await renderWorkspace(deps); else if (!closed) renderLogin(deps); // closed: shown already, with the reason
   } else renderLogin(deps);
   if (nativeLocaleFailed) {
     const warning = document.createElement("p"); warning.setAttribute("role", "status");

@@ -58,7 +58,7 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
     ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
     rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, saveApiUrl,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
-  }) as { renderLogin(deps: unknown): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
+  }) as { renderLogin(deps: unknown, reason?: string): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
   const deps = { root: el("div"), cfg, t: makeT(locale), persist };
   beforeRender?.(cfg);
   ui.renderLogin(deps);
@@ -356,4 +356,35 @@ it("shows a sanitized storage failure and accepts a fresh sign-in", async () => 
   expect(f.error.textContent).toBe(makeT("en")("login.errUnavailable"));
   f.submit();
   await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+});
+
+for (const locale of LOCALES) it(`${locale} states the 18-and-over rule and tells a closed account what stays open`, async () => {
+  const f = fixture(locale); const t = makeT(locale);
+  expect(f.nodes.find(node => node.className === "login-rule")?.textContent).toBe(t("login.adultsOnly"));
+  f.login.mockRejectedValue(new ApiError(403, "server sentence", "ACCOUNT_CLOSED"));
+  f.submit();
+  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
+  expect(f.error.textContent).toBe(t("login.errClosed"));
+  expect(f.error.textContent).toContain("app.braavolabs.com");
+  for (const key of ["login.adultsOnly", "login.errClosed"]) {
+    expect(t(key)).toContain("18");
+    if (locale !== "en") expect(t(key)).not.toBe(makeT("en")(key));
+  }
+  expect(f.cfg.token).toBeUndefined(); expect(f.persist).not.toHaveBeenCalled(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+});
+
+it("the sign-in view says why when the account was closed during the session, and nothing otherwise", () => {
+  const f = fixture(); const before = f.nodes.length;
+  expect(f.error.style.display).toBe("none");
+  f.renderLogin(f.deps, "closed");
+  const shown = f.nodes.slice(before).find(node => node.className === "login-error")!;
+  expect(shown.textContent).toBe(makeT("en")("login.errClosed")); expect(shown.style.display).toBe("block");
+});
+
+it("another refusal of a sign-in keeps the general message", async () => {
+  const f = fixture();
+  f.login.mockRejectedValue(new ApiError(403, "server sentence", "OTHER"));
+  f.submit();
+  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
+  expect(f.error.textContent).toBe(makeT("en")("login.errUnknown"));
 });
