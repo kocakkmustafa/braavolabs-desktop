@@ -21,7 +21,7 @@ const bootNode = source.statements.find(node => ts.isFunctionDeclaration(node) &
 if (!bootNode) throw Error("Missing real boot source");
 const compiled = ts.transpileModule(bootNode.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-async function bootFixture(blockRotationWrite = false) {
+async function bootFixture(blockRotationWrite = false, verify = async (_cfg: Config) => false) {
   let state: { token?: string; refreshToken?: string } = { token: "A-old", refreshToken: "A-refresh-old" };
   const writeStarted = deferred<void>(); const writeRelease = deferred<void>();
   const store: storeModule.SecretStore = {
@@ -43,7 +43,7 @@ async function bootFixture(blockRotationWrite = false) {
     resolveMcpBridge: () => ({}), applyLocale: vi.fn(), detectLocale: () => "en", makeT: () => (key: string) => key,
     onAccountClosed, performSignOut: (c: Parameters<typeof performSignOut>[0], d: Parameters<typeof performSignOut>[1]) => performSignOut(c, d, revoke),
     renderWorkspace: (value: typeof deps) => { deps = value; }, renderLogin,
-    clearAllSessions: vi.fn(() => true), verifyHistoryIdentity: vi.fn(async () => false),
+    clearAllSessions: vi.fn(() => true), verifyHistoryIdentity: vi.fn(verify),
   }) as () => Promise<void>;
   await boot();
   return { deps, state: () => ({ ...state }), writeStarted, writeRelease, renderLogin, revoke };
@@ -98,6 +98,14 @@ describe("actual desktop sign-out with API refresh", () => {
     expect(f.revoke).toHaveBeenCalledOnce();
     expect(f.deps.cfg.token).toBeUndefined();
     await vi.waitFor(() => expect(f.state()).toEqual({}));
+  });
+
+  it("an account closed while the app was shut shows the reason once at the start", async () => {
+    const fetchImpl = vi.fn(async () => resp(403, { error: "server sentence", code: "ACCOUNT_CLOSED" }));
+    const f = await bootFixture(false, async cfg => { await apiFetch("/users/me", { cfg, fetchImpl }).catch(() => {}); return false; });
+    expect(f.deps).toBeUndefined(); // no workspace
+    expect(f.renderLogin).toHaveBeenCalledOnce();
+    expect(f.renderLogin.mock.calls[0][1]).toBe("closed");
   });
 
   it("another refusal, or a closed answer to a request without a session, does not sign out", async () => {
