@@ -1041,7 +1041,7 @@
   "computer.stuck.since": "{time}부터",
   "computer.stuck.later": "계속 응답이 없으면 몇 분 뒤 여기에서 확인했다고 알릴 수 있습니다.",
   "computer.stuck.checked": "확인했습니다",
-  "computer.stuck.changed": "그동안 이 단계가 바뀌었습니다.",
+  "computer.stuck.changed": "서버가 받아들이지 않았습니다. 그동안 단계가 바뀌었을 수 있습니다.",
   "computer.stuck.failed": "저장하지 못했습니다. 다시 시도하세요.",
   "computer.stuck.more": "여기에 표시된 것보다 더 있습니다.",
   "computer.work.title": "이 Mac의 작업",

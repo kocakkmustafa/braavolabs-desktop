@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "Since {time}",
   "computer.stuck.later": "If it stays silent, you can say here in a few minutes that you checked it.",
   "computer.stuck.checked": "I have checked it",
-  "computer.stuck.changed": "This step has changed in the meantime.",
+  "computer.stuck.changed": "The server did not accept this. The step may have changed in the meantime.",
   "computer.stuck.failed": "This could not be saved. Try again.",
   "computer.stuck.more": "There are more than are shown here.",
   "computer.work.title": "Tasks for this Mac",

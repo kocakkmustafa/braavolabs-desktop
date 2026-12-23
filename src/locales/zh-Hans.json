@@ -1041,7 +1041,7 @@
   "computer.stuck.since": "自 {time} 起",
   "computer.stuck.later": "如果它一直没有响应，几分钟后你可以在这里确认已查看。",
   "computer.stuck.checked": "我已查看",
-  "computer.stuck.changed": "此步骤在此期间已发生变化。",
+  "computer.stuck.changed": "服务器未接受。此步骤可能在此期间已发生变化。",
   "computer.stuck.failed": "无法保存。请重试。",
   "computer.stuck.more": "还有更多未在此显示。",
   "computer.work.title": "此 Mac 的任务",

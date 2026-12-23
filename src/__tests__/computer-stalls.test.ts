@@ -119,6 +119,7 @@ describe("stuck steps on the screen", () => {
     await f.s.poll();
     let done!: (v: unknown) => void;
     f.invoke.mockImplementationOnce(() => new Promise(r => { done = r; }));
+    const card = f.root.children[1].children[0];
     const press = f.button()!.handlers.get("click")!;
     press(); press();
     expect(f.button()!.disabled).toBe(true);
@@ -136,9 +137,11 @@ describe("stuck steps on the screen", () => {
     f.button()!.handlers.get("click")!();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.root.children[2].textContent).toBe(t("computer.stuck.failed"));
-    expect(f.root.hidden).toBe(false);
+    // Nothing was drawn again, so nothing is read out again and the focus stays.
+    expect(f.root.children[1].children[0]).toBe(card);
 
-    f.says(() => answer([]));
+    // Confirmed by the server: gone, also when the next answer does not come.
+    f.says(() => { throw new Error("offline"); });
     f.button()!.handlers.get("click")!();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.root.hidden).toBe(true);
@@ -148,11 +151,11 @@ describe("stuck steps on the screen", () => {
   it("looks often only while there is a reason to, hardly at all when it is off, and never after the end", async () => {
     const f = screen(false);
     await f.s.poll();
-    await vi.advanceTimersByTimeAsync(STALL_IDLE_MS - 1);
+    await vi.advanceTimersByTimeAsync(STALL_IDLE_MS / 2);
     expect(f.read).toHaveBeenCalledTimes(1);
     f.on.active = true;
     f.s.update(); // a session started: from now on every 5 s
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(STALL_POLL_MS);
     expect(f.read).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(STALL_POLL_MS);
     expect(f.read).toHaveBeenCalledTimes(3);

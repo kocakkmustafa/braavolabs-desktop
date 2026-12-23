@@ -80,6 +80,11 @@ const NO_STORE: &str = "no safe credential store on this computer";
 const BAD_KEY: &str = "the stored computer key is not valid for this account";
 const UNKNOWN: &str = "the enrollment result is unknown";
 
+/// The computer id of this Mac for this account, if it has a key.
+pub fn here(backend: &dyn SecretBackend, owner: &Owner) -> Option<String> {
+    load(backend, owner).ok().flatten().map(|(r, _)| r.computer_id)
+}
+
 fn load(backend: &dyn SecretBackend, owner: &Owner) -> Result<Option<(Record, Identity)>, &'static str> {
     if !backend.secure() {
         return Err(NO_STORE);

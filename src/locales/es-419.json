@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "Desde {time}",
   "computer.stuck.later": "Si sigue sin responder, en unos minutos podrás indicar aquí que la revisaste.",
   "computer.stuck.checked": "Ya lo revisé",
-  "computer.stuck.changed": "Este paso cambió mientras tanto.",
+  "computer.stuck.changed": "El servidor no lo aceptó. Es posible que el paso haya cambiado mientras tanto.",
   "computer.stuck.failed": "No se pudo guardar. Inténtalo de nuevo.",
   "computer.stuck.more": "Hay más de los que se muestran aquí.",
   "computer.work.title": "Tareas para este Mac",

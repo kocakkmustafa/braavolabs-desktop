@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "منذ {time}",
   "computer.stuck.later": "إذا بقي صامتًا، فيمكنك بعد بضع دقائق أن تؤكد هنا أنك تحققت منه.",
   "computer.stuck.checked": "لقد تحققت منه",
-  "computer.stuck.changed": "تغيّرت هذه الخطوة في هذه الأثناء.",
+  "computer.stuck.changed": "لم يقبل الخادم ذلك. ربما تغيّرت الخطوة في هذه الأثناء.",
   "computer.stuck.failed": "تعذّر الحفظ. حاول مرة أخرى.",
   "computer.stuck.more": "يوجد أكثر مما هو معروض هنا.",
   "computer.work.title": "مهام لهذا الـ Mac",

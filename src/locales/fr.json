@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "Depuis {time}",
   "computer.stuck.later": "S’il reste silencieux, vous pourrez indiquer ici dans quelques minutes que vous avez vérifié.",
   "computer.stuck.checked": "J’ai vérifié",
-  "computer.stuck.changed": "Cette étape a changé entre-temps.",
+  "computer.stuck.changed": "Le serveur n’a pas accepté. L’étape a peut-être changé entre-temps.",
   "computer.stuck.failed": "Impossible d’enregistrer. Réessayez.",
   "computer.stuck.more": "Il y en a plus que ce qui est affiché ici.",
   "computer.work.title": "Tâches pour ce Mac",

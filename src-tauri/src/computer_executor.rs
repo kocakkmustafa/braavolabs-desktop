@@ -728,12 +728,37 @@ impl Waiting {
     }
 }
 
+/// What the question before giving an effect up names.
+pub struct Stuck {
+    /// To the minute, UTC.
+    pub since: String,
+    pub computer_id: String,
+}
+
+/// The effect as the server lists it now, if its owner may give it up. The question shows this, not
+/// what the page says of it.
+pub async fn stuck(port: &dyn Port, effect: &str, hash: &str) -> Result<Option<Stuck>, &'static str> {
+    if !dispatch::is_uuid(effect) || !dispatch::is_sha256(hash) {
+        return Err("no such effect");
+    }
+    if !port.live() {
+        return Err("not signed in");
+    }
+    let Some((200, body)) = call(port, "GET", "/stalls".into(), None, NORMAL).await else { return Err("no answer") };
+    let found = body["stalls"].as_array().ok_or("no answer")?.iter().find(|s| s["effectId"] == effect && s["effectHash"] == hash && s["abandonable"] == true);
+    let Some(s) = found else { return Ok(None) };
+    let (since, computer) = (s["since"].as_str().unwrap_or(""), s["computerId"].as_str().unwrap_or(""));
+    let instant = since.len() >= 20 && since.bytes().zip(b"0000-00-00T00:00:".iter()).all(|(c, p)| if *p == b'0' { c.is_ascii_digit() } else { c == *p });
+    if !instant || !dispatch::is_uuid(computer) {
+        return Err("no answer");
+    }
+    Ok(Some(Stuck { since: format!("{} {} UTC", &since[..10], &since[11..16]), computer_id: computer.into() }))
+}
+
 /// The owner gives up waiting for one effect. `Ok(false)`: the server refused, for example because the
 /// computer reported meanwhile or can still report.
 pub async fn give_up(port: &dyn Port, effect: &str, hash: &str) -> Result<bool, &'static str> {
-    let hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let id = effect.len() == 36 && effect.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && effect.split('-').all(hex);
-    if !id || hash.len() != 64 || !hex(hash) {
+    if !dispatch::is_uuid(effect) || !dispatch::is_sha256(hash) {
         return Err("no such effect");
     }
     if !port.live() {

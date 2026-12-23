@@ -766,7 +766,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     catch { return false; }
   })();
   if (stallsOn && deps.stalls) {
-    stuck = createStallScreen({ ...deps.stalls, t, invoke, now, active: () => !!state && active(state.session) });
+    stuck = createStallScreen({ ...deps.stalls, t, invoke, now, active: () => !!state && active(state.session) && now() < sessionUntil });
     alertBox.after(stuck.element);
     void stuck.poll();
   }

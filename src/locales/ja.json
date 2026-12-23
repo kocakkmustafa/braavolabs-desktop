@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "{time} から",
   "computer.stuck.later": "応答がないままの場合、数分後にここで確認済みと伝えられます。",
   "computer.stuck.checked": "確認しました",
-  "computer.stuck.changed": "このステップはその間に変わりました。",
+  "computer.stuck.changed": "サーバーに受け付けられませんでした。その間にステップが変わった可能性があります。",
   "computer.stuck.failed": "保存できませんでした。もう一度お試しください。",
   "computer.stuck.more": "ここに表示されている以外にもあります。",
   "computer.work.title": "このMacのタスク",

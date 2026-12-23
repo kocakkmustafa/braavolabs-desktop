@@ -200,6 +200,11 @@ impl Server {
                 b.settled = Some((v["outcome"].as_str().unwrap().to_owned(), v["resultHash"].as_str().unwrap().to_owned()));
                 (200, self.effect_row(b))
             }
+            "stalls" => {
+                let row = |id: String, open: bool| json!({ "effectId": id, "effectHash": "b".repeat(64), "abandonable": open, "since": "2026-12-21T11:59:30.000Z", "computerId": SESSION });
+                let ours = (b.settled.is_none() && !b.abandoned).then(|| row(EFFECT.into(), true));
+                (200, json!({ "truncated": false, "stalls": ours.into_iter().chain([row(RUN.into(), false)]).collect::<Vec<_>>() }))
+            }
             "abandon" => {
                 if v["effectHash"] != json!("b".repeat(64)) || b.settled.is_some() || b.abandoned {
                     return no;
@@ -232,6 +237,7 @@ impl Port for Server {
                 }
                 ("GET", r) if r == format!("/effects/{EFFECT}") => "readback",
                 ("POST", r) if r == format!("/effects/{EFFECT}/abandon") => "abandon",
+                ("GET", "/stalls") => "stalls",
                 ("GET", r) if r == format!("/assignments/{ASSIGNMENT}/effect") => "fetch",
                 other => panic!("not in the contract: {other:?}"),
             };
@@ -1058,6 +1064,7 @@ fn the_commands_keep_their_order() {
     assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
     let up = part("\nasync fn computer_effect_give_up(", "\n}\n");
     assert!(up.find("PINNED.is_empty()").unwrap() < up.find("make_backend(").unwrap());
+    assert!(up.find("computer_executor::stuck(").unwrap() < up.find("native_confirm(").unwrap());
     assert!(up.find("native_confirm(").unwrap() < up.find("computer_executor::give_up(").unwrap() && up.contains(".await { return Ok(None); }"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
     let at = |s: &str| apply.find(s).unwrap_or_else(|| panic!("{s}"));
@@ -1072,17 +1079,25 @@ fn only_a_named_effect_is_given_up_and_a_refusal_is_no_success() {
         let hash = "b".repeat(64);
         for (effect, hash) in [("", hash.as_str()), ("../computers/x", &hash), (&EFFECT.to_uppercase().replace('0', "A"), &hash), (EFFECT, "b"), (EFFECT, &"B".repeat(64))] {
             assert_eq!(give_up(&*d.server, effect, hash).await, Err("no such effect"), "{effect} {hash}");
+            assert_eq!(stuck(&*d.server, effect, hash).await.err(), Some("no such effect"));
         }
         d.server.live.store(false, Ordering::SeqCst);
         assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Err("not signed in"));
         d.server.live.store(true, Ordering::SeqCst);
-        assert_eq!(d.server.count("abandon"), 0);
+        assert_eq!(d.server.count("abandon") + d.server.count("stalls"), 0);
+        // The question names what the server lists, and there is none for anything else.
+        let s = stuck(&*d.server, EFFECT, &hash).await.unwrap().unwrap();
+        assert_eq!((s.since.as_str(), s.computer_id.as_str()), ("2026-12-21 11:59 UTC", SESSION));
+        assert!(stuck(&*d.server, EFFECT, &"a".repeat(64)).await.unwrap().is_none());
+        d.server.fault("stalls", Status(404));
+        assert_eq!(stuck(&*d.server, EFFECT, &hash).await.err(), Some("no answer"));
         for fault in [Dropped, Status(500), Status(429), Status(401)] {
             d.server.fault("abandon", fault);
             assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Err("no answer"));
         }
         assert_eq!(give_up(&*d.server, EFFECT, &"a".repeat(64)).await, Ok(false));
         assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Ok(true));
+        assert!(stuck(&*d.server, EFFECT, &hash).await.unwrap().is_none());
         assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Ok(false));
     });
 }

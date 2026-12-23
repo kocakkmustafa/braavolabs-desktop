@@ -1041,7 +1041,7 @@
   "computer.stuck.since": "Sejak {time}",
   "computer.stuck.later": "Jika tetap diam, dalam beberapa menit Anda dapat menyatakan di sini bahwa Anda sudah memeriksanya.",
   "computer.stuck.checked": "Sudah saya periksa",
-  "computer.stuck.changed": "Langkah ini sudah berubah sementara itu.",
+  "computer.stuck.changed": "Server tidak menerimanya. Langkah ini mungkin sudah berubah sementara itu.",
   "computer.stuck.failed": "Tidak dapat disimpan. Coba lagi.",
   "computer.stuck.more": "Ada lebih banyak daripada yang ditampilkan di sini.",
   "computer.work.title": "Tugas untuk Mac ini",

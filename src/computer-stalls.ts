@@ -76,6 +76,7 @@ export function createStallScreen(deps: StallDeps) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let flight: AbortController | undefined;
   let due = 0;
+  let buttons: HTMLButtonElement[] = [];
 
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
   const line = (cls: string, text: string) => {
@@ -87,6 +88,7 @@ export function createStallScreen(deps: StallDeps) {
 
   function render() {
     root.hidden = !shown.length;
+    buttons = [];
     list.replaceChildren(...shown.map(s => {
       const card = document.createElement("div");
       card.className = "cc-perm";
@@ -99,6 +101,7 @@ export function createStallScreen(deps: StallDeps) {
         checked.textContent = t("computer.stuck.checked");
         checked.disabled = sending;
         checked.addEventListener("click", () => void giveUp(s));
+        buttons.push(checked);
         card.append(checked);
       } else if (s.effectId && s.kind === "computer_silent") card.append(line("cp-hint", t("computer.stuck.later")));
       return card;
@@ -143,16 +146,21 @@ export function createStallScreen(deps: StallDeps) {
 
   async function giveUp(s: Stall): Promise<void> {
     if (disposed || sending || !shown.includes(s)) return;
-    sending = true;
-    render();
+    // The cards stay as they are: an alert that is drawn again is read out again and loses the focus.
+    const busy = (on: boolean) => { sending = on; for (const b of buttons) b.disabled = on; };
+    const pressed = buttons[shown.filter(x => x.abandonable).indexOf(s)];
+    busy(true);
     say(t("computer.working"));
     let left: unknown;
     try {
       left = await deps.invoke("computer_effect_give_up", { effectId: s.effectId, effectHash: s.effectHash, ts: now() });
     } catch { left = "failed"; }
-    sending = false;
+    busy(false);
     if (disposed) return;
-    render();
+    if (left === true) { // the server has confirmed it, whatever the next answer still lists
+      shown = shown.filter(x => x.effectId !== s.effectId);
+      render();
+    } else pressed?.focus?.();
     // null: the user said no. false: it changed meanwhile, and the next answer shows how.
     if (left === true || left === null) say("");
     else say(t(left === false ? "computer.stuck.changed" : "computer.stuck.failed"), true);

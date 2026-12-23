@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "Seit {time}",
   "computer.stuck.later": "Wenn er still bleibt, kannst du hier in ein paar Minuten angeben, dass du nachgesehen hast.",
   "computer.stuck.checked": "Ich habe nachgesehen",
-  "computer.stuck.changed": "Dieser Schritt hat sich inzwischen geändert.",
+  "computer.stuck.changed": "Der Server hat das nicht angenommen. Der Schritt hat sich vielleicht inzwischen geändert.",
   "computer.stuck.failed": "Das konnte nicht gespeichert werden. Versuche es erneut.",
   "computer.stuck.more": "Es gibt mehr, als hier angezeigt werden.",
   "computer.work.title": "Aufgaben für diesen Mac",

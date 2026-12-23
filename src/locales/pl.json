@@ -1041,7 +1041,7 @@
   "computer.stuck.since": "Od {time}",
   "computer.stuck.later": "Jeśli dalej będzie milczał, za kilka minut możesz tu potwierdzić, że to sprawdzono.",
   "computer.stuck.checked": "Sprawdzone",
-  "computer.stuck.changed": "Ten krok w międzyczasie się zmienił.",
+  "computer.stuck.changed": "Serwer tego nie przyjął. Krok mógł się w międzyczasie zmienić.",
   "computer.stuck.failed": "Nie udało się zapisać. Spróbuj ponownie.",
   "computer.stuck.more": "Jest ich więcej, niż tu pokazano.",
   "computer.work.title": "Zadania dla tego Maca",

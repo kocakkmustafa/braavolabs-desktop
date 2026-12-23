@@ -1016,7 +1016,7 @@
   "computer.stuck.since": "Desde {time}",
   "computer.stuck.later": "Se continuar sem responder, em alguns minutos você poderá dizer aqui que verificou.",
   "computer.stuck.checked": "Já verifiquei",
-  "computer.stuck.changed": "Esta etapa mudou nesse meio-tempo.",
+  "computer.stuck.changed": "O servidor não aceitou. A etapa pode ter mudado nesse meio-tempo.",
   "computer.stuck.failed": "Não foi possível salvar. Tente de novo.",
   "computer.stuck.more": "Há mais do que é mostrado aqui.",
   "computer.work.title": "Tarefas para este Mac",
