@@ -95,7 +95,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -188,7 +188,8 @@ export function createDecider(d: DecideDeps) {
             (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
         const refused = connectorTool ? await orderedRefusal(now, connectorTool, d, signal) : null;
         if (refused) return { ok: false, reason: refused };
-        if (withdrawn() || (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
+        if (withdrawn()) return { ok: false, reason: "withdrawn" };
+        if (session && !isCurrentSession(d.cfg, session)) return { ok: false, reason: "changed" };
       }
       await decideApproval(
         d.cfg,
@@ -217,13 +218,16 @@ export function createDecider(d: DecideDeps) {
       if (cur) {
         if (decision !== "REJECTED" || cur.decision !== "APPROVED") return cur.outcome;
         cur.withdrawn = true; // too late when it is already sent: then the rejection answers "already"
-        return cur.outcome.then(() => decider.decide(seen, decision, note));
+        const session = captureSession(d.cfg); // it waits, so it belongs to the sign-in it was given in
+        return cur.outcome.then(() => isCurrentSession(d.cfg, session) ? decider.decide(seen, decision, note) : { ok: false, reason: "changed" });
       }
       const ms = d.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<DecideOutcome>(r => { timer = setTimeout(() => r({ ok: false, reason: "offline" }), ms + 250); });
       const now: Running = { decision, withdrawn: false, outcome: deadline };
-      now.outcome = Promise.race([run(seen, decision, () => now.withdrawn, note), deadline]).finally(() => clearTimeout(timer)).finally(() => inflight.delete(seen.id));
+      now.outcome = Promise.race([run(seen, decision, () => now.withdrawn, note), deadline])
+        .then((o): DecideOutcome => !o.ok && now.withdrawn ? { ok: false, reason: "withdrawn" } : o) // however it failed: the rejection speaks
+        .finally(() => clearTimeout(timer)).finally(() => inflight.delete(seen.id));
       inflight.set(seen.id, now);
       return now.outcome;
     },

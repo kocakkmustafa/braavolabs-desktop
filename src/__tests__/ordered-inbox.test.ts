@@ -139,9 +139,44 @@ describe("EK2-03 the inbox under ordered rules", () => {
     const no = d.decide(A, "REJECTED");
     const again = d.decide(A, "REJECTED");
     go();
-    expect(await yes).toMatchObject({ ok: false, reason: "changed" });
+    expect(await yes).toMatchObject({ ok: false, reason: "withdrawn" });
     expect((await Promise.all([no, again])).some(o => o.ok && o.decision === "REJECTED")).toBe(true);
     expect(p.sent).toEqual(["REJECTED"]);
+  });
+
+  it.each([[200, "", current], [500, t("inbox.error"), current], [200, "", changed], [500, t("inbox.error"), changed]])("in the panel, Reject during the check: only the rejection speaks %#", async (status, says, body) => {
+    let go = () => {};
+    const gate = new Promise<void>(r => { go = r; });
+    const p = platform(() => answer(body), { decide: () => answer({}, status) });
+    const usual = p.fetchImpl.getMockImplementation()!;
+    p.fetchImpl.mockImplementation(async (url, init) => {
+      if (url.endsWith("/ordered")) await gate;
+      return usual(url, init);
+    });
+    const ui = await open(p);
+    await ui.click("Approve");
+    await ui.click("Reject");
+    expect(p.sent).toEqual([]);
+    go();
+    await settle();
+    expect(p.sent).toEqual(["REJECTED"]);
+    expect(ui.says()).toBe(says);
+    expect(ui.disabled("Approve")).toBe(false);
+  });
+
+  it("a waiting rejection is not sent under another sign-in", async () => {
+    const config = cfg();
+    let go = () => {};
+    const gate = new Promise<void>(r => { go = r; });
+    const p = platform(() => answer(current));
+    const usual = p.fetchImpl.getMockImplementation()!;
+    p.fetchImpl.mockImplementation(async (url, init) => { await gate; return usual(url, init); });
+    const d = createDecider({ cfg: config, fetchImpl: p.fetchImpl, isOnline: () => true });
+    const both = [d.decide(A, "APPROVED"), d.decide(A, "REJECTED")];
+    config.token = randomUUID();
+    go();
+    for (const o of await Promise.all(both)) expect(o.ok).toBe(false);
+    expect(p.sent).toEqual([]);
   });
 
   it("a rejection after the approval went out cannot take it back", async () => {

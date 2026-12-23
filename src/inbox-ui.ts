@@ -180,6 +180,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               const o = await decider.decide(a, d);
               if (disposed) return;
               if (o.ok) msg.textContent = "";
+              else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(`inbox.${o.reason}`);
               const again = !o.ok && (o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
               if (again) btn.disabled = false;
