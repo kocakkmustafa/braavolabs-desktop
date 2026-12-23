@@ -174,7 +174,7 @@ fn a_launch_needs_the_live_session_and_no_pending_effect() {
     let soon = Duration::from_secs(5);
     busy.0.lock().unwrap().effects.arm(computer::EffectPermit {
         effect_id: "effect".into(), action_hash: "hash".into(), approval_id: "approval".into(), control_id: "one".into(), app: "com.acme.notes".into(), op: "click".into(),
-        x: Some(1), y: Some(1), value_digest: computer::value_digest(None), png_sha256: None, place: None, expires: Instant::now() + soon, expires_wall_ms: computer_dispatch::wall_ms() + 5_000,
+        x: Some(1), y: Some(1), value_digest: computer::value_digest(None), png_sha256: None, place: None, background: false, expires: Instant::now() + soon, expires_wall_ms: computer_dispatch::wall_ms() + 5_000,
     }).unwrap();
     assert!(ask(&busy, "one").is_err());
     assert!(busy.0.lock().unwrap().effects.take("one", "com.acme.notes", "click", Some(1), Some(1), None).is_ok(), "the approved click is still there");

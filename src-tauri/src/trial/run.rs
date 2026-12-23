@@ -241,7 +241,7 @@ pub(super) fn permit(state: &ComputerState, control_id: &str, app: &TrialApp, ne
     let ttl = Duration::from_secs(5);
     slot.effects.arm(computer::EffectPermit {
         effect_id: effect, action_hash: computer_dispatch::hex(&computer::value_digest(Some(&what))), approval_id: approval, control_id: control_id.into(),
-        app: app.bundle_id().into(), op: "launch".into(), x: None, y: None, value_digest: computer::value_digest(Some(&what)), png_sha256: None, place: None,
+        app: app.bundle_id().into(), op: "launch".into(), x: None, y: None, value_digest: computer::value_digest(Some(&what)), png_sha256: None, place: None, background: false,
         expires: now + ttl, expires_wall_ms: computer_dispatch::wall_ms() + ttl.as_millis() as u64,
     })?;
     slot.effects.take(control_id, app.bundle_id(), "launch", None, None, Some(&what))?;

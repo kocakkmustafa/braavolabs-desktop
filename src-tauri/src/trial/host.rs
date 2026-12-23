@@ -260,6 +260,11 @@ fn profile(app: &Path, home: &Path, private: &[PathBuf], network: bool) -> Strin
     lines.join("\n")
 }
 
+// macOS has it since 10.15; the version of the crate `libc` in use does not name it.
+unsafe extern "C" {
+    fn posix_spawn_file_actions_addchdir_np(actions: *mut libc::posix_spawn_file_actions_t, path: *const libc::c_char) -> libc::c_int;
+}
+
 /// Start `argv` in its own process group with exactly `env`, no open files of ours, `/dev/null` for
 /// the three streams, and as its own responsible process for the macOS permissions.
 fn spawn(argv: &[CString], env: &[CString], cwd: &CStr) -> Result<i32, String> {
@@ -289,7 +294,7 @@ fn spawn(argv: &[CString], env: &[CString], cwd: &CStr) -> Result<i32, String> {
             libc::posix_spawnattr_setsigdefault(&mut attr, &all),
             libc::posix_spawnattr_setsigmask(&mut attr, &none),
             disclaim(&mut attr, 1),
-            libc::posix_spawn_file_actions_addchdir_np(&mut files, cwd.as_ptr()),
+            posix_spawn_file_actions_addchdir_np(&mut files, cwd.as_ptr()),
         ];
         for fd in 0..3 { steps.push(libc::posix_spawn_file_actions_addopen(&mut files, fd, c"/dev/null".as_ptr(), libc::O_RDWR, 0)); }
         let code = steps.into_iter().find(|c| *c != 0).unwrap_or_else(|| libc::posix_spawn(&mut pid, args[0], &files, &attr, args.as_ptr(), vars.as_ptr()));
