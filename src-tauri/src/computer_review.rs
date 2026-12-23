@@ -263,7 +263,7 @@ pub(crate) mod tests {
         assert!(body("type_text").find("e.set_flags(CGEventFlags::empty());").unwrap() < body("type_text").find("e.post(").unwrap());
         assert_eq!(body("scroll").matches("set_flags(CGEventFlags::empty())").count(), 2);
         assert!(body("focused_field").contains("ax_string(inside.as_CFTypeRef(), \"AXTitle\")"));
-        assert!(include_str!("computer_review.rs").contains("host::focused_field(&window).map(|(field, element, title)|"));
+        assert!(include_str!("computer_review.rs").split_once("mod tests {").unwrap().0.contains("host::focused_field(&window).map(|(field, element, title)|"));
         // Shown to the main window only, and never written anywhere.
         assert!(lib.contains("emit_to(MAIN_WINDOW_LABEL, \"computer-step-review\""));
         assert!(!lib.contains("emit(\"computer-step-review\""));

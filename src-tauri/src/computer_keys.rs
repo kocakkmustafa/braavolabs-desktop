@@ -35,7 +35,7 @@ pub fn find(combo: &str, gives: impl Fn(u16, u64) -> Option<String>) -> Result<(
         return Err(NO_KEY);
     }
     let (flags, named) = parse_combo(combo).ok_or(NO_KEY)?;
-    let (modifiers, name) = combo.rsplit_once('+').map_or(("", combo), |(m, n)| (m, n));
+    let (modifiers, name) = combo.rsplit_once('+').unwrap_or(("", combo));
     if name.chars().count() != 1 {
         return Ok((flags, named)); // Return, arrows, F keys: the same place on every layout
     }
@@ -49,17 +49,17 @@ pub fn find(combo: &str, gives: impl Fn(u16, u64) -> Option<String>) -> Result<(
         .find(|code| {
             [0, CMD, SHIFT, CMD | SHIFT].iter().filter_map(|with| gives(*code, *with)).all(|other| !key_blocked(&format!("{modifiers}+{other}")))
         })
-        // With alt a key can be an accent that waits: it would change the letter after it.
-        .filter(|code| flags & ALT == 0 || flags & (CMD | CTRL) != 0 || gives(*code, flags & (ALT | SHIFT)).is_some())
+        // With alt or shift a key can be an accent that waits: it would change the letter after it.
+        .filter(|code| flags & (CMD | CTRL) != 0 || gives(*code, flags & (ALT | SHIFT)).is_some())
         .map(|code| (flags, code))
         .ok_or(NO_KEY)
 }
 
 /// A plain letter goes to the input method (Korean, Japanese, Chinese) when one is active, which makes
-/// something else of it. With cmd or ctrl it is a shortcut, and a named key is itself.
+/// something else of it, and so do Space and ctrl with a letter. With cmd it is a shortcut.
 pub fn needs_plain_layout(combo: &str) -> bool {
     let name = combo.rsplit_once('+').map_or(combo, |(_, name)| name);
-    name.chars().count() == 1 && !parse_combo(combo).is_some_and(|(flags, _)| flags & (CMD | CTRL) != 0)
+    (name.chars().count() == 1 || name == "space") && !parse_combo(combo).is_some_and(|(flags, _)| flags & CMD != 0)
 }
 
 /// Looks the key up on the main thread: macOS answers questions about the layout only there.
@@ -204,8 +204,12 @@ mod tests {
         assert_eq!(find("alt+e", accent), Err(NO_KEY));
         assert_eq!(find("alt+shift+e", accent), Err(NO_KEY));
         assert_eq!(find("alt+a", accent), Ok((ALT, 0)));
+        // As on U.S. International: "6" is a digit, and with shift an accent.
+        let caret = |code: u16, flags: u64| if flags == SHIFT && code == key_code("6").unwrap() { None } else { board(&[])(code, flags) };
+        assert_eq!(find("shift+6", caret), Err(NO_KEY));
+        assert_eq!(find("6", caret).ok(), parse_combo("6"));
         assert_eq!(find("cmd+alt+e", accent).ok(), parse_combo("cmd+alt+e"), "a shortcut, no letter");
-        for (combo, plain) in [("a", true), ("shift+a", true), ("alt+a", true), ("cmd+a", false), ("ctrl+a", false), ("return", false), ("shift+tab", false)] {
+        for (combo, plain) in [("a", true), ("shift+a", true), ("alt+a", true), ("cmd+a", false), ("ctrl+a", true), ("space", true), ("return", false), ("shift+tab", false)] {
             assert_eq!(needs_plain_layout(combo), plain, "{combo}");
         }
     }
