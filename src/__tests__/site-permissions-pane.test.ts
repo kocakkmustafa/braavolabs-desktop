@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LOCALES, makeT, MESSAGES } from "../i18n";
+import { createSitePermissionsPane, openSitePermissionsPane, siteOrigin, siteRun, type SitePermissions, type SitePermissionsPaneDeps } from "../site-permissions-pane";
+
+/** As much of a document as the pane uses. */
+class El {
+  children: El[] = [];
+  own = "";
+  picked?: string;
+  className = ""; hidden = false; disabled = false; checked = false;
+  attrs = new Map<string, string>();
+  handlers: Record<string, () => void> = {};
+  constructor(readonly tag: string) {}
+  get textContent(): string { return this.own + this.children.map((c) => c.textContent).join(" "); }
+  set textContent(text: string) { this.children = []; this.own = text; }
+  get value(): string { return this.picked ?? (this.tag === "select" ? this.children[0]?.value : "") ?? ""; }
+  set value(v: string) { this.picked = v; }
+  get childElementCount() { return this.children.length; }
+  append(...nodes: El[]) { this.children.push(...nodes); }
+  replaceChildren(...nodes: El[]) { this.children = nodes; this.own = ""; this.picked = undefined; }
+  setAttribute(k: string, v: string) { this.attrs.set(k, v); }
+  hasAttribute(k: string) { return this.attrs.has(k); }
+  addEventListener(name: string, fn: () => void) { this.handlers[name] = fn; }
+  click() { if (!this.disabled) this.handlers.click?.(); }
+  all(): El[] { return this.children.flatMap((c) => [c, ...c.all()]); }
+  querySelectorAll(tag: string) { return this.all().filter((n) => n.tag === tag); }
+}
+const parse = (html: string) => ({
+  title: /<title>(.*?)<\/title>/.exec(html)?.[1] ?? "", createTextNode: (s: string) => s, querySelectorAll: () => [],
+  body: { textContent: html.replace(/<(script|title)>.*?<\/\1>/g, "").replace(/<[^>]+>/g, "") },
+}) as unknown as Document;
+
+const t = makeT("en");
+const SITE = "https://app.example.com";
+const RUN = { companyId: "c1", planVersion: 3, agents: [{ id: "a1", name: "Reader" }, { id: "a2", name: "Writer" }] };
+const later = Date.now() + 3_600_000;
+const given = (over: Record<string, unknown> = {}) => ({
+  decisionId: "d1", duration: "task", surface: "desktop", expiresAt: later, verified: true, origin: SITE, toolName: "browser.read",
+  companyId: "c1", agentId: "a1", runId: "r1", check: {}, ...over,
+});
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+function rig(over: { permissions?: Record<string, unknown>; deps?: Partial<SitePermissionsPaneDeps>; own?: () => unknown; start?: () => Promise<unknown> } = {}) {
+  let entries: unknown[] = [];
+  const permissions = {
+    revokesFinished: true,
+    ask: vi.fn(async () => ({ decisionId: "d9", actionHash: "h", expiresAt: later })),
+    decide: vi.fn(async () => true),
+    claim: vi.fn(async () => true),
+    held: vi.fn(async () => entries),
+    target: vi.fn(async () => ({ decisionId: "d1", grant: {} })),
+    reader: vi.fn(async () => ({ read: async () => "<title>Prices</title><p>Pro $19</p><script>x</script>" })),
+    end: vi.fn(async () => { entries = []; return true; }),
+    ...over.permissions,
+  };
+  const calls: [string, unknown][] = [];
+  const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    calls.push([cmd, args]);
+    if (cmd === "site_session_state") return over.own?.() ?? null;
+    if (cmd === "site_session_start") return over.start ? over.start() : true;
+    if (cmd === "browser_dispatch") return { ok: true, value: `${SITE}/` };
+    return null;
+  });
+  const open = vi.fn(async () => permissions as unknown as SitePermissions);
+  const added: string[] = [];
+  const pane = createSitePermissionsPane({
+    t, invoke, open, gate: async () => ({ ok: true, token: "one-time" }), addToMessage: (text) => added.push(text), parse,
+    runs: async () => [{ id: "r1", label: "Acme · Weekly" }], run: async () => RUN, lookMs: 20, againMs: 20, ...over.deps,
+  });
+  const root = pane.element as unknown as El;
+  const all = (tag: string) => root.querySelectorAll(tag);
+  const press = async (text: string, at = 0) => {
+    const b = all("button").filter((n) => n.textContent === text)[at];
+    expect(b, text).toBeTruthy();
+    b.click();
+    await settle();
+  };
+  return {
+    pane, permissions, open, calls, added, all, press,
+    give: (...e: unknown[]) => { entries = e; },
+    text: () => root.textContent,
+    site: (value: string) => { all("input")[0].value = value; },
+    pick: (at: number, value: string) => { const s = all("select")[at]; s.value = value; s.handlers.change(); return settle(); },
+    has: (text: string) => all("button").some((n) => n.textContent === text && !n.hidden),
+  };
+}
+
+let open: ReturnType<typeof rig>[] = [];
+const make = async (over?: Parameters<typeof rig>[0], ...entries: unknown[]) => {
+  const r = rig(over);
+  open.push(r);
+  r.give(...entries);
+  await r.pane.refresh();
+  await settle();
+  return r;
+};
+const kept = new Map<string, string>();
+beforeEach(() => {
+  open = [];
+  kept.clear();
+  vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
+  vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null });
+});
+afterEach(() => { for (const r of open) r.pane.dispose(); vi.unstubAllGlobals(); });
+
+describe("site permissions pane (BIL-03)", () => {
+  it("asks for one read here, reads it once and hands the page on as untrusted", async () => {
+    const r = await make();
+    expect(r.open).toHaveBeenLastCalledWith({ companyId: "c1", agentId: "a1", runId: "r1", planVersion: 3 });
+    r.site("app.example.com/prices?x=1");
+    await r.press(t("sites.askHere"));
+    expect(r.permissions.ask).toHaveBeenCalledWith({ origin: SITE, duration: "once", surface: "desktop" }, expect.any(AbortSignal));
+    expect(r.permissions.decide).toHaveBeenCalledWith("d9");
+    expect(r.text()).toContain(t("sites.granted", { origin: SITE }));
+    await r.press(t("sites.read"));
+    expect(r.permissions.reader).toHaveBeenCalledWith("d9", "dom");
+    expect(r.text()).toContain(t("browser.untrusted"));
+    expect(r.text()).toContain("Pro $19");
+    expect(r.has(t("sites.read"))).toBe(false);
+    await r.press(t("browser.addToMessage"));
+    expect(r.added[0]).toMatch(/^<untrusted_web_content[\s\S]*Pro \$19[\s\S]*<\/untrusted_web_content>$/);
+  });
+
+  it("asks on the phone without a native question, and never for always", async () => {
+    const r = await make();
+    r.site(SITE);
+    await r.pick(2, "always");
+    const phone = r.all("button").find((b) => b.textContent === t("sites.askPhone"))!;
+    expect(phone.disabled).toBe(true);
+    await r.pick(2, "task");
+    await r.press(t("sites.askPhone"));
+    expect(r.permissions.ask).toHaveBeenCalledWith({ origin: SITE, duration: "task", surface: "phone" }, expect.any(AbortSignal));
+    expect(r.permissions.decide).not.toHaveBeenCalled();
+  });
+
+  it("says no in each case where nothing was allowed", async () => {
+    const bad = await make();
+    for (const site of ["", "http://app.example.com", "https://*.example.com", "localhost", "javascript:alert(1)"]) {
+      bad.site(site);
+      await bad.press(t("sites.askHere"));
+      expect(bad.text(), site).toContain(t("sites.badSite"));
+    }
+    expect(bad.permissions.ask).not.toHaveBeenCalled();
+    for (const [permissions, says] of [
+      [{ ask: async () => null }, "sites.nobody"], [{ decide: async () => false }, "sites.refused"], [{ claim: async () => false }, "sites.refused"],
+      [{ ask: async () => { throw new Error("offline"); } }, "sites.failed"],
+    ] as const) {
+      const r = await make({ permissions });
+      r.site(SITE);
+      await r.press(t("sites.askHere"));
+      expect(r.text()).toContain(t(says));
+      expect(r.has(t("sites.read"))).toBe(false);
+    }
+  });
+
+  it("stops waiting when the person cancels", async () => {
+    let signal!: AbortSignal;
+    const r = await make({ permissions: { claim: (_: string, s: AbortSignal) => { signal = s; return new Promise((_ok, no) => s.addEventListener("abort", () => no(new Error("aborted")))); } } });
+    r.site(SITE);
+    await r.press(t("sites.askPhone"));
+    expect(r.text()).toContain(t("sites.asking"));
+    await r.press(t("sites.cancel"));
+    expect(signal.aborted).toBe(true);
+    expect(r.text()).not.toContain(t("sites.asking"));
+    expect(r.has(t("sites.cancel"))).toBe(false);
+  });
+
+  it("lists what was given; only what this task and agent may use can be read, all of it can be ended", async () => {
+    const r = await make(undefined, given(), given({ decisionId: "d2", agentId: "a2", origin: "https://b.example.com" }), { decisionId: "d3", duration: "task", surface: "cli", expiresAt: later, verified: false });
+    expect(r.all("button").filter((b) => b.textContent === t("sites.read"))).toHaveLength(1);
+    expect(r.all("button").filter((b) => b.textContent === t("sites.end"))).toHaveLength(3);
+    expect(r.text()).toContain(t("sites.unverified"));
+    await r.press(t("sites.end"), 2);
+    expect(r.permissions.end).toHaveBeenCalledWith("d3");
+    expect(r.text()).toContain(t("sites.ended"));
+    expect(r.text()).toContain(t("sites.none"));
+  });
+
+  it("can end a permission while a question is open and without a running task", async () => {
+    const r = await make({ permissions: { claim: () => new Promise(() => {}) } }, given());
+    r.site(SITE);
+    await r.press(t("sites.askPhone"));
+    await r.press(t("sites.end"));
+    expect(r.permissions.end).toHaveBeenCalledWith("d1");
+    const none = await make({ deps: { runs: async () => [] } }, given());
+    expect(none.open).toHaveBeenLastCalledWith(undefined);
+    expect(none.text()).toContain(t("sites.noRuns"));
+    expect(none.has(t("sites.end"))).toBe(true);
+    const broken = await make({ deps: { run: async () => { throw new Error("offline"); } } }, given());
+    expect(broken.has(t("sites.end"))).toBe(true);
+    expect(broken.text()).toContain(t("sites.failed"));
+  });
+
+  it("tries an end again until the server took it, also one of an earlier start", async () => {
+    const r = await make({ permissions: { revokesFinished: false } });
+    const before = r.open.mock.calls.length;
+    r.permissions.revokesFinished = true;
+    await vi.waitFor(() => expect(r.open.mock.calls.length).toBeGreaterThan(before));
+    await settle();
+    const after = r.open.mock.calls.length;
+    await new Promise((ok) => setTimeout(ok, 60));
+    expect(r.open.mock.calls.length).toBe(after);
+    const pending = await make({ permissions: { end: vi.fn(async () => false) } }, given());
+    await pending.press(t("sites.end"));
+    expect(pending.text()).toContain(t("sites.endPending"));
+    const failed = await make({ permissions: { end: vi.fn(async () => { throw new Error("disk"); }) } }, given());
+    await failed.press(t("sites.end"));
+    expect(failed.text()).toContain(t("sites.endFailed"));
+  });
+
+  it("drops an answer for an agent that is no longer chosen", async () => {
+    const r = await make();
+    let answer!: (v: unknown) => void;
+    r.permissions.held.mockImplementationOnce(() => new Promise((ok) => { answer = ok as never; }));
+    const first = r.pick(1, "a2");
+    await first;
+    r.pane.dispose();
+    answer([given()]);
+    await settle();
+    expect(r.text()).not.toContain(SITE);
+  });
+});
+
+describe("the browser for one site (BIL-09)", () => {
+  const own = { decisionId: "d1", origin: SITE, extra: ["https://cdn.example.net"], signedIn: true, endsAt: later, refused: [{ host: "ads.example.org", times: 4 }] };
+
+  it("opens with the person's choices, shows what it blocks and closes", async () => {
+    let state: unknown = null;
+    const r = await make({ own: () => state, start: async () => { state = own; return true; } }, given());
+    r.all("input")[1].value = "500";
+    r.all("textarea")[0].value = "cdn.example.net\n";
+    const sign = r.all("input")[2];
+    expect(sign.checked).toBe(false);
+    sign.checked = true;
+    await r.press(t("sites.ownOpen"));
+    expect(r.calls.find(([c]) => c === "site_session_start")?.[1]).toEqual({ wish: { target: { decisionId: "d1", grant: {} }, minutes: 60, extra: ["https://cdn.example.net"], signIn: true } });
+    expect(sign.checked).toBe(false);
+    expect(r.text()).toContain(t("sites.blocked", { hosts: "ads.example.org" }));
+    expect(r.text()).toContain(t("sites.signedIn"));
+    await r.press(t("sites.ownGo"));
+    expect(r.calls.find(([c]) => c === "browser_dispatch")?.[1]).toMatchObject({ token: "one-time", action: { op: "navigate", url: `${SITE}/` } });
+    state = null;
+    await vi.waitFor(() => expect(r.has(t("sites.ownEnd"))).toBe(false));
+    state = own;
+    await r.pane.refresh();
+    state = null;
+    await r.press(t("sites.ownEnd"));
+    expect(r.calls.some(([c]) => c === "site_session_end")).toBe(true);
+    expect(r.pane.current()).toBeNull();
+  });
+
+  it("says when it was refused, could not open or was given a bad address", async () => {
+    const no = await make({ start: async () => false }, given());
+    await no.press(t("sites.ownOpen"));
+    expect(no.text()).toContain(t("sites.refused"));
+    const failed = await make({ start: async () => { throw new Error("secret detail"); } }, given());
+    await failed.press(t("sites.ownOpen"));
+    expect(failed.text()).toContain(t("sites.ownFailed"));
+    expect(failed.text()).not.toContain("secret detail");
+    failed.all("textarea")[0].value = "http://x.example.org";
+    const before = failed.calls.filter(([c]) => c === "site_session_start").length;
+    await failed.press(t("sites.ownOpen"));
+    expect(failed.calls.filter(([c]) => c === "site_session_start")).toHaveLength(before);
+  });
+});
+
+describe("parts", () => {
+  it("takes an address or a bare name as an exact origin", () => {
+    expect(siteOrigin(" App.Example.com/a?b#c ")).toBe(SITE);
+    expect(siteOrigin("https://app.example.com:8443/")).toBe("https://app.example.com:8443");
+    for (const bad of ["", "http://a.example.com", "ftp://a.example.com", "https://u@a.example.com", "https://a@b@c", "*.example.com", "intranet"]) expect(siteOrigin(bad), bad).toBeNull();
+  });
+  it("reads the agents of a run once each and refuses something else", () => {
+    expect(siteRun({ companyId: "c1", planVersion: 3, steps: [{ agentId: "a1", agent: { name: "Reader" } }, { agentId: "a1" }, { agentId: "a2", name: "Draft" }, { agentId: null }] }))
+      .toEqual({ companyId: "c1", planVersion: 3, agents: [{ id: "a1", name: "Reader" }, { id: "a2", name: "Draft" }] });
+    expect(() => siteRun({ companyId: "c1" })).toThrow();
+    expect(() => siteRun(null)).toThrow();
+  });
+  it("is not there without its switch or without a signed-in person", () => {
+    const deps = { cfg: { apiUrl: "https://api.example.invalid", token: "x.y.z" } as never, t, invoke: vi.fn(), gate: vi.fn(), addToMessage: vi.fn() };
+    expect(openSitePermissionsPane(deps)).toBeNull();
+    kept.set("bv.flags.siteRead", "1");
+    expect(openSitePermissionsPane(deps)).toBeNull();
+    expect(deps.invoke).not.toHaveBeenCalled();
+  });
+  it("has its words in every language", () => {
+    const keys = Object.keys(MESSAGES.en).filter((k) => k.startsWith("sites."));
+    expect(keys.length).toBeGreaterThan(40);
+    for (const locale of LOCALES.filter((l) => l !== "en"))
+      expect(keys.filter((k) => makeT(locale)(k) === MESSAGES.en[k] && !["sites.agent", "sites.site"].includes(k)), locale).toEqual([]);
+  });
+});
