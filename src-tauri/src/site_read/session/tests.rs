@@ -333,8 +333,8 @@ fn the_sign_in_goes_along_only_when_the_person_chose_it() {
         assert_eq!(asked, [json!({ "urls": [format!("{SITE}/")] })], "the first site and no other");
         let set = rig.seen.lock().unwrap().iter().find(|r| r["method"] == "Network.setCookies").unwrap()["params"]["cookies"].clone();
         assert_eq!(set, json!([
-            { "name": "host", "value": value, "path": "/", "secure": true, "httpOnly": true, "sameSite": "Lax", "url": format!("{SITE}/") },
             { "name": "wide", "value": "w", "path": "/a", "secure": false, "httpOnly": false, "domain": ".example.com", "expires": 1_999_999_999.5, "url": format!("{SITE}/") },
+            { "name": "host", "value": value, "path": "/", "secure": true, "httpOnly": true, "sameSite": "Lax", "url": format!("{SITE}/") },
         ]));
         assert!(!state(&rig.browser).to_string().contains(&value) && !rig.ledger.lock().unwrap().join("\n").contains(&value));
         assert_eq!(state(&rig.browser)["signedIn"], json!(true));

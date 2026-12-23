@@ -126,7 +126,7 @@ pub struct Wish {
     sign_in: bool,
 }
 
-type Spawn = dyn Fn(&Path, &[String]) -> Result<Child, String> + Sync;
+type Spawn<'a> = dyn Fn(&Path, &[String]) -> Result<Child, String> + Sync + 'a;
 
 struct Host<'a> {
     browser: &'a BrowserHostState,
@@ -134,7 +134,7 @@ struct Host<'a> {
     policy: BrowserPolicy,
     resolver: SharedResolver,
     dial: Dial,
-    spawn: &'a Spawn,
+    spawn: &'a Spawn<'a>,
     revoked: &'a (dyn Fn(&str) -> bool + Sync),
     /// (outcome, summary). Without the first line in the ledger nothing is opened.
     audit: &'a (dyn Fn(&str, &str) -> Result<(), String> + Sync),
@@ -291,7 +291,9 @@ async fn sign_in(browser: &BrowserHostState, origin: &str, extra: &[String]) -> 
         return Err("browser disconnected".into());
     }
     let all = asked.as_ref().and_then(|a| a["cookies"].as_array()).filter(|all| all.len() <= MAX_COOKIES).ok_or("the sign-in could not be read")?;
-    Ok(all.iter().filter_map(|c| cookie(c, origin, extra)).collect())
+    // The site's own cookies last: a wide one that is kept to this site must not replace one of the same name.
+    let (wide, own): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|c| c["domain"].as_str().is_some_and(|d| d.starts_with('.')));
+    Ok(wide.into_iter().chain(own).filter_map(|c| cookie(c, origin, extra)).collect())
 }
 
 /// One cookie of `Network.getCookies` as `Network.setCookies` takes it. A cookie of the host alone
