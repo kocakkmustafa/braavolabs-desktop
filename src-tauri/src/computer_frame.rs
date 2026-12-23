@@ -2,25 +2,28 @@
 //!
 //! The phone approves a click by the SHA-256 of this picture (`pngSha256`, platform contract
 //! `approval-frame.v1`), and the click is refused unless the preview kept here has that same hash.
-//! So the redaction, the encoding and the hash are native: the webview may carry the picture, but
-//! nothing it says about it counts.
+//! So the redaction, the encoding and the hash are native, and so is the way to the phone: the webview
+//! never has the picture.
 //!
-//! Redaction: one pixel per block of at least `MIN_CELL` points (not pixels: a Retina screen has two
-//! per point), at most `MAX_COLUMNS` wide, averaged and cut to 16 levels. The layout stays visible;
+//! Redaction: one flat colour per block of at least `MIN_CELL` points (not pixels: a Retina screen has
+//! two per point), at most `MAX_COLUMNS` wide, averaged and cut to 16 levels. The layout stays visible;
 //! text up to twice a block high (48 points) is not readable. Larger lettering can be guessed. The raw
-//! picture is decoded row by row and never kept. Encoding: 8-bit RGB, not interlaced, only IHDR, IDAT and
-//! IEND. Any error means no picture, and then no click the phone could approve.
+//! picture is decoded row by row and never kept. The blocks are then drawn at `LONG_EDGE` in the shape of
+//! the window itself, so that the phone can put the point of the click where it is: the last block of a
+//! row is mostly cut. Encoding: 8-bit RGB, not interlaced, only IHDR, IDAT and IEND. Any error means no
+//! picture, and then no click the phone could approve.
 
-use serde::Serialize;
-
-/// What the webview gets, to show and to deposit for the phone.
-#[derive(Serialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+/// What native deposits for the phone. It never goes to the webview, to a file or to a log.
+#[derive(Clone, PartialEq)]
 pub struct Picture {
     pub png_base64: String,
     pub sha256: String,
-    pub width: u32,
-    pub height: u32,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({})", self.sha256)
+    }
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -34,7 +37,8 @@ mod make {
 
     const MAX_COLUMNS: usize = 64;
     const MIN_CELL: f64 = 24.0;
-    const MAX_EDGE: usize = 2048;
+    /// The longer side of the picture. The platform takes up to 2048.
+    pub(super) const LONG_EDGE: usize = 1024;
     const MAX_BYTES: usize = 512 * 1024;
     /// Larger captures are refused, not decoded.
     const MAX_SOURCE_PIXELS: usize = 64_000_000;
@@ -42,18 +46,52 @@ mod make {
     /// The redacted picture of the capture `source` (a PNG) with `scale` pixels per point. None = it
     /// cannot be made.
     pub fn redacted(source: &[u8], scale: f64) -> Option<Picture> {
-        let (width, height, rgb) = blocks(source, scale)?;
+        let (width, height, rgb) = draw(&blocks(source, scale)?)?;
         let png = encode(width, height, &rgb)?;
         Some(Picture {
             sha256: crate::computer_dispatch::hex(&Sha256::digest(&png)),
             png_base64: base64::engine::general_purpose::STANDARD.encode(&png),
-            width,
-            height,
         })
     }
 
+    /// The averages of a capture of `width` x `height` pixels in blocks of `cell` pixels.
+    pub(super) struct Blocks {
+        pub width: usize,
+        pub height: usize,
+        pub cell: usize,
+        pub columns: usize,
+        pub rows: usize,
+        pub rgb: Vec<u8>,
+    }
+
+    /// Every pixel shows the block that the capture has at that place.
+    pub(super) fn draw(b: &Blocks) -> Option<(u32, u32, Vec<u8>)> {
+        // One colour for every block, no more and no less: a short list would put blocks at wrong places.
+        if b.rgb.len() != b.columns * b.rows * 3 {
+            return None;
+        }
+        let long = b.width.max(b.height);
+        let side = |n: usize| ((n * LONG_EDGE) as f64 / long as f64).round() as usize;
+        let (width, height) = (side(b.width), side(b.height));
+        // So thin that rounding bends the shape: the point would be drawn at another place.
+        let bent = (width * b.height) as f64 / (height * b.width) as f64;
+        if width == 0 || height == 0 || !(0.99..=1.01).contains(&bent) {
+            return None;
+        }
+        let at = |n: usize, of: usize, source: usize| ((2 * n + 1) * source / (2 * of)).min(source - 1) / b.cell;
+        let mut out = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            let row = at(y, height, b.height) * b.columns;
+            for x in 0..width {
+                let from = (row + at(x, width, b.width)) * 3;
+                out.extend_from_slice(b.rgb.get(from..from + 3)?);
+            }
+        }
+        Some((width as u32, height as u32, out))
+    }
+
     /// Block averages as 8-bit RGB. Transparency is ignored: the result is opaque.
-    pub(super) fn blocks(source: &[u8], scale: f64) -> Option<(u32, u32, Vec<u8>)> {
+    pub(super) fn blocks(source: &[u8], scale: f64) -> Option<Blocks> {
         if !(0.5..=8.0).contains(&scale) {
             return None; // no screen: the block size would mean nothing
         }
@@ -69,7 +107,7 @@ mod make {
         let (green, blue) = if samples >= 3 { (1, 2) } else { (0, 0) };
         let cell = ((MIN_CELL * scale).ceil() as usize).max(w.div_ceil(MAX_COLUMNS));
         let (columns, rows) = (w.div_ceil(cell), h.div_ceil(cell));
-        if rows > MAX_EDGE {
+        if rows > LONG_EDGE {
             return None;
         }
         let mut out = Vec::with_capacity(columns * rows * 3);
@@ -97,11 +135,11 @@ mod make {
         }
         // The rest of the file must be sound too: a cut or damaged capture is no capture.
         reader.finish().ok()?;
-        Some((columns as u32, rows as u32, out))
+        Some(Blocks { width: w, height: h, cell, columns, rows, rgb: out })
     }
 
     pub(super) fn encode(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
-        if width as usize > MAX_EDGE || height as usize > MAX_EDGE {
+        if width as usize > LONG_EDGE || height as usize > LONG_EDGE {
             return None;
         }
         let mut out = Vec::new();
@@ -119,10 +157,14 @@ mod make {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::make::{blocks, encode};
+    use super::make::{draw, encode, LONG_EDGE};
     use super::*;
     use base64::Engine;
     use sha2::{Digest, Sha256};
+
+    fn blocks(source: &[u8], scale: f64) -> Option<(usize, usize, Vec<u8>)> {
+        super::make::blocks(source, scale).map(|b| (b.columns, b.rows, b.rgb))
+    }
 
     /// Pixels per point that make blocks of 16 pixels, for the arithmetic.
     const S: f64 = 16.0 / 24.0;
@@ -236,12 +278,31 @@ pub(crate) mod tests {
         assert_eq!(parts[0].1[8..], [8, 2, 0, 0, 0], "8-bit RGB, not interlaced");
         assert_eq!(picture.sha256, crate::computer_dispatch::hex(&Sha256::digest(&png)));
         assert_ne!(picture.sha256, crate::computer_dispatch::hex(&Sha256::digest(&raw)));
-        // It decodes to the same blocks: every pixel is one block here.
+        // It decodes to the blocks, drawn in the shape of the capture.
         let mut reader = png::Decoder::new(std::io::Cursor::new(&png)).read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut pixels).unwrap();
-        assert_eq!((picture.width, picture.height, pixels), blocks(&raw, S).unwrap());
+        let drawn = draw(&super::make::blocks(&raw, S).unwrap()).unwrap();
+        assert_eq!((drawn.0, drawn.1), (1024, 640), "480 x 300");
+        assert_eq!((reader.info().width, reader.info().height, pixels), drawn);
+        assert_eq!(format!("{picture:?}"), format!("Picture({})", picture.sha256), "a log never holds the picture");
         assert_eq!(redacted(&raw, S).unwrap(), picture, "the same capture gives the same hash");
+    }
+
+    #[test]
+    fn a_place_in_the_window_is_the_same_place_in_the_picture() {
+        // 20 x 17 with blocks of 16: the second column and row are cut to 4 pixels and 1 pixel.
+        let source = capture(20, 17, png::ColorType::Rgb, |x, y| vec![if x < 16 { 0 } else { 255 }, if y < 16 { 0 } else { 255 }, 0]);
+        let (w, h, rgb) = draw(&super::make::blocks(&source, S).unwrap()).unwrap();
+        assert_eq!((w, h), (1024, 870));
+        let pixel = |x: usize, y: usize| (rgb[(y * 1024 + x) * 3], rgb[(y * 1024 + x) * 3 + 1]);
+        let (across, down) = (1024 * 16 / 20, 870 * 16 / 17);
+        assert_eq!((pixel(0, 0), pixel(across - 1, down - 1)), ((0, 0), (0, 0)));
+        assert_eq!((pixel(across + 1, 0), pixel(0, down + 1), pixel(1023, 869)), ((255, 0), (0, 255), (255, 255)));
+        // A window so thin that its picture would have another shape.
+        assert!(redacted(&capture(1600, 16, png::ColorType::Rgb, |_, _| vec![0; 3]), S).is_none());
+        let tall = draw(&super::make::blocks(&capture(48, 480, png::ColorType::Rgb, |_, _| vec![0; 3]), S).unwrap()).unwrap();
+        assert_eq!((tall.0, tall.1 as usize), (102, LONG_EDGE));
     }
 
     #[test]
@@ -263,11 +324,11 @@ pub(crate) mod tests {
 
     #[test]
     fn an_oversize_picture_is_refused() {
-        assert!(encode(2049, 1, &[0; 2049 * 3]).is_none());
-        // Noise does not compress: 1500 x 400 is over 512 KiB.
+        assert!(encode(1025, 1, &[0; 1025 * 3]).is_none());
+        // Noise does not compress: 1000 x 600 is over 512 KiB.
         let mut x = 1u32;
-        let noise: Vec<u8> = (0..1500 * 400 * 3).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
-        assert!(encode(1500, 400, &noise).is_none());
+        let noise: Vec<u8> = (0..1000 * 600 * 3).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
+        assert!(encode(1000, 600, &noise).is_none());
         assert!(encode(2, 1, &[0; 5]).is_none(), "the pixels must fit the size");
     }
 }

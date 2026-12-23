@@ -50,6 +50,9 @@ const STEP: &str = "step_1";
 const ATTEMPT: &str = "2025-12-22T00:00:00.000Z";
 const SESSION: &str = "44444444-4444-4444-8444-444444444444";
 const ASSIGNMENT: &str = "22222222-2222-4222-8222-222222222222";
+/// The phone's question about the point of a click, and the approval of a click nobody looked at first.
+const LOOKED: &str = "p16_55555555-5555-4555-8555-555555555555";
+const APPROVED: &str = "ap1";
 
 struct Book {
     calls: Vec<(&'static str, Value)>,
@@ -89,6 +92,14 @@ struct Book {
     capture: Result<Shown, &'static str>,
     point: Result<Point, bool>,
     pointed: Vec<Shown>,
+    /// What was done with the picture for the phone, whether the server holds one, and its next answers.
+    /// `None` = it was stored, but the answer is lost.
+    pictures: Vec<&'static str>,
+    stored: bool,
+    expects: Option<String>,
+    answers: Vec<Option<bool>>,
+    /// How often this screen was told that the phone has the picture.
+    told: u32,
 }
 
 struct Server {
@@ -300,14 +311,32 @@ impl Port for Server {
         }
         Box::pin(async move { out })
     }
-    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Point, bool>> {
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Asked, bool>> {
         assert_eq!(assignment, ASSIGNMENT);
         let mut b = lock(&self.book);
         assert!(dispatch::is_uuid(request) && !b.used.contains(&request.to_owned()) && b.sequence > 0);
         b.used.push(request.into());
         b.pointed.push(shown.clone());
-        let out = b.point.clone();
+        let out = b.point.clone().map(|point| Asked { approval_id: LOOKED.into(), point });
         Box::pin(async move { out })
+    }
+    fn deposit<'a>(&'a self, approval: &'a str, picture: &'a Picture) -> Later<'a, Option<bool>> {
+        let mut b = lock(&self.book);
+        assert_eq!((approval, &picture.sha256), (LOOKED, b.expects.as_ref().unwrap_or(&"c".repeat(64))));
+        b.pictures.push("deposit");
+        let out = if b.answers.is_empty() { Some(!b.stored) } else { b.answers.remove(0) };
+        b.stored |= out != Some(false);
+        Box::pin(async move { out })
+    }
+    fn revoke<'a>(&'a self, approval: &'a str) -> Later<'a, bool> {
+        assert_eq!(approval, LOOKED);
+        let mut b = lock(&self.book);
+        b.pictures.push("revoke");
+        b.stored = false;
+        Box::pin(async { true })
+    }
+    fn seen(&self) {
+        lock(&self.book).told += 1;
     }
     fn capture(&self, _app: &str) -> Result<Shown, &'static str> {
         lock(&self.book).capture.clone()
@@ -333,15 +362,22 @@ impl Port for Server {
 
 /// What the start screen showed for the server's one offer.
 fn chosen() -> Chosen {
-    Chosen { run_id: RUN.into(), step_id: STEP.into(), app: "com.apple.Notes".into(), op: "click".into(), step: "Write".into() }
+    Chosen { run_id: RUN.into(), step_id: STEP.into(), app: "com.apple.Notes".into(), op: "click".into(), step: "Write".into(), background: false }
 }
 
 fn captured() -> Shown {
-    Shown { computer_session_id: "control".into(), window_id: 3, window_title: "Shopping list".into(), revision: 7, png_sha256: "c".repeat(64), points_width: 64, points_height: 48, age_ms: 5_000 }
+    Shown { computer_session_id: "control".into(), window_id: 3, window_title: "Shopping list".into(), revision: 7, png_sha256: "c".repeat(64), points_width: 64, points_height: 48, age_ms: 5_000, background: false, picture: Some(Picture { png_base64: "AAAA".into(), sha256: "c".repeat(64) }) }
 }
 
 /// A line end, a tab and a character nobody sees.
 const TEXT: &str = "Merhaba\r\n\tson\u{200b}";
+
+impl ExecutorState {
+    /// The phone opened the picture of this question.
+    fn phone_saw(&self, run: &str, approval: &str, background: bool) {
+        *lock(&self.question) = Some(Question { run_id: run.into(), approval_id: approval.into(), background, seen: true });
+    }
+}
 
 struct Desk {
     server: Arc<Server>,
@@ -355,13 +391,17 @@ impl Desk {
         let book = Book {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
             place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
-            op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![],
+            op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0,
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
         let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
         Desk { server: Arc::new(server), state: Default::default(), store: Default::default(), dir: tempfile::tempdir().unwrap() }
     }
     async fn start(&self, chosen: Chosen) -> Result<Released, &'static str> {
+        // Most tests are about what follows the yes to a point.
+        if chosen.op == "click" && lock(&self.state.question).is_none() {
+            self.state.phone_saw(&chosen.run_id, APPROVED, chosen.background);
+        }
         self.state.acquire(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), self.dir.path(), Wanted { chosen, since: self.state.now() }).await
     }
     /// The step an agent asked for: a click whose point nobody has seen yet.
@@ -422,7 +462,7 @@ fn one_step_from_enrollment_to_a_confirmed_settlement() {
         let got = d.next().await.unwrap();
         assert_eq!((got.computer_id.clone(), got.start_within_ms), (lock(&d.server.book).enrolled.clone().unwrap().0, LEASE_MS));
         assert_eq!(lock(&d.server.book).asks, 1);
-        let (me, work, _, left) = d.state.held().unwrap();
+        let (me, work, _, _, left) = d.state.held().unwrap();
         // What is held passes the BIL-02 c verifier for exactly this effect.
         let input = crate::EffectInput { dispatch: Some(work), ttl_ms: left, ..effect() };
         assert_eq!(dispatch::verify(&[d.server.key.pin()], Some(&me), &input, d.server.wall_ms()).unwrap().effect_id, EFFECT);
@@ -615,7 +655,7 @@ fn a_text_is_released_only_after_it_was_read_here() {
         assert_eq!(b.shown.len(), 1);
         assert_eq!((b.shown[0].value.as_str(), &b.shown[0].target), (TEXT, &note()));
         drop(b);
-        let (_, _, place, _) = d.state.held().unwrap();
+        let (_, _, place, _, _) = d.state.held().unwrap();
         assert_eq!(place, Some(note()));
     });
     // Every way the text could not be read here, or is another one than was read.
@@ -758,6 +798,7 @@ fn work_that_is_not_exactly_ours_is_never_held() {
         // Signed by a key this build does not trust.
         let (d, other) = (Desk::new(), TestKey::new());
         let want = Wanted { chosen: chosen(), since: 0 };
+        d.state.phone_saw(RUN, APPROVED, false);
         assert_eq!(d.state.acquire(&[other.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), want).await.unwrap_err(), "bad dispatch signature");
     });
 }
@@ -771,7 +812,7 @@ fn the_grant_counts_from_the_moment_the_read_was_sent() {
         d.server.fault("fetch", Slow(3_000));
         assert_eq!(d.next().await.unwrap().start_within_ms, 2_000);
         wait(1_999).await;
-        assert_eq!(d.state.held().unwrap().3, 1);
+        assert_eq!(d.state.held().unwrap().4, 1);
         wait(1).await;
         assert!(d.state.held().is_none());
         assert!(d.begin().is_err());
@@ -1190,6 +1231,7 @@ fn a_click_an_agent_asked_for_names_its_capture_and_then_waits_for_the_click_ste
         {
             let mut b = lock(&d.server.book); // the yes ended the look: its next step is offered
             (b.op, b.connection, b.sequence) = ("click", None, 0);
+            b.edit = Box::new(|w| w["step"]["input"]["approvalId"] = json!(LOOKED));
         }
         assert!(d.next().await.is_ok());
         assert_eq!((d.server.count("claim"), lock(&d.server.book).asks), (2, 1), "the click has its own question");
@@ -1215,6 +1257,115 @@ fn a_look_ends_with_its_capture_and_with_stop() {
             assert!(!d.state.current().is_some_and(|t| !t.over()), "the next step can start");
         }
     });
+}
+
+#[test]
+fn the_phone_gets_the_picture_when_it_opened_the_question_and_only_while_it_is_open() {
+    // The answers of the server, and what is sent until the picture is there.
+    let cases: [(&[Option<bool>], &[&str]); 3] = [
+        (&[], &["deposit"]),
+        (&[Some(false), Some(false)], &["deposit"; 3]), // the phone has not opened it yet
+        (&[None], &["deposit", "revoke", "deposit"]),   // an answer was lost: the place is taken
+    ];
+    for (answers, sent) in cases {
+        for end in ["time", "stop", "capture", "sign-out", "click"] {
+            run(|| async move {
+                let d = Desk::new();
+                lock(&d.server.book).answers = answers.to_vec();
+                d.look().await.unwrap();
+                wait(1_000).await;
+                // A lost answer is asked again at once: a yes to a picture nobody here knows of is wasted.
+                assert_eq!(lock(&d.server.book).told, u32::from(answers != [Some(false); 2]));
+                wait(7_000).await;
+                {
+                    let b = lock(&d.server.book);
+                    assert_eq!((b.pictures.as_slice(), b.stored, b.told), (sent, true, 1), "{end}");
+                }
+                match end {
+                    "time" => wait(47_000).await, // the capture was 5 s old
+                    "stop" => d.state.stop(),
+                    "capture" => d.state.new_capture(),
+                    "sign-out" => d.server.live.store(false, SeqCst),
+                    _ => {
+                        {
+                            let mut b = lock(&d.server.book);
+                            (b.op, b.connection, b.sequence) = ("click", None, 0);
+                            b.edit = Box::new(|w| w["step"]["input"]["approvalId"] = json!(LOOKED));
+                        }
+                        d.next().await.unwrap();
+                    }
+                }
+                wait(1_000).await;
+                let b = lock(&d.server.book);
+                assert_eq!((b.pictures.len(), b.pictures.last(), b.stored), (sent.len() + 1, Some(&"revoke"), false), "{end}");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_click_is_not_even_claimed_without_the_picture_on_the_phone() {
+    for why in ["not opened", "stopped", "another capture", "another run", "another question"] {
+        run(|| async move {
+            let d = Desk::new();
+            if why == "not opened" {
+                lock(&d.server.book).answers = vec![Some(false); 9];
+            }
+            d.look().await.unwrap();
+            wait(4_000).await;
+            match why {
+                "stopped" => d.state.stop(),
+                "another capture" => d.state.new_capture(),
+                _ => {}
+            }
+            {
+                let mut b = lock(&d.server.book);
+                (b.op, b.connection, b.sequence) = ("click", None, 0);
+            }
+            let run_id = if why == "another run" { "run_2" } else { RUN };
+            let want = Wanted { chosen: Chosen { run_id: run_id.into(), ..chosen() }, since: d.state.now() };
+            let got = d.state.acquire(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), d.dir.path(), want).await;
+            // The work of the test names the approval `ap1`: a yes to another question.
+            assert_eq!(got.unwrap_err(), if why == "another run" { BUSY } else { NO_PICTURE }, "{why}");
+            assert_eq!(d.server.count("claim"), if why == "another question" { 2 } else { 1 }, "{why}");
+            assert!(d.state.held().is_none() && d.begin().is_err(), "{why}");
+        });
+    }
+}
+
+#[test]
+fn what_the_phone_was_asked_for_decides_between_the_front_and_the_background() {
+    for background in [true, false] {
+        run(|| async move {
+            let d = Desk::new();
+            lock(&d.server.book).op = LOOK;
+            let want = Wanted { chosen: Chosen { op: LOOK.into(), background, ..chosen() }, since: 0 };
+            d.state.look(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), want).await.unwrap();
+            assert_eq!(lock(&d.server.book).pointed[0].background, background);
+            wait(1_000).await;
+            {
+                let mut b = lock(&d.server.book);
+                (b.op, b.connection, b.sequence) = ("click", None, 0);
+                b.edit = Box::new(|w| w["step"]["input"]["approvalId"] = json!(LOOKED));
+            }
+            // The start screen says the opposite now: the yes counts.
+            d.start(Chosen { background: !background, ..chosen() }).await.unwrap();
+            assert_eq!(d.state.held().unwrap().3, background);
+
+            let d = Desk::new();
+            d.other_than_a_click("type", TEXT, None);
+            d.start(Chosen { op: "type".into(), background, ..chosen() }).await.unwrap();
+            assert_eq!(lock(&d.server.book).shown[0].target.background, background);
+            let (_, _, place, behind, _) = d.state.held().unwrap();
+            assert_eq!((place.unwrap().background, behind), (background, background));
+
+            // A review that says the other one is not the review of this step.
+            let d = Desk::new();
+            d.other_than_a_click("type", TEXT, None);
+            lock(&d.server.book).reviewed = Box::new(move |r| Some(Review { target: Place { background: !background, ..r.target.clone() }, ..r }));
+            assert_eq!(d.start(Chosen { op: "type".into(), background, ..chosen() }).await.unwrap_err(), review::UNSHOWN);
+        });
+    }
 }
 
 #[test]

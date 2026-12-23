@@ -33,6 +33,8 @@ struct Mac {
     /// What was typed, pressed or scrolled, and the window and field that would get it now.
     sent: Vec<String>,
     place: Place,
+    /// For every input whether it stayed in the background.
+    behind: Vec<bool>,
     /// The preview revision a step must name.
     revision: u64,
 }
@@ -41,28 +43,33 @@ impl Mac {
     fn showing(shown: Vec<u8>) -> Self {
         let state = ComputerState::default();
         let control = state.start("0").unwrap().control_id;
-        let frame = Preview { app: APP.into(), size: (64.0, 48.0), captured: Instant::now(), digest: Preview::fingerprint(&shown), picture: computer_frame::redacted(&shown, 1.0).map(|p| p.sha256), place: None };
+        let frame = Preview { app: APP.into(), size: (64.0, 48.0), captured: Instant::now(), digest: Preview::fingerprint(&shown), title: note().window_title, picture: computer_frame::redacted(&shown, 1.0), place: None };
         let taken = ComputerOut { ok: true, window_id: Some(3), points_width: Some(64.0), points_height: Some(48.0), frame: Some(frame), ..Default::default() };
         let revision = state.finish_action(&control, true, Ok(taken)).unwrap().revision.unwrap();
-        Mac { state, control, on_screen: shown, clicks: 0, sent: vec![], place: note(), revision }
+        Mac { state, control, on_screen: shown, clicks: 0, sent: vec![], behind: vec![], place: note(), revision }
     }
     /// `native_action`, in its order.
     fn act(&mut self, permit: &crate::computer::EffectPermit, input: &EffectInput, begun: &mut bool) -> Result<ComputerOut, String> {
         if input.op != "click" {
-            if permit.place.as_ref() != Some(&at(&self.place, &input.op)) {
+            if permit.place.as_ref() != Some(&Place { background: permit.background, ..at(&self.place, &input.op) }) {
                 return Err(review::MOVED.into());
             }
             dispatch::in_time(Some(permit.deadline()))?;
             *begun = true;
             self.sent.push(input.value.clone().unwrap());
+            self.behind.push(permit.background);
             return Ok(ComputerOut { ok: true, ..Default::default() });
         }
         let frame = self.state.in_session(&input.control_id, |s| s.take_preview(&input.app, input.value.as_deref()))??;
         frame.is_picture(permit.png_sha256.as_deref())?;
         dispatch::in_time(Some(permit.deadline()))?;
         frame.verify(Some(&self.on_screen))?;
+        if frame.title != self.place.window_title {
+            return Err(review::MOVED.into());
+        }
         *begun = true;
         self.clicks += 1;
+        self.behind.push(permit.background);
         Ok(ComputerOut { ok: true, ..Default::default() })
     }
 }
@@ -105,6 +112,7 @@ async fn here(d: &Desk, mac: &mut Mac, pins: &[DispatchPin<'_>]) -> Result<(&'st
         w["step"]["input"]["pngSha256"] = json!(picture(0));
         w["step"]["input"]["value"] = json!(value);
     });
+    d.state.phone_saw(RUN, APPROVED, false);
     whole_path(mac, pins, (&d.state, &d.store), owner(), d.server.clone(), d.dir.path(), chosen()).await
 }
 
@@ -141,6 +149,63 @@ fn a_text_keys_and_a_scroll_are_read_first_and_happen_once() {
     }
 }
 
+/// BIL-05 and BIL-07 with their switches ON: the capture of this very computer goes to the phone, the
+/// phone says yes to it, and the click happens the way the phone was asked for.
+#[test]
+fn a_click_an_agent_asked_for_from_the_capture_to_the_input() {
+    for background in [false, true] {
+        run(|| async move {
+            let (d, mut mac) = (Desk::new(), Mac::showing(screen(0)));
+            let taken = mac.state.shown(&mac.control, APP).unwrap();
+            assert_eq!((taken.window_title.as_str(), &taken.png_sha256), ("Shopping list", &picture(0)));
+            assert_eq!(taken.picture.as_ref().unwrap().sha256, picture(0));
+            {
+                let mut b = lock(&d.server.book);
+                (b.op, b.capture, b.answers) = (LOOK, Ok(taken), vec![Some(false)]);
+                b.expects = Some(picture(0));
+            }
+            let pins = [d.server.key.pin()];
+            let look = Wanted { chosen: Chosen { op: LOOK.into(), background, ..chosen() }, since: 0 };
+            d.state.look(&pins, &d.store, owner(), d.server.clone(), look).await.unwrap();
+            wait(4_000).await;
+            let value = mac.revision.to_string();
+            {
+                let mut b = lock(&d.server.book);
+                assert_eq!((b.pictures.as_slice(), b.told), (["deposit", "deposit"].as_slice(), 1));
+                assert_eq!((b.pointed[0].background, b.pointed[0].window_title.as_str()), (background, "Shopping list"));
+                (b.op, b.connection, b.sequence) = ("click", None, 0);
+                b.edit = Box::new(move |w| {
+                    for (field, value) in [("pngSha256", json!(picture(0))), ("value", json!(value)), ("approvalId", json!(LOOKED))] {
+                        w["step"]["input"][field] = value;
+                    }
+                });
+            }
+            let ended = whole_path(&mut mac, &pins, (&d.state, &d.store), owner(), d.server.clone(), d.dir.path(), Chosen { background, ..chosen() }).await;
+            assert_eq!(ended, Ok(("applied", Some(Settled::Confirmed))));
+            assert_eq!((mac.clicks, mac.behind), (1, vec![background]));
+            wait(1_000).await;
+            assert!(!lock(&d.server.book).stored, "the picture is gone after the decision");
+        });
+    }
+}
+
+#[test]
+fn a_text_keys_and_a_scroll_happen_in_the_background_only_when_the_phone_was_asked_for_that() {
+    for (op, value, point) in [("type", TEXT, None), ("key", "cmd+s", None), ("scroll", "0,-120", Some(4))] {
+        for background in [true, false] {
+            run(|| async move {
+                let (d, mut mac) = (Desk::new(), Mac::showing(screen(0)));
+                d.other_than_a_click(op, value, point);
+                let (pins, chosen) = ([d.server.key.pin()], Chosen { op: op.into(), background, ..chosen() });
+                let ended = whole_path(&mut mac, &pins, (&d.state, &d.store), owner(), d.server.clone(), d.dir.path(), chosen).await;
+                assert_eq!(ended, Ok(("applied", Some(Settled::Confirmed))), "{op}");
+                assert_eq!(mac.behind, [background], "{op}");
+                assert_eq!(lock(&d.server.book).shown[0].target.background, background);
+            });
+        }
+    }
+}
+
 #[test]
 fn a_screen_the_phone_did_not_see_is_never_clicked_and_the_step_is_settled_as_failed() {
     // Another preview than the one on the phone, and a screen that changed after the preview by too
@@ -155,6 +220,13 @@ fn a_screen_the_phone_did_not_see_is_never_clicked_and_the_step_is_settled_as_fa
             assert_eq!((mac.clicks, lock(&d.server.book).settled.clone().unwrap().0), (0, "failed".to_owned()));
         });
     }
+    // The same picture under another title: the page behind it changed.
+    run(|| async {
+        let (d, mut mac) = (Desk::new(), Mac::showing(screen(0)));
+        mac.place.window_title = "Bank".into();
+        assert_eq!(here(&d, &mut mac, &[d.server.key.pin()]).await, Ok(("failed", Some(Settled::Confirmed))));
+        assert_eq!(mac.clicks, 0);
+    });
 }
 
 #[test]
@@ -173,6 +245,8 @@ fn without_the_phone_or_the_right_key_nothing_happens_and_nothing_is_settled() {
     });
 }
 
+const FRAMES: &str = "/approval-frames/v1";
+
 /// The real platform over HTTP. Its tokens, keys and phone are made by the platform test.
 struct Platform {
     http: reqwest::Client,
@@ -186,7 +260,8 @@ impl Platform {
         self.given[name].as_str().unwrap_or_else(|| panic!("{name}")).to_owned()
     }
     async fn send(&self, method: &str, path: &str, body: Option<Value>, handle: Option<String>, limit: Duration) -> Option<(u16, Value)> {
-        let mut request = self.http.request(method.parse().unwrap(), format!("{}/executor/v1{path}", self.text("url"))).timeout(limit)
+        let route = if path.starts_with(FRAMES) { path.to_owned() } else { format!("/executor/v1{path}") };
+        let mut request = self.http.request(method.parse().unwrap(), format!("{}{route}", self.text("url"))).timeout(limit)
             .header("authorization", format!("Bearer {}", self.text("token"))).header("x-forwarded-proto", "https").header("x-forwarded-for", self.text("ip"));
         if let Some(handle) = handle {
             request = request.header("x-braavo-pairing-handle", handle);
@@ -220,20 +295,33 @@ impl Port for Platform {
             }
         })
     }
-    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Point, bool>> {
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Asked, bool>> {
         Box::pin(async move {
             let mut body = self.given["phone"].clone();
             body["requestId"] = json!(request);
             body["preview"] = json!(shown);
             match self.send("POST", &format!("/assignments/{assignment}/click"), Some(body), Some(self.text("handle")), NORMAL).await {
-                Some((201, mut answer)) => serde_json::from_value(answer["click"].take()).map_err(|_| false),
+                Some((201, mut answer)) => Ok(Asked { approval_id: answer["approvalId"].as_str().ok_or(false)?.into(), point: serde_json::from_value(answer["click"].take()).map_err(|_| false)? }),
                 Some((409, _)) => Err(true),
                 _ => Err(false),
             }
         })
     }
+    // The bodies of api_proxy/owner/enroll.rs `deposit` and `revoke`.
+    fn deposit<'a>(&'a self, approval: &'a str, picture: &'a Picture) -> Later<'a, Option<bool>> {
+        Box::pin(async move {
+            let body = json!({ "approvalId": approval, "mediaType": "image/png", "redacted": true, "pngBase64": picture.png_base64 });
+            let (status, answer) = self.send("POST", &format!("{FRAMES}/deposit"), Some(body), Some(self.text("handle")), NORMAL).await?;
+            Some(status == 201 && answer["pngSha256"] == json!(picture.sha256))
+        })
+    }
+    fn revoke<'a>(&'a self, approval: &'a str) -> Later<'a, bool> {
+        Box::pin(async move {
+            matches!(self.send("POST", &format!("{FRAMES}/revoke"), Some(json!({ "approvalId": approval })), Some(self.text("handle")), NORMAL).await, Some((200, _)))
+        })
+    }
     fn capture(&self, _app: &str) -> Result<Shown, &'static str> {
-        lock(&self.captured).clone().map(|s| Shown { window_title: note().window_title, ..s }).ok_or(NO_CAPTURE)
+        lock(&self.captured).clone().ok_or(NO_CAPTURE)
     }
     fn live(&self) -> bool {
         true
@@ -269,7 +357,7 @@ fn with_the_real_platform() {
         if !same {
             mac.place.window_id = 4;
         }
-        let op = port.text("op");
+        let (op, background) = (port.text("op"), port.given["background"] == json!(true));
         tell("computer.json", json!({ "computerId": me.computer_id, "pngSha256": picture(0), "revision": mac.revision }));
         // The phone approves the click, then the step is offered: the start screen's list.
         let offer = |op: String| {
@@ -287,6 +375,7 @@ fn with_the_real_platform() {
                 // The webview starts a row of that list as it was shown.
                 let mut row = serde_json::to_value(&step).unwrap();
                 row.as_object_mut().unwrap().remove("task");
+                row["background"] = json!(background); // the choice on that screen
                 serde_json::from_value::<Chosen>(row).unwrap()
             }
         };
@@ -298,12 +387,17 @@ fn with_the_real_platform() {
             assert_eq!(executor.look(&pins, &store, owner.clone(), port.clone(), want).await, Ok(Point { app: APP.into(), x: 3, y: 4 }));
         }
         let chosen = offer(op.clone()).await;
+        // Without an agent the platform's test asked the phone itself, about the picture named above.
+        if op == "click" && port.given["proposed"] != json!(true) {
+            executor.phone_saw(&chosen.run_id, fs::read_to_string(folder.join("approval")).unwrap().trim(), false);
+        }
         let (outcome, settled) = whole_path(&mut mac, &pins, (&executor, &store), owner.clone(), port.clone(), &folder, chosen).await.unwrap();
         if op != "click" {
             let shown = lock(&port.shown);
             assert_eq!(shown.len(), 1, "read here once, before the input");
             assert_eq!(mac.sent, if same { vec![shown[0].value.clone()] } else { vec![] });
         }
+        assert!(mac.behind.iter().all(|b| *b == background), "done the way the phone was asked for");
         // Then the user forgets this computer: the platform closes the key.
         let left = executor.forget(&pins, &store, owner.clone(), port.clone(), &folder).await;
         tell("ended.json", json!({ "outcome": outcome, "confirmed": settled == Some(Settled::Confirmed), "clicks": mac.clicks as usize + mac.sent.len(), "forgotten": left == Ok(key::Forgotten::Removed) }));
