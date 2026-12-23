@@ -512,7 +512,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       shot.hidden = false;
       if (stepEnabled && width && height && revision) {
         clickTarget = { app, width, height, revision };
-        say(t("computer.choosePoint"));
+        // While the phone is asked about an agent's point there is none to choose here.
+        say(waiting ? "" : t("computer.choosePoint"));
         return;
       }
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
@@ -690,7 +691,14 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (clickTarget?.app.bundleId !== bundle) { progress.refused?.("noPicture"); return "denied" as const; }
       click = await effects.look(control, look, signal, progress.refused, progress.point);
     } finally { waiting = false; }
-    return click ? applyDispatch(bundle, click, signal, progress) : "denied" as const;
+    if (!click) return "denied" as const;
+    if (signal.aborted || !current()) {
+      // The pane was left or read again meanwhile, and the preview went with that: say so and end the turn.
+      if (!signal.aborted) progress.refused?.("noPicture");
+      effects.stop();
+      return "denied" as const;
+    }
+    return applyDispatch(bundle, click, signal, progress);
   }
   // The start screen of the steps that wait for this Mac. The step runs in the app it names, so
   // that app must be the selected one; choosing it here is the same choice as in the list above.

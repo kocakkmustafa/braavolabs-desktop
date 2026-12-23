@@ -1063,7 +1063,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     let tell: (e: { payload: unknown }) => void = () => undefined;
     vi.stubGlobal("__TAURI__", { event: { listen: async (_name: string, on: typeof tell) => { tell = on; return () => { tell = () => undefined; }; } } });
     const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(async () => approved), invoke: async (cmd) => {
-      if (cmd === "computer_status") return structuredClone(f.state);
+      if (cmd === "computer_status") return over(cmd) ?? structuredClone(f.state);
       if (cmd !== "computer_executor_recover") calls.push(cmd);
       if (cmd === "computer_executor_next") tell({ payload: { kind: "computer.input.v1", app: other.bundleId, op: "type", value: "Milk\nBread", x: null, y: null, target: { appName: "Mail", windowId: 3, windowTitle: "New message", field: { role: "text area", label: "Body" } } } });
       const special = over(cmd);
@@ -1118,6 +1118,21 @@ describe("one supervised computer turn (synthetic only)", () => {
     const w = await clickPane(cmd => (cmd === "computer_dispatch" ? { ok: false, error: "preview changed" } : undefined));
     await w.shows("There is no fresh picture of Mail.");
     expect(w.calls).not.toContain("computer_executor_look");
+    w.end();
+  });
+  it("says so when the pane was read again after the yes to the point, and ends the turn", async () => {
+    let lists = 0;
+    let slow = false; // the state asked for by the focus has not come yet
+    const second = deferred<unknown>();
+    const w = await clickPane(cmd => (slow && cmd === "computer_status" ? new Promise(() => {})
+      : cmd === "computer_executor_offers" && lists++ ? second.promise : undefined));
+    await wait(() => expect(lists).toBe(2));
+    slow = true;
+    w.f.focus();
+    second.resolve([{ runId: "r", stepId: "click", task: "Send the note", step: "Press send", app: "com.example.mail", op: "click" }]);
+    await w.shows("There is no fresh picture of Mail.");
+    expect(w.calls).toContain("computer_executor_stop");
+    expect(w.calls).not.toContain("computer_executor_next");
     w.end();
   });
   it("Stop while the phone is asked about the point ends it before any click", async () => {

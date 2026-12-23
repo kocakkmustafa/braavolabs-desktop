@@ -164,6 +164,7 @@ Run the second form after every change of the contract on either side. The CI of
 - **Steps to run.** The platform writes a step when an agent asks for one action (`COMPUTER_ACTIONS`, off by
   default). Without that switch the list stays empty.
 - **The picture on the phone.** The redacted picture of a preview is kept here (`approval-frame.ts`), but nothing
-  sends it yet. The phone names the point and the window of a click without showing the picture.
+  sends it yet. The phone names the app and the point of a click, but neither its picture nor the title of its
+  window (the review holds only the window's number). `COMPUTER_ACTIONS` stays off until it does.
 - **Windows and Linux.** The client refuses to claim anything outside macOS.
 - **macOS device proof.** No real input event was sent by a supervised effect in any test.
