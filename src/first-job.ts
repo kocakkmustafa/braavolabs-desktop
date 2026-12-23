@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { ApiError } from "./client";
 import type { Translator } from "./i18n";
 import { observedSources } from "./run-attribution";
+import { buildConsent, isOfferExpired, parseQuoteAnswer, type Approval, type CostOffer, type RunCostConsent } from "./run-cost-consent";
 
 // A fixed deterministic job intent, never the user's local draft or demo.
 const message = "Draft a three-item checklist for a project kickoff.";
@@ -19,14 +21,23 @@ const started = z.object({ runId: id, pipelineId: id });
 
 export type JobRequest = (path: string, signal: AbortSignal, body?: object, auditFailed?: () => void) => Promise<unknown>;
 
+/** MAL-02: shows the cost offer of the previewed plan; null = declined. `live` turns false when the setup ends. */
+export type JobCostAsker = (offer: CostOffer, live: () => boolean) => Promise<Approval | null>;
+
+/** The server refused the consent itself, before any run: the only answers to a start that are not ambiguous here. */
+const consentRefused = (e: unknown) => e instanceof ApiError && (e.status === 409 || e.status === 400) && !!e.code?.startsWith("cost-consent-");
+
 // Lifetime is exactly one setup mount. An ambiguous POST is never repeated.
-export function firstJob(request: JobRequest, current: () => boolean, t: Translator) {
+// `askCost` is set only with the run-cost-consent flag on; without it the requests are as before.
+export function firstJob(request: JobRequest, current: () => boolean, t: Translator, askCost?: JobCostAsker) {
   let preview: { workspaceId: string; planHash: string; name: string; budget: number } | undefined;
   let receipt: { runId: string; pipelineId: string; key: string } | undefined;
   let pending: AbortController | undefined;
   let attempted = false;
   let labels: string[] = [];
   let failed = false;
+  /** Why nothing was started, when that is certain. */
+  let notice: string | undefined;
   let auditFailed = false;
   let verified = false;
 
@@ -35,7 +46,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
     if (receipt && verified) lines.push("Run ID · " + receipt.runId, ...(labels.length ? labels : [t("common.unknown")]));
     const action = pending ? "loading" : receipt ? "refresh" :
       attempted ? undefined : preview ? "start" : "plan";
-    return { lines, action, failed, auditFailed, budget: preview && { name: preview.name, usd: preview.budget } } as const;
+    return { lines, action, failed, notice, auditFailed, budget: preview && { name: preview.name, usd: preview.budget } } as const;
   }
 
   async function advance(action: string, update: () => void) {
@@ -44,6 +55,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
     const live = () => pending === task && current();
     const { signal } = task;
     failed = false;
+    notice = undefined;
     labels = [];
     verified = false;
     update();
@@ -57,13 +69,37 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
         return;
       }
       if (!receipt) {
+        const { workspaceId, planHash } = preview;
+        let costConsent: RunCostConsent | undefined;
+        if (askCost) {
+          const answer = parseQuoteAnswer(await request("/jobs/cost-quote", signal, { message, workspaceId, planHash }), { planHash }, Date.now());
+          if (!live()) return;
+          if (!answer) { notice = t("runStart.noQuote"); return; }
+          if (answer.consentRequired) {
+            const approval = await askCost(answer.offer, live);
+            if (!live()) return;
+            const built = approval && buildConsent(answer.offer, approval, Date.now());
+            if (!built?.ok) {
+              notice = t(isOfferExpired(answer.offer, Date.now()) ? "runCost.expired" : "runStart.declined");
+              return;
+            }
+            costConsent = built.consent;
+          }
+        }
         const key = crypto.randomUUID();
         attempted = true;
         const result = started.parse(await request("/jobs/start", signal, {
-          message, workspaceId: preview.workspaceId, planHash: preview.planHash, idempotencyKey: key,
+          message, workspaceId, planHash, idempotencyKey: key, ...(costConsent ? { costConsent } : {}),
         }, () => {
           auditFailed = true;
           if (current()) update();
+        }).catch(e => {
+          // Nothing was started; a new click reads a new offer and asks again. Never repeated from here.
+          if (askCost && consentRefused(e)) {
+            attempted = false;
+            if (live()) notice = t("runCost.stale");
+          }
+          throw e;
         }));
         if (!live()) return;
         receipt = { ...result, key };
@@ -79,7 +115,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
         labels = observedSources(row.costAttribution, t);
       }
     } catch {
-      if (live()) failed = true;
+      if (live()) failed = !notice;
     } finally {
       if (pending === task) {
         pending = undefined;

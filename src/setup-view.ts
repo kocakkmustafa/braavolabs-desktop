@@ -3,10 +3,11 @@
  * `textContent`. Status is glyph + word + colour (colour only touches the glyph). The permission rows come from the
  * host's real answers (see setup.ts); the key value goes only to the existing key vault and is cleared at once.
  */
-import { firstJob, type JobRequest } from "./first-job";
+import { firstJob, type JobCostAsker, type JobRequest } from "./first-job";
 import { resolveOllamaHost } from "./local";
 import { localModels, supportsLocalInventory } from "./local-models";
 import { runSourceEnabled } from "./run-attribution";
+import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { checkModels } from "./model-fit";
 import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
@@ -38,6 +39,8 @@ export interface SetupDeps {
   contain?: (card: HTMLElement, dismiss: () => void) => () => void;
   onClose?: () => void;
   jobRequest?: JobRequest;
+  /** MAL-02: asks for the exact cost limit before /jobs/start. Used only with the run-cost-consent flag on. */
+  jobCost?: JobCostAsker;
   onPairPhone?: () => void;
   onLocalChat?: (model?: string) => void;
   current?: () => boolean;
@@ -375,15 +378,17 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   // ── ready ──
   let showJob = false;
   const jobEnabled = () => current() && isSetupEnabled(deps.storage) && runSourceEnabled(deps.storage);
-  const job = deps.jobRequest && firstJob(deps.jobRequest, () => showJob && jobEnabled(), t);
+  const job = deps.jobRequest && firstJob(deps.jobRequest, () => showJob && jobEnabled(), t,
+    isRunCostConsentEnabled(deps.storage) ? deps.jobCost : undefined);
 
   function jobScreen() {
     if (!job) return;
     const title = make("h1", "setup-title", t("setup.jobTitle"));
     const list = make("div", "setup-list setup-models");
-    const { lines, action, budget, failed, auditFailed } = job.view();
+    const { lines, action, budget, failed, notice, auditFailed } = job.view();
     const captions = { plan: "setup.jobPlan", start: "setup.jobStart", refresh: "setup.jobRefresh", loading: "demo.loading" };
     if (budget) lines.push(t("setup.jobBudget", budget));
+    if (notice) lines.push(notice);
     if (failed) lines.push(t("setup.jobUnavailable"));
     if (auditFailed) lines.push(t("setup.jobAudit"));
     list.setAttribute("role", "status");
