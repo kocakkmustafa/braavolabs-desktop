@@ -641,3 +641,21 @@ pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
 pub fn plain_layout() -> bool {
     tree::plain_layout()
 }
+
+#[cfg(test)]
+#[path = "computer_x11/live.rs"]
+mod live;
+
+#[cfg(test)]
+mod tests {
+    use super::notches;
+
+    #[test]
+    fn a_scroll_is_counted_in_notches() {
+        assert!(notches(0, 0).is_empty());
+        assert_eq!(notches(0, 120), [(5, 1)]);
+        assert_eq!(notches(0, -1), [(4, 1)]);
+        assert_eq!(notches(-300, 250), [(5, 3), (6, 3)]);
+        assert_eq!(notches(0, i32::MIN), [(4, 50)]);
+    }
+}
