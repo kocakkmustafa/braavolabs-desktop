@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { createDispatchTurn, nativeDispatchPort, REFUSALS, refusalOf, ticketFor, type Released } from "../computer-dispatch";
 import { createHandoff } from "../computer-handoff";
@@ -185,6 +185,43 @@ function turn(opts: { work?: unknown; arm?: Error; settle?: unknown; apply?: Err
   return { run, calls, parent, names: () => calls.map(([n]) => n) };
 }
 const answer = (over: object) => ({ approvalId, actionHash, applied: false, outcome: "failed", ...over });
+
+describe("a text that takes longer than its approval (BIL-02 f)", () => {
+  const typing = (takes: number, session: number, current = () => true) => {
+    vi.useFakeTimers({ now });
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd !== "computer_effect_apply") return undefined;
+      await new Promise((r) => setTimeout(r, takes));
+      return { approvalId, actionHash, applied: true, outcome: "applied" };
+    });
+    const host = createDispatchTurn({ released: released(work(), { startWithinMs: 15_000 }), invoke, controlId: "ctl", bundleId: at.bundleId, signal: new AbortController().signal, now: Date.now });
+    const handoff = createHandoff(Date.now);
+    return { handoff, done: handoff.supervise("ctl", at.bundleId, session, current, host) };
+  };
+  afterEach(() => { vi.useRealTimers(); });
+  it("is done when it was typed whole", async () => {
+    const f = typing(70_000, 600_000);
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(await f.done).toBe("applied");
+  });
+  it("is not known after Stop, at the end of the control session, or when the pane has changed", async () => {
+    const stopped = typing(70_000, 600_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    stopped.handoff.cancel();
+    expect(await stopped.done).toBe("unconfirmed");
+    vi.useRealTimers();
+    const ended = typing(70_000, 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await ended.done).toBe("unconfirmed");
+    vi.useRealTimers();
+    let here = true;
+    const moved = typing(70_000, 600_000, () => here);
+    await vi.advanceTimersByTimeAsync(20_000);
+    here = false;
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(await moved.done).toBe("unconfirmed");
+  });
+});
 
 describe("one dispatched turn (fake host)", () => {
   it("asks native for the exact effect, hands it no work of its own and applies once", async () => {

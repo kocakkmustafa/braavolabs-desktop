@@ -29,6 +29,8 @@ export interface StepProgress {
 }
 
 export interface WorkScreenDeps {
+  /** BIL-11: outside programs may start a step here, so there is a line that names them. */
+  outside?: boolean;
   t: Translator;
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   now: () => number;
@@ -190,7 +192,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   const actions = el("div", "cp-inline");
   actions.append(check, cancel, forget);
-  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, outside, reading, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
+  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, ...(deps.outside ? [outside] : []), reading, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
   render();
   return {
     element: root,

@@ -426,7 +426,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
-  const refresh = () => readStatus();
+  let reading: Promise<boolean> | undefined;
+  const refresh = () => {
+    const read = readStatus();
+    reading = read;
+    void read.finally(() => { if (reading === read) reading = undefined; });
+    return read;
+  };
+  const allowedIn = (s: ComputerStatus) => s.allowApps.filter(id => canRead(s, id)); // as the pane: a name can block an app too
+  /** For outside programs: joins a reading that is on its way, so the pane's own is not thrown away. */
+  const join = () => reading ?? refresh();
   async function readStatus(transfer?: { controlId: string; manual: boolean; failed: boolean }): Promise<boolean> {
     if (disposed || stopping || stopFailed || handoffPending) return false;
     statusFailed = false;
@@ -692,7 +701,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // that app must be the selected one; choosing it here is the same choice as in the list above.
   const appName = (id: string) => (state && !state.session?.manual && !!session.id && canRead(state, id)
     ? state.apps.find(a => a.bundleId === id)?.name || id : null);
+  // BIL-11, OFF by default.
+  const outsideOn = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerExternal") === "1"; }
+    catch { return false; }
+  })();
   work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
+    outside: outsideOn,
     t, invoke, now, appName,
     start: async (bundle, step, signal, progress) => {
       if (state && target?.id !== bundle && appName(bundle) !== null) {
@@ -708,19 +723,15 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   }) : undefined;
   if (work) root.append(work.element);
   // BIL-11: programs outside this app. OFF by default: without the flag nothing listens on this Mac.
-  const outsideOn = (() => {
-    try { return globalThis.localStorage?.getItem("bv.flags.computerExternal") === "1"; }
-    catch { return false; }
-  })();
   if (outsideOn) {
     const panel = createSourcesPanel({ t, invoke, steps: !!work });
     outside = {
       panel,
       bridge: createExternalBridge({
-        invoke, fresh: refresh, state: panel.listening, after: () => void refresh(),
+        invoke, fresh: join, state: panel.listening, after: () => void join(),
         intake: {
           now, gate: (kind, detail, signal) => deps.gate(kind, detail, signal), driver: externalComputerDriver(invoke),
-          session: () => (state?.session && live() ? { id: authority(state.session)!, active: true, allowApps: state.allowApps } : null),
+          session: () => (state?.session && live() ? { id: authority(state.session)!, active: true, allowApps: allowedIn(state) } : null),
           hostNamesSource: () => state?.externalSource === true,
           audit: () => undefined, // native writes these lines itself, also for a refused request
           signedStep: work?.startFor,

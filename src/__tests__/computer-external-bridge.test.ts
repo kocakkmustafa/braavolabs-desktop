@@ -7,11 +7,12 @@ import path from "./fixtures/external-computer.v1.json";
 const CALL = "a".repeat(32);
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
-function setup(over: Partial<ExternalDeps> = {}, host: { listenFails?: boolean; result?: unknown } = {}) {
+function setup(over: Partial<ExternalDeps> = {}, host: { listenFails?: boolean; result?: unknown; opening?: Promise<void> } = {}) {
   const on = new Map<string, (e: { payload: unknown }) => void>();
   const calls: Array<[string, Record<string, unknown> | undefined]> = [];
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     calls.push([cmd, args]);
+    if (cmd === "computer_external_listen" && args?.on) await host.opening;
     if (cmd === "computer_external_listen" && host.listenFails && args?.on) throw new Error("no socket");
     return cmd === "computer_dispatch" ? host.result ?? { ok: true } : undefined;
   });
@@ -19,8 +20,9 @@ function setup(over: Partial<ExternalDeps> = {}, host: { listenFails?: boolean; 
   const gate = vi.fn(async (_kind: string, _detail: ActionDetail) => ({ ok: true as const, token: "tok" }));
   const state = vi.fn();
   const fresh = vi.fn(async (): Promise<unknown> => undefined);
+  const after = vi.fn();
   const bridge = createExternalBridge({
-    invoke, listen, fresh, state,
+    invoke, listen, fresh, state, after,
     intake: {
       now: () => path.nowMs, session: () => ({ id: path.controlId, active: true, allowApps: [path.app] }),
       gate, driver: externalComputerDriver(invoke), hostNamesSource: () => true, audit: () => undefined, ...over,
@@ -28,7 +30,7 @@ function setup(over: Partial<ExternalDeps> = {}, host: { listenFails?: boolean; 
   });
   const send = (request: unknown, callId = CALL) => on.get(REQUEST_EVENT)?.({ payload: { callId, request } });
   const replies = () => calls.filter(c => c[0] === "computer_external_reply").map(c => c[1]);
-  return { bridge, on, calls, gate, state, fresh, send, replies };
+  return { bridge, on, calls, gate, state, fresh, after, send, replies };
 }
 /** What native hands over after it knew the key. */
 const request = (action: { op: string }, requestId = "r1") => ({
@@ -54,11 +56,15 @@ describe("programs outside the app", () => {
   });
 
   it("a session that stops while the listener is opened leaves nothing open", async () => {
-    const s = setup();
-    const opening = s.bridge.update(true);
-    await s.bridge.update(false);
-    await opening;
-    expect(s.calls.at(-1)?.[1]?.on ?? false).toBe(false);
+    let opened = () => undefined as void;
+    const s = setup({}, { opening: new Promise<void>(r => { opened = r; }) });
+    void s.bridge.update(true);
+    await flush();
+    expect(s.calls).toEqual([["computer_external_listen", { on: true }]]);
+    const closing = s.bridge.update(false);
+    opened();
+    await closing;
+    expect(s.calls.at(-1)).toEqual(["computer_external_listen", { on: false }]);
     expect(s.on.size).toBe(0);
   });
 
@@ -121,9 +127,25 @@ describe("programs outside the app", () => {
     await flush();
     expect(s.replies()).toEqual([]);
     s.fresh.mockRejectedValueOnce(new Error("busy"));
-    s.send(request({ op: "session" }));
+    s.send(request({ op: "screenshot" }));
     await flush();
     expect(s.fresh).toHaveBeenCalledTimes(1);
+    expect(s.after).toHaveBeenCalledTimes(1);
     expect(s.replies()[0]?.outcome).toMatchObject({ ok: true });
+  });
+
+  it("asking which session is live leaves the pane alone while it knows one", async () => {
+    let known = true;
+    const s = setup({ session: () => (known ? { id: path.controlId, active: true, allowApps: [path.app] } : null) });
+    await s.bridge.update(true);
+    s.send(request({ op: "session" }));
+    await flush();
+    expect(s.replies()[0]?.outcome).toMatchObject({ ok: true });
+    expect(s.fresh).not.toHaveBeenCalled();
+    known = false;
+    s.send(request({ op: "session" }, "r2"), "b".repeat(32));
+    await flush();
+    expect(s.fresh).toHaveBeenCalledTimes(1);
+    expect(s.after).not.toHaveBeenCalled();
   });
 });

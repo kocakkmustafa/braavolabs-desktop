@@ -45,7 +45,7 @@ const action = z.discriminatedUnion("op", [
   pointer("right_click"),
   // The native dialog must show exactly what is typed: whole, on one line, nothing invisible. The host
   // refuses anything else too. A line end is a key of its own.
-  z.strictObject({ op: z.literal("type"), text: z.string().min(1).max(3_000).regex(/^[^\p{C}\p{Z}]+(?: [^\p{C}\p{Z}]+)*$/u), revision }),
+  z.strictObject({ op: z.literal("type"), text: z.string().min(1).max(3_000).regex(/^[^\p{C}\p{Z}\p{DI}\u2800]+(?: [^\p{C}\p{Z}\p{DI}\u2800]+)*$/u), revision }),
   z.strictObject({ op: z.literal("key"), keys: z.string().min(1).max(40).regex(/^[\x21-\x7e]+$/), revision }),
   z.strictObject({ op: z.literal("scroll"), x: point, y: point, dx: by, dy: by, revision }),
   z.strictObject({ op: z.literal("step"), runId: id, stepId: id }),
@@ -134,7 +134,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
   // id -> expiry. Kept until the request could no longer be fresh; a full set refuses, never evicts.
   const seen = new Map<string, number>();
   let busy = false;
-  let cooldownUntil = 0;
+  const pauseUntil = new Map<string, number>(); // by program: one that is refused does not hold up the others
 
   const refuse = (requestId: string | null, code: ExternalRefusal, reason: string, source?: string): ExternalOutcome => {
     deps.audit(`external computer request refused: ${code}${source ? ` (${source})` : ""}`);
@@ -161,7 +161,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
       if (!local?.active) return refuse(req.requestId, "no-session", "the user has no live computer session", who);
       return { ok: true, requestId: req.requestId, session: { id: local.id, apps: [...local.allowApps] } };
     }
-    if (t < cooldownUntil) return refuse(req.requestId, "busy", "the user just refused a request; wait", who);
+    if (t < (pauseUntil.get(who) ?? 0)) return refuse(req.requestId, "busy", "the user just refused a request; wait", who);
     if (busy) return refuse(req.requestId, "busy", "another external request is waiting for the user", who);
 
     if (!local?.active) return refuse(req.requestId, "no-session", "the user has no live computer session", who);
@@ -221,7 +221,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
       });
       const out = await Promise.race([governedComputer(act, app, session, gate, driver), over]).finally(() => clearTimeout(timer));
       if (!out.ok) {
-        cooldownUntil = deps.now() + COOLDOWN_MS;
+        if (!gone.aborted) pauseUntil.set(who, deps.now() + COOLDOWN_MS);
         const blocked = /cannot be controlled|Braavo browser|finance or identity|never sent|needs the target app/.test(out.reason);
         return refuse(req.requestId, blocked ? "blocked" : "denied", out.reason, who);
       }

@@ -120,6 +120,7 @@ describe("external computer intake", () => {
     expect(await s.handle(base({ requestId: "a" }))).toMatchObject({ code: "denied" });
     t += 1000;
     expect(await s.handle(base({ requestId: "b", issuedAtMs: t }))).toMatchObject({ code: "busy" });
+    expect(await s.handle(base({ requestId: "o", issuedAtMs: t, source: { kind: "mcp", label: "other" } }))).toMatchObject({ code: "denied" });
     t += 10_000;
     expect(await s.handle(base({ requestId: "c", issuedAtMs: t }))).toMatchObject({ code: "denied" });
   });
@@ -257,7 +258,7 @@ describe("external computer intake", () => {
     const s = setup();
     let n = 0;
     const type = (text: string) => s.handle(base({ requestId: `t${n++}`, action: { op: "type", text, revision: 3 } }));
-    for (const bad of ["", " a", "a ", "a  b", "a\nb", "a\tb", "a\u00a0b", "a\u200bb", "a\u202eb", "a\u2028b", "a\u0000b", "x".repeat(3_001)]) {
+    for (const bad of ["", " a", "a ", "a  b", "a\nb", "a\tb", "a\u00a0b", "a\u200bb", "a\u202eb", "a\ufe0fb", "a\u17b4b", "a\u2800b", "a\u2028b", "a\u0000b", "x".repeat(3_001)]) {
       expect(await type(bad)).toMatchObject({ code: "malformed" });
     }
     expect(s.gate).not.toHaveBeenCalled();

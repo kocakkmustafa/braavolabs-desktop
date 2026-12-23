@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
@@ -23,6 +24,8 @@ const CALL_MAX: Duration = Duration::from_secs(crate::computer::SESSION_MAX_SECS
 const WRONG_TOKEN_PAUSE: Duration = Duration::from_secs(1);
 const CONNECTIONS: usize = 4;
 const SOURCES: usize = 16;
+/// Requests one program may send in a minute. The page reads the host again for each of them.
+const PER_MINUTE: usize = 30;
 
 /// One program the user let ask. The token itself is never stored.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -107,6 +110,10 @@ struct Call {
     source: String,
     who: ExternalSource,
     answer: oneshot::Sender<Value>,
+    /// It wants something done; `session` only asks which session is live.
+    asks: bool,
+    /// Something may have been sent for it.
+    begun: Arc<AtomicBool>,
 }
 
 /// Hands an event to the main window. False when there is none.
@@ -118,6 +125,8 @@ struct Shared {
     /// One writer of the list at a time.
     list: Mutex<()>,
     server: Mutex<Option<Server>>,
+    /// When each program asked during the last minute.
+    recent: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
 struct Server {
@@ -167,13 +176,32 @@ impl ExternalState {
         all.retain(|r| r.id != id);
         write(file, &all)?;
         hold(&self.0.calls).retain(|_, call| call.source != id);
+        hold(&self.0.recent).remove(id);
         Ok(())
     }
 
-    /// This source has a request open right now. The gate and the dispatch ask, so the webview
-    /// cannot make a source up, and an approval that comes after the caller left does nothing.
-    pub fn serves(&self, who: &ExternalSource) -> bool {
-        hold(&self.0.calls).values().any(|call| call.who == *who)
+    /// The one request to act that this source has open right now. The gate and the dispatch ask, so
+    /// the webview cannot make a source up, and an approval ends with the request it was given for.
+    pub fn open(&self, who: &ExternalSource) -> Option<String> {
+        hold(&self.0.calls).iter().find(|(_, call)| call.asks && call.who == *who).map(|(id, _)| id.clone())
+    }
+    pub fn is_open(&self, call: &str) -> bool {
+        hold(&self.0.calls).contains_key(call)
+    }
+    /// Right before something is sent for this request. False: it is over, so nothing may be sent.
+    pub fn begin(&self, call: &str) -> bool {
+        hold(&self.0.calls).get(call).map(|call| call.begun.store(true, SeqCst)).is_some()
+    }
+    /// One more request of this program, unless it has asked too often.
+    fn may_ask(&self, source: &str) -> bool {
+        let mut recent = hold(&self.0.recent);
+        let times = recent.entry(source.to_string()).or_default();
+        times.retain(|t| t.elapsed() < Duration::from_secs(60));
+        let ok = times.len() < PER_MINUTE;
+        if ok {
+            times.push(Instant::now());
+        }
+        ok
     }
 
     /// Who got the answer; None when the caller is gone.
@@ -257,10 +285,22 @@ impl ExternalState {
             tokio::time::sleep(WRONG_TOKEN_PAUSE).await;
             return Some(refusal("unauthorized", "this program has no access to computer control"));
         };
+        if !self.may_ask(&record.id) {
+            return Some(refusal("busy", "too many requests; wait a minute"));
+        }
+        let asks = request.get("action").and_then(|a| a.get("op")).and_then(Value::as_str) != Some("session");
         request.insert("source".into(), json!({ "kind": record.kind, "label": record.label }));
         let Ok(id) = random(16) else { return malformed() };
         let (answer, answered) = oneshot::channel();
-        hold(&self.0.calls).insert(id.clone(), Call { source: record.id.clone(), who, answer });
+        let begun = Arc::new(AtomicBool::new(false));
+        {
+            // One request to act at a time, so an approval can only belong to one.
+            let mut calls = hold(&self.0.calls);
+            if asks && calls.values().any(|call| call.asks && call.source == record.id) {
+                return Some(refusal("busy", "another request of this program is open"));
+            }
+            calls.insert(id.clone(), Call { source: record.id.clone(), who, answer, asks, begun: begun.clone() });
+        }
         // Between the read of the list and the line above the access may have been removed, or all of it closed.
         let still = hold(&self.0.server).is_some() && read(file).is_ok_and(|all| all.contains(&record));
         if !still || !emit("computer-external-request", json!({ "callId": id, "request": request })) {
@@ -270,11 +310,13 @@ impl ExternalState {
         let mut more = [0u8; 1];
         // Closing the connection, or sending anything more, takes the request back.
         let left = Box::pin(reader.read(&mut more));
+        // The page did not say how it ended. What had begun may have been sent.
+        let cut = |code, reason| Some(if begun.load(SeqCst) { refusal("unconfirmed", "it is not known whether the action was done") } else { refusal(code, reason) });
         let out = match tokio::time::timeout(CALL_MAX, select(answered, left)).await {
             Ok(Either::Left((Ok(value), _))) => return Some(value),
-            Ok(Either::Left((Err(_), _))) => Some(refusal("off", "external computer control is off")),
+            Ok(Either::Left((Err(_), _))) => cut("off", "external computer control is off"),
             Ok(Either::Right(_)) => None,
-            Err(_) => Some(refusal("denied", "timed out waiting for the user")),
+            Err(_) => cut("denied", "timed out waiting for the user"),
         };
         hold(&self.0.calls).remove(&id);
         emit("computer-external-gone", json!({ "callId": id }));

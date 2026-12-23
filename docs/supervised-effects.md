@@ -53,6 +53,12 @@ version 1 of either is refused.
    (`computer-effects/<effectId>` in the app's config folder, written before any input) and only then
    acts. A second attempt is refused, also after a restart or from a second copy of the app. The window
    is checked again right before the input event (for text: before the first character, and that the app is still in front before every part of it).
+   A key is given by name, and a name has another place on another keyboard. So `computer_keys.rs` asks macOS for
+   the layout that is active at that moment, right before the press, and takes the place that gives the
+   shown character (with cmd held, when the combination has it, because some layouts change then). No such
+   place, or one that is a forbidden combination in another reading: nothing is pressed and the screen says
+   so. Return, Tab, Space, Escape, arrows and F keys have the same place everywhere. All supervised input is sent
+   without the modifier keys the person happens to hold.
 5. Native signs the settlement from what it saw: `succeeded`, or `failed` when nothing had begun. When
    something may have been sent, or it was too late, nothing is settled: the effect stays unknown and the
    owner decides. A known outcome is first written to `computer-settlements/<effectId>.json`; a lost reply
@@ -61,7 +67,7 @@ version 1 of either is refused.
 
 A dispatch that is refused means: no input and no settlement. Stop, a lost lease, another sign-in or the end
 of the control session drops work that has not begun. An attempt that has begun sends no further input from
-then on (a text stops at its next 16 characters) and is still reported.
+then on (a text stops at its next part, at most 16 UTF-16 units, because macOS drops what one event cannot carry) and is still reported.
 
 ## Forget this Mac
 
@@ -110,6 +116,17 @@ Run the second form after every change of the contract on either side. The CI of
   element with the focus must be the same (the title may change while typing). A text that moves the focus
   itself, for example with a Tab, stops there, and its outcome is not known. The system's own keyboard focus
   is compared too, because a panel of another app can take the keyboard while the approved app stays in front.
+- The title shown for a text or keys is that of the window the focused element is in. The window number beside
+  it is that of the app's topmost window; with two windows of the same place and size these can be two
+  windows, and the element decides where the input goes.
+- A key that gives its character only with shift (the digits of a French keyboard) or as an accent waiting for a
+  letter is refused, not pressed another way. So is a letter, Space or ctrl with a letter, without cmd, while an input method
+  (Chinese, Japanese, Korean) is active, because the method would make something else of it. Return, Tab, Escape
+  and the arrows are pressed and reach the method first: they can end a word the person left unfinished there. Whether such a method also
+  touches a typed text has not been tried on a real Mac.
+- A keyboard layout that changes in the moment between the look-up and the key is not noticed.
+- The focused element is what is compared. An app that shows another document or conversation in that same element
+  between two parts of a text is not noticed.
 - Between the last check and the key macOS sends there is a moment that nothing can lock. A window that takes
   the focus exactly then gets that part of the text.
 - An app that reports its focused field only while it is in front cannot be typed into: the place is then

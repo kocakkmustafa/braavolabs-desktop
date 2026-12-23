@@ -14,13 +14,17 @@ pub use host::{sources_file, ExternalState};
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone, Default)]
-pub struct ExternalState;
+pub struct ExternalState {}
 
 #[cfg(not(target_os = "macos"))]
 impl ExternalState {
-    pub fn serves(&self, _: &crate::computer::ExternalSource) -> bool {
+    pub fn open(&self, _: &crate::computer::ExternalSource) -> Option<String> {
+        None
+    }
+    pub fn begin(&self, _: &str) -> bool {
         false
     }
+    pub fn close(&self) {}
 }
 
 #[cfg(target_os = "macos")]

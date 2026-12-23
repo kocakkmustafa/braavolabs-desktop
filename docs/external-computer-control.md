@@ -19,10 +19,11 @@ socket exists and the pane looks and works as before. macOS only.
    `source` itself; a request that names its own source is refused.
 4. The main window gets the request (`computer-external-request`). `src/computer-external-bridge.ts`
    gives it to the intake, `src/computer-external.ts`, which runs it through `governedComputer`.
-5. The host asks in its native dialog. The source stands first. `request_action` and `computer_dispatch`
-   refuse a source that has no request open at that moment, so the page cannot make one up.
-6. The approval is bound to the source, the session, the app, the exact action and the picture. The
-   answer goes back as one JSON line on the same connection.
+5. The host asks in its native dialog. The source stands first, and for an input the window; for text and
+   keys also the field that had the focus when the program took its picture. `request_action` and
+   `computer_dispatch` refuse a source that has no request open at that moment, so the page cannot make one up.
+6. The approval is bound to this one open request, the source, the session, the app, the exact action and
+   the picture. The answer goes back as one JSON line on the same connection.
 
 ## Protocol `external-computer.v1`
 
@@ -34,7 +35,8 @@ One request per connection, one line up to 64 KB, within 5 seconds of connecting
 ```
 
 Keep the connection open until the answer comes. **Closing it, closing only its write side, or sending
-anything more takes the request back**: an approval that comes later does nothing.
+anything more takes the request back**: an approval that comes later does nothing, and a text that is being
+typed stops where it is.
 
 | action | fields | asks |
 |---|---|---|
@@ -46,12 +48,14 @@ anything more takes the request back**: an approval that comes later does nothin
 | `scroll` | `x`, `y`, `dx`, `dy`, `revision` | the native dialog |
 | `step` | `runId`, `stepId` | the user's phone, see below |
 
-`revision` comes with a screenshot. An input spends it: take a new screenshot after every action.
+`revision` comes with a screenshot. An input spends it: take a new screenshot after every action. A picture
+is good for 60 seconds, and the user's decision is part of them.
 `text` is one line of up to 3,000 characters with single spaces and nothing invisible, because the dialog
 must show it whole. A line end is the key `enter`.
 
 Answers: `{"ok":true,"requestId":"r1","result":{…}}` (pixels and sizes only for a screenshot) or
-`{"ok":false,"requestId":"r1","code":"…","reason":"…"}`. Codes: `unauthorized`, `malformed`, `off`,
+`{"ok":false,"requestId":"r1","code":"…","reason":"…"}`. What native
+refuses itself (`unauthorized`, `off`, some `malformed` and `busy`) has `requestId: null`. Codes: `unauthorized`, `malformed`, `off`,
 `host-unready`, `stale`, `replayed`, `busy`, `no-session`, `wrong-session`, `app-not-allowed`, `blocked`,
 `denied`, `unconfirmed`. **`unconfirmed` means that something may have been sent. Look at the screen; never
 simply ask again.**
@@ -70,8 +74,9 @@ computer effect flag is on too. An external action that is not such a step canno
 - Fresh (60 s, at most 5 s in the future) and one-shot request id. A refused request still burns its id;
   a full id set refuses instead of evicting.
 - The user's live session (same id) and an app on the user's allow list.
-- One request at a time, 120 s for the answer, 10 s pause after a refusal. A wrong key costs 1 s. At most four
-  connections and 16 programs.
+- One request at a time and 30 a minute for a program, 120 s for the answer. After a refusal, a timeout or a
+  blocked app that program waits 10 s. A wrong key costs 1 s. At most four connections (one more is closed
+  without an answer) and 16 programs.
 - An external screenshot never opens the session's read grant, and an external input needs that program's own
   latest screenshot. The host takes the picture again right before the input; it must be the same. For keys and
   text it also compares the window and the focused field, as for a phone step.
@@ -86,4 +91,10 @@ computer effect flag is on too. An external action that is not such a step canno
 - Every external action uses one of the session's 50 actions and retires the pane's own preview.
 - An app whose window changes by itself (a video, a clock with seconds) cannot get an external input: the
   picture is never the same twice. A blinking caret is waited out.
+- The key and the pane's own page are the border. Another process of the same user can read that user's files,
+  and it can put its own socket in the place of this one while no session is live and so collect keys. The
+  switch and the list of programs are kept by the page: a page under foreign control could turn them on, or
+  leave the source out so that the dialog reads like one of the pane. It still could not approve anything.
+- Letters written from right to left, mixed with digits or signs, can stand in the dialog in another order than
+  they are typed. Characters that turn the order around are refused.
 - After the 120 s the native dialog can stay open for a while. A late Allow does nothing.

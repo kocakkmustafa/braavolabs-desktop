@@ -25,7 +25,7 @@ type Start = (progress: StepProgress, signal: AbortSignal) => StepResult | Promi
 function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null } = {}) {
   const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_offers" ? (opts.offers ?? (() => [offer]))() : opts.forget?.()));
   const start = vi.fn(async (_app: string, _step: object, signal: AbortSignal, progress: StepProgress) => (opts.start ?? (() => "applied" as const))(progress, signal));
-  const work = createWorkScreen({ t, invoke, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
+  const work = createWorkScreen({ outside: true, t, invoke, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
   const root = work.element as unknown as NodeStub;
   const status = root.children[3];
   const button = (key: string) => root.all().find(n => n.tag === "button" && n.textContent === t(`computer.work.${key}`))!;
@@ -193,7 +193,7 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const over of [{}, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noWindow", "noField", "password", "tooLong", "unshown", "moved"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
   });
   it("is on the screen while the step waits, and gone when it ends", async () => {
     let end!: (r: StepResult) => void;
@@ -210,7 +210,7 @@ describe("what is read before a text, keys or a scroll", () => {
     expect(() => show(review)).toThrow(); // late: nobody waits for it any more
     expect(words(f.root)).not.toContain("Bread");
   });
-  it.each(["noWindow", "noField", "password", "tooLong", "unshown"] as const)("says why a step that could not be read was not done: %s", async (why) => {
+  it.each(["noWindow", "noField", "password", "tooLong", "unshown", "keyboard"] as const)("says why a step that could not be read was not done: %s", async (why) => {
     const f = screen({ start: (p) => { p.refused?.(why); return "denied"; } });
     await f.listed();
     f.press("start");

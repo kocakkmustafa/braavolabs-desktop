@@ -4,6 +4,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stopDaemonWork, settleWithin, STOP_STEP_TIMEOUT_MS } from "../hard-stop";
 import type { DaemonStopOutcome } from "../daemon-client";
+import { mountScopeBudgets } from "../scope-budgets-view";
 
 // BRA-231 PR-3: the ACTUAL killEverything of ui.ts (extracted like companion-ui.test.ts does) runs the daemon step
 // between the native fence and the relay teardown; the phone is told before and after the daemon step.
@@ -15,12 +16,13 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown> }
+interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown>; aborts?: Record<string, () => void>; settle?: () => Promise<void> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
-    activeProfileAbort: vi.fn(), activeWebhookAbort: vi.fn(), activeRoomAbort: vi.fn(), activeReceiptAbort: vi.fn(), activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
+    activeProfileAbort: vi.fn(), activeWebhookAbort: vi.fn(), activeBudgetAbort: vi.fn(), activeRoomAbort: vi.fn(), activeReceiptAbort: vi.fn(), activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
+    ...opts.aborts,
     activeDispatchStopper: opts.dispatch ?? (() => { order.push("fence"); }),
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
     stopsRunning: 0, stopEpoch: 0,
@@ -31,9 +33,10 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
     Date, Promise,
     globalThis: opts.browser ? { __TAURI__: { core: { invoke: (cmd: string) => { order.push(cmd); return opts.browser!(); } } } } : {},
   };
-  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void> }) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
-  const start = () => killEverything({ invalidate: opts.invalidate ?? (async () => { order.push("native"); }) });
-  return { order, ctx, start, result: start() };
+  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void>; settle(...line: unknown[]): Promise<void> }) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
+  const settle = vi.fn(async (..._line: unknown[]) => {});
+  const start = () => killEverything({ settle: opts.settle ?? settle, invalidate: opts.invalidate ?? (async () => { order.push("native"); }) });
+  return { order, ctx, start, settle, result: start() };
 }
 
 describe("killEverything + daemon (actual ui.ts function)", () => {
@@ -41,6 +44,8 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     const { order, ctx, result } = run(async () => ({ kind: "stopped", runs: 3, approvals: 1 }));
     expect(ctx.activeWebhookAbort).toHaveBeenCalledOnce();
     expect(ctx.activeProfileAbort).toHaveBeenCalledOnce();
+    expect(ctx.activeBudgetAbort).toHaveBeenCalledOnce();
+    expect(ctx.activeLibraryAbort).toHaveBeenCalledOnce();
     expect(ctx.activeRoomAbort).toHaveBeenCalledOnce();
     expect(ctx.activeReceiptAbort).toHaveBeenCalledOnce();
     expect(ctx.activeBrowserReset).toHaveBeenCalledOnce();
@@ -401,4 +406,47 @@ it("passes hard Stop to dispatch and tells the phone about uncertain Compare bef
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(true);
   expect(await result).toMatchObject({ compare: "unknown", relay: "stopped" });
   expect(order.slice(-2)).toEqual(["phone:WARNING stop:warn", "relay"]);
+});
+
+// AJS-03: the monthly limits block of the Approvals page; ui.ts registers its close() as activeBudgetAbort.
+describe("Stop and the monthly limits block", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("ends an open budget request at once", async () => {
+    vi.stubGlobal("document", { createElement: () => ({ hidden: false, replaceChildren() {} }) });
+    let signal: AbortSignal | undefined;
+    const fetchImpl = vi.fn((_url: string, init: { signal?: AbortSignal }) => { signal = init.signal; return new Promise<never>(() => {}); });
+    const block = mountScopeBudgets({
+      t: key => key, cfg: { apiUrl: "https://braavolabs.com/api/v1", token: "tok" } as never, current: () => true, fetchImpl: fetchImpl as never,
+    });
+    block.open();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    expect(signal?.aborted).toBe(false);
+    const { result } = run(null, { aborts: { activeBudgetAbort: block.close } });
+    expect(signal?.aborted).toBe(true); // before any other step has answered
+    expect(await result).toMatchObject({ approvals: 2, native: true, relay: "stopped" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("writes no line when every view closes, and a ledger that fails or hangs does not hold Stop", async () => {
+    const clean = run(null);
+    await clean.result;
+    expect(clean.settle).not.toHaveBeenCalled();
+    const aborts = { activeBudgetAbort: () => { throw new Error("view gone"); } };
+    for (const settle of [async () => { throw new Error("disk full"); }, () => { throw new Error("no host"); }, () => new Promise<void>(() => {})]) {
+      expect(await run(null, { aborts, settle }).result).toMatchObject({ approvals: 2, native: true, relay: "stopped" });
+    }
+  });
+
+  const ABORTS = ["activeReceiptAbort", "activeRoomAbort", "activeProfileAbort", "activeWebhookAbort", "activeBudgetAbort", "activeLibraryAbort"];
+  it.each(ABORTS)("everything else still runs when %s throws", async name => {
+    const failing = vi.fn(() => { throw new Error("view gone"); });
+    const { order, ctx, settle, result } = run(async () => ({ kind: "stopped", runs: 1, approvals: 0 }), { aborts: { [name]: failing } });
+    expect(await result).toMatchObject({ approvals: 2, native: true, relay: "stopped", daemon: { kind: "stopped", runs: 1 } });
+    expect(failing).toHaveBeenCalledOnce();
+    expect(settle.mock.calls).toEqual([["stop.view", "error"]]); // one line, and nothing of the error in it
+    for (const other of [...ABORTS.filter(a => a !== name), "activeBrowserReset"]) expect(ctx[other], other).toHaveBeenCalledOnce();
+    expect(order).toEqual(["approvals", "fence", "native", "phone:stop:info", "daemon(flag on)", "phone:stop:info", "relay"]);
+    expect(ctx.stopsRunning).toBe(0);
+  });
 });

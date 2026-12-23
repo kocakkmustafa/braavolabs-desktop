@@ -47,8 +47,12 @@ async fn answer(mut stream: UnixStream) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+fn serves(mac: &Mac, who: &ExternalSource) -> bool {
+    mac.state.open(who).is_some()
+}
+
 fn line(token: &str) -> String {
-    format!("{}\n", json!({ "version": "external-computer.v1", "token": token, "requestId": "r1", "action": { "op": "session" } }))
+    format!("{}\n", json!({ "version": "external-computer.v1", "token": token, "requestId": "r1", "action": { "op": "screenshot" } }))
 }
 
 #[test]
@@ -109,13 +113,13 @@ fn whole_path_a_program_asks_and_gets_the_answer_of_the_page() {
             assert_eq!(event, "computer-external-request");
             asked["source"] = path["source"].clone();
             assert_eq!(payload["request"], asked, "what the page gets: the source, and never the token");
-            assert!(mac.state.serves(&who));
-            assert!(!mac.state.serves(&source("mcp", label).unwrap()) && !mac.state.serves(&source(kind, "Other").unwrap()));
+            assert_eq!(serves(&mac, &who), case["name"] != "session", "only a request to act carries an approval");
+            assert!(!serves(&mac, &source("mcp", label).unwrap()) && !serves(&mac, &source(kind, "Other").unwrap()));
             let mut outcome = case["answer"].clone();
             outcome["requestId"] = "r1".into();
             assert_eq!(mac.state.answer(payload["callId"].as_str().unwrap(), outcome.clone()).as_ref(), Some(&who));
             assert_eq!(answer(stream).await, outcome);
-            assert!(!mac.state.serves(&who));
+            assert!(!serves(&mac, &who));
             assert!(mac.state.answer(payload["callId"].as_str().unwrap(), json!({})).is_none(), "one answer only");
         }
     });
@@ -136,8 +140,9 @@ fn nobody_gets_in_without_a_key_and_nobody_names_itself() {
             let mut stream = UnixStream::connect(socket(mac.home.path())).await.unwrap();
             let _ = stream.write_all(bad.as_bytes()).await;
             let mut text = String::new();
+            let read = stream.read_to_string(&mut text).await;
             // A line that is too long is not read to its end, so the system may reset the connection.
-            if stream.read_to_string(&mut text).await.is_ok() && !text.is_empty() {
+            if bad.len() < LINE_MAX as usize || (read.is_ok() && !text.is_empty()) {
                 assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["code"], "malformed");
             }
         }
@@ -155,14 +160,14 @@ fn a_program_that_leaves_or_says_more_takes_its_request_back() {
         for more in [false, true] {
             let mut stream = mac.send(&line(&token)).await;
             let (_, asked) = mac.event().await;
-            assert!(mac.state.serves(&who));
+            assert!(serves(&mac, &who));
             if more {
                 stream.write_all(b"x").await.unwrap();
             } else {
                 drop(stream);
             }
             assert_eq!(mac.event().await, ("computer-external-gone".to_string(), json!({ "callId": asked["callId"] })));
-            assert!(!mac.state.serves(&who), "an approval that comes now does nothing");
+            assert!(!serves(&mac, &who), "an approval that comes now does nothing");
             assert!(mac.state.answer(asked["callId"].as_str().unwrap(), json!({})).is_none());
         }
     });
@@ -178,7 +183,7 @@ fn removing_a_program_or_closing_ends_what_is_open() {
         let stream = mac.send(&line(&added.token)).await;
         mac.event().await;
         mac.state.remove(&mac.file(), &added.source.id).unwrap();
-        assert!(!mac.state.serves(&who));
+        assert!(!serves(&mac, &who));
         assert_eq!(answer(stream).await["code"], "off");
         assert_eq!(mac.event().await.0, "computer-external-gone");
         assert_eq!(answer(mac.send(&line(&added.token)).await).await["code"], "unauthorized");
@@ -187,7 +192,7 @@ fn removing_a_program_or_closing_ends_what_is_open() {
         let stream = mac.send(&line(&token)).await;
         mac.event().await;
         mac.state.close();
-        assert!(!mac.state.serves(&who));
+        assert!(!serves(&mac, &who));
         assert_eq!(answer(stream).await["code"], "off");
         assert!(UnixStream::connect(socket(mac.home.path())).await.is_err());
         mac.listen().unwrap();
@@ -208,7 +213,7 @@ fn a_request_that_was_read_while_the_session_closed_is_not_served() {
         let served = async { mac.state.serve(&mut other, &mac.file(), &mac.emit).await.unwrap(); drop(other); };
         let (_, out) = futures_util::future::join(served, answer(one)).await;
         assert_eq!(out["code"], "off");
-        assert!(mac.events.try_recv().is_err() && !mac.state.serves(&source("sdk", "a").unwrap()));
+        assert!(mac.events.try_recv().is_err() && !serves(&mac, &source("sdk", "a").unwrap()));
     });
 }
 
@@ -248,5 +253,52 @@ fn a_folder_that_is_a_link_is_refused() {
         std::os::unix::fs::symlink(elsewhere.path(), dir.join("computer-external")).unwrap();
         assert!(mac.listen().is_err());
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    });
+}
+
+#[test]
+fn a_request_that_was_cut_off_after_it_began_is_never_called_off() {
+    run(async {
+        let mut mac = Mac::new();
+        let token = mac.add("sdk", "a").unwrap().token;
+        let who = source("sdk", "a").unwrap();
+        mac.listen().unwrap();
+        for begun in [false, true] {
+            let stream = mac.send(&line(&token)).await;
+            mac.event().await;
+            let call = mac.state.open(&who).unwrap();
+            assert!(mac.state.is_open(&call));
+            if begun {
+                assert!(mac.state.begin(&call));
+            }
+            mac.listen().unwrap(); // the page was loaded again
+            assert!(!mac.state.is_open(&call) && !mac.state.begin(&call), "nothing more is sent for it");
+            assert_eq!(answer(stream).await["code"], if begun { "unconfirmed" } else { "off" });
+            mac.event().await;
+        }
+    });
+}
+
+#[test]
+fn a_program_has_one_request_to_act_and_a_limit_a_minute() {
+    run(async {
+        let mut mac = Mac::new();
+        let token = mac.add("sdk", "a").unwrap().token;
+        let other = mac.add("mcp", "a").unwrap().token;
+        let who = source("sdk", "a").unwrap();
+        mac.listen().unwrap();
+        let first = mac.send(&line(&token)).await;
+        mac.event().await;
+        let call = mac.state.open(&who).unwrap();
+        for _ in 1..PER_MINUTE {
+            let refused = answer(mac.send(&line(&token)).await).await;
+            assert_eq!((refused["code"].as_str(), refused["reason"].as_str()), (Some("busy"), Some("another request of this program is open")));
+        }
+        assert_eq!(answer(mac.send(&line(&token)).await).await["reason"], "too many requests; wait a minute");
+        assert_eq!(mac.state.open(&who), Some(call));
+        assert!(mac.events.try_recv().is_err(), "the page heard of none of them");
+        let _second = mac.send(&line(&other)).await;
+        assert_eq!(mac.event().await.0, "computer-external-request", "another program is not held up");
+        drop(first);
     });
 }

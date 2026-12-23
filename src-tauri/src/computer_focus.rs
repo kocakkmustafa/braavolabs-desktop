@@ -192,12 +192,10 @@ mod mac {
             })
         }
 
-        pub fn key(&self, flags: u64, code: u16) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::key(flags, code) };
+        pub fn key(&self, press: crate::computer_keys::Press) -> Result<(), String> {
+            let Deliver::Pid(bg) = self else { return host::key(press) };
             for down in [true, false] {
-                let e = CGEvent::new_keyboard_event(source()?, code, down).map_err(|_| "key event")?;
-                e.set_flags(CGEventFlags::from_bits_truncate(flags));
-                bg.post(&e)?;
+                bg.post(&host::key_event(press, down)?)?;
             }
             Ok(())
         }
@@ -307,7 +305,7 @@ mod tests {
         let d = Deliver::begin(&target, "smoke", true, "key", Some("return")).expect("target running");
         let win = host::target_window(&target).expect("window"); let (x, y) = d.window_point(&target, Some(win.id), None, 40.0, 40.0).expect("window point");
         d.click(x, y, "click", || Ok(())).expect("click");
-        d.key(0, 36).expect("key");
+        d.key(crate::computer_keys::Press::american("return").expect("known key")).expect("key");
         d.scroll(x, y, 0, 10).expect("scroll");
         let after = host::frontmost().map(|f| f.0);
         println!("frontmost after: {after:?}");

@@ -89,6 +89,8 @@ mod computer_dispatch;
 mod computer_executor;
 mod computer_external; // BIL-11: programs outside this app; nothing listens without the pane's flag
 mod computer_focus;
+#[cfg(any(test, target_os = "macos"))]
+mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
 mod computer_platform;
@@ -1218,6 +1220,13 @@ struct ActionDetail {
     external_source: Option<computer::ExternalSource>,
     /// BIL-11: the picture an outside input was chosen on. A click carries it in `value`, as in the pane.
     revision: Option<String>,
+    /// BIL-11: which open request of that program this is. Only native sets it, at the gate and again at the
+    /// dispatch, so an approval ends with the request it was given for.
+    #[serde(skip)]
+    outside_call: Option<String>,
+    /// BIL-11: the window and the field an outside input goes to, read by native for the dialog.
+    #[serde(skip)]
+    outside_place: Vec<String>,
 }
 
 impl ActionDetail {
@@ -1266,7 +1275,7 @@ impl ActionDetail {
             self.body,
             self.files,
             self.draft
-        ) + &self.external_source.as_ref().map(|s| format!("|{}|{:?}", s.binding(), self.revision)).unwrap_or_default()
+        ) + &self.external_source.as_ref().map(|s| format!("|{}|{:?}|{:?}", s.binding(), self.revision, self.outside_call)).unwrap_or_default()
     }
     fn summary_or(&self, kind: &str) -> String {
         let summary = redact(self.summary.as_deref().unwrap_or(kind));
@@ -1335,6 +1344,7 @@ impl ActionDetail {
             if let Some(app) = &self.app {
                 lines.push(format!("App: {}", sanitize_field(app)));
             }
+            lines.extend(self.outside_place.iter().cloned());
             if kind == "computer.read" && self.external_source.is_none() {
                 lines.push("Read the screen for this session".into());
             }
@@ -1410,11 +1420,15 @@ fn sanitize_field(s: &str) -> String {
     redact(&collapsed)
 }
 
+/// A character nobody sees, or one that turns the order of the others around.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e000}'..='\u{f8ff}' | '\u{e0000}'..='\u{10ffff}')
+}
+
 /// The dialog shows this text exactly as it would be typed: no line end, no doubled space, nothing
 /// redacted and no character that cannot be seen. Same rule as `text` in src/computer-external.ts.
 fn shown_whole(text: &str) -> bool {
-    let unseen = |c: char| matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e000}'..='\u{f8ff}' | '\u{e0000}'..='\u{10ffff}');
     !text.is_empty() && sanitize_field(text) == text && !text.chars().any(unseen)
 }
 
@@ -1694,9 +1708,10 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
         return prepare_mcp_invocation(app, window, gov, server, None, None);
     }
     if kind == "mcp.tool" { return Err("MCP tool calls require a host-prepared invocation".into()); }
-    let detail = detail.unwrap_or_default();
+    let mut detail = detail.unwrap_or_default();
     // An outside source must have a request open right now: the page cannot make one up.
-    if !detail.outside_ok(&kind) || detail.external_source.as_ref().is_some_and(|s| !app.state::<computer_external::ExternalState>().serves(s)) {
+    detail.outside_call = detail.external_source.as_ref().and_then(|s| app.state::<computer_external::ExternalState>().open(s));
+    if !detail.outside_ok(&kind) || detail.external_source.is_some() != detail.outside_call.is_some() {
         return Err("invalid request from outside this app".into());
     }
     let ts = ts.unwrap_or(0);
@@ -1723,6 +1738,7 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
     } else {
         classify(&kind, detail.argv.as_deref().unwrap_or(&[]), detail.path.as_deref())
     };
+    if decision != "deny" { detail.outside_place = outside_place(&app.state::<ComputerState>(), &kind, &detail)?; }
     // Trust surface for the native dialog is derived from the ENFORCED fields,
     // NOT the webview's free-text summary (S-012 HIGH fix). For command.run,
     // append the sandbox scope the host will actually enforce so the human
@@ -5357,10 +5373,41 @@ impl ComputerInput {
 /// src/computer-external.ts). Without it the program is told that something may have been sent.
 const NOTHING_SENT: &str = "nothing was sent: ";
 
-/// The outside program an input is for, and the picture it was chosen on.
+/// Where an input from outside goes, for the dialog: the window and the field of the picture it names.
+/// Text and keys without a known place are not asked at all; the input path would refuse them too.
+fn outside_place(state: &ComputerState, kind: &str, detail: &ActionDetail) -> Result<Vec<String>, String> {
+    if kind != "computer.interact" || detail.external_source.is_none() { return Ok(vec![]); }
+    let (op, app) = (detail.interact_kind.as_deref().unwrap_or(""), detail.app.as_deref().unwrap_or(""));
+    let picture = if op == "click" { &detail.value } else { &detail.revision };
+    let (place, window) = {
+        let cur = state.0.lock().map_err(|_| "computer state poisoned")?;
+        let s = cur.session.as_ref().filter(|s| !s.manual && Some(s.control_id.as_str()) == detail.selector.as_deref()).ok_or("computer-control session ended")?;
+        (s.preview_for(app, picture.as_deref(), detail.external_source.as_ref())?.place.clone(), s.shot_window_for(detail.external_source.as_ref()))
+    };
+    // Named by the app or by a web page in it: shown on one line, with nothing unseen in it.
+    let plain = |text: &str| sanitize_field(&text.chars().map(|c| if unseen(c) { '\u{fffd}' } else { c }).collect::<String>());
+    if !matches!(op, "type" | "key") {
+        #[cfg(target_os = "macos")]
+        let title = window.map(computer::host::window_title).unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        let title = window.map(|id| id.to_string()).unwrap_or_default();
+        return Ok(vec![format!("Window: {}", plain(&title))]);
+    }
+    let place = place.ok_or(computer_review::NO_FIELD)?;
+    let mut lines = vec![format!("Window: {}", plain(&place.window_title))];
+    match &place.field {
+        Some(f) => lines.push(format!("Field: {} \"{}\"", plain(&f.role), plain(&f.label))),
+        None if op == "type" => return Err(computer_review::NO_FIELD.into()),
+        None => {}
+    }
+    Ok(lines)
+}
+
+/// The outside program an input is for, its open request, and the picture the input was chosen on.
 #[cfg(target_os = "macos")]
 struct Outside {
     source: computer::ExternalSource,
+    call: String,
     revision: Option<String>,
 }
 
@@ -5558,7 +5605,8 @@ fn whole_path_an_outside_request_is_shown_with_its_source_and_its_approval_is_it
         assert!(asked.summary_or(kind).starts_with("[external sdk:Agent SDK] ") && asked.summary_or(kind).matches("[external").count() == 1);
         for other in [ActionDetail { external_source: None, ..asked.clone() },
             ActionDetail { external_source: Some(computer::ExternalSource { kind: computer::SourceKind::Mcp, label: "Agent SDK".into() }), ..asked.clone() },
-            ActionDetail { revision: Some("8".into()), ..asked.clone() }] {
+            ActionDetail { revision: Some("8".into()), ..asked.clone() },
+            ActionDetail { outside_call: Some("another request".into()), ..asked.clone() }] {
             assert_ne!(other.binding(kind), asked.binding(kind));
         }
     }
@@ -5581,7 +5629,7 @@ fn an_outside_request_hides_nothing_and_names_its_picture() {
         assert!(detail(Some(op), value, Some("7")).outside_ok(kind), "{op}");
         for bad in [None, Some(""), Some("7a"), Some("-7"), Some("12345678901234567")] { assert!(!detail(Some(op), value, bad).outside_ok(kind), "{op} {bad:?}"); }
     }
-    for text in ["a\nb", "a  b", " a", "a\u{200b}b", "a\u{202e}b", "a\u{3164}b", "a\u{e0041}b", "", "sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+    for text in ["a\nb", "a  b", " a", "a\u{200b}b", "a\u{202e}b", "a\u{3164}b", "a\u{fe0f}b", "a\u{17b4}b", "a\u{e0041}b", "", "sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
         assert!(!detail(Some("type"), Some(text), Some("7")).outside_ok(kind), "{text:?}");
     }
     assert!(detail(Some("type"), Some("İstanbul'da çay, 你好"), Some("7")).outside_ok(kind));
@@ -5606,6 +5654,33 @@ fn an_outside_read_never_opens_the_grant_of_the_session() {
     state.in_session(&id, |s| assert!(s.read_open_for(None) && !s.read_open_for(Some(&source)) && s.shot_window_for(Some(&source)).is_none())).unwrap();
 }
 
+#[test]
+fn the_dialog_says_where_an_outside_text_or_key_goes() {
+    let state = ComputerState::default();
+    let id = state.start("0").unwrap().id;
+    let source = computer::ExternalSource { kind: computer::SourceKind::Sdk, label: "Agent SDK".into() };
+    let taken = |place: Option<computer_review::Place>| {
+        let frame = computer::Preview { app: "com.apple.Notes".into(), size: (10.0, 10.0), captured: std::time::Instant::now(), digest: computer::Preview::fingerprint(b"a"), picture: None, place };
+        state.finish_action_for(&id, true, Some(&source), Ok(ComputerOut { ok: true, window_id: Some(3), frame: Some(frame), ..Default::default() })).unwrap().revision.unwrap().to_string()
+    };
+    let asked = |op: &str, revision: &str| ActionDetail { app: Some("com.apple.Notes".into()), selector: Some(id.clone()), interact_kind: Some(op.into()), value: Some("hi".into()),
+        revision: Some(revision.into()), external_source: Some(source.clone()), ..Default::default() };
+    let kind = "computer.interact";
+    let field = computer_review::Field { role: "text area".into(), label: "To\u{202e}\nApp: x".into() };
+    let place = computer_review::Place { app_name: "Notes".into(), window_id: 3, window_title: "Chat with Ada".into(), field: Some(field), spot: Default::default() };
+    let now = taken(Some(place.clone()));
+    let mut detail = asked("type", &now);
+    detail.outside_place = outside_place(&state, kind, &detail).unwrap();
+    assert!(build_dialog_text(&detail, kind).unwrap().ends_with("App: com.apple.Notes\nWindow: Chat with Ada\nField: text area \"To\u{fffd} App: x\"\nType: hi"));
+    assert!(outside_place(&state, kind, &asked("type", "1")).is_err(), "another picture");
+    assert!(outside_place(&state, kind, &ActionDetail { external_source: None, ..asked("type", &now) }).unwrap().is_empty(), "the pane asks as before");
+    let now = taken(Some(computer_review::Place { field: None, ..place }));
+    assert!(outside_place(&state, kind, &asked("type", &now)).is_err());
+    assert_eq!(outside_place(&state, kind, &asked("key", &now)).unwrap(), ["Window: Chat with Ada"]);
+    let now = taken(None);
+    assert!(outside_place(&state, kind, &asked("key", &now)).is_err() && outside_place(&state, kind, &asked("scroll", &now)).unwrap()[0].starts_with("Window: "));
+}
+
 /// The input path needs a real screen, so its order is pinned in the source.
 #[test]
 fn an_outside_input_is_checked_against_its_picture_before_it_begins() {
@@ -5617,7 +5692,7 @@ fn an_outside_input_is_checked_against_its_picture_before_it_begins() {
     }
     assert!(native.contains("op_owned == \"click\" || (outside.is_some() && op_owned != \"screenshot\")"));
     let checked = lib.split_once("\nasync fn dispatch_checked(").unwrap().1;
-    let order = ["outside_ok(kind)", "serves(s)", "read_open_for(source.as_ref())", "try_consume_token(", "native_action("].map(|s| checked.find(s).expect(s));
+    let order = [".open(s)", "outside_ok(kind)", "read_open_for(source.as_ref())", "try_consume_token(", "native_action("].map(|s| checked.find(s).expect(s));
     assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
 }
 
@@ -5662,8 +5737,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if op_owned != "type" { computer_dispatch::in_time(until)?; }
                 // A long text must not go on for an account or an assignment that is gone.
                 if permit.is_some() { worker_app.state::<computer_executor::ExecutorState>().may_go_on()?; }
-                // The program hung up or lost its access while the user decided. A text already begun goes on.
-                if source.is_some_and(|s| !begun.load(SeqCst) && !worker_app.state::<computer_external::ExternalState>().serves(s)) { return Err("the program took its request back".into()); }
+                // The program hung up or lost its access: nothing more is sent, not even the rest of a text.
+                if outside.is_some_and(|o| !worker_app.state::<computer_external::ExternalState>().is_open(&o.call)) { return Err("the program took its request back".into()); }
                 if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
@@ -5734,6 +5809,11 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                 }
             };
+            // From here on something may have been sent, and a program that is cut off is told so.
+            let may_begin = || -> Result<(), String> {
+                if outside.is_some_and(|o| !worker_app.state::<computer_external::ExternalState>().begin(&o.call)) { return Err("the program took its request back".into()); }
+                Ok(())
+            };
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
             match op_owned.as_str() {
                 "screenshot" => {
@@ -5768,17 +5848,20 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let (px, py) = locate()?;
                     // Hover can move the target or open an overlay. Repeat the
                     // full window, coverage and display check before each down.
+                    let looks = std::cell::Cell::new(0);
                     deliver.click(px, py, &op_owned, || {
                         current()?;
-                        // The first half of a double click may change the picture itself.
-                        if preview.is_some() && (op_owned != "double_click" || !begun.load(SeqCst)) {
+                        // Asked before the pointer moves and before every press. Only the first half
+                        // of a double click may change the picture itself.
+                        looks.set(looks.get() + 1);
+                        if preview.is_some() && looks.get() <= 2 {
                             if locate()? != (px, py) { return Err("preview changed".into()); }
                             current()?;
                             same_picture()?;
                         }
                         if locate()? != (px, py) { return Err("target moved".into()); }
                         current()?;
-                        begun.store(true, SeqCst); // the pointer moves next
+                        may_begin()?; begun.store(true, SeqCst); // the pointer moves next
                         Ok(())
                     })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
@@ -5791,18 +5874,22 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     exact_place()?;
                     in_front()?;
                     computer_dispatch::in_time(until)?;
-                    begun.store(true, SeqCst);
+                    may_begin()?; begun.store(true, SeqCst);
                     deliver.type_text(value.as_deref().unwrap_or(""), || { current()?; in_front()?; same_place() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
-                    let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
+                    let combo = value.as_deref().unwrap_or("");
+                    let american = computer_keys::Press::american(combo).ok_or("unknown key combination")?;
+                    // After the window came to the front: macOS can change the layout together with it.
+                    let press = if signed { computer_keys::look_up(worker_app, combo)? } else { american };
+                    // The look-up may have waited for the main thread, so the place is read after it.
                     same_picture()?;
                     exact_place()?;
                     current()?;
                     in_front()?;
-                    begun.store(true, SeqCst);
-                    deliver.key(flags, code)?;
+                    may_begin()?; begun.store(true, SeqCst);
+                    deliver.key(press)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
@@ -5819,7 +5906,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
-                    begun.store(true, SeqCst);
+                    may_begin()?; begun.store(true, SeqCst);
                     deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
@@ -5858,8 +5945,9 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
     };
     // An outside request is checked again here, whatever the page says about it.
     let source = input.external_source.clone();
-    let detail = input.detail(kind);
-    if !detail.outside_ok(kind) || (source.is_some() && input.background) || source.as_ref().is_some_and(|s| !app.state::<computer_external::ExternalState>().serves(s)) {
+    let mut detail = input.detail(kind);
+    detail.outside_call = source.as_ref().and_then(|s| app.state::<computer_external::ExternalState>().open(s));
+    if !detail.outside_ok(kind) || (source.is_some() && input.background) || source.is_some() != detail.outside_call.is_some() {
         return Err("invalid request from outside this app".into());
     }
     let summary = source.as_ref().map(|s| format!("{} {summary}", s.tag())).unwrap_or(summary);
@@ -5921,7 +6009,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
     {
         // The next outside input is compared with this capture, so the host always keeps it.
         let supervised = input.supervised || source.is_some();
-        let outside = source.clone().map(|source| Outside { source, revision: input.revision.clone() });
+        let outside = source.clone().zip(detail.outside_call.clone()).map(|(source, call)| Outside { source, call, revision: input.revision.clone() });
         let background = input.background;
         let target = input.app.clone();
         let worker_app = app.clone();
@@ -6114,8 +6202,10 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     let since = executor.now(); // before anything slow: a Stop from here on counts
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     // An outside program may name a step. It approves nothing: only the phone's signature does.
+    let mut outside_call = None;
     if let Some(source) = &external_source {
-        if !source.valid() || !app.state::<computer_external::ExternalState>().serves(source) { return Err("invalid request from outside this app".into()); }
+        outside_call = app.state::<computer_external::ExternalState>().open(source);
+        if !source.valid() || outside_call.is_none() { return Err("invalid request from outside this app".into()); }
         if let Ok(mut gate) = app.state::<Governance>().0.lock() {
             audit_append(&app, &mut gate, "computer.interact", "-", "asked", &format!("{} start a step that waits for this computer", source.tag()), computer_dispatch::wall_ms());
         }
@@ -6132,6 +6222,8 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id))?;
+    // From here on the step may be done, and a program that is cut off is told so.
+    if outside_call.is_some_and(|call| !app.state::<computer_external::ExternalState>().begin(&call)) { return Err("invalid request from outside this app".into()); }
     let want = computer_executor::Wanted { chosen: step, since };
     executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
 }
@@ -6271,6 +6363,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
         .plugin(tauri_plugin_updater::Builder::new().build()) // BRA-UI-11c: signed updates (pubkey in tauri.conf.json; verification cannot be turned off)
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
+        // BIL-11: a page that is loaded anew opens the way for outside programs itself, or it stays closed.
+        .on_page_load(|webview, load| {
+            if webview.label() == MAIN_WINDOW_LABEL && load.event() == tauri::webview::PageLoadEvent::Started { webview.state::<computer_external::ExternalState>().close(); }
+        })
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())

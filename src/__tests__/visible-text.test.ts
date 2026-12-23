@@ -9,6 +9,7 @@ describe("the exact text", () => {
     expect(show("a  b\n c")).toBe("a<␣><␣>b<↵>\n<␣>c");
     expect(show("pay‮001​ \u{e0041}")).toBe("pay<[U+202E]>001<[U+200B]><[U+00A0]><[U+E0041]>");
     expect(show("\ud800x")).toBe("<[U+D800]>x");
+    expect(show("a\uf728\uf702b\ufdd0\uffff\u{f0000}\u{10fffd}\u{1ffff}")).toBe("a<[U+F728]><[U+F702]>b<[U+FDD0]><[U+FFFF]><[U+F0000]><[U+10FFFD]><[U+1FFFF]>");
     expect(show("مرحبا 👍 日本")).toBe("مرحبا 👍 日本");
   });
   it("keeps a name on one line and shows a pile of signs drawn over a letter", () => {
@@ -22,7 +23,7 @@ describe("the exact text", () => {
     for (const one of ["pay 100", "\u0645\u0631\u062d\u0628\u0627", "\u0645\u0631, \u0628\u0627!\n", "日本 5", ""]) expect(reordered(one), one).toBe(false);
   });
   it("knows every character that has no picture of its own", () => {
-    const blank = /[\p{Cc}\p{Zs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Cs}]/u;
+    const blank = /[\p{Cc}\p{Zs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Cs}\p{Co}\p{Noncharacter_Code_Point}]/u;
     const missed: string[] = [];
     for (let code = 0; code <= 0x10ffff; code++) {
       if (code !== 32 && !hidden(code) && blank.test(String.fromCodePoint(code))) missed.push(code.toString(16));

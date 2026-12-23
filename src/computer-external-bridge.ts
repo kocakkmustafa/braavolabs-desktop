@@ -9,6 +9,7 @@ export const REQUEST_EVENT = "computer-external-request";
 export const GONE_EVENT = "computer-external-gone";
 const callId = z.string().regex(/^[a-f0-9]{32}$/);
 const requestEvent = z.object({ callId, request: z.unknown() });
+const sessionOnly = z.object({ action: z.object({ op: z.literal("session") }) });
 const goneEvent = z.object({ callId });
 
 export interface ExternalBridgeDeps {
@@ -40,13 +41,15 @@ export function createExternalBridge(deps: ExternalBridgeDeps) {
     const gone = new AbortController();
     open.set(event.data.callId, gone);
     let outcome: ExternalOutcome = { ok: false, requestId: null, code: "denied", reason: "the request could not be completed" };
+    // Asking which session is live must not redraw the pane under the user's hand.
+    const asks = !sessionOnly.safeParse(event.data.request).success;
     try {
-      await deps.fresh().catch(() => undefined);
+      if (asks || !deps.intake.session()) await deps.fresh().catch(() => undefined);
       outcome = await handle(event.data.request, gone.signal);
     } catch { /* the refusal above */ }
     open.delete(event.data.callId);
     await deps.invoke("computer_external_reply", { callId: event.data.callId, outcome }).catch(() => undefined);
-    if (!disposed) deps.after?.();
+    if (!disposed && asks) deps.after?.();
   }
 
   async function settle(): Promise<void> {
