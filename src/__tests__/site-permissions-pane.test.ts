@@ -67,7 +67,7 @@ function rig(over: { permissions?: Record<string, unknown>; deps?: Partial<SiteP
   const open = vi.fn(async () => permissions as unknown as SitePermissions);
   const added: string[] = [];
   const pane = createSitePermissionsPane({
-    t, invoke, open, gate: async () => ({ ok: true, token: "one-time" }), addToMessage: (text) => added.push(text), parse,
+    t, invoke, open, gate: async () => ({ ok: true, token: "tok" }), addToMessage: (text) => added.push(text), parse,
     runs: async () => [{ id: "r1", label: "Acme · Weekly" }], run: async () => RUN, lookMs: 20, againMs: 20, ...over.deps,
   });
   const root = pane.element as unknown as El;
@@ -367,7 +367,7 @@ describe("the browser for one site (BIL-09)", () => {
     // Only the sentence changed: the buttons are the same ones.
     expect(r.all("button")).toContain(go);
     await r.press(t("sites.ownGo"));
-    expect(r.calls.find(([c]) => c === "browser_dispatch")?.[1]).toMatchObject({ token: "one-time", action: { op: "navigate", url: `${SITE}/` } });
+    expect(r.calls.find(([c]) => c === "browser_dispatch")?.[1]).toMatchObject({ token: "tok", action: { op: "navigate", url: `${SITE}/` } });
     state = null;
     await vi.waitFor(() => expect(r.has(t("sites.ownEnd"))).toBe(false));
     state = own;
