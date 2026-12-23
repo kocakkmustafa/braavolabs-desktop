@@ -62,6 +62,7 @@ async function open(p: ReturnType<typeof platform>) {
   const panel = host.children[0];
   return {
     click: async (label: string) => { panel.button(label).handlers.get("click")!(); await settle(); },
+    disabled: (label: string) => panel.button(label).disabled,
     says: () => panel.all().find(e => e.attrs.role === "status")!.textContent,
   };
 }
@@ -106,6 +107,75 @@ describe("EK2-03 the inbox under ordered rules", () => {
     body = () => answer(current);
     await ui.click("Approve");
     expect(p.sent).toEqual(["APPROVED"]);
+  });
+
+  it("keeps the button when neither the rules nor the list can be read", async () => {
+    let down = false;
+    const p = platform(() => { down = true; return answer({ error: "x" }, 409); });
+    const usual = p.fetchImpl.getMockImplementation()!;
+    p.fetchImpl.mockImplementation(async (url, init) => {
+      if (down && !url.endsWith("/ordered")) throw new TypeError("fetch failed");
+      return usual(url, init);
+    });
+    const ui = await open(p);
+    await ui.click("Approve");
+    expect(ui.says()).toBe(t("inbox.rulesUnread"));
+    expect(ui.disabled("Approve")).toBe(false);
+  });
+
+  it("a rejection given while the rules are read wins: the approval is never sent", async () => {
+    const p = platform(() => answer(current));
+    const usual = p.fetchImpl.getMockImplementation()!;
+    let reached = () => {}, go = () => {};
+    const reading = new Promise<void>(r => { reached = r; });
+    const gate = new Promise<void>(r => { go = r; });
+    p.fetchImpl.mockImplementation(async (url, init) => {
+      if (url.endsWith("/ordered")) { reached(); await gate; }
+      return usual(url, init);
+    });
+    const d = createDecider({ cfg: cfg(), fetchImpl: p.fetchImpl, isOnline: () => true });
+    const yes = d.decide(A, "APPROVED");
+    await reading;
+    const no = d.decide(A, "REJECTED");
+    const again = d.decide(A, "REJECTED");
+    go();
+    expect(await yes).toMatchObject({ ok: false, reason: "changed" });
+    expect((await Promise.all([no, again])).some(o => o.ok && o.decision === "REJECTED")).toBe(true);
+    expect(p.sent).toEqual(["REJECTED"]);
+  });
+
+  it("a rejection after the approval went out cannot take it back", async () => {
+    let go = () => {};
+    const gate = new Promise<void>(r => { go = r; });
+    const p = platform(() => answer(current));
+    const usual = p.fetchImpl.getMockImplementation()!;
+    p.fetchImpl.mockImplementation(async (url, init) => {
+      const out = await usual(url, init);
+      if (init.method === "POST") await gate;
+      return out;
+    });
+    const d = createDecider({ cfg: cfg(), fetchImpl: p.fetchImpl, isOnline: () => true });
+    const yes = d.decide(A, "APPROVED");
+    await vi.waitFor(() => expect(p.sent).toEqual(["APPROVED"]));
+    const no = d.decide(A, "REJECTED");
+    go();
+    expect(await yes).toEqual({ ok: true, decision: "APPROVED" });
+    expect(await no).toMatchObject({ ok: false, reason: "already" });
+    expect(p.sent).toEqual(["APPROVED"]);
+  });
+
+  it("inside the app, over the host transport: only its headers, no Response object", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("__TAURI__", { core: { invoke: vi.fn(async (_cmd: string, args: { req: { method: string; path: string } }) => {
+      const { method, path } = args.req;
+      asked.push(`${method} ${path}`);
+      const body = path.endsWith("/ordered") ? current : path.startsWith("/approvals?") ? [A] : {};
+      return { status: 200, statusText: "OK", body: JSON.stringify(body),
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" } };
+    }) } });
+    const d = createDecider({ cfg: cfg(), isOnline: () => true });
+    expect(await d.decide(A, "APPROVED")).toEqual({ ok: true, decision: "APPROVED" });
+    expect(asked).toEqual(["GET /approvals?limit=100", "GET /approvals/ap1/ordered", "GET /approvals/ap1/ordered", "POST /approvals/ap1/decide"]);
   });
 
   it("a lost connection while the rules are read is offline, not a refusal", async () => {

@@ -181,6 +181,27 @@ describe("EK2-03 desktop ordered verdict", () => {
     ).rejects.toThrow();
   });
 
+  it("reads the longest names the platform makes, and nothing for any other name", async () => {
+    const profile = `mcp_p_${"c".repeat(25)}_${"s".repeat(62)}_${"R".repeat(80)}`;
+    for (const name of [profile, `mcp_${"s".repeat(62)}_${"r".repeat(80)}`]) {
+      const body = { ...verdict, toolName: name };
+      await expect(
+        readOrderedCard(
+          cfg(),
+          { ...scope, toolName: name },
+          { fetchImpl: serve([body, body]) },
+        ),
+      ).resolves.toEqual(body);
+    }
+    for (const name of [`${profile}x`, "publish_post", "mcp_", "mcp_a/b"]) {
+      const fetchImpl = serve([verdict]);
+      await expect(
+        readOrderedCard(cfg(), { ...scope, toolName: name }, { fetchImpl }),
+      ).rejects.toThrow();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
   it("only ever tightens the local decision", () => {
     expect(governOrderedTool("auto-allow", {}, verdict)).toBe(
       "require-approval",

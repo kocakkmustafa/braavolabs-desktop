@@ -28,10 +28,12 @@ type FetchLike = (url: string, init?: any) => Promise<any>;
 const id = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
 const policy = z.string().regex(/^[1-9][0-9]{0,18}$/);
+// The platform's own pattern (tool-policy-config.ts), with the longer names of installs under a named profile.
 const toolName = z
   .string()
-  .max(147)
-  .regex(/^mcp_[a-z0-9][a-z0-9-]{1,60}[a-z0-9]_[A-Za-z0-9_.-]+$/);
+  .regex(
+    /^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$/,
+  );
 const effect = z.enum(["require-approval", "deny"]);
 const card = {
   version: z.literal("ordered-card.v1"),

@@ -148,7 +148,7 @@ async function fetchPending(id: string, d: DecideDeps, signal?: AbortSignal): Pr
 /** The platform's own refusal of an approval (EK2-03). */
 const RULES = new Map<string | undefined, "rules" | "rulesUnread">([["ORDERED_RULES_REFUSED", "rules"], ["ORDERED_RULES_BUSY", "rulesUnread"]]);
 
-/** null = the ordered rules still let this connector card ask. A lost connection is thrown on, like everywhere else here. */
+/** null = the ordered rules still let this connector card ask. A timeout, or a lost connection the webview can tell, is thrown on. */
 async function orderedRefusal(a: PlatformApproval, toolName: string, d: DecideDeps, signal: AbortSignal): Promise<"rules" | "rulesUnread" | null> {
   try {
     const card = await readOrderedCard(d.cfg, { approvalId: a.id, toolName }, { fetchImpl: d.fetchImpl, signal });
@@ -161,13 +161,15 @@ async function orderedRefusal(a: PlatformApproval, toolName: string, d: DecideDe
 
 /**
  * One decision controller per app session: tracks in-flight and settled ids so the same
- * approval is decided at most once (no second record, no double POST).
+ * approval is decided at most once (no second record, no double POST). A rejection given while
+ * an approval is still being checked wins: that approval is not sent.
  */
 export function createDecider(d: DecideDeps) {
-  const inflight = new Map<string, Promise<DecideOutcome>>();
+  type Running = { decision: "APPROVED" | "REJECTED"; withdrawn: boolean; outcome: Promise<DecideOutcome> };
+  const inflight = new Map<string, Running>();
   const settled = new Set<string>();
 
-  async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", note?: string): Promise<DecideOutcome> {
+  async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
     const online = d.isOnline ?? defaultOnline;
     if (!online()) return { ok: false, reason: "offline" }; // (c) fail-closed, no request
     const signal = AbortSignal.timeout(d.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -186,7 +188,7 @@ export function createDecider(d: DecideDeps) {
             (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
         const refused = connectorTool ? await orderedRefusal(now, connectorTool, d, signal) : null;
         if (refused) return { ok: false, reason: refused };
-        if (session && !isCurrentSession(d.cfg, session)) return { ok: false, reason: "changed" };
+        if (withdrawn() || (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
       }
       await decideApproval(
         d.cfg,
@@ -207,20 +209,26 @@ export function createDecider(d: DecideDeps) {
     }
   }
 
-  return {
+  const decider = {
     isSettled: (id: string) => settled.has(id),
     decide(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", note?: string): Promise<DecideOutcome> {
       if (settled.has(seen.id)) return Promise.resolve({ ok: false, reason: "already" });
       const cur = inflight.get(seen.id);
-      if (cur) return cur;
+      if (cur) {
+        if (decision !== "REJECTED" || cur.decision !== "APPROVED") return cur.outcome;
+        cur.withdrawn = true; // too late when it is already sent: then the rejection answers "already"
+        return cur.outcome.then(() => decider.decide(seen, decision, note));
+      }
       const ms = d.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<DecideOutcome>(r => { timer = setTimeout(() => r({ ok: false, reason: "offline" }), ms + 250); });
-      const p = Promise.race([run(seen, decision, note), deadline]).finally(() => clearTimeout(timer)).finally(() => inflight.delete(seen.id));
-      inflight.set(seen.id, p);
-      return p;
+      const now: Running = { decision, withdrawn: false, outcome: deadline };
+      now.outcome = Promise.race([run(seen, decision, () => now.withdrawn, note), deadline]).finally(() => clearTimeout(timer)).finally(() => inflight.delete(seen.id));
+      inflight.set(seen.id, now);
+      return now.outcome;
     },
   };
+  return decider;
 }
 
 // ── buckets + notification ──────────────────────────────────────────────────
