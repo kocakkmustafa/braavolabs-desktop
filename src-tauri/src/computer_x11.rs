@@ -427,7 +427,8 @@ pub fn bring_forward(app: &str) -> bool {
         let window = pick_window(&x.windows(), &pids).map(|w| w.id).or_else(|| known(&x).into_iter().find(|(_, pid)| pids.contains(&(*pid as i32))).map(|(w, _)| w))?;
         // 2: a person asked for it, which is so: the step was approved for this app.
         let event = ClientMessageEvent::new(32, window, x.atom("_NET_ACTIVE_WINDOW")?, [2, CURRENT_TIME, x.active().unwrap_or(NONE), 0, 0]);
-        x.c.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event).ok()?.check().ok()
+        let sent = x.c.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event).ok()?.check().ok();
+        sent
     };
     if ask().is_none() {
         return false;
