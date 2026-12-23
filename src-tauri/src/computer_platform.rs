@@ -2,7 +2,7 @@
 //! per OS. Nothing here is inherited across platforms: macOS being proven says
 //! nothing about Windows or Linux, and a Windows CI run only proves the Windows
 //! build compiles. A capability is `Native` only when a driver for that OS exists
-//! in this crate; `Planned` carries the OS fact that gates it; `Refused` is a
+//! in this crate; `Refused` is a
 //! hard limit of the OS that the driver must never try to bypass.
 
 use serde::Serialize;
@@ -43,6 +43,8 @@ pub const BLOCKED_PROGRAMS: &[&str] = &[
     // both
     "alacritty", "kitty", "wezterm", "wezterm-gui", "ghostty", "hyper", "warp", "tabby", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keepassxc", "yubioath-desktop", "authenticator",
     "braavolabs", "braavolabs-desktop",
+    // one program that runs many others: its path does not say which app it is
+    "electron", "dotnet", "mono", "wine", "wine-preloader", "wine64", "wine64-preloader", "qemu-system-x86_64", "ssh", "sshd", "xpra", "sudo", "su", "pkexec", "tmux", "screen",
 ];
 
 /// Web browsers by file name: web pages go through the Braavo browser instead.
@@ -85,8 +87,6 @@ pub enum Os {
 pub enum State {
     /// A driver for this OS exists in this crate.
     Native,
-    /// No driver yet; the note names what the OS needs.
-    Planned,
     /// The OS forbids it for a normal user process, or offers no mechanism; never attempted.
     Refused,
 }
@@ -122,19 +122,20 @@ const WINDOWS: &[Capability] = &[
 ];
 
 const LINUX_X11: &[Capability] = &[
-    cap("window-capture", State::Planned, "XGetImage / XComposite on the window; an obscured or composited window can read blank, so a blank frame is never proof"),
-    cap("pointer-and-keys", State::Planned, "XTEST; reaches X clients only (XWayland windows of a Wayland session belong to the Wayland entry)"),
-    cap("focus-check", State::Planned, "_NET_ACTIVE_WINDOW and _NET_WM_PID"),
-    cap("secure-field-guard", State::Planned, "AT-SPI password role; absent for toolkits without accessibility, so typing there stays refused"),
+    cap("window-capture", State::Native, "GetImage on the window; without a compositor only while nothing lies on it, and a picture of one colour is refused"),
+    cap("pointer-and-keys", State::Native, "XTEST with the server held for each step; refused while another program holds the keyboard or the pointer, which is how screens are locked"),
+    cap("focus-check", State::Native, "_NET_ACTIVE_WINDOW, the input focus, and the process the server itself names (X-Resource); programs in a container of their own are not named and stay refused"),
+    cap("secure-field-guard", State::Native, "AT-SPI password role; toolkits without accessibility name no field, so typing there is refused"),
     cap("permission-prompts", State::Refused, "X11 has no per-app input grant; the app allow list is the only consent gate"),
+    cap("background", State::Refused, "keys go to the window in front only"),
 ];
 
 const LINUX_WAYLAND: &[Capability] = &[
-    cap("window-capture", State::Planned, "xdg-desktop-portal Screenshot/ScreenCast with a user prompt; no silent capture"),
-    cap("pointer-and-keys", State::Refused, "no synthetic input for ordinary Wayland clients; libei/portal RemoteDesktop only with a user prompt, not built"),
-    cap("focus-check", State::Refused, "Wayland exposes no global focus query to clients"),
-    cap("secure-field-guard", State::Planned, "AT-SPI password role; absent for toolkits without accessibility, so typing there stays refused"),
-    cap("permission-prompts", State::Planned, "portal consent dialogs"),
+    cap("window-capture", State::Refused, "the portal gives a picture only after a question of its own, and never says which program or window it shows"),
+    cap("pointer-and-keys", State::Refused, "the RemoteDesktop portal sends input after a question of its own, but to a place on a screen or to whatever has the keyboard: it cannot be bound to the approved window"),
+    cap("focus-check", State::Refused, "Wayland tells a program neither which window is in front nor where one is, so an approval could not be held to its window"),
+    cap("secure-field-guard", State::Refused, "AT-SPI names the field, but not surely the window that has the keyboard"),
+    cap("permission-prompts", State::Refused, "nothing is asked for, because nothing could be done safely with it"),
 ];
 
 pub fn capabilities(os: Os) -> &'static [Capability] {
@@ -171,8 +172,8 @@ pub fn unsupported_message(os: Os) -> String {
     match os {
         Os::Macos => "computer control is available on this Mac".into(),
         Os::Windows => "computer control is not switched on for Windows in this version; nothing was done".into(),
-        Os::LinuxX11 => "computer control has no Linux X11 driver yet (XTEST capture and input are not built); nothing was done".into(),
-        Os::LinuxWayland => "computer control has no Linux Wayland driver yet and Wayland gives clients no silent input or focus query; nothing was done".into(),
+        Os::LinuxX11 => "computer control is not switched on for Linux in this version; nothing was done".into(),
+        Os::LinuxWayland => "computer control does not work in a Wayland session, which does not say which window is in front; sign in with an X11 (Xorg) session; nothing was done".into(),
     }
 }
 
@@ -230,10 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn macos_and_windows_have_a_driver() {
+    fn every_system_but_wayland_has_a_driver() {
         assert!(driver_ready(Os::Macos));
         assert!(driver_ready(Os::Windows));
-        assert!(!driver_ready(Os::LinuxX11));
+        assert!(driver_ready(Os::LinuxX11));
         assert!(!driver_ready(Os::LinuxWayland));
     }
 
@@ -246,10 +247,8 @@ mod tests {
             }
             assert!(caps.iter().all(|c| !c.note.is_empty()));
         }
-        // Linux never inherits "Native" from another system.
-        for os in [Os::LinuxX11, Os::LinuxWayland] {
-            assert!(capabilities(os).iter().all(|c| c.state != State::Native));
-        }
+        // Wayland inherits nothing from X11.
+        assert!(capabilities(Os::LinuxWayland).iter().all(|c| c.state == State::Refused));
     }
 
     #[test]
@@ -257,14 +256,15 @@ mod tests {
         assert!(capabilities(Os::Windows).iter().any(|c| c.name == "secure-desktop" && c.state == State::Refused));
         let wayland = capabilities(Os::LinuxWayland).iter().find(|c| c.name == "pointer-and-keys").unwrap();
         assert_eq!(wayland.state, State::Refused);
-        let x11 = capabilities(Os::LinuxX11).iter().find(|c| c.name == "pointer-and-keys").unwrap();
-        assert_eq!(x11.state, State::Planned);
+        for os in [Os::Windows, Os::LinuxX11] {
+            assert!(capabilities(os).iter().any(|c| c.name == "background" && c.state == State::Refused));
+        }
     }
 
     #[test]
     fn refusal_text_names_the_real_os() {
         assert!(unsupported_message(Os::Windows).contains("Windows"));
-        assert!(unsupported_message(Os::LinuxX11).contains("X11"));
+        assert!(unsupported_message(Os::LinuxX11).contains("Linux"));
         assert!(unsupported_message(Os::LinuxWayland).contains("Wayland"));
         assert!(!unsupported_message(Os::LinuxX11).contains("macOS"));
     }

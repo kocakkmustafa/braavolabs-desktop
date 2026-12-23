@@ -858,7 +858,7 @@ fn supervised_frame_rejects_transparent_or_missing_content() {
 
 /// A window as PNG, from its pixels. None for a picture of one colour: a protected, sleeping or not yet
 /// drawn window looks like that, and it proves nothing about what the window shows.
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, target_os = "windows", target_os = "linux"))]
 pub fn encode_window(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 || rgba.chunks_exact(4).all(|p| p == &rgba[..4]) {
         return None;
@@ -884,6 +884,12 @@ fn a_window_of_one_colour_is_no_picture() {
 
 #[cfg(target_os = "windows")]
 #[path = "computer_windows.rs"]
+pub mod host;
+
+// ── Linux host (BIL-10), X11 only ───────────────────────────────────────────
+
+#[cfg(target_os = "linux")]
+#[path = "computer_x11.rs"]
 pub mod host;
 
 // ── macOS host ──────────────────────────────────────────────────────────────

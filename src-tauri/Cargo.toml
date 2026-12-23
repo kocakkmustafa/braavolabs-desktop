@@ -89,6 +89,14 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 
+# BIL-10: the Linux (X11) driver of computer control. x11rb speaks the X protocol itself, without C code and
+# without Xlib's process-wide error handler, which would end the app when a window closes at the wrong moment.
+# gio (D-Bus, for the accessibility tree) and gdk (names of keys) are already locked by tauri.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["composite", "randr", "res", "screensaver", "xkb", "xtest"] }
+gio = "0.18"
+gdk = "0.18"
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

@@ -93,6 +93,10 @@ mod computer_focus;
 mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
+#[cfg(target_os = "linux")]
+mod computer_atspi; // BIL-10: the focused field of an app on a Linux desktop
+#[cfg(any(test, target_os = "linux"))]
+mod computer_board; // BIL-10: the keys that give a character in the active X11 layout
 mod computer_platform;
 // BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
 mod trial;
@@ -6418,9 +6422,9 @@ impl computer_executor::Port for ExecutorPort {
         let _ = self.app.emit_to(MAIN_WINDOW_LABEL, "computer-picture-sent", ());
     }
     fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
-        // Windows knows a focus only for the app in front, so the app the person starts a step for comes
-        // forward before its field is read. macOS reads it where it is.
-        #[cfg(target_os = "windows")]
+        // Windows and Linux know a focus only for the app in front, so the app the person starts a step for
+        // comes forward before its field is read. macOS reads it where it is.
+        #[cfg(not(target_os = "macos"))]
         if op != "scroll" && !computer::host::bring_forward(app) {
             return Err(computer_review::NO_WINDOW);
         }

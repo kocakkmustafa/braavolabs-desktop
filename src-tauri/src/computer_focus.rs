@@ -77,11 +77,11 @@ pub fn place_moves_focus(flags: u64, code: u16) -> bool {
 #[cfg(target_os = "macos")]
 pub use mac::Deliver;
 
-/// Windows keeps no focus for an app that is not in front, so a step there is done in front or not at all.
-#[cfg(target_os = "windows")]
+/// Windows and Linux keep no focus for an app that is not in front, so a step there is done in front or not at all.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub struct Deliver(());
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl Deliver {
     pub fn begin(_target: &str, _session: &str, background: bool, _op: &str, _value: Option<&str>) -> Result<Deliver, String> {
         if background { Err(crate::computer_review::NOT_BEHIND.into()) } else { Ok(Deliver(())) }
