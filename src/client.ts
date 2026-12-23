@@ -23,6 +23,7 @@ import { withinRequestBudget } from "./request-budget";
 import { type Config, saveConfig } from "./config";
 import { createHostFetch } from "./host-api";
 import type { InboxBucket, JobReceipt, JobRunRow } from "./jobTypes";
+import { getLocale, makeT } from "./i18n";
 import { parseCompareSelectionOptions, type CompareSelectionOptions, type ModelSelection } from "./compare-selection";
 
 export class ApiError extends Error {
@@ -246,6 +247,14 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
     assertSession(cfg, owner);
   };
 
+  // EK1-06: the server takes this only from a connected computer. Say how to connect it; asking again would not help.
+  const explain = <B>(status: number, body: B): B => {
+    if (status !== 403 || (body as { code?: unknown } | null)?.code !== "CALLER_IDENTITY_REQUIRED") return body;
+    const t = makeT(getLocale());
+    const words = t("caller.required", { page: t("settings.page.approvals"), title: t("callerGrants.title"), button: t("callerGrants.connect") });
+    return { ...body, error: words, message: words };
+  };
+
   let res = await req(authed ? owner.token : undefined);
   assertSession(cfg, owner);
 
@@ -269,14 +278,14 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   }
 
   if (opts.raw) {
-    const body = res.status === 204 ? null : await res.json().catch(() => ({}));
+    const body = explain(res.status, res.status === 204 ? null : await res.json().catch(() => ({})));
     assertSession(cfg, owner);
     leaveClosedAccount(res.status, body);
     return { status: res.status, statusText: res.statusText, body } satisfies RawResult;
   }
 
   if (!res.ok) {
-    const b = (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: unknown };
+    const b = explain(res.status, (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: unknown });
     assertSession(cfg, owner);
     leaveClosedAccount(res.status, b);
     throw new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);

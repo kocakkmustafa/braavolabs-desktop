@@ -9,6 +9,7 @@ import {
   savings,
   listMemory,
 } from "../client";
+import { makeT } from "../i18n";
 import type { Config } from "../config";
 
 /** Minimal fetch Response stand-in (same helper the CLI suite uses). */
@@ -38,6 +39,21 @@ describe("apiFetch", () => {
     expect(calls[0].init.headers.Authorization).toBe("Bearer tok");
     expect(calls[0].init.headers["Content-Type"]).toBe("application/json");
     expect(JSON.parse(calls[0].init.body)).toEqual({ prompt: "hi" });
+  });
+
+  it("says how to connect this computer when the server takes only a connected one, and never asks again", async () => {
+    const t = makeT("en");
+    const fetchImpl = vi.fn(async () => resp(403, { error: "caller identity required", code: "CALLER_IDENTITY_REQUIRED" }));
+    const cfg = { ...baseCfg(), token: "tok", refreshToken: "r" };
+    const raw = await apiFetch("/media/generate", { method: "POST", body: {}, cfg, fetchImpl, raw: true });
+    expect(raw).toMatchObject({ status: 403, body: { code: "CALLER_IDENTITY_REQUIRED" } });
+    for (const word of ["settings.page.approvals", "callerGrants.title", "callerGrants.connect"]) expect(raw.body.error).toContain(t(word));
+    expect(raw.body.message).toBe(raw.body.error);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(apiFetch("/media/generate", { method: "POST", body: {}, cfg, fetchImpl })).rejects.toMatchObject({ status: 403, code: "CALLER_IDENTITY_REQUIRED", message: raw.body.error });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const other = vi.fn(async () => resp(403, { error: "no", code: "OTHER" }));
+    await expect(apiFetch("/x", { cfg, fetchImpl: other })).rejects.toMatchObject({ message: "no" });
   });
 
   it("refreshes exactly once on 401 then retries with the new token", async () => {
