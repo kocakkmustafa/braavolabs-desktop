@@ -80,6 +80,96 @@ describe("inbox panel", () => {
   });
 });
 
+describe("advice on a waiting approval (ONY-07)", () => {
+  const body = { version: "pending-advisory.v1", authority: "none", approvalId: "a1", restriction: "deny", refusedBy: ["agent_month"], unchecked: [],
+    budget: { state: "not_paid", limitMicros: null, remainingMicros: null, estimateMicros: null }, agentMonth: null };
+  const net = (status: number, answer: unknown) => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      calls.push(`${init.method} ${new URL(url).pathname}`);
+      if (url.includes("/advice")) return res(status, answer);
+      if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+      return init.method === "POST" ? res(200, {}) : res(200, [A]);
+    }));
+    return calls;
+  };
+  const said = (panel: El) => panel.all().filter(e => e.attrs.role === "status").map(e => e.textContent).join("|");
+
+  it("is read only when asked, and a refusal neither blocks nor sends a decision", async () => {
+    const host = stubDom(); const calls = net(200, body);
+    mountInbox(host as any, cfg(), t).open(); await flush();
+    const panel = host.children[0];
+    expect(calls.filter(c => c.includes("/advice"))).toEqual([]);
+    panel.button("Check before deciding").handlers.get("click")!(); await flush();
+    expect(calls.filter(c => c.includes("/advice"))).toEqual(["GET /api/v1/approvals/a1/advice"]);
+    expect(said(panel)).toContain("The server would refuse this call now: the agent's monthly limit");
+    expect(calls.some(c => c.startsWith("POST"))).toBe(false);
+    expect(panel.button("Approve").disabled).toBe(false);
+    panel.button("Approve").handlers.get("click")!(); await flush();
+    expect(calls.filter(c => c.startsWith("POST"))).toEqual(["POST /api/v1/approvals/a1/decide"]);
+  });
+  it.each([[404, { error: "x" }], [409, { error: "x" }], [403, { error: "x" }], [200, { ...body, approvalId: "a2" }], [200, {}]])(
+    "says there is none on %i and leaves the decision open", async (status, answer) => {
+      const host = stubDom(); net(status, answer);
+      mountInbox(host as any, cfg(), t).open(); await flush();
+      const panel = host.children[0];
+      panel.button("Check before deciding").handlers.get("click")!(); await flush();
+      expect(said(panel)).toContain("No advice is available for this approval.");
+      expect(panel.button("Check before deciding").disabled).toBe(false);
+      expect(panel.button("Approve").disabled).toBe(false);
+    });
+  it("a failed decision also takes the readings off the screen, a running one included; a new one can be asked", async () => {
+    const host = stubDom(); let release: (() => void) | undefined; let hold = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (url.includes("/advice")) { if (hold) await new Promise<void>(r => { release = r; }); return res(200, body); }
+      if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+      return init.method === "POST" ? res(500, { error: "x" }) : res(200, [A]);
+    }));
+    mountInbox(host as any, cfg(), t).open(); await flush();
+    const panel = host.children[0];
+    const ask = () => panel.button("Check before deciding").handlers.get("click")!();
+    ask(); await flush();
+    expect(said(panel)).toContain("The server would refuse");
+    hold = true; ask(); await flush();
+    panel.button("Reject").handlers.get("click")!(); await flush();
+    release!(); await flush();
+    expect(said(panel)).toContain(t("inbox.error"));
+    expect(said(panel)).not.toContain("The server would refuse");
+    hold = false; ask(); await flush();
+    expect(said(panel)).toContain("The server would refuse");
+  });
+  it("carries the time of the reading, and no reading outlives a decision on another card", async () => {
+    const host = stubDom(); const B = { ...A, id: "b1", description: "Other" }; let pending = [A, B];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (url.includes("/advice")) return res(200, body);
+      if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+      if (init.method === "POST") { pending = [A]; return res(200, {}); }
+      return res(200, pending);
+    }));
+    mountInbox(host as any, cfg(), t).open(); await flush();
+    const panel = host.children[0];
+    panel.button("Check before deciding").handlers.get("click")!(); await flush();
+    expect(said(panel)).toMatch(/\d{1,2}:\d{2}.* · The server would refuse/);
+    panel.all().filter(e => e.tag === "button" && e.textContent === "Reject")[1].handlers.get("click")!(); await flush();
+    expect(panel.button("Check before deciding")).toBeTruthy();
+    expect(said(panel)).not.toContain("The server would refuse");
+  });
+  it("stays on the card over a poll, and goes when the card changes", async () => {
+    vi.useFakeTimers();
+    const host = stubDom(); let card: Record<string, unknown> = A;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.includes("/advice") ? res(200, body)
+      : url.includes("/runs") ? res(200, { runs: [], nextCursor: null }) : res(200, [card])));
+    mountInbox(host as any, cfg(), t).open(); await vi.advanceTimersByTimeAsync(0);
+    const panel = host.children[0];
+    panel.button("Check before deciding").handlers.get("click")!(); await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(said(panel)).toContain("monthly limit");
+    card = { ...A, amountUsd: 2 };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(said(panel)).not.toContain("monthly limit");
+  });
+});
+
 describe("decider POST-stage fail-closed", () => {
   const A2 = { ...A };
   const mk = (post: (init: any) => Promise<any>) => vi.fn(async (_u: string, init: any) => init.method === "POST" ? post(init) : res(200, [A2]));

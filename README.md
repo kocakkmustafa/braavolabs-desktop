@@ -195,18 +195,19 @@ and `frame-ancestors 'none'` are preserved.
 
 ## Your CLIs
 
-Sign in to `claude` or `codex` using the vendor's CLI. Open **Code → Your CLIs**
+Sign in to `claude` using the vendor's CLI. `codex` needs your own API key
+(`OPENAI_API_KEY` or `CODEX_API_KEY`) and does not use a saved ChatGPT login. Open **Code → Your CLIs**
 in Braavolabs to get the command for your terminal. The desktop app does not
 read the session output. The implementation in `src/spawn.ts` and
 `src-tauri/src/lib.rs` follows the CLI's `forge/spawn.ts` contract.
 
 | # | Rule | How it's enforced |
 |---|---|---|
-| a | **No vendor OAuth.** You must have logged in with the official binary yourself. | Braavolabs does not sign you in to the vendor. |
+| a | **No vendor OAuth.** For `claude` you must have logged in with the official binary yourself; `codex` runs on your own API key. | Braavolabs does not sign you in to the vendor. |
 | b | **Only the official binary is a target; launch is an argv ARRAY.** | `buildLaunchCommand` returns `{argv, cliDelegation}` arrays — never a shell string, so `"hi; rm -rf /"` stays one inert element (no injection seam). |
 | c | **A vendor session's stdout/stderr is OPAQUE.** | The desktop never opens a vendor session in-process; the real interactive run is delegated to `braavo spawn`, which uses `stdio:"inherit"` and captures/parses nothing. |
 | d | **Token/cookie files are NEVER touched.** | Detection (`spawn_probe`) probes ONLY `PATH` + neutral bin prefixes (`knownPaths` — homebrew, `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin` for codex). It never reads `~/.claude*`, `~/.codex*`, `auth.json`, or any config dir. Version comes from `<bin> --version` only. |
-| f | **Per-vendor ToS-risk is surfaced.** | `VENDOR_SPECS.risk` — claude = *SAFE, volatile*; codex = *SAFE, lowest risk* — shown under **Your CLIs**. |
+| f | **Per-vendor ToS-risk is surfaced.** | `VENDOR_SPECS.risk` — claude = *SAFE, volatile*; codex = own API key or a local model only — shown under **Your CLIs**. |
 | g | **Absent binary degrades to the API-key path.** | `spawnFallbackMessage` → "use API key → Direct" (`braavo direct anthropic\|openai …`); never a fabricated result. |
 
 ### Detection + launch-command in the UI; a sandboxed PTY host in Rust

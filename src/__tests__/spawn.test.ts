@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   SPAWN_VENDORS,
   VENDOR_SPECS,
@@ -33,8 +35,9 @@ describe("isSpawnVendor / VENDOR_SPECS", () => {
   it("carries the per-vendor ToS-risk levels the blueprint mandates (rule f)", () => {
     expect(VENDOR_SPECS.claude.risk).toContain("SAFE");
     expect(VENDOR_SPECS.claude.risk.toLowerCase()).toContain("volatile");
-    expect(VENDOR_SPECS.codex.risk).toContain("SAFE");
-    expect(VENDOR_SPECS.codex.risk.toLowerCase()).toContain("lowest");
+    // EK4-03: the CLI refuses a codex subscription sign-in (MAL-10), so the card may not call it safe.
+    expect(VENDOR_SPECS.codex.risk).not.toContain("SAFE");
+    expect(VENDOR_SPECS.codex.risk.toLowerCase()).toContain("no subscription sign-in");
     // spawnRiskNote is the single accessor the UI paints steel.
     expect(spawnRiskNote("claude")).toBe(VENDOR_SPECS.claude.risk);
     // Fallback (rule g) points at the API-key path, never a vendor OAuth flow.
@@ -156,5 +159,31 @@ describe("createTauriSpawnProbe — thin host delegation (rules b, d)", () => {
     const statuses = await createTauriSpawnProbe(invoke).probeAll();
     expect(statuses.map((s) => s.vendor).sort()).toEqual(["claude", "codex"]);
     expect(seen.sort()).toEqual(["claude", "codex"]);
+  });
+});
+
+// EK4-03 / MAL-10: the desktop texts follow the CLI's sign-in table (docs/subscription-policy.md, CLI repo):
+// only the plain `claude` program may use the customer's own subscription; codex needs an own key.
+describe("sign-in follows the MAL-10 table", () => {
+  it("offers a subscription only for claude and names the key variables for codex", () => {
+    expect(VENDOR_SPECS.claude.signIn).toBe("subscription");
+    expect(VENDOR_SPECS.codex.signIn).toBe("own-key");
+    expect(VENDOR_SPECS.codex.keyEnv).toEqual(["OPENAI_API_KEY", "CODEX_API_KEY"]);
+    for (const v of SPAWN_VENDORS) expect(VENDOR_SPECS[v].keyEnv.length).toBeGreaterThan(0);
+  });
+
+  it("has the sign-in lines in all 14 locales with the key placeholder kept", () => {
+    const dir = join(__dirname, "..", "locales");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    expect(files).toHaveLength(14);
+    for (const f of files) {
+      const j = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      expect(j["laneB.signIn.subscription"], f).toBeTruthy();
+      expect(j["laneB.signIn.ownKey"], f).toContain("{keys}");
+      expect(j["laneB.signIn.ownKey"], f).toContain("braavo local"); // a local model is its own command
+      expect(j["laneB.signIn.keptKey"], f).toContain("{file}");
+      expect(j["settings.vendorCliSub"], f).toMatch(/codex.*API/); // codex: never "your own subscription"
+      expect(j["panel.workerHire"], f).not.toContain("Codex"); // cannot be hired yet
+    }
   });
 });
