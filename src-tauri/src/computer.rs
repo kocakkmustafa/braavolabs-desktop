@@ -1257,9 +1257,7 @@ pub mod host {
     pub fn key_event(press: crate::computer_keys::Press, down: bool) -> Result<CGEvent, String> {
         let e = CGEvent::new_keyboard_event(source()?, press.code, down).map_err(|_| "key event")?;
         e.set_flags(CGEventFlags::from_bits_truncate(press.flags));
-        if let Some(board) = press.board {
-            e.set_integer_value_field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE, i64::from(board));
-        }
+        e.set_integer_value_field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE, i64::from(press.board));
         Ok(e)
     }
 

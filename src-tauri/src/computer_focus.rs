@@ -55,7 +55,7 @@ pub fn background_key_refused(combo: &str) -> Option<&'static str> {
     if cmd && matches!(code, 48 | 50 | 4 | 46 | 49 | 12) {
         return Some("this key combination switches, hides or quits apps and is refused in background mode");
     }
-    if ctrl && (matches!(code, 123..=126) || matches!(code, 18..=23 | 25 | 26 | 28)) {
+    if place_moves_focus(flags, code) {
         return Some("this key combination changes spaces or mission control and is refused in background mode");
     }
     if ctrl && cmd && code == 3 {
@@ -65,6 +65,13 @@ pub fn background_key_refused(combo: &str) -> Option<&'static str> {
         return Some("this key combination opens a launcher and is refused in background mode");
     }
     None
+}
+
+/// ctrl with an arrow or a digit (spaces), cmd with the place of ` (next window): macOS takes these by the
+/// place of the key, not by its character.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn place_moves_focus(flags: u64, code: u16) -> bool {
+    flags & 0x0004_0000 != 0 && matches!(code, 123..=126 | 18..=23 | 25 | 26 | 28) || flags & 0x0010_0000 != 0 && code == 50
 }
 
 #[cfg(target_os = "macos")]
@@ -305,7 +312,7 @@ mod tests {
         let d = Deliver::begin(&target, "smoke", true, "key", Some("return")).expect("target running");
         let win = host::target_window(&target).expect("window"); let (x, y) = d.window_point(&target, Some(win.id), None, 40.0, 40.0).expect("window point");
         d.click(x, y, "click", || Ok(())).expect("click");
-        d.key(crate::computer_keys::Press::american("return").expect("known key")).expect("key");
+        d.key(crate::computer_keys::Press { flags: 0, code: 36, board: 40 }).expect("key"); // Return, on an American board
         d.scroll(x, y, 0, 10).expect("scroll");
         let after = host::frontmost().map(|f| f.0);
         println!("frontmost after: {after:?}");

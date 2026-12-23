@@ -58,7 +58,7 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
 /** Why nothing was released, for the user to read. "unknown": an earlier attempt of this effect began
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
-  | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard";
+  | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod";
 // The texts of src-tauri/src/computer_executor.rs, computer_dispatch.rs and computer_review.rs; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
@@ -84,6 +84,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["what would be done could not be shown on this computer", "unshown"],
   ["the window or the field changed since the approval", "moved"],
   ["this keyboard has no key for the approved combination", "keyboard"],
+  ["an input method is active, or macOS does not name the keyboard", "inputMethod"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
