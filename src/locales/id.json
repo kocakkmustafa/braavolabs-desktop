@@ -685,7 +685,7 @@
   "computer.trial.failed": "Aplikasi tidak dapat dimulai.",
   "computer.trial.place": "Hanya aplikasi di folder Developer Anda yang dapat dimulai, bukan lewat tautan atau folder tersembunyi.",
   "computer.trial.open": "Aplikasi ini sudah terbuka. Tutup dulu.",
-  "computer.trial.blocked": "Aplikasi ini tidak pernah boleh dikontrol, jadi tidak dapat diuji di sini.",
+  "computer.trial.blocked": "Aplikasi ini tidak pernah boleh dikendalikan, jadi tidak dapat diuji di sini.",
   "computer.outside.title": "Program di luar aplikasi ini",
   "computer.outside.note": "Program yang Anda tambahkan di sini dapat meminta untuk memakai Mac ini selama sesi Anda berjalan. Setiap permintaan membuka jendela sistem yang menyebut nama program, dan tidak ada yang terjadi sampai Anda mengizinkannya di sana. Program hanya dapat memakai aplikasi yang Anda izinkan di atas.",
   "computer.outside.steps": "Program juga dapat memulai tugas yang menunggu Mac ini. Tugas hanya berjalan setelah Anda menyetujuinya di ponsel.",

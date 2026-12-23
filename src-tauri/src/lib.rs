@@ -5274,6 +5274,9 @@ struct ComputerStatus {
     screen_recording: bool,
     apps: Vec<ComputerApp>,
     allow_apps: Vec<String>,
+    /// BIL-04: in the list only while its trial runs. The page must not send it back as the user's choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trial_app: Option<String>,
     session: Option<computer::SessionView>,
     /// BRA-459: what the driver can do on this OS, judged per OS.
     platform: computer_platform::Report,
@@ -5306,7 +5309,9 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
     let (generation, session) = state.0.lock().map(|slot| {
         (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
     }).unwrap_or_default();
-    let allow_apps = computer_allow(&app);
+    let (stored, driven) = (computer_allow_stored(&app), app.state::<trial::TrialState>().driven());
+    let trial_app = driven.filter(|t| !stored.contains(t));
+    let allow_apps = with_trial(stored, trial_app.clone());
     #[cfg(target_os = "macos")]
     {
         let apps = computer::host::running_apps()
@@ -5316,11 +5321,11 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session, platform: computer_platform::report(), external_source: true }
+        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, trial_app, session, platform: computer_platform::report(), external_source: true }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session, platform: computer_platform::report(), external_source: false }
+        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, trial_app, session, platform: computer_platform::report(), external_source: false }
     }
 }
 
@@ -5929,9 +5934,12 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
             let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
-            // A trial app by its process: by its id macOS could open another copy of it, which is not isolated.
-            let trial = worker_app.state::<trial::TrialState>().pid_of(&target);
-            if !background && !trial.map_or_else(|| host::bring_forward(&target), host::bring_forward_pid) {
+            // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
+            let forward = || Ok::<_, String>(match trial::tried_process(worker_app, &target)? {
+                Some(open) => open.is_some_and(host::bring_forward_pid),
+                None => host::bring_forward(&target),
+            });
+            if !background && !forward()? {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
             // Keys go to whatever has the focus, so the approved app must still have it: before the first

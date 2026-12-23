@@ -1191,6 +1191,37 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(w.calls).not.toContain("computer_executor_next");
     w.end();
   });
+  it("a first session can start for a trial while no app is allowed yet", async () => {
+    for (const available of [true, false]) {
+      const f = await setup();
+      vi.stubGlobal("localStorage", { getItem: (key: string) => (key === TRIAL ? "1" : null) });
+      const status = { ...structuredClone(f.state), allowApps: [], session: null };
+      const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), now: () => 5,
+        invoke: async (cmd: string) => cmd === "computer_status" ? structuredClone(status) : cmd === "app_trial_status" ? { available, network: false, run: null, ended: null } : null });
+      await pane.refresh();
+      const start = (pane.element as unknown as NodeStub).all().find(n => n.tag === "button" && n.textContent === makeT("en")("computer.start"))!;
+      expect(start.disabled).toBe(!available);
+      pane.dispose();
+      f.pane.dispose();
+    }
+  });
+  it("an app that is allowed only by its trial is never sent back as the user's choice", async () => {
+    const f = await setup();
+    const other = { bundleId: "com.example.other", name: "Other", blocked: null };
+    const demo = { bundleId: "com.acme.demo", name: "Demo", blocked: null };
+    const status = { ...structuredClone(f.state), apps: [...f.state.apps, other, demo], allowApps: [app.bundleId, demo.bundleId], trialApp: demo.bundleId };
+    const invoke = vi.fn(async (cmd: string, _args?: unknown) => cmd === "computer_status" ? structuredClone(status) : null);
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke, now: () => 5 });
+    await pane.refresh();
+    const boxes = (pane.element as unknown as NodeStub).all().filter(n => n.className === "cc-app").map(n => n.children[0]!);
+    const at = (i: number) => boxes[i]!;
+    expect([at(2).checked, at(2).disabled]).toEqual([true, true]);
+    at(1).checked = true;
+    at(1).handlers.get("change")!();
+    expect(invoke).toHaveBeenCalledWith("computer_set_allow", { apps: [app.bundleId, other.bundleId] });
+    pane.dispose();
+    f.pane.dispose();
+  });
   it.each([true, false])("the app trial is there only with its flag, and starts in the running session: %s", async (flag) => {
     const f = await setup();
     vi.stubGlobal("localStorage", { getItem: (key: string) => (flag && key === TRIAL ? "1" : null) });

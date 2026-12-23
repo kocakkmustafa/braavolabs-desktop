@@ -27,6 +27,8 @@ export interface TrialDeps {
   control: () => string | undefined;
   /** A trial began or ended: the allowed apps changed with it. */
   after: () => void;
+  /** This build can start a trial: known after the first answer. */
+  onAvailable?: () => void;
   now?: () => number;
 }
 /** While an app runs. Native decides when it ends; this only shows it. */
@@ -64,6 +66,7 @@ export function createTrialScreen(deps: TrialDeps) {
   let state: TrialStatus | undefined;
   let working = false;
   let disposed = false;
+  let reads = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
@@ -83,12 +86,15 @@ export function createTrialScreen(deps: TrialDeps) {
 
   async function read(): Promise<void> {
     clearTimeout(timer);
-    const before = state?.run?.bundleId;
+    const before = state;
     const next = trialStatus(await invoke("app_trial_status"));
     if (disposed) return;
     state = next;
     render();
-    if (before && !next.run) {
+    if (next.available && !before?.available) deps.onAvailable?.();
+    // macOS names a new app a moment after its start.
+    if (next.run && ++reads === 3) deps.after();
+    if (before?.run && !next.run) {
       if (next.ended) say(t(`computer.trial.ended.${next.ended}`));
       deps.after();
     }
@@ -96,12 +102,15 @@ export function createTrialScreen(deps: TrialDeps) {
   }
   const schedule = () => { clearTimeout(timer); if (!disposed) timer = setTimeout(() => { if (working) schedule(); else void read().catch(schedule); }, TRIAL_POLL_MS); };
 
-  const why = (e: unknown) => {
+  const why = (e: unknown, starting: boolean) => {
     const message = String(e instanceof Error ? e.message : e);
-    return t(`computer.trial.${/already open/.test(message) ? "open" : /Developer folder|symbolic link|hidden folders/.test(message) ? "place" : /cannot be controlled|driven only through/.test(message) ? "blocked" : "failed"}`);
+    if (!starting) return t("computer.failed");
+    return t(`computer.trial.${/session first|changed or expired/.test(message) ? "needSession" : /already open/.test(message) ? "open" : /Developer folder|symbolic link|hidden folders/.test(message) ? "place" : /cannot be controlled|driven only through/.test(message) ? "blocked" : "failed"}`);
   };
-  async function work(act: () => Promise<void>): Promise<void> {
+  async function work(act: () => Promise<void>, starting = false): Promise<void> {
     if (disposed || working) return;
+    const focused = document.activeElement;
+    const held = focused === start || focused === stop;
     working = true;
     say("");
     render();
@@ -112,20 +121,27 @@ export function createTrialScreen(deps: TrialDeps) {
     working = false;
     if (disposed) return;
     render();
-    if (failure !== undefined) say(why(failure), true);
+    // The pressed button is gone or was switched off meanwhile: the keyboard goes on at its place.
+    if (held) (state?.run ? stop : start).focus();
+    if (failure !== undefined) say(why(failure, starting), true);
   }
   const begin = () => work(async () => {
     const controlId = deps.control();
     if (!controlId) return;
     const run = await invoke("app_trial_start", { controlId, ts: now() });
-    if (run && !disposed) deps.after();
-  });
+    if (!run || disposed) return;
+    // Known from here on, so an app that closes before the next answer is still told about.
+    state = trialStatus({ ...state, run, ended: null });
+    reads = 0;
+    deps.after();
+  }, true);
   const end = () => work(async () => { await invoke("app_trial_stop"); });
   const setNetwork = (on: boolean) => work(async () => { await invoke("app_trial_network", { on, ts: now() }); });
 
   return {
     element: root,
     refresh: () => read().catch(() => undefined),
+    available: () => !!state?.available,
     /** The control session changed. */
     update: () => { if (state && !disposed) render(); },
     dispose: () => { disposed = true; clearTimeout(timer); },

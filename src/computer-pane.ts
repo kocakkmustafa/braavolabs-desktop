@@ -27,6 +27,8 @@ export interface ComputerStatus {
   screenRecording: boolean;
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
+  /** BIL-04: allowed only while its trial runs, not by the user's own list. */
+  trialApp?: string;
   session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean; readBehind?: boolean } | null;
   /** BIL-11: this host names an outside program in its dialog. */
   externalSource?: boolean;
@@ -246,17 +248,18 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const renderApps = (s: ComputerStatus) => {
     appsBox.replaceChildren(el("div", "rail-section-label", t("computer.apps")), el("p", "cp-hint", t("computer.appsNote")));
-    const allowed = desiredApps ?? new Set(s.allowApps);
+    const allowed = new Set([...(desiredApps ?? s.allowApps), ...(s.trialApp ? [s.trialApp] : [])]);
     const known = new Set(s.apps.map(a => a.bundleId));
     const rows = [...s.apps, ...s.allowApps.filter(id => !known.has(id)).map(id => ({ bundleId: id, name: id, blocked: null }))];
     for (const a of rows) {
       const label = el("label", "cc-app");
       const box = el("input") as HTMLInputElement;
-      box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked;
+      box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked || a.bundleId === s.trialApp;
       box.addEventListener("change", () => {
         if (disposed || state !== s || box.disabled || !appsBox.contains(box)) return;
         discardPreview();
         const next = new Set(desiredApps ?? allowed);
+        if (s.trialApp) next.delete(s.trialApp);
         if (box.checked) next.add(a.bundleId); else next.delete(a.bundleId);
         desiredApps = next;
         void saveApps();
@@ -307,10 +310,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const renderSession = (s: ComputerStatus) => {
     takeOver = undefined;
     sessionBox.replaceChildren();
-    const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
+    const permitted = s.accessibility && s.screenRecording;
+    // A trial needs a session first, and its app is in no list before that.
+    const ready = permitted && (s.allowApps.length > 0 || !!trial?.available());
     if (s.session && active(s.session)) {
       session.id = s.session.controlId ?? s.session.id;
-      review?.setActive(ready);
+      review?.setActive(permitted && s.allowApps.length > 0);
       session.readGranted = s.session.readGranted;
       session.readBehind = s.session.readBehind || undefined;
       sessionUntil = now() + s.session.remainingSecs * 1000;
@@ -775,6 +780,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // BIL-04: the app the agent builds. The flag only shows it; the native build switch is the barrier.
   if ((() => { try { return globalThis.localStorage?.getItem("bv.flags.appTrial") === "1"; } catch { return false; } })()) {
     trial = createTrialScreen({ t, invoke, now, after: () => void refresh(),
+      onAvailable: () => { if (state && !disposed && !active(state.session)) renderSession(state); },
       control: () => (state?.session && live() ? authority(state.session) : undefined) });
     root.append(trial.element);
     void trial.refresh();

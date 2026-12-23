@@ -65,6 +65,11 @@ impl TrialState {
         self.slot().run.as_ref().filter(|r| r.pid != 0 && r.bundle_id == bundle_id).map(|r| r.pid)
     }
 
+    /// The open process of an app that was ever tried: the trial itself, or the user's own copy.
+    fn open_process(&self, bundle_id: &str) -> Option<i32> {
+        self.pid_of(bundle_id).or_else(|| computer::host::pids_of(bundle_id).first().copied())
+    }
+
     /// Ends the run and waits until its process is gone.
     pub fn stop_and_wait(&self) {
         let until = Instant::now() + Duration::from_secs(5);
@@ -125,8 +130,37 @@ pub fn network_on(dir: &Path) -> bool {
     std::fs::read_to_string(setting(dir)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v["network"] == true)
 }
 
+fn stored(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(setting(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn store(dir: &Path, key: &str, value: serde_json::Value) -> Result<(), String> {
+    let mut all = stored(dir);
+    all.insert(key.into(), value);
+    crate::write_owner_only(&setting(dir), &serde_json::Value::from(all).to_string())
+}
+
 fn store_network(dir: &Path, on: bool) -> Result<(), String> {
-    crate::write_owner_only(&setting(dir), &serde_json::json!({ "network": on }).to_string())
+    store(dir, "network", on.into())
+}
+
+/// Every app that was ever tried here. It stays the agent's work, so Braavolabs never opens it itself.
+fn tried(dir: &Path) -> Vec<String> {
+    stored(dir).get("tried").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+/// Before the start: an app that cannot be remembered is not started.
+fn remember(dir: &Path, bundle_id: &str) -> Result<(), String> {
+    let mut all = tried(dir);
+    if all.iter().any(|t| t == bundle_id) { return Ok(()); }
+    all.push(bundle_id.into());
+    store(dir, "tried", all.into())
+}
+
+/// How an app may be brought to the front. `None`: it was never tried, so as any other app. `Some`: only
+/// this open process, never by its bundle id, because macOS would open a closed app without the sandbox.
+pub fn tried_process(trial: &TrialState, dir: &Path, bundle_id: &str) -> Option<Option<i32>> {
+    tried(dir).iter().any(|t| t == bundle_id).then(|| trial.open_process(bundle_id))
 }
 
 fn locale(app: &AppHandle) -> String {
@@ -162,7 +196,7 @@ fn session_of(state: &ComputerState, control_id: &str) -> Option<String> {
 }
 
 fn runs(state: &ComputerState, session: &str) -> bool {
-    state.0.lock().is_ok_and(|slot| slot.session.as_ref().is_some_and(|s| s.id == session))
+    state.0.lock().is_ok_and(|slot| slot.session.as_ref().is_some_and(|s| s.id == session && s.exhausted().is_none()))
 }
 
 /// One launch, right after the user's yes: a permit for exactly this bundle and network setting, in
@@ -207,6 +241,7 @@ pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, ts
     let (logger, id, control) = (app.clone(), target.bundle_id().to_string(), control_id.to_string());
     let started = tauri::async_runtime::spawn_blocking(move || {
         permit(&computer, &control, &target, network, Instant::now())?;
+        remember(&dir, target.bundle_id())?;
         let how = Launch { home, base: dir.join("app-trials"), network, limit: TRIAL_MAX };
         trial.launch(&target, how, move || runs(&computer, &session), move |end| audit(&logger, "ended", &format!("{id} · {}", end.word()), computer_dispatch::wall_ms()))
     }).await.map_err(|e| e.to_string())?;

@@ -69,8 +69,48 @@ fn stop_and_sign_out_end_it() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(trial.view(false).run.is_some());
     computer.retire();
+    assert!(!runs(&computer, "one"));
     until("the trial ends with the session", || trial.view(false).ended == Some("session"));
     assert_eq!(trial.view(false).run, None);
+}
+
+#[test]
+fn a_session_that_ran_out_holds_no_trial() {
+    let computer = controlled();
+    let session = session_of(&computer, "one").unwrap();
+    assert!(runs(&computer, &session));
+    computer.0.lock().unwrap().session.as_mut().unwrap().actions = computer::SESSION_MAX_ACTIONS;
+    assert!(!runs(&computer, &session), "it is still in its slot, but over");
+}
+
+#[test]
+fn a_tried_app_is_never_opened_again_by_its_id() {
+    let p = place();
+    let dir = p.base.as_path();
+    let app = host::check_app(&make_app(&p.home.join(host::FOLDER), "Demo", "com.acme.demo", ""), &p.home).unwrap();
+    let trial = TrialState::default();
+    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), None, "as any other app");
+    store_network(dir, true).unwrap();
+    remember(dir, app.bundle_id()).unwrap();
+    remember(dir, app.bundle_id()).unwrap();
+    assert_eq!(tried(dir), ["com.acme.demo"]);
+    assert!(network_on(dir), "the setting is kept");
+    store_network(dir, false).unwrap();
+    assert_eq!(tried_process(&trial, dir, "com.acme.other"), None);
+    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Some(None), "closed: nothing to bring forward");
+    let how = Launch { base: p.base.join("runs"), ..p.how(false, MINUTE) };
+    trial.launch(&app, how, || true, |_| ()).unwrap();
+    assert_eq!(tried_process(&trial, dir, "com.acme.demo"), Some(trial.pid_of("com.acme.demo")));
+    trial.stop_and_wait();
+    // Also after a restart of Braavolabs.
+    assert_eq!(tried_process(&TrialState::default(), dir, "com.acme.demo"), Some(None));
+}
+
+#[test]
+fn an_app_that_cannot_be_remembered_is_not_started() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(setting(dir.path())).unwrap();
+    assert!(remember(dir.path(), "com.acme.demo").is_err());
 }
 
 #[test]

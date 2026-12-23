@@ -19,11 +19,14 @@ that the platform signs. Driving the app (screenshots, clicks, typing) stays on 
   start is narrowed, not closed.
 - A valid bundle id that passes `computer::blocked_reason` (system and security apps, terminals, browsers,
   password managers, finance and identity apps and Braavolabs itself are refused). The id is what the app
-  says of itself, so an app that is already open under the same id must be closed first, and while another
-  copy with that id is open the trial cannot be driven.
+  says of itself, so an app that is already open under the same id must be closed first. While another copy
+  with that id is open, the trial does not allow it to be driven; a tick the user set themselves still counts.
 - One run at a time, at most 10 minutes. It belongs to the control session: Stop, a sign-out or a new
   session ends it, a takeover does not. The end kills the process group and then removes the private folders.
 - The app may be driven while it runs. It is not added to the user's own list of allowed apps.
+- An app that was tried once is never opened by Braavolabs afterwards, also not when the user ticked it: an
+  action brings only an open process of it to the front and otherwise fails. Its id is kept in `app-trial.json`;
+  without that entry the app is not started. A build without the switch does not read the file.
 
 ## What is isolated (enforced, with tests on a real bundle)
 - Environment: nothing is inherited. `HOME`, `TMPDIR` and the temporary and cache folders of macOS lead into

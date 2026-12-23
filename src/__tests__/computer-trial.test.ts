@@ -11,6 +11,7 @@ class NodeStub {
   constructor(readonly tag: string) {}
   append(...nodes: NodeStub[]) { this.children.push(...nodes); }
   setAttribute() {}
+  focus() { (document as unknown as { activeElement?: NodeStub }).activeElement = this; }
   addEventListener(name: string, fn: () => void) { this.handlers.set(name, fn); }
   /** What a person sees: nothing of a hidden part. */
   seen(): NodeStub[] { return this.hidden ? [] : [this, ...this.children.flatMap(n => n.seen())]; }
@@ -80,6 +81,43 @@ describe("trying the app the agent builds", () => {
     expect(s.after).toHaveBeenCalledTimes(2);
   });
 
+  it("tells about an app that closed before the first answer", async () => {
+    const s = setup();
+    s.act.app_trial_start = async () => { s.native.ended = "closed"; return { ...RUN }; };
+    await s.screen.refresh();
+    await s.press("computer.trial.start");
+    expect(s.text()).toContain("computer.trial.ended.closed");
+    expect(s.after).toHaveBeenCalledTimes(2);
+  });
+
+  it("the pane reads the name of the app once more after the start", async () => {
+    const s = setup();
+    await s.screen.refresh();
+    await s.press("computer.trial.start");
+    await vi.advanceTimersByTimeAsync(6 * TRIAL_POLL_MS);
+    expect(s.after).toHaveBeenCalledTimes(2);
+  });
+
+  it("the keyboard goes on at the button that took the place of the pressed one", async () => {
+    const s = setup();
+    await s.screen.refresh();
+    s.find("button", "computer.trial.start")!.focus();
+    await s.press("computer.trial.start");
+    expect(document.activeElement).toBe(s.find("button", "computer.trial.stop"));
+    await s.press("computer.trial.stop");
+    expect(document.activeElement).toBe(s.find("button", "computer.trial.start"));
+  });
+
+  it("a stop that fails is not called a failed start", async () => {
+    const s = setup();
+    await s.screen.refresh();
+    await s.press("computer.trial.start");
+    s.act.app_trial_stop = async () => { throw new Error("x"); };
+    await s.press("computer.trial.stop");
+    expect(s.text()).toContain("computer.failed");
+    expect(s.text()).not.toContain("computer.trial.failed");
+  });
+
   it("needs a control session", async () => {
     const s = setup();
     s.session.control = undefined;
@@ -120,6 +158,9 @@ describe("trying the app the agent builds", () => {
   it.each([
     ["the trial app must be inside the Developer folder of your home folder", "place"],
     ["a symbolic link cannot be a trial app", "place"],
+    ["hidden folders cannot hold a trial app", "place"],
+    ["computer control changed or expired", "needSession"],
+    ["start a computer-control session first", "needSession"],
     ["this app is already open; close it first", "open"],
     ["launch failed: x", "failed"],
   ])("says why it did not start: %s", async (message, key) => {

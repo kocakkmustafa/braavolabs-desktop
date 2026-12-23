@@ -67,6 +67,14 @@ pub fn clean_up(config: &std::path::Path) {
     }
 }
 
+/// How an action may bring this app to the front, see [`run::tried_process`].
+#[cfg(target_os = "macos")]
+pub fn tried_process(app: &AppHandle, bundle_id: &str) -> Result<Option<Option<i32>>, String> {
+    use tauri::Manager;
+    if !run::on() { return Ok(None); }
+    Ok(run::tried_process(&app.state::<TrialState>(), &crate::config_dir(app)?, bundle_id))
+}
+
 fn main_only(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != crate::MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     Ok(())
