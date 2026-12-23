@@ -1011,6 +1011,7 @@
   "computer.work.noField": "{app} hangi alanın etkin olduğunu bildirmiyor. Bu Mac’te hiçbir şey yapılmadı. Metnin yazılacağı alana tıklayın ve adımı yeniden başlatın.",
   "computer.work.password": "Bir parola alanı etkin. Görevler oraya asla yazmaz. Bu Mac’te hiçbir şey yapılmadı.",
   "computer.work.tooLong": "Pencerenin ya da alanın adı tam gösterilemeyecek kadar uzun. Bu Mac’te hiçbir şey yapılmadı.",
+  "computer.work.keyboard": "Bu Mac’te etkin olan klavyede onayladığınız tuş yok. Bu Mac’te hiçbir şey yapılmadı.",
   "computer.work.unshown": "Bu Mac size tam olarak ne yapılacağını gösteremedi, bu yüzden hiçbir şey yapılmadı.",
   "computer.work.moved": "Pencere ya da alan artık onayladığınız değil. Bu Mac’te hiçbir şey yapılmadı. Adımı yeniden başlatın.",
   "computer.work.reviewText": "Metin",

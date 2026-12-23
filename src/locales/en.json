@@ -1011,6 +1011,7 @@
   "computer.work.noField": "{app} does not say which field is active. Nothing was done on this Mac. Click the field the text belongs in and start the step again.",
   "computer.work.password": "A password field is active. Tasks never type there. Nothing was done on this Mac.",
   "computer.work.tooLong": "The names of the window or the field are too long to show in full. Nothing was done on this Mac.",
+  "computer.work.keyboard": "The keyboard that is active on this Mac has no key for what you approved. Nothing was done on this Mac.",
   "computer.work.unshown": "This Mac could not show you exactly what would be done, so nothing was done.",
   "computer.work.moved": "The window or the field is no longer the one you approved. Nothing was done on this Mac. Start the step again.",
   "computer.work.reviewText": "Text",

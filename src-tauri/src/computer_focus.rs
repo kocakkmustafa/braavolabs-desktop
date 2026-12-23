@@ -192,12 +192,10 @@ mod mac {
             })
         }
 
-        pub fn key(&self, flags: u64, code: u16) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::key(flags, code) };
+        pub fn key(&self, press: crate::computer_keys::Press) -> Result<(), String> {
+            let Deliver::Pid(bg) = self else { return host::key(press) };
             for down in [true, false] {
-                let e = CGEvent::new_keyboard_event(source()?, code, down).map_err(|_| "key event")?;
-                e.set_flags(CGEventFlags::from_bits_truncate(flags));
-                bg.post(&e)?;
+                bg.post(&host::key_event(press, down)?)?;
             }
             Ok(())
         }

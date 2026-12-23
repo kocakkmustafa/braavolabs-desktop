@@ -1011,6 +1011,7 @@
   "computer.work.noField": "{app} no indica qué campo está activo. No se hizo nada en este Mac. Haz clic en el campo donde va el texto y vuelve a iniciar el paso.",
   "computer.work.password": "Hay un campo de contraseña activo. Las tareas nunca escriben ahí. No se hizo nada en este Mac.",
   "computer.work.tooLong": "Los nombres de la ventana o del campo son demasiado largos para mostrarlos completos. No se hizo nada en este Mac.",
+  "computer.work.keyboard": "El teclado activo en este Mac no tiene una tecla para lo que aprobaste. No se hizo nada en este Mac.",
   "computer.work.unshown": "Este Mac no pudo mostrarte exactamente lo que se haría, así que no se hizo nada.",
   "computer.work.moved": "La ventana o el campo ya no es el que aprobaste. No se hizo nada en este Mac. Vuelve a iniciar el paso.",
   "computer.work.reviewText": "Texto",

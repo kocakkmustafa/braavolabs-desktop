@@ -1036,6 +1036,7 @@
   "computer.work.noField": "{app} nie podaje, które pole jest aktywne. Na tym Macu nic nie zrobiono. Kliknij pole, w którym ma się znaleźć tekst, i uruchom krok ponownie.",
   "computer.work.password": "Aktywne jest pole hasła. Zadania nigdy tam nie piszą. Na tym Macu nic nie zrobiono.",
   "computer.work.tooLong": "Nazwy okna lub pola są zbyt długie, aby pokazać je w całości. Na tym Macu nic nie zrobiono.",
+  "computer.work.keyboard": "Aktywna klawiatura na tym Macu nie ma klawisza dla tego, co zatwierdzono. Na tym Macu nic nie zrobiono.",
   "computer.work.unshown": "Ten Mac nie mógł pokazać dokładnie, co zostałoby zrobione, więc nic nie zrobiono.",
   "computer.work.moved": "Okno lub pole nie jest już tym, które zatwierdzono. Na tym Macu nic nie zrobiono. Uruchom krok ponownie.",
   "computer.work.reviewText": "Tekst",

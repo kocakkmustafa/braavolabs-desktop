@@ -88,6 +88,8 @@ mod computer;
 mod computer_dispatch;
 mod computer_executor;
 mod computer_focus;
+#[cfg(any(test, target_os = "macos"))]
+mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
 mod computer_platform;
@@ -5618,12 +5620,15 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
-                    let (flags, code) = computer::parse_combo(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
+                    let combo = value.as_deref().unwrap_or("");
+                    let american = computer_keys::Press::american(combo).ok_or("unknown key combination")?;
                     exact_place()?;
+                    // As late as possible: macOS can change the layout together with the window.
+                    let press = if signed { computer_keys::look_up(worker_app, combo)? } else { american };
                     current()?;
                     in_front()?;
                     begun.store(true, SeqCst);
-                    deliver.key(flags, code)?;
+                    deliver.key(press)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {

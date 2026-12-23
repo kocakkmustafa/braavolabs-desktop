@@ -19,6 +19,7 @@ pub const TOO_LONG: &str = "the names of the window and the field are too long t
 pub const UNSHOWN: &str = "what would be done could not be shown on this computer";
 /// The window or the field is another one than the person was shown.
 pub const MOVED: &str = "the window or the field changed since the approval";
+pub const NO_KEY: &str = "this keyboard has no key for the approved combination";
 
 /// The focused field as the app names it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -66,7 +67,8 @@ pub struct Place {
 }
 
 impl Place {
-    /// The server's limits. Nothing is cut to fit: what cannot be shown whole is not done.
+    /// The server's limits. Only macOS reads a place. Nothing is cut to fit: what cannot be shown whole is not done.
+    #[cfg(any(test, target_os = "macos"))]
     pub fn fits(self, op: &str) -> Result<Place, &'static str> {
         let within = |text: &str, max: usize| text.encode_utf16().count() <= max;
         match &self.field {
@@ -102,7 +104,7 @@ impl Place {
 /// sentences above, never what was typed.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
         _ => native.ends_with(" is no longer in front").then_some(MOVED),
@@ -135,10 +137,15 @@ pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     use crate::computer::host;
     let window = host::target_window(app).map_err(|_| NO_WINDOW)?;
     let app_name = host::running_apps().into_iter().find(|(id, _)| id == app).map(|(_, name)| name).unwrap_or_default();
-    let (field, element) = if op == "scroll" { (None, None) } else { host::focused_field(&window).map(|(field, element)| (field, Some(element)))? };
+    // A scroll goes to a window, keys go to a focus: each is named by its own title.
+    let (field, element, window_title) = if op == "scroll" {
+        (None, None, host::window_title(window.id))
+    } else {
+        host::focused_field(&window).map(|(field, element, title)| (field, Some(element), title))?
+    };
     let spot = Spot { pid: window.owner_pid, element, size: (window.width, window.height) };
     let field = field.map(|(role, label)| Field { role, label });
-    Place { app_name, window_id: window.id, window_title: host::window_title(window.id), field, spot }.fits(op)
+    Place { app_name, window_id: window.id, window_title, field, spot }.fits(op)
 }
 /// The place has the keyboard now. A scroll needs none: it goes to a point.
 #[cfg(target_os = "macos")]
@@ -209,7 +216,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_person_is_told_why_nothing_was_sent_in_fixed_words_only() {
-        for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), ("com.apple.Notes is no longer in front", Some(MOVED)),
+        for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), (NO_KEY, Some(NO_KEY)), ("com.apple.Notes is no longer in front", Some(MOVED)),
             ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), ("", None)] {
             assert_eq!(why(native), said, "{native}");
         }

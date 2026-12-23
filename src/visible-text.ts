@@ -6,15 +6,18 @@
 export interface Piece { text: string; mark: boolean }
 
 // Code points that show nothing, or change how others are shown: controls, spaces other than the
-// plain one, zero-width and joining signs, direction signs, variation selectors, tags, fillers.
+// plain one, zero-width and joining signs, direction signs, variation selectors, tags, fillers,
+// halves of pairs, private-use signs (a Mac program can read U+F700 to U+F8FF as arrow, delete and
+// function keys) and code points that are no characters.
 // Written out, because not every engine this runs on knows \p{...}. Pairs of first and last.
 const HIDDEN = [
   0x0, 0x1f, 0x7f, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680, 0x17b4, 0x17b5,
   0x180b, 0x180f, 0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000, 0x3164, 0x3164,
-  0xd800, 0xdfff, 0xfe00, 0xfe0f, 0xfeff, 0xfeff, 0xffa0, 0xffa0, 0xfff0, 0xfffc, 0x13430, 0x1343f, 0x1bca0, 0x1bca3,
-  0x1d159, 0x1d159, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff,
+  0xd800, 0xf8ff, 0xfdd0, 0xfdef, 0xfe00, 0xfe0f, 0xfeff, 0xfeff, 0xffa0, 0xffa0, 0xfff0, 0xfffc, 0x13430, 0x1343f, 0x1bca0, 0x1bca3,
+  0x1d159, 0x1d159, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff, 0xf0000, 0x10ffff,
 ];
 export const hidden = (code: number): boolean => {
+  if ((code & 0xfffe) === 0xfffe) return true; // the last two of every plane are no characters
   for (let i = 0; i < HIDDEN.length; i += 2) if (code >= HIDDEN[i] && code <= HIDDEN[i + 1]) return true;
   return false;
 };

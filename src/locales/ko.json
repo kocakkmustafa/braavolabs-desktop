@@ -1036,6 +1036,7 @@
   "computer.work.noField": "{app}이(가) 어느 입력란이 활성 상태인지 알려 주지 않습니다. 이 Mac에서는 아무것도 하지 않았습니다. 텍스트를 넣을 입력란을 클릭한 다음 단계를 다시 시작하세요.",
   "computer.work.password": "암호 입력란이 활성 상태입니다. 작업은 그곳에 절대 입력하지 않습니다. 이 Mac에서는 아무것도 하지 않았습니다.",
   "computer.work.tooLong": "창 또는 입력란의 이름이 너무 길어 전부 표시할 수 없습니다. 이 Mac에서는 아무것도 하지 않았습니다.",
+  "computer.work.keyboard": "이 Mac에서 활성화된 키보드에 승인한 키가 없습니다. 이 Mac에서는 아무것도 하지 않았습니다.",
   "computer.work.unshown": "이 Mac이 실행될 내용을 정확히 보여 줄 수 없어 아무것도 하지 않았습니다.",
   "computer.work.moved": "창 또는 입력란이 승인한 것과 다릅니다. 이 Mac에서는 아무것도 하지 않았습니다. 단계를 다시 시작하세요.",
   "computer.work.reviewText": "텍스트",

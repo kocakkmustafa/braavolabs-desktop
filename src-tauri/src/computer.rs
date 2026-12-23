@@ -85,7 +85,7 @@ pub fn deny_reason(app: Option<&str>, interact_kind: Option<&str>, value: Option
 }
 
 /// A combination of [`BLOCKED_KEYS`] in any spelling: order and letter case do not matter.
-fn key_blocked(combo: &str) -> bool {
+pub(crate) fn key_blocked(combo: &str) -> bool {
     let lower = combo.to_ascii_lowercase();
     BLOCKED_KEYS.contains(&lower.as_str()) || parse_combo(&lower).is_some_and(|keys| BLOCKED_KEYS.iter().any(|b| parse_combo(b) == Some(keys)))
 }
@@ -754,16 +754,20 @@ fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
     // A Tab or a line end can move the focus, so it is a part of its own: the check before the next
-    // part then sees where the rest would go.
+    // part then sees where the rest would go. macOS takes about 20 UTF-16 units of one event and drops
+    // the rest without a word, so a part has at most 16, and a character is never cut in two.
     let mut chunk = String::new();
+    let mut units = 0;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         chunk.push(c);
+        units += c.len_utf16();
         if c == '\r' && chars.peek() == Some(&'\n') {
             continue; // one line end, not two
         }
-        if c.is_control() || chunk.chars().count() == 16 || chars.peek().map_or(true, |next| next.is_control()) {
+        if c.is_control() || chars.peek().map_or(true, |next| next.is_control() || units + next.len_utf16() > 16) {
             current()?; // Keep each key-down/up pair together.
+            units = 0;
             send(&std::mem::take(&mut chunk))?;
         }
     }
@@ -778,6 +782,20 @@ fn a_tab_or_a_line_end_is_a_part_of_its_own() {
     let checks = std::cell::Cell::new(0);
     type_chunks("", || { checks.set(checks.get() + 1); Ok(()) }, |_| panic!("nothing to send")).unwrap();
     assert_eq!(checks.get(), 0);
+}
+
+#[test]
+fn no_part_is_longer_than_one_event_carries() {
+    let parts = |text: &str| {
+        let mut sent = Vec::new();
+        type_chunks(text, || Ok(()), |s| { sent.push(s.to_string()); Ok(()) }).unwrap();
+        assert_eq!(sent.concat(), text, "nothing is lost");
+        assert!(sent.iter().all(|s| s.encode_utf16().count() <= 16));
+        sent.iter().map(|s| s.chars().count()).collect::<Vec<_>>()
+    };
+    assert_eq!(parts(&"😀".repeat(20)), [8, 8, 4]);
+    assert_eq!(parts(&format!("a{}", "😀".repeat(8))), [8, 1], "15 units, a pair is not cut");
+    assert_eq!(parts(&"é".repeat(33)), [16, 16, 1]);
 }
 
 #[test]
@@ -987,8 +1005,9 @@ pub mod host {
         ax_value(sys.as_CFTypeRef(), "AXFocusedUIElement").map(crate::computer_review::Element)
     }
 
-    /// The role and label of a focused element, unless it is the window itself, and the element.
-    pub type Focus = (Option<(String, String)>, crate::computer_review::Element);
+    /// The role and label of a focused element, unless it is the window itself, the element, and the
+    /// title of the window it is in.
+    pub type Focus = (Option<(String, String)>, crate::computer_review::Element, String);
 
     /// The element that has the focus in the app of `window`, which need not be in front, with its role
     /// and label. No role and label: the window itself has the focus. An error when the app names no
@@ -1019,13 +1038,15 @@ pub mod host {
         if !near(at, (window.x, window.y)) || !near(size, (window.width, window.height)) {
             return Err(NO_WINDOW);
         }
+        // The title of the very window with the focus: another one of the same size can lie on top of it.
+        let title = ax_string(inside.as_CFTypeRef(), "AXTitle").unwrap_or_default();
         if itself {
-            return Ok((None, crate::computer_review::Element(focused)));
+            return Ok((None, crate::computer_review::Element(focused), title));
         }
         let named = |name: &str| ax_string(el, name).filter(|t| !t.trim().is_empty());
         let label = named("AXTitle").or_else(|| named("AXDescription")).or_else(|| named("AXPlaceholderValue")).unwrap_or_default();
         let role = named("AXRoleDescription").unwrap_or(role);
-        Ok((Some((role, label)), crate::computer_review::Element(focused)))
+        Ok((Some((role, label)), crate::computer_review::Element(focused), title))
     }
 
     /// The title of one window as the system knows it; empty when it has none.
@@ -1183,12 +1204,14 @@ pub mod host {
         };
         let mv = CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, p, CGMouseButton::Left).map_err(|_| "mouse event")?;
         current()?;
+        mv.set_flags(CGEventFlags::empty()); // not the keys the person holds at this moment
         mv.post(CGEventTapLocation::HID);
         let clicks = if kind == "double_click" { 2 } else { 1 };
         for n in 1..=clicks {
             current()?;
             for t in [down, up] {
                 let e = CGEvent::new_mouse_event(source()?, t, p, button).map_err(|_| "mouse event")?;
+                e.set_flags(CGEventFlags::empty());
                 e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n);
                 e.post(CGEventTapLocation::HID);
             }
@@ -1200,6 +1223,8 @@ pub mod host {
         super::type_chunks(text, current, |s| {
             for down in [true, false] {
                 let e = CGEvent::new_keyboard_event(source()?, 0, down).map_err(|_| "key event")?;
+                // A modifier the person holds now would turn the letters into shortcuts.
+                e.set_flags(CGEventFlags::empty());
                 e.set_string(s);
                 e.post(CGEventTapLocation::HID);
             }
@@ -1209,10 +1234,19 @@ pub mod host {
         })
     }
 
-    pub fn key(flags: u64, code: u16) -> Result<(), String> {
+    /// One key event of a press, on the kind of keyboard its place was looked up for.
+    pub fn key_event(press: crate::computer_keys::Press, down: bool) -> Result<CGEvent, String> {
+        let e = CGEvent::new_keyboard_event(source()?, press.code, down).map_err(|_| "key event")?;
+        e.set_flags(CGEventFlags::from_bits_truncate(press.flags));
+        if let Some(board) = press.board {
+            e.set_integer_value_field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE, i64::from(board));
+        }
+        Ok(e)
+    }
+
+    pub fn key(press: crate::computer_keys::Press) -> Result<(), String> {
         for down in [true, false] {
-            let e = CGEvent::new_keyboard_event(source()?, code, down).map_err(|_| "key event")?;
-            e.set_flags(CGEventFlags::from_bits_truncate(flags));
+            let e = key_event(press, down)?;
             e.post(CGEventTapLocation::HID);
         }
         Ok(())
@@ -1220,8 +1254,10 @@ pub mod host {
 
     pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
         let mv = CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, CGPoint::new(x, y), CGMouseButton::Left).map_err(|_| "mouse event")?;
+        mv.set_flags(CGEventFlags::empty());
         mv.post(CGEventTapLocation::HID);
         let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, -dy, -dx, 0).map_err(|_| "scroll event")?;
+        e.set_flags(CGEventFlags::empty());
         e.post(CGEventTapLocation::HID);
         Ok(())
     }
