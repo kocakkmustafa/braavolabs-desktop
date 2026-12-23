@@ -1014,6 +1014,7 @@
   "computer.work.noPicture": "Não há uma imagem recente de {app}. Nada foi feito neste Mac. Procure as tarefas novamente.",
   "computer.work.tooLong": "Os nomes da janela ou do campo são longos demais para aparecer por inteiro. Nada foi feito neste Mac.",
   "computer.work.keyboard": "O teclado ativo neste Mac não tem uma tecla para o que você aprovou. Nada foi feito neste Mac.",
+  "computer.work.inputMethod": "Um método de entrada, por exemplo para japonês ou chinês, está ativo neste Mac, ou o macOS não informou qual teclado está ativo. Mude para um teclado simples e peça de novo. Nada foi feito neste Mac.",
   "computer.work.unshown": "Este Mac não conseguiu mostrar exatamente o que seria feito, então nada foi feito.",
   "computer.work.moved": "A janela ou o campo não é mais o que você aprovou. Nada foi feito neste Mac. Inicie a etapa de novo.",
   "computer.work.reviewText": "Texto",

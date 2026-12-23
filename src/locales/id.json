@@ -1039,6 +1039,7 @@
   "computer.work.noPicture": "Tidak ada gambar terbaru dari {app}. Tidak ada yang dilakukan di Mac ini. Periksa tugas lagi.",
   "computer.work.tooLong": "Nama jendela atau kolom terlalu panjang untuk ditampilkan seluruhnya. Tidak ada yang dilakukan di Mac ini.",
   "computer.work.keyboard": "Papan ketik yang aktif di Mac ini tidak memiliki tombol untuk yang Anda setujui. Tidak ada yang dilakukan di Mac ini.",
+  "computer.work.inputMethod": "Metode input, misalnya untuk bahasa Jepang atau Tionghoa, sedang aktif di Mac ini, atau macOS tidak menyebutkan papan ketik yang aktif. Beralihlah ke papan ketik biasa lalu minta lagi. Tidak ada yang dilakukan di Mac ini.",
   "computer.work.unshown": "Mac ini tidak dapat menampilkan dengan tepat apa yang akan dilakukan, jadi tidak ada yang dilakukan.",
   "computer.work.moved": "Jendela atau kolom bukan lagi yang Anda setujui. Tidak ada yang dilakukan di Mac ini. Mulai lagi langkahnya.",
   "computer.work.reviewText": "Teks",
