@@ -1063,8 +1063,8 @@ describe("one supervised computer turn (synthetic only)", () => {
     // Native tells the main window what the phone was asked, before it hands anything over.
     let tell: (e: { payload: unknown }) => void = () => undefined;
     vi.stubGlobal("__TAURI__", { event: { listen: async (_name: string, on: typeof tell) => { tell = on; return () => { tell = () => undefined; }; } } });
-    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd) => {
-      if (cmd === "computer_status") return structuredClone(f.state);
+    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(async () => approved), invoke: async (cmd) => {
+      if (cmd === "computer_status") return over(cmd) ?? structuredClone(f.state);
       if (cmd !== "computer_executor_recover") calls.push(cmd);
       if (cmd === "computer_executor_next") tell({ payload: { kind: "computer.input.v1", app: other.bundleId, op: "type", value: "Milk\nBread", x: null, y: null, target: { appName: "Mail", windowId: 3, windowTitle: "New message", field: { role: "text area", label: "Body" } } } });
       const special = over(cmd);
@@ -1088,6 +1088,62 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.press("Start on this Mac");
     await w.shows("Done. The step was carried out once.");
     expect(w.calls).toEqual(["computer_executor_offers", "computer_executor_next", "computer_effect_arm", "computer_effect_apply"]);
+    w.end();
+  });
+  // BIL-02 f: a click an agent asked for.
+  async function clickPane(over: (cmd: string) => unknown = () => undefined) {
+    const mail = "com.example.mail";
+    const row = { runId: "r", stepId: "look", task: "Send the note", step: "Press send", app: mail, op: "look" };
+    let asked = false;
+    const w = await workPane([], cmd => {
+      const special = over(cmd);
+      if (special !== undefined) return special;
+      if (cmd === "computer_dispatch") return { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 };
+      if (cmd === "computer_executor_look") { asked = true; return { app: mail, x: 3, y: 4 }; }
+      if (cmd === "computer_executor_offers") return [asked ? { ...row, stepId: "click", op: "click" } : row];
+      return undefined;
+    });
+    w.f.state.session!.actions = 1;
+    w.press("Check for tasks");
+    await w.shows("One click in Mail.");
+    w.press("Start on this Mac");
+    return w;
+  }
+  it("takes its picture first for a click an agent asked for, then runs the click like any other", async () => {
+    const w = await clickPane();
+    await w.shows("Done. The step was carried out once.");
+    expect(w.calls).toEqual(["computer_executor_offers", "computer_dispatch", "computer_executor_look", "computer_executor_offers", "computer_executor_next", "computer_effect_arm", "computer_effect_apply"]);
+    w.end();
+  });
+  it("asks the phone nothing when there is no picture", async () => {
+    const w = await clickPane(cmd => (cmd === "computer_dispatch" ? { ok: false, error: "preview changed" } : undefined));
+    await w.shows("There is no fresh picture of Mail.");
+    expect(w.calls).not.toContain("computer_executor_look");
+    w.end();
+  });
+  it("says so when the pane was read again after the yes to the point, and ends the turn", async () => {
+    let lists = 0;
+    let slow = false; // the state asked for by the focus has not come yet
+    const second = deferred<unknown>();
+    const w = await clickPane(cmd => (slow && cmd === "computer_status" ? new Promise(() => {})
+      : cmd === "computer_executor_offers" && lists++ ? second.promise : undefined));
+    await wait(() => expect(lists).toBe(2));
+    slow = true;
+    w.f.focus();
+    second.resolve([{ runId: "r", stepId: "click", task: "Send the note", step: "Press send", app: "com.example.mail", op: "click" }]);
+    await w.shows("There is no fresh picture of Mail.");
+    expect(w.calls).toContain("computer_executor_stop");
+    expect(w.calls).not.toContain("computer_executor_next");
+    w.end();
+  });
+  it("Stop while the phone is asked about the point ends it before any click", async () => {
+    let lists = 0;
+    const w = await clickPane(cmd => (cmd === "computer_executor_offers" && lists++ ? [] : undefined)); // no yes yet
+    await w.shows("first whether 3, 4 in Mail is the right place");
+    void w.pane.stop();
+    await w.shows("Stopped. Nothing was done on this Mac.");
+    expect(w.calls).toContain("computer_executor_stop");
+    expect(w.calls).not.toContain("computer_executor_next");
     w.end();
   });
   it.each(["bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"])("shows no start screen without %s", async (flag) => {

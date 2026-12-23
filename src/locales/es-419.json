@@ -1036,6 +1036,8 @@
   "computer.work.noWindow": "No hay ninguna ventana de {app} abierta, así que no hay dónde hacerlo. No se hizo nada en este Mac. Abre la ventana y vuelve a iniciar el paso.",
   "computer.work.noField": "{app} no indica qué campo está activo. No se hizo nada en este Mac. Haz clic en el campo donde va el texto y vuelve a iniciar el paso.",
   "computer.work.password": "Hay un campo de contraseña activo. Las tareas nunca escriben ahí. No se hizo nada en este Mac.",
+  "computer.work.point": "Tu teléfono pregunta dos veces: primero si {x}, {y} en {app} es el lugar correcto y luego por el clic. Hasta entonces no pasa nada en esta Mac.",
+  "computer.work.noPicture": "No hay una imagen reciente de {app}. No se hizo nada en esta Mac. Vuelve a buscar tareas.",
   "computer.work.tooLong": "Los nombres de la ventana o del campo son demasiado largos para mostrarlos completos. No se hizo nada en este Mac.",
   "computer.work.keyboard": "El teclado activo en este Mac no tiene una tecla para lo que aprobaste. No se hizo nada en este Mac.",
   "computer.work.unshown": "Este Mac no pudo mostrarte exactamente lo que se haría, así que no se hizo nada.",

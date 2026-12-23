@@ -1036,6 +1036,8 @@
   "computer.work.noWindow": "{app} uygulamasının açık bir penceresi yok, bu yüzden adımın yapılacağı bir yer yok. Bu Mac’te hiçbir şey yapılmadı. Pencereyi açın ve adımı yeniden başlatın.",
   "computer.work.noField": "{app} hangi alanın etkin olduğunu bildirmiyor. Bu Mac’te hiçbir şey yapılmadı. Metnin yazılacağı alana tıklayın ve adımı yeniden başlatın.",
   "computer.work.password": "Bir parola alanı etkin. Görevler oraya asla yazmaz. Bu Mac’te hiçbir şey yapılmadı.",
+  "computer.work.point": "Telefonunuza iki kez sorulur: önce {app} içinde {x}, {y} noktasının doğru yer olup olmadığı, sonra tıklamanın kendisi. O zamana kadar bu Mac’te hiçbir şey olmaz.",
+  "computer.work.noPicture": "{app} uygulamasının yeni bir görüntüsü yok. Bu Mac’te hiçbir şey yapılmadı. Görevleri yeniden denetleyin.",
   "computer.work.tooLong": "Pencerenin ya da alanın adı tam gösterilemeyecek kadar uzun. Bu Mac’te hiçbir şey yapılmadı.",
   "computer.work.keyboard": "Bu Mac’te etkin olan klavyede onayladığınız tuş yok. Bu Mac’te hiçbir şey yapılmadı.",
   "computer.work.unshown": "Bu Mac size tam olarak ne yapılacağını gösteremedi, bu yüzden hiçbir şey yapılmadı.",

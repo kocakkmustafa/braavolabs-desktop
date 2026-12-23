@@ -10,7 +10,7 @@ OFF, twice:
 - In the page: the pane mounts this only with `bv.flags.computerExternal` = `1`. Without it the pane looks
   and works as before.
 - In native code: a build made without `BRAAVO_BIL11_EXTERNAL=1` in its environment refuses to make a key
-  and to listen, whatever a page asks for. No socket exists. A page cannot change this. Programs that are
+  and to listen, whatever a page asks for. No socket is opened. A page cannot change this. Programs that are
   already on the list can still be seen and removed.
 
 macOS only. To try it, build with `BRAAVO_BIL11_EXTERNAL=1` and set the page flag.
@@ -73,7 +73,7 @@ Example client: `scripts/external-computer-client.mjs`.
 
 `step` starts one step the platform already offers this computer (BIL-02, `docs/supervised-effects.md`). The
 program only names it. The phone's signed question has no place for the program, so this Mac asks first: the native
-dialog names the program, the app and the step. Allow there approves nothing, it only lets the step go to
+dialog names the program, the app and the step as the server offers it, once for its run. Allow there approves nothing, it only lets the step go to
 the phone. The approval is the phone's signature over exactly that step, checked in native code; the
 program's request is never an approval. When the program hangs up or the user stops, the question goes away. Available only when the
 computer effect flag is on too. An external action that is not such a step cannot be approved on the phone.

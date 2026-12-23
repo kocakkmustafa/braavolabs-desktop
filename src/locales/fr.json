@@ -1036,6 +1036,8 @@
   "computer.work.noWindow": "Aucune fenêtre de {app} n’est ouverte : il n’y a pas d’endroit où le faire. Rien n’a été fait sur ce Mac. Ouvrez la fenêtre et relancez l’étape.",
   "computer.work.noField": "{app} n’indique pas quel champ est actif. Rien n’a été fait sur ce Mac. Cliquez dans le champ prévu pour le texte et relancez l’étape.",
   "computer.work.password": "Un champ de mot de passe est actif. Les tâches n’y écrivent jamais. Rien n’a été fait sur ce Mac.",
+  "computer.work.point": "Votre téléphone demande deux fois : d’abord si {x}, {y} dans {app} est le bon endroit, puis pour le clic lui-même. D’ici là, rien ne se passe sur ce Mac.",
+  "computer.work.noPicture": "Il n’y a pas d’image récente de {app}. Rien n’a été fait sur ce Mac. Vérifiez à nouveau les tâches.",
   "computer.work.tooLong": "Les noms de la fenêtre ou du champ sont trop longs pour être affichés en entier. Rien n’a été fait sur ce Mac.",
   "computer.work.keyboard": "Le clavier actif sur ce Mac n’a pas de touche pour ce que vous avez approuvé. Rien n’a été fait sur ce Mac.",
   "computer.work.unshown": "Ce Mac n’a pas pu vous montrer exactement ce qui serait fait ; rien n’a donc été fait.",

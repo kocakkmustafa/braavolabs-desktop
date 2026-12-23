@@ -318,13 +318,49 @@ fn bound_phone(state: &ApiState, session: &NativeSession) -> Option<(Arc<()>, Va
     let Phase::Bound(hash, r) = &*phase else {
         return None;
     };
-    let body = json!({"relaySessionId":lease.relay,"surface":"desktop",
+    let body = json!({"relaySessionId":lease.relay,
         "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash});
     Some((lease.id.clone(), body))
 }
 /// BIL-02 d: whether [`ask_grant`] has a phone to ask now. Sends nothing.
 pub(in crate::api_proxy) fn phone_ready(state: &ApiState, session: &NativeSession) -> bool {
     bound_phone(state, session).is_some_and(|(id, _)| Permit { id, issue: false, route: None }.current(state))
+}
+/// Sends one question about an assignment to this owner session's one verified phone. `Err(true)`:
+/// nothing was sent. `Err(false)`: no answer that proves anything.
+async fn ask_phone(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    (assignment, question): (&str, &str),
+    extra: Value,
+) -> Result<reqwest::Response, bool> {
+    let (id, mut body) = bound_phone(state, session).ok_or(true)?;
+    if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        body.extend(extra);
+    }
+    let route = format!("{EXECUTOR}/assignments/{assignment}/{question}");
+    let permit = Permit {
+        id,
+        issue: false,
+        route: Some(route.clone()),
+    };
+    let p = Prepared {
+        pairing_id: None,
+        dir: dir.to_owned(),
+        base: session.base.clone(),
+        url: resolve_url(&session.base, &route).map_err(|_| true)?,
+        method: Method::POST,
+        norm: route,
+        epoch: session.epoch,
+    };
+    // 408 and 429 can come from a gateway after the request went through: they prove nothing.
+    let proves = |s: u16| (200..300).contains(&s) || ((400..500).contains(&s) && !matches!(s, 408 | 429));
+    post_once(state, &p, backend, &body, &permit)
+        .await
+        .filter(|r| proves(r.status().as_u16()))
+        .ok_or(false)
 }
 /// BIL-02 d: ask this owner session's one verified phone for the execution grant of an assignment's
 /// effect (contract `POST /assignments/:id/grant`). Asking grants nothing: the phone decides.
@@ -338,41 +374,41 @@ pub(in crate::api_proxy) async fn ask_grant(
     place: Option<&crate::computer_review::Place>,
 ) -> crate::computer_executor::Ask {
     use crate::computer_executor::Ask;
-    let Some((id, mut body)) = bound_phone(state, session) else {
-        return Ask::Refused;
-    };
-    body["requestId"] = json!(request);
+    let mut body = json!({"surface":"desktop","requestId":request});
     if let Some(place) = place {
         body["target"] = json!(place);
     }
-    let route = format!("{EXECUTOR}/assignments/{assignment}/grant");
-    let permit = Permit {
-        id,
-        issue: false,
-        route: Some(route.clone()),
-    };
-    let Ok(url) = resolve_url(&session.base, &route) else {
-        return Ask::Refused;
-    };
-    let p = Prepared {
-        pairing_id: None,
-        dir: dir.to_owned(),
-        base: session.base.clone(),
-        url,
-        method: Method::POST,
-        norm: route,
-        epoch: session.epoch,
-    };
-    match post_once(state, &p, backend, &body, &permit).await {
+    match ask_phone(state, dir, backend, session, (assignment, "grant"), body).await {
         // The phone was asked in any case: an answer that cannot be read has no review to show.
-        Some(r) if r.status().is_success() => Ask::Sent(sent_review(r).await.map(Box::new)),
-        // 408 and 429 can come from a gateway after the request went through: they prove nothing.
-        Some(r) if r.status().is_client_error() && !matches!(r.status().as_u16(), 408 | 429) => Ask::Refused,
-        _ => Ask::Unknown,
+        Ok(r) if r.status().is_success() => Ask::Sent(part(r, "review").await.map(Box::new)),
+        Ok(r) if r.status().as_u16() == 409 => match part::<String>(r, "error").await.as_deref() {
+            Some("review_too_long") => Ask::TooLong,
+            _ => Ask::Refused,
+        },
+        Ok(_) | Err(true) => Ask::Refused,
+        Err(false) => Ask::Unknown,
     }
 }
-/// The review in the server's answer. Private text: it is shown, never logged.
-async fn sent_review(mut response: reqwest::Response) -> Option<crate::computer_review::Review> {
+/// BIL-02 f: ask the same phone about the point an agent wants to click, on the capture this computer
+/// holds (contract `POST /assignments/:id/click`). A yes is no click.
+pub(in crate::api_proxy) async fn ask_click(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    assignment: &str,
+    request: &str,
+    shown: &crate::computer_executor::Shown,
+) -> Result<crate::computer_executor::Point, bool> {
+    let body = json!({"requestId":request,"preview":shown});
+    let r = ask_phone(state, dir, backend, session, (assignment, "click"), body).await?;
+    if !r.status().is_success() {
+        return Err(true);
+    }
+    part(r, "click").await.ok_or(false)
+}
+/// One part of the server's answer. A review is private text: it is shown, never logged.
+async fn part<T: serde::de::DeserializeOwned>(mut response: reqwest::Response, name: &str) -> Option<T> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if bytes.len() + chunk.len() > 65536 {
@@ -381,7 +417,7 @@ async fn sent_review(mut response: reqwest::Response) -> Option<crate::computer_
         bytes.extend_from_slice(&chunk);
     }
     let mut answer: Value = serde_json::from_slice(&bytes).ok()?;
-    serde_json::from_value(answer.get_mut("review")?.take()).ok()
+    serde_json::from_value(answer.get_mut(name)?.take()).ok()
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]

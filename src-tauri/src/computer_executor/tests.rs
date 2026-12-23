@@ -84,6 +84,11 @@ struct Book {
     /// What the user here was shown, and whether it could be.
     shown: Vec<Review>,
     can_show: bool,
+    /// The kind of the offered step, the capture held here, and what the server says to a click's question.
+    op: &'static str,
+    capture: Result<Shown, &'static str>,
+    point: Result<Point, bool>,
+    pointed: Vec<Shown>,
 }
 
 struct Server {
@@ -149,7 +154,7 @@ impl Server {
                 None => no,
             },
             "offers" => (200, json!({ "offers": [{ "runId": v.get("runId").cloned().unwrap_or(json!(RUN)), "stepId": STEP, "attempt": b.attempt, "sessionId": SESSION, "revision": b.revision,
-                "about": { "task": "Weekly notes", "step": "Write", "effect": { "app": "com.apple.Notes", "op": "click" } } }] })),
+                "about": { "task": "Weekly notes", "step": "Write", "effect": { "app": "com.apple.Notes", "op": b.op } } }] })),
             "claim" => {
                 let c = v["connectionId"].clone();
                 if b.connection.is_some() || !self.checks(b, "claim", &[c.clone(), json!(RUN), json!(STEP), json!(b.attempt), json!(SESSION), json!(b.revision)], v) {
@@ -295,6 +300,18 @@ impl Port for Server {
         }
         Box::pin(async move { out })
     }
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Point, bool>> {
+        assert_eq!(assignment, ASSIGNMENT);
+        let mut b = lock(&self.book);
+        assert!(dispatch::is_uuid(request) && !b.used.contains(&request.to_owned()) && b.sequence > 0);
+        b.used.push(request.into());
+        b.pointed.push(shown.clone());
+        let out = b.point.clone();
+        Box::pin(async move { out })
+    }
+    fn capture(&self, _app: &str) -> Result<Shown, &'static str> {
+        lock(&self.book).capture.clone()
+    }
     fn place(&self, _app: &str, op: &str) -> Result<Place, &'static str> {
         lock(&self.book).place.clone().and_then(|p| Place { field: p.field.filter(|_| op != "scroll"), ..p }.fits(op))
     }
@@ -319,6 +336,10 @@ fn chosen() -> Chosen {
     Chosen { run_id: RUN.into(), step_id: STEP.into(), app: "com.apple.Notes".into(), op: "click".into(), step: "Write".into() }
 }
 
+fn captured() -> Shown {
+    Shown { computer_session_id: "control".into(), window_id: 3, window_title: "Shopping list".into(), revision: 7, png_sha256: "c".repeat(64), points_width: 64, points_height: 48, age_ms: 5_000 }
+}
+
 /// A line end, a tab and a character nobody sees.
 const TEXT: &str = "Merhaba\r\n\tson\u{200b}";
 
@@ -334,6 +355,7 @@ impl Desk {
         let book = Book {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
             place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
+            op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![],
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
         let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
@@ -341,6 +363,12 @@ impl Desk {
     }
     async fn start(&self, chosen: Chosen) -> Result<Released, &'static str> {
         self.state.acquire(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), self.dir.path(), Wanted { chosen, since: self.state.now() }).await
+    }
+    /// The step an agent asked for: a click whose point nobody has seen yet.
+    async fn look(&self) -> Result<Point, &'static str> {
+        lock(&self.server.book).op = LOOK;
+        let want = Wanted { chosen: Chosen { op: LOOK.into(), ..chosen() }, since: self.state.now() };
+        self.state.look(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), want).await
     }
     async fn next(&self) -> Result<Released, &'static str> {
         self.start(chosen()).await
@@ -1003,7 +1031,14 @@ fn an_outcome_of_another_computer_stays_on_disk() {
 fn the_commands_keep_their_order() {
     let lib = include_str!("../lib.rs").replace("\r\n", "\n");
     let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_owned();
-    for (from, to) in [("\nasync fn computer_executor_next(", "\nfn computer_executor_stop("), ("\nasync fn computer_executor_recover(", "\nfn computer_effect_disarm("),
+    let start = part("\nfn executor_start(", "\n}\n");
+    let order = ["MAIN_WINDOW_LABEL", "PINNED.is_empty()", "accessibility_granted()", "in_control(&control_id)", "make_backend("].map(|s| start.find(s).expect(s));
+    assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
+    for command in ["next", "look"] {
+        let body = part(&format!("\nasync fn computer_executor_{command}("), "\n}\n");
+        assert!(body.find("executor.now()").unwrap() < body.find("executor_start(").unwrap() && !body.contains("make_backend("));
+    }
+    for (from, to) in [("\nfn executor_start(", "\nfn computer_executor_stop("), ("\nasync fn computer_executor_recover(", "\nfn computer_effect_disarm("),
         ("\nasync fn computer_executor_offers(", "\nasync fn computer_executor_forget("), ("\nasync fn computer_executor_forget(", "\nfn computer_executor_stop(")] {
         let body = part(from, to);
         let pins = body.find("PINNED.is_empty()").unwrap();
@@ -1135,6 +1170,88 @@ fn forgetting_first_delivers_what_can_be_delivered_and_drops_the_rest() {
         assert_eq!(d.finish("applied").await, Some(Settled::Unknown));
         d.server.fault("close", Dropped);
         assert_eq!((d.forget().await, d.pending()), (Ok(key::Forgotten::Unconfirmed), 0));
+    });
+}
+
+#[test]
+fn a_click_an_agent_asked_for_names_its_capture_and_then_waits_for_the_click_step() {
+    run(|| async {
+        let d = Desk::new();
+        assert_eq!(d.look().await, Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }));
+        assert_eq!(lock(&d.server.book).pointed, [captured()]);
+        assert!(d.state.held().is_none() && d.begin().is_err(), "a look carries no work");
+        let d = Desk::new();
+        d.look().await.unwrap();
+        // The lease is kept while the phone decides, and no work is read for a look.
+        wait(20_000).await;
+        assert!(d.server.count("report") > 3 && d.server.count("fetch") == 0 && lock(&d.server.book).asks == 0);
+        // Another run waits its turn; the click that follows in this run does not.
+        assert_eq!(d.start(Chosen { run_id: "run_2".into(), ..chosen() }).await.unwrap_err(), BUSY);
+        {
+            let mut b = lock(&d.server.book); // the yes ended the look: its next step is offered
+            (b.op, b.connection, b.sequence) = ("click", None, 0);
+        }
+        assert!(d.next().await.is_ok());
+        assert_eq!((d.server.count("claim"), lock(&d.server.book).asks), (2, 1), "the click has its own question");
+    });
+}
+
+#[test]
+fn a_look_ends_with_its_capture_and_with_stop() {
+    run(|| async {
+        for stop in [false, true] {
+            let d = Desk::new();
+            d.look().await.unwrap();
+            if stop {
+                d.state.stop();
+            } else {
+                wait(55_000).await; // the capture was 5 s old
+            }
+            wait(1_000).await;
+            let beats = d.server.count("report");
+            wait(20_000).await;
+            assert_eq!(d.server.count("report"), beats);
+            lock(&d.server.book).connection = None;
+            assert!(!d.state.current().is_some_and(|t| !t.over()), "the next step can start");
+        }
+    });
+}
+
+#[test]
+fn a_point_nobody_can_be_asked_about_ends_the_look() {
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).capture = Err(NO_CAPTURE);
+        assert_eq!(d.look().await.unwrap_err(), NO_CAPTURE);
+        assert!(d.server.kinds().is_empty() && lock(&d.store.0).is_empty(), "nothing was claimed");
+        let other = Point { app: "com.apple.Mail".into(), x: 3, y: 4 };
+        for (answer, asked, why) in [(Err(true), 3, "the server refused the question"), (Err(false), 1, UNSHOWN), (Ok(other), 1, UNSHOWN)] {
+            let d = Desk::new();
+            lock(&d.server.book).point = answer;
+            assert_eq!(d.look().await.unwrap_err(), why);
+            assert_eq!(lock(&d.server.book).pointed.len(), asked);
+            let beats = d.server.count("report");
+            wait(20_000).await;
+            assert_eq!(d.server.count("report"), beats, "the lease ends with it");
+        }
+        // Neither command takes the other's step.
+        let d = Desk::new();
+        assert_eq!(d.start(Chosen { op: LOOK.into(), ..chosen() }).await.unwrap_err(), "bad step");
+        let want = Wanted { chosen: chosen(), since: 0 };
+        assert_eq!(d.state.look(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), want).await.unwrap_err(), "bad step");
+        let want = Wanted { chosen: Chosen { op: LOOK.into(), ..chosen() }, since: 0 };
+        assert_eq!(d.state.look(&[], &d.store, owner(), d.server.clone(), want).await.unwrap_err(), dispatch::NO_PIN);
+        assert!(d.server.kinds().is_empty());
+    });
+}
+
+#[test]
+fn a_review_too_long_for_the_phone_ends_the_asking() {
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).before = vec![Ask::Refused, Ask::TooLong];
+        assert_eq!(d.typing().await.unwrap_err(), TOO_LONG);
+        assert_eq!(lock(&d.server.book).asks, 2);
     });
 }
 

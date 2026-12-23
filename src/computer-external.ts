@@ -175,6 +175,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     const app: TargetApp = { bundleId: req.app.bundleId };
     if (req.action.op === "step") {
       const blocked = blockedReason(app);
+      if (blocked) pauseUntil.set(who, deps.now() + COOLDOWN_MS);
       if (blocked) return refuse(req.requestId, "blocked", blocked, who);
       if (!deps.signedStep) return refuse(req.requestId, "off", "steps approved on the phone are off", who);
       busy = true;

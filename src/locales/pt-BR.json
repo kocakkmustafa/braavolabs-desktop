@@ -1036,6 +1036,8 @@
   "computer.work.noWindow": "Nenhuma janela de {app} está aberta, então não há onde fazer isto. Nada foi feito neste Mac. Abra a janela e inicie a etapa de novo.",
   "computer.work.noField": "{app} não informa qual campo está ativo. Nada foi feito neste Mac. Clique no campo em que o texto deve entrar e inicie a etapa de novo.",
   "computer.work.password": "Um campo de senha está ativo. As tarefas nunca digitam ali. Nada foi feito neste Mac.",
+  "computer.work.point": "Seu telefone pergunta duas vezes: primeiro se {x}, {y} em {app} é o lugar certo, depois pelo clique em si. Até lá, nada acontece neste Mac.",
+  "computer.work.noPicture": "Não há uma imagem recente de {app}. Nada foi feito neste Mac. Procure as tarefas novamente.",
   "computer.work.tooLong": "Os nomes da janela ou do campo são longos demais para aparecer por inteiro. Nada foi feito neste Mac.",
   "computer.work.keyboard": "O teclado ativo neste Mac não tem uma tecla para o que você aprovou. Nada foi feito neste Mac.",
   "computer.work.unshown": "Este Mac não conseguiu mostrar exatamente o que seria feito, então nada foi feito.",

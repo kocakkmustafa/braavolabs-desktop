@@ -1930,19 +1930,14 @@ async fn confirm_outside(app: &AppHandle, window: &tauri::WebviewWindow, enforce
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
     let text = |key| native_presentation::message(&locale, key);
-    computer_external::question::show(window, computer_external::question::Words {
+    // Dropped with this future, and then the question leaves the screen: timed out, or taken back.
+    let _question = computer_external::question::show(window, computer_external::question::Words {
         title: text("title").into(),
         text: format!("{}\n\n{}\n\n{}", text("intro"), native_presentation::body(&locale, enforced_body), text("question")),
         allow: text("Allow").into(),
         deny: text("Deny").into(),
     }, tx);
-    match tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await {
-        Ok(answer) => answer.unwrap_or(false),
-        Err(_) => {
-            dismiss_approval_sheet(window);
-            false
-        }
-    }
+    matches!(tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await, Ok(Ok(true)))
 }
 
 #[tauri::command]
@@ -6222,6 +6217,12 @@ impl ComputerState {
         self.0.lock().is_ok_and(|slot| slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == control_id && s.exhausted().is_none()))
     }
 
+    /// The capture of `app` a click in this control session could still use.
+    fn shown(&self, control_id: &str, app: &str) -> Option<computer_executor::Shown> {
+        let slot = self.0.lock().ok()?;
+        slot.session.as_ref().filter(|s| !s.manual && s.control_id == control_id && s.exhausted().is_none())?.shown(app)
+    }
+
     fn arm_effect(&self, verifier: SpendVerifier<'_>, input: &EffectInput) -> Result<(), String> {
         if !matches!(input.op.as_str(), "click" | "type" | "key" | "scroll") {
             return Err("unsupported supervised effect".into());
@@ -6323,6 +6324,20 @@ impl computer_executor::Port for ExecutorPort {
             api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request, place).await
         })
     }
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a computer_executor::Shown) -> computer_executor::Later<'a, Result<computer_executor::Point, bool>> {
+        Box::pin(async move {
+            let dir = config_dir(&self.app).map_err(|_| true)?;
+            let backend = make_backend(&dir);
+            api_proxy::executor_ask_click(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request, shown).await
+        })
+    }
+    fn capture(&self, app: &str) -> Result<computer_executor::Shown, &'static str> {
+        let shown = self.control.as_ref().and_then(|id| self.app.state::<ComputerState>().shown(id, app)).ok_or(computer_executor::NO_CAPTURE)?;
+        // Named like the window of a scroll. Another window in front is not the one in the picture.
+        let place = computer_review::place(app, "scroll")?;
+        if place.window_id != shown.window_id { return Err(computer_review::MOVED); }
+        Ok(computer_executor::Shown { window_title: place.window_title, ..shown })
+    }
     fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
         computer_review::place(app, op)
     }
@@ -6359,9 +6374,16 @@ async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, st
     };
     audit("asked");
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); } // nobody is asked for nothing
+    // The question shows what the server offers, not what the page says of it.
+    {
+        let dir = config_dir(&app)?;
+        let backend = make_backend(&dir);
+        let (_, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+        let offered = computer_executor::waiting(computer_dispatch::PINNED, &*port).await.map_err(String::from)?;
+        if !offered.iter().any(|o| o.is(&step)) { return Err("this step is not offered to a computer".into()); }
+    }
     let wanted = || outside.is_open(&call) && executor.now() == since && state.in_control(&control_id);
     let answer = computer_external::while_wanted(native_confirm(&app, Some(&window), &question), wanted).await;
-    if answer.is_none() { dismiss_approval_sheet(&window); }
     let passed = answer == Some(true) && outside.pass(&call, &step.run_id, &step.app);
     audit(if passed { "passed to the phone" } else { "rejected" });
     if passed { Ok(()) } else { Err(if answer == Some(false) { "the user said no on this computer" } else { "stopped" }.into()) }
@@ -6379,8 +6401,28 @@ fn outside_step(app: &AppHandle, source: Option<&computer::ExternalSource>, step
 #[tauri::command]
 async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, step: computer_executor::Chosen, external_source: Option<computer::ExternalSource>) -> Result<computer_executor::Released, String> {
     let since = executor.now(); // before anything slow: a Stop from here on counts
+    let (dir, backend, owner, port) = executor_start(&app, &window, &state, control_id)?;
+    // From here on the step may be done, and a program that is cut off is told so.
+    if outside_step(&app, external_source.as_ref(), &step)?.is_some_and(|call| !app.state::<computer_external::ExternalState>().begin(&call)) { return Err("invalid request from outside this app".into()); }
+    let want = computer_executor::Wanted { chosen: step, since };
+    executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
+}
+
+/// Claim a click an agent asked for and ask the phone about its point on the picture taken here.
+#[tauri::command]
+async fn computer_executor_look(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, ComputerState>, executor: State<'_, computer_executor::ExecutorState>, control_id: String, step: computer_executor::Chosen, external_source: Option<computer::ExternalSource>) -> Result<computer_executor::Point, String> {
+    let since = executor.now();
+    let (_, backend, owner, port) = executor_start(&app, &window, &state, control_id)?;
+    outside_step(&app, external_source.as_ref(), &step)?; // the phone is asked here already
+    let want = computer_executor::Wanted { chosen: step, since };
+    executor.look(computer_dispatch::PINNED, backend.as_ref(), owner, port, want).await.map_err(String::from)
+}
+
+type ExecutorStart = (std::path::PathBuf, Box<dyn SecretBackend>, computer_executor::key::Owner, std::sync::Arc<ExecutorPort>);
+
+/// What has to hold before a step is claimed for this computer.
+fn executor_start(app: &AppHandle, window: &tauri::WebviewWindow, state: &ComputerState, control_id: String) -> Result<ExecutorStart, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    let outside_call = outside_step(&app, external_source.as_ref(), &step)?;
     // First of all: without a pinned key no secret is read and nothing is sent.
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
     // Never take an attempt this computer could not carry out.
@@ -6390,13 +6432,10 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     let able = false;
     if !able { return Err("computer permissions are not granted".into()); }
     if !state.in_control(&control_id) { return Err("computer control changed or expired".into()); }
-    let dir = config_dir(&app)?;
+    let dir = config_dir(app)?;
     let backend = make_backend(&dir);
-    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id))?;
-    // From here on the step may be done, and a program that is cut off is told so.
-    if outside_call.is_some_and(|call| !app.state::<computer_external::ExternalState>().begin(&call)) { return Err("invalid request from outside this app".into()); }
-    let want = computer_executor::Wanted { chosen: step, since };
-    executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
+    let (owner, port) = executor_port(app, &dir, backend.as_ref(), Some(control_id))?;
+    Ok((dir, backend, owner, port))
 }
 
 /// The steps that wait for a computer, for the user to start one here.
@@ -6606,6 +6645,7 @@ pub fn run() {
             computer_effect_disarm,
             computer_effect_apply,
             computer_executor_next,
+            computer_executor_look,
             computer_executor_offers,
             computer_executor_forget,
             computer_executor_stop,

@@ -4,6 +4,7 @@
 
 use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSString};
+use std::{cell::RefCell, collections::HashMap, sync::atomic::{AtomicU64, Ordering::SeqCst}};
 use tokio::sync::oneshot;
 
 pub struct Words {
@@ -25,8 +26,30 @@ fn allowed(response: NSModalResponse) -> bool {
     response == NSAlertSecondButtonReturn
 }
 
+thread_local! {
+    /// How to end each open question. Only the main thread has any.
+    static OPEN: RefCell<HashMap<u64, Box<dyn Fn()>>> = RefCell::default();
+}
+
+/// The question on the screen, or waiting behind another one. It goes away with this value, and no
+/// other sheet of the window does.
+pub struct Question(tauri::WebviewWindow, u64);
+impl Drop for Question {
+    fn drop(&mut self) {
+        let id = self.1;
+        let _ = self.0.run_on_main_thread(move || {
+            let end = OPEN.with_borrow_mut(|open| open.remove(&id)); // the end comes back to OPEN
+            if let Some(end) = end {
+                end();
+            }
+        });
+    }
+}
+
 /// When the question cannot be shown, `answer` is dropped, and that is a no.
-pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender<bool>) {
+pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender<bool>) -> Question {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, SeqCst);
     let owned = window.clone();
     let _ = window.run_on_main_thread(move || {
         let (Some(mtm), Ok(ptr)) = (MainThreadMarker::new(), owned.ns_window()) else { return };
@@ -40,15 +63,24 @@ pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender
             alert.addButtonWithTitle(&NSString::from_str(button));
         }
         let answer = std::cell::Cell::new(Some(answer));
-        let kept = alert.clone(); // as long as the question is open
         let done = block2::RcBlock::new(move |response: NSModalResponse| {
-            let _ = &kept;
+            OPEN.with_borrow_mut(|open| open.remove(&id));
             if let Some(answer) = answer.take() {
                 let _ = answer.send(allowed(response));
             }
         });
         alert.beginSheetModalForWindow_completionHandler(parent, Some(&done));
+        let window = owned.clone();
+        let end = move || {
+            if let Ok(ptr) = window.ns_window() {
+                // SAFETY: as above.
+                let parent: &NSWindow = unsafe { &*ptr.cast() };
+                parent.endSheet(&alert.window());
+            }
+        };
+        OPEN.with_borrow_mut(|open| open.insert(id, Box::new(end)));
     });
+    Question(window.clone(), id)
 }
 
 #[cfg(test)]

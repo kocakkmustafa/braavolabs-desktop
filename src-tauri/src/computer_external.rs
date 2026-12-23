@@ -44,8 +44,8 @@ mod host;
 pub mod question;
 
 /// What the Mac asks before a step an outside program named goes to the phone: the signed question
-/// there has no place for the program. The text of the step is the server's; what does not match its
-/// offer is refused later.
+/// there has no place for the program. The caller has compared the step with the server's
+/// offer.
 pub fn step_text(source: &crate::computer::ExternalSource, step: &crate::computer_executor::Chosen) -> Result<String, String> {
     let name: String = crate::sanitize_field(&step.step).chars().filter(|c| !crate::unseen(*c)).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -204,6 +204,9 @@ mod tests {
             "App: com.apple.Notes", "Do: type", "Step: Write Action: none"]);
         assert!(step_text(&source(), &step("com.apple.Notes", "look", "a")).unwrap().contains("\nDo: click\n"));
         assert!(crate::from_outside(&text), "Deny is the default");
+        let offer = crate::computer_executor::Waiting { run_id: "run_1".into(), step_id: "step_1".into(), task: "t".into(), step: "a".into(), app: Some("b.c".into()), op: Some("key".into()) };
+        assert!(offer.is(&step("b.c", "key", "a")));
+        assert!(!offer.is(&step("b.c", "key", "b")) && !offer.is(&step("b.d", "key", "a")) && !offer.is(&step("b.c", "type", "a")));
         for bad in [step("com.apple.Notes", "type", ""), step("com.apple.Notes", "type", "\u{200b}"), step("", "type", "a"), step("a\nb", "type", "a"),
             step("com.apple.Notes", "drag", "a"), step("com.apple.Notes", "type", &"ab ".repeat(crate::DIALOG_MAX_CHARS))] {
             assert!(step_text(&source(), &bad).is_err(), "{bad:?}");
@@ -230,9 +233,10 @@ mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let body = |name: &str| lib.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
         for (name, order) in [
-            ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "step_text(", "PINNED.is_empty()", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
+            ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "step_text(", "PINNED.is_empty()", "computer_executor::waiting(", ".is(&step)", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
             ("\nfn outside_step(", &["return Ok(None)", "outside.open(source)", "outside.passed(call, &step.run_id, &step.app)"][..]),
             ("\nasync fn computer_executor_next(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?", ".begin(&call)", "executor.acquire("][..]),
+            ("\nasync fn computer_executor_look(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?;", "executor.look("][..]),
         ] {
             let body = body(name);
             let at: Vec<_> = order.iter().map(|s| body.find(s).unwrap_or_else(|| panic!("{name} {s}"))).collect();

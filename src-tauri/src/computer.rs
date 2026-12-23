@@ -294,6 +294,16 @@ impl Session {
         }
         Ok(frame)
     }
+    /// The pane's own capture of `app` that [`Session::take_preview`] would still take, as the platform
+    /// names it, without its window title. It stays where it is.
+    pub fn shown(&self, app: &str) -> Option<crate::computer_executor::Shown> {
+        let frame = self.preview.as_ref().filter(|f| f.app == app && self.read_granted && self.capture_source.is_none())?;
+        let age = Some(frame.captured.elapsed()).filter(|age| *age < Duration::from_secs(60))?;
+        Some(crate::computer_executor::Shown {
+            computer_session_id: self.control_id.clone(), window_id: self.shot_window?, window_title: String::new(), revision: self.revision(), png_sha256: frame.picture.clone()?,
+            points_width: frame.size.0.round() as u32, points_height: frame.size.1.round() as u32, age_ms: age.as_millis() as u64,
+        })
+    }
     /// Remember the window of the last screenshot (None after a failed one).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
     pub fn bind_screenshot(&mut self, window: Option<u32>) {
@@ -1304,7 +1314,14 @@ mod tests {
         two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), picture: None, place: None });
         assert!(two.take_preview("notes", Some(&first.to_string())).is_err());
         let own = two.revision().to_string();
+        // What the platform is told is the capture a click would take, and telling it does not spend it.
+        assert_eq!(two.shown("notes"), None, "no picture, no question");
+        two.preview.as_mut().unwrap().picture = Some("c".repeat(64));
+        let shown = two.shown("notes").unwrap();
+        assert_eq!((shown.revision.to_string(), shown.window_id, shown.points_width, shown.png_sha256), (own.clone(), 3, 1, "c".repeat(64)));
+        assert_eq!(two.shown("mail"), None);
         assert!(two.take_preview("notes", Some(&own)).is_ok());
+        assert_eq!(two.shown("notes"), None);
     }
 
     #[test]

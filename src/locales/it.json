@@ -1061,6 +1061,8 @@
   "computer.work.noWindow": "Nessuna finestra di {app} è aperta, quindi non c’è un posto dove farlo. Su questo Mac non è stato fatto nulla. Apri la finestra e avvia di nuovo il passaggio.",
   "computer.work.noField": "{app} non indica quale campo è attivo. Su questo Mac non è stato fatto nulla. Fai clic nel campo in cui va il testo e avvia di nuovo il passaggio.",
   "computer.work.password": "È attivo un campo password. Le attività non vi scrivono mai. Su questo Mac non è stato fatto nulla.",
+  "computer.work.point": "Il telefono chiede due volte: prima se {x}, {y} in {app} è il punto giusto, poi per il clic stesso. Fino ad allora su questo Mac non succede nulla.",
+  "computer.work.noPicture": "Non c’è un’immagine recente di {app}. Su questo Mac non è stato fatto nulla. Cerca di nuovo le attività.",
   "computer.work.tooLong": "I nomi della finestra o del campo sono troppo lunghi per essere mostrati per intero. Su questo Mac non è stato fatto nulla.",
   "computer.work.keyboard": "La tastiera attiva su questo Mac non ha un tasto per ciò che hai approvato. Su questo Mac non è stato fatto nulla.",
   "computer.work.unshown": "Questo Mac non ha potuto mostrarti esattamente ciò che sarebbe stato fatto, quindi non è stato fatto nulla.",
