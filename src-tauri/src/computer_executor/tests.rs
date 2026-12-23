@@ -1118,13 +1118,13 @@ fn only_a_named_effect_is_given_up_and_a_refusal_is_no_success() {
     run(|| async {
         let d = Desk::new();
         let hash = "b".repeat(64);
-        for (effect, hash) in [("", hash.as_str()), ("../computers/x", &hash), (&EFFECT.to_uppercase().replace('0', "A"), &hash), (EFFECT, "b"), (EFFECT, &"B".repeat(64))] {
+        for (effect, hash) in [("", hash.as_str()), ("../computers/x", &hash), (&EFFECT.replacen('3', "A", 1), &hash), (EFFECT, "b"), (EFFECT, &"B".repeat(64))] {
             assert_eq!(give_up(&*d.server, effect, hash).await, Err("no such effect"), "{effect} {hash}");
             assert_eq!(stuck(&*d.server, effect, hash).await.err(), Some("no such effect"));
         }
-        d.server.live.store(false, Ordering::SeqCst);
+        d.server.live.store(false, SeqCst);
         assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Err("not signed in"));
-        d.server.live.store(true, Ordering::SeqCst);
+        d.server.live.store(true, SeqCst);
         assert_eq!(d.server.count("abandon") + d.server.count("stalls"), 0);
         // The question names what the server lists, and there is none for anything else.
         let s = stuck(&*d.server, EFFECT, &hash).await.unwrap().unwrap();
