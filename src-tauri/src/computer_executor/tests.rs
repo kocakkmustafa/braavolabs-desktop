@@ -1136,6 +1136,7 @@ fn the_commands_keep_their_order() {
     let connect = part("\nasync fn computer_executor_connect(", "\n}\n");
     assert_eq!((connect.matches("code").count(), connect.matches("code.as_deref()").count()), (2, 1));
     // Nothing is sent or removed before the native answer.
+    assert!(connect.find("native_confirm(").unwrap() < connect.find("executor.connect(").unwrap() && connect.contains(".await { return Ok(false); }"));
     let forget = part("\nasync fn computer_executor_forget(", "\nstruct CallerView ");
     assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");

@@ -6591,20 +6591,23 @@ async fn computer_executor_caller(app: AppHandle, window: tauri::WebviewWindow) 
 }
 
 /// Connect this computer because the user asked for it here. `code`: the one from the e-mail, once the
-/// server wants it. It is neither logged nor stored.
+/// server wants it. It is neither logged nor stored. The question is native: a webview cannot answer it.
+/// `false` = the user said no.
 #[tauri::command]
-async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, code: Option<String>, ts: Option<u64>) -> Result<(), String> {
+async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, code: Option<String>, ts: Option<u64>) -> Result<bool, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "connect_computer")).await { return Ok(false); }
     let out = executor.connect(computer_dispatch::PINNED, backend.as_ref(), owner, port, code.as_deref()).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match out { Ok(()) => ("success", "connected"), Err(e) => ("error", e) };
         audit_append(&app, &mut gate, "computer.key.connect", "-", outcome, note, ts.unwrap_or(0));
     }
-    out.map_err(String::from)
+    out.map(|()| true).map_err(String::from)
 }
 
 /// Have the code for [`computer_executor_connect`] e-mailed to the owner.

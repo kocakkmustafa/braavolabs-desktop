@@ -87,9 +87,11 @@ export function createEnrollCode(d: { t: T; invoke: Invoke; now: () => number; c
     lock(true); say(t("enroll.working"));
     digits.value = ""; // it was for this one try
     let problem: ConnectProblem | undefined;
-    try { await d.invoke("computer_executor_connect", { ts: d.now(), ...(code ? { code } : {}) }); } catch (e) { problem = problemOf(e); }
+    let answer: unknown;
+    try { answer = await d.invoke("computer_executor_connect", { ts: d.now(), ...(code ? { code } : {}) }); } catch (e) { problem = problemOf(e); }
     if (disposed) return;
     lock(false);
+    if (answer === false) { say(entry.hidden ? "" : t("enroll.code")); return; } // the user said no in the native question
     if (problem === "code") { ask(); return; }
     if (problem) { say(t(`enroll.${problem}`), true); if (!entry.hidden) digits.focus(); return; }
     reset();

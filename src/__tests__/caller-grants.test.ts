@@ -248,6 +248,15 @@ it("a lost answer can be tried again, and an unknown text is not guessed", async
   expect(x.root.textContent).toContain("This computer could not be connected.");
 });
 
+it("claims no connection when the user said no to the native question", async () => {
+  const x = await view({ native: { computer_executor_caller: () => ({ applicationId: null }), computer_executor_connect: () => false } });
+  await x.click("Connect this computer");
+  expect(x.root.textContent).toContain("This computer is not connected yet.");
+  expect(x.root.textContent).not.toContain("This computer is connected.");
+  expect(x.root.textContent).not.toContain("could not be connected");
+  expect(x.button("Connect this computer")).toBeDefined();
+});
+
 it("forgets this computer, and says nothing when the user declined", async () => {
   let left: string | null = null; let id: string | null = "app-mac";
   const x = await view({ native: { computer_executor_caller: () => ({ applicationId: id }), computer_executor_forget: () => { if (left) id = null; return left; } } });
