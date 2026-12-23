@@ -15,6 +15,7 @@ import { createComputerReview } from "./computer-review";
 import { externalComputerDriver } from "./computer-external";
 import { createExternalBridge } from "./computer-external-bridge";
 import { createSourcesPanel } from "./computer-sources";
+import { createTrialScreen } from "./computer-trial";
 import { createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
 
@@ -108,8 +109,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // The user's own session runs and is not in their hands: only then may an outside program ask.
   const live = () => !!state && !disposed && !stopping && !stopFailed && !statusFailed && !handoffPending
     && !state.session?.manual && active(state.session) && now() < sessionUntil;
+  let trial: ReturnType<typeof createTrialScreen> | undefined;
   /** The session, the apps or the permissions may have changed. */
-  const changed = () => { work?.update(); void outside?.bridge.update(live()); };
+  const changed = () => { trial?.update(); work?.update(); void outside?.bridge.update(live()); };
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -650,6 +652,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     raise(null);
     if (waiting) effects.stop();
     work?.dispose();
+    trial?.dispose();
     void outside?.bridge.dispose();
     outside?.panel.dispose();
   }
@@ -757,6 +760,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     },
   }) : undefined;
   if (work) root.append(work.element);
+  // BIL-04: the app the agent builds. The flag only shows it; the native build switch is the barrier.
+  if ((() => { try { return globalThis.localStorage?.getItem("bv.flags.appTrial") === "1"; } catch { return false; } })()) {
+    trial = createTrialScreen({ t, invoke, now, after: () => void refresh(),
+      control: () => (state?.session && live() ? authority(state.session) : undefined) });
+    root.append(trial.element);
+    void trial.refresh();
+  }
   // BIL-11: programs outside this app. The flag only shows it; the native build switch is the barrier.
   if (outsideOn) {
     const panel = createSourcesPanel({ t, invoke, steps: !!work });

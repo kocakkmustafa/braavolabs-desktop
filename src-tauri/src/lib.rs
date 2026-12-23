@@ -94,8 +94,7 @@ mod computer_keys; // BIL-02 f: the key that gives the approved character on thi
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
 mod computer_platform;
-// BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
-mod trial;
+mod trial; // BIL-04: the app the agent builds, started isolated by the user; nothing starts without the switch of the build
 mod session_menu;
 mod service;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
@@ -5266,7 +5265,18 @@ fn computer_policy_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn computer_allow(app: &AppHandle) -> Vec<String> {
+    with_trial(computer_allow_stored(app), app.state::<trial::TrialState>().bundle_id())
+}
+
+/// The user's own list.
+fn computer_allow_stored(app: &AppHandle) -> Vec<String> {
     computer::parse_allow(computer_policy_path(app).and_then(|p| fs::read_to_string(p).ok()).as_deref())
+}
+
+/// BIL-04: the user started this app for a trial, so it may be driven, only while it runs.
+fn with_trial(mut allowed: Vec<String>, trial: Option<String>) -> Vec<String> {
+    allowed.extend(trial.filter(|t| !allowed.contains(t)));
+    allowed
 }
 
 /// Permissions, running apps (with why some can never be controlled), the allow list and the session.
@@ -5330,10 +5340,13 @@ fn computer_open_settings(pane: String) -> Result<(), String> {
 /// Replace the allow list. Never-controllable apps and malformed ids are dropped.
 #[tauri::command]
 fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, String> {
+    // The page sends back the list it was shown. A trial app is in it for as long as it runs, not for good.
+    let (stored, trial) = (computer_allow_stored(&app), app.state::<trial::TrialState>().bundle_id());
+    let only_trial = |a: &String| trial.as_ref() == Some(a) && !stored.contains(a);
     let clean: Vec<String> = apps
         .into_iter()
         .map(|a| a.trim().to_string())
-        .filter(|a| computer::is_bundle_id(a) && computer::blocked_reason(Some(a), None).is_none())
+        .filter(|a| computer::is_bundle_id(a) && computer::blocked_reason(Some(a), None).is_none() && !only_trial(a))
         .take(100)
         .collect();
     let path = computer_policy_path(&app).ok_or("no home folder")?;
@@ -5346,7 +5359,7 @@ fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, 
     }
     existing["allowApps"] = serde_json::json!(clean);
     write_owner_only(&path, &serde_json::to_string_pretty(&existing).map_err(|e| e.to_string())?)?;
-    Ok(clean)
+    Ok(with_trial(clean, trial))
 }
 
 fn write_owner_only(path: &Path, text: &str) -> Result<(), String> {
@@ -5899,7 +5912,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
             let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
-            if !background && !host::bring_forward(&target) {
+            // A trial app by its process: by its id macOS could open another copy of it, which is not isolated.
+            let trial = worker_app.state::<trial::TrialState>().pid_of(&target);
+            if !background && !trial.map_or_else(|| host::bring_forward(&target), host::bring_forward_pid) {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
             // Keys go to whatever has the focus, so the approved app must still have it: before the first
@@ -6581,7 +6596,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
-            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); }
+            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
@@ -6594,6 +6609,7 @@ pub fn run() {
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
+        .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
@@ -6670,6 +6686,10 @@ pub fn run() {
             computer_external::computer_external_listen,
             computer_external::computer_external_reply,
             computer_external_step,
+            trial::app_trial_status,
+            trial::app_trial_network,
+            trial::app_trial_start,
+            trial::app_trial_stop,
             git_changed_files,
             hunks::git_hunks,
             hunks::git_stage_hunk,
@@ -6709,6 +6729,7 @@ pub fn run() {
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // ExitRequested fires when the last window closes / quit is requested.
             if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.stop_and_wait(); }
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();
                 }
