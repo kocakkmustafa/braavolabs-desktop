@@ -244,8 +244,11 @@ impl ExternalState {
     pub fn remove(&self, file: &Path, id: &str) -> Result<(), String> {
         let _one = hold(&self.0.list);
         let mut all = read(file)?;
+        let before = all.len();
         all.retain(|r| r.id != id);
-        write(file, &all)?;
+        if all.len() != before {
+            write(file, &all)?;
+        }
         hold(&self.0.calls).retain(|_, call| call.source != id);
         hold(&self.0.recent).remove(id);
         Ok(())

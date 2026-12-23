@@ -202,6 +202,57 @@ fn removing_a_program_or_closing_ends_what_is_open() {
     });
 }
 
+/// `approve_action` with a stand-in for the sheet: the window shows one at a time, the others wait
+/// behind it, and a sheet leaves the screen when its question is dropped.
+#[test]
+fn a_question_ends_with_its_request_and_the_next_one_comes_at_once() {
+    use crate::computer_external::while_open;
+    use futures_util::future::{join, pending, ready};
+    run(async {
+        let mut mac = Mac::new();
+        let who = source("sdk", "a").unwrap();
+        for end in ["hangs up", "is removed", "session stops"] {
+            let added = mac.add("sdk", "a").unwrap();
+            mac.listen().unwrap();
+            let mut stream = Some(mac.send(&line(&added.token)).await);
+            mac.event().await;
+            let call = mac.state.open(&who).unwrap();
+            let window = tokio::sync::Mutex::new(());
+            let (shown, on_screen) = oneshot::channel();
+            let sheet = async {
+                let _sheet = window.lock().await;
+                shown.send(()).unwrap();
+                pending::<bool>().await // nobody presses anything
+            };
+            let next = async {
+                on_screen.await.unwrap();
+                assert!(window.try_lock().is_err(), "{end}: the sheet is open");
+                match end {
+                    "hangs up" => drop(stream.take()),
+                    "is removed" => mac.state.remove(&mac.file(), &added.source.id).unwrap(),
+                    _ => mac.state.close(), // computer_session_stop
+                }
+                let _sheet = window.lock().await; // the next question of the window
+                while_open(&mac.state, None, ready(true)).await
+            };
+            let first = while_open(&mac.state, Some(&call), sheet);
+            let (answer, next) = tokio::time::timeout(Duration::from_secs(3), join(first, next)).await.expect(end);
+            assert!(!answer && next, "{end}");
+            assert!(!while_open(&mac.state, Some(&call), ready(true)).await, "{end}: a late Allow");
+            assert_eq!(mac.event().await.0, "computer-external-gone", "{end}");
+            mac.state.remove(&mac.file(), &added.source.id).unwrap();
+        }
+        // An open request gets the answer that was given.
+        let token = mac.add("sdk", "a").unwrap().token;
+        mac.listen().unwrap();
+        let _stream = mac.send(&line(&token)).await;
+        mac.event().await;
+        let call = mac.state.open(&who).unwrap();
+        assert!(while_open(&mac.state, Some(&call), ready(true)).await);
+        assert!(!while_open(&mac.state, Some(&call), ready(false)).await);
+    });
+}
+
 #[test]
 fn a_request_that_was_read_while_the_session_closed_is_not_served() {
     run(async {
@@ -356,6 +407,7 @@ fn without_the_native_switch_no_key_is_made_and_no_socket_is_opened() {
         let state = ExternalState::switched(false);
         assert_eq!(state.add(&mac.file(), mac.home.path(), "sdk", "a").err().as_deref(), Some(SWITCHED_OFF));
         assert_eq!(state.listen(mac.file(), mac.home.path(), mac.emit.clone()), Err(SWITCHED_OFF.into()));
+        state.remove(&mac.file(), "nobody").unwrap();
         assert_eq!(std::fs::read_dir(mac.home.path()).unwrap().count(), 0, "nothing on the disk");
         // A program that is on the list from before can still be seen and removed.
         let old = mac.add("sdk", "a").unwrap().source;

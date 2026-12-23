@@ -1,6 +1,6 @@
 //! BIL-11: how a program outside this app (an SDK, a relay or an MCP client on this Mac) asks for
-//! computer control. OFF twice: nothing listens until the computer pane asks for it, behind its flag,
-//! and native refuses to make a key or to listen in a build without `BRAAVO_BIL11_EXTERNAL=1`.
+//! computer control. OFF: native refuses to make a key or to listen in a build without
+//! `BRAAVO_BIL11_EXTERNAL=1`. Only that protects; the flag of the pane decides what the page shows.
 //!
 //! A program asks over a Unix socket in a folder only this user can open. The token it sends says who
 //! it is: the user made it in the pane and named the program there, and only its SHA-256 is stored.
@@ -84,6 +84,15 @@ pub async fn while_wanted(ask: impl std::future::Future<Output = bool>, wanted: 
     match select(std::pin::pin!(ask), std::pin::pin!(over)).await {
         Either::Left((yes, _)) => wanted().then_some(yes),
         Either::Right(_) => None,
+    }
+}
+
+/// The answer to the question of an action. For a request from outside (`call`) it is no as soon as
+/// that request is over, and dropping `ask` takes the question off the screen.
+pub async fn while_open(state: &ExternalState, call: Option<&str>, ask: impl std::future::Future<Output = bool>) -> bool {
+    match call {
+        Some(call) => while_wanted(ask, || state.is_open(call)).await == Some(true),
+        None => ask.await,
     }
 }
 
@@ -242,6 +251,7 @@ mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let body = |name: &str| lib.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
         for (name, order) in [
+            ("\nasync fn approve_action(", &["while_open(&outside, rec.outside_call.as_deref(), native_confirm(", "if !approved", "gate.tokens.insert("][..]),
             ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "outside.asks_for(&call, &step)", "step_text(", "PINNED.is_empty()", "computer_executor::waiting(", ".is(&step)", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
             ("\nfn outside_step(", &["outside.names_run(&step.run_id)", "return Ok(None)", "outside.open(source)", "outside.take_pass(call, step)"][..]),
             ("\nasync fn computer_executor_next(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?", ".begin(&call)", "executor.acquire("][..]),

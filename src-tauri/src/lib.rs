@@ -1560,6 +1560,8 @@ struct Bound {
     /// show something other than what will run.
     dialog_text: String,
     stamp: action_scope::Stamp,
+    /// BIL-11: the open request of a program outside this app. Its question ends with it.
+    outside_call: Option<String>,
 }
 
 /// The host-owned gate state. Behind a Mutex; the webview never sees it.
@@ -1770,12 +1772,12 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
         }
         "auto-allow" => {
             let token = mint_id("tok", gate.seq + 1);
-            gate.tokens.insert(token.clone(), Bound { action_id: action_id.clone(), kind: kind.clone(), binding, summary: summary.clone(), dialog_text, stamp });
+            gate.tokens.insert(token.clone(), Bound { action_id: action_id.clone(), kind: kind.clone(), binding, summary: summary.clone(), dialog_text, stamp, outside_call: detail.outside_call.clone() });
             audit_append(&app, &mut gate, &kind, decision, "granted", &summary, ts);
             Ok(GateResult { action_id, decision: decision.into(), reason: reason.into(), token: Some(token) })
         }
         _ => {
-            gate.pending.insert(action_id.clone(), Bound { action_id: action_id.clone(), kind: kind.clone(), binding, summary: summary.clone(), dialog_text, stamp });
+            gate.pending.insert(action_id.clone(), Bound { action_id: action_id.clone(), kind: kind.clone(), binding, summary: summary.clone(), dialog_text, stamp, outside_call: detail.outside_call.clone() });
             audit_append(&app, &mut gate, &kind, decision, "pending", &summary, ts);
             Ok(GateResult { action_id, decision: "require-approval".into(), reason: reason.into(), token: None })
         }
@@ -1823,7 +1825,9 @@ async fn approve_action(
     // Show the native dialog and await the human's choice off the main thread.
     // The dialog body is the ENFORCED description (argv/cwd/…), not the
     // webview's free-text summary — the human confirms what actually runs.
-    let approved = native_confirm(&app, Some(&window), &rec.dialog_text).await;
+    // A program outside this app that hangs up or is removed, or a Stop, takes its question away: that is a no.
+    let outside = app.state::<computer_external::ExternalState>();
+    let approved = computer_external::while_open(&outside, rec.outside_call.as_deref(), native_confirm(&app, Some(&window), &rec.dialog_text)).await;
 
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
     let dialog_current = gate.dialogs.remove(&action_id);
@@ -3964,7 +3968,7 @@ fn prepare_mcp_invocation(app: AppHandle, window: tauri::WebviewWindow, gov: Sta
         server, original, resolved, executable_len: meta.len(), executable_modified: meta.modified().ok(), executable_identity: executable_identity(&meta), cwd,
         environment: std::env::vars_os().collect(), params, window: window.label().to_string(), stamp,
     });
-    gate.pending.insert(action_id.clone(), Bound { action_id: action_id.clone(), kind: kind.into(), binding: action_id.clone(), summary: format!("mcp invocation {action_id}"), dialog_text, stamp });
+    gate.pending.insert(action_id.clone(), Bound { action_id: action_id.clone(), kind: kind.into(), binding: action_id.clone(), summary: format!("mcp invocation {action_id}"), dialog_text, stamp, outside_call: None });
     audit_append(&app, &mut gate, kind, "require-approval", "pending", &format!("mcp invocation {action_id}"), 0);
     Ok(GateResult { action_id, decision: "require-approval".into(), reason: "native immutable invocation approval required".into(), token: None })
 }
@@ -4606,6 +4610,7 @@ mod governance_tests {
                 summary: "s".into(),
                 dialog_text: "d".into(),
                 stamp: gate.scope.stamp(APPROVAL_DIALOG_TIMEOUT),
+                outside_call: None,
             },
         );
     }
@@ -7293,7 +7298,7 @@ mod browser_real_host_tests {
             gate.seq += 1;
             let token = format!("tok{}", gate.seq);
             let stamp = gate.scope.stamp(APPROVAL_DIALOG_TIMEOUT);
-            gate.tokens.insert(token.clone(), Bound { action_id: "a".into(), kind: kind.into(), binding: detail.binding(kind), summary: "s".into(), dialog_text: "d".into(), stamp });
+            gate.tokens.insert(token.clone(), Bound { action_id: "a".into(), kind: kind.into(), binding: detail.binding(kind), summary: "s".into(), dialog_text: "d".into(), stamp, outside_call: None });
             token
         }
 

@@ -5,13 +5,14 @@ computer control. It gets nothing the user's own pane does not have: the same bl
 keys, one-time approval per action and host checks. On top of that the native dialog says who asks, and
 every screenshot asks again.
 
-OFF, twice:
+OFF. **Only the switch of the build protects.** The page flag is no barrier: it only decides what the pane
+shows, and a page under foreign control can set it.
 
-- In the page: the pane mounts this only with `bv.flags.computerExternal` = `1`. Without it the pane looks
-  and works as before.
-- In native code: a build made without `BRAAVO_BIL11_EXTERNAL=1` in its environment refuses to make a key
+- The barrier, in native code: a build made without `BRAAVO_BIL11_EXTERNAL=1` in its environment refuses to make a key
   and to listen, whatever a page asks for. No socket is opened. A page cannot change this. Programs that are
   already on the list can still be seen and removed.
+- What the pane shows: it mounts this only with `bv.flags.computerExternal` = `1`. Without it the pane looks
+  and works as before.
 
 macOS only. To try it, build with `BRAAVO_BIL11_EXTERNAL=1` and set the page flag.
 
@@ -43,7 +44,7 @@ One request per connection, one line up to 64 KB, within 5 seconds of connecting
 
 Keep the connection open until the answer comes. **Closing it, closing only its write side, or sending
 anything more takes the request back**: an approval that comes later does nothing, and a text that is being
-typed stops where it is.
+typed stops where it is. A native question that is still open leaves the screen, and that is a no.
 
 | action | fields | asks |
 |---|---|---|
@@ -93,7 +94,7 @@ computer effect flag is on too. An external action that is not such a step canno
 - An external screenshot never opens the session's read grant, and an external input needs that program's own
   latest screenshot. The host takes the picture again right before the input; it must be the same. For keys and
   text it also compares the window and the focused field, as for a phone step.
-- Removing a program, stopping the session or closing the pane ends what is open.
+- Removing a program, stopping the session or closing the pane ends what is open, the native question too.
 - The audit log names the source, the kind of action and the app, never typed text. A name the log would
   redact as a key is refused.
 
