@@ -76,9 +76,11 @@ impl X {
         let x = X { c, root };
         // The older ones do not have that extension, but their screens carry the name.
         let monitors = randr::get_monitors(&x.c, root, true).ok()?.reply().ok()?.monitors;
-        let nested = |name: Atom| x.c.get_atom_name(name).ok().and_then(|r| r.reply().ok()).map_or(true, |r| r.name.starts_with(b"XWAYLAND"));
-        if monitors.iter().any(|m| nested(m.name)) {
-            return None;
+        for monitor in monitors {
+            let name = x.c.get_atom_name(monitor.name).ok()?.reply().ok()?.name;
+            if name.starts_with(b"XWAYLAND") {
+                return None;
+            }
         }
         Some(x)
     }
