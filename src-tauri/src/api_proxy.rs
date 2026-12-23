@@ -4078,9 +4078,12 @@ mod exposure_audit {
         assert!(!super::exposable("x-braavo-caller"));
         // What a command may say of it: whether this computer is connected, and as what.
         for (name, ret) in all_commands() {
-            if ["computer_executor_connect", "computer_executor_code"].contains(&name.as_str()) {
-                assert!(compact(&ret).contains("Result<(),String>"), "{name}: {ret}");
-            }
+            let wanted = match name.as_str() {
+                "computer_executor_connect" => "Result<bool,String>", // false: the person said no
+                "computer_executor_code" => "Result<(),String>",
+                _ => continue,
+            };
+            assert!(compact(&ret).contains(wanted), "{name}: {ret}");
         }
     }
 
