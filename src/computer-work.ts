@@ -16,6 +16,8 @@ export interface StepProgress {
   show?: (review: StepReview) => void;
   /** The phone is asked about this point; nothing is clicked by its yes. */
   point?: (at: ClickPoint) => void;
+  /** The phone has the picture of that point. */
+  picture?: () => void;
   /** The attempt ended before any input. */
   nothingSent?: (why: Refusal) => void;
 }
@@ -107,6 +109,8 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     const app = deps.appName(step.app) ?? step.app;
     let why = "refused" as Refusal; // set by the callback below
     let untouched = false;
+    let asked = ""; // the point the phone is asked about
+    let seen = false; // it has the picture; that can be known before the point is
     const leave = () => mine.abort();
     gone?.addEventListener("abort", leave, { once: true });
     cancel.hidden = false;
@@ -118,13 +122,18 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       const chosen = { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step };
       // The phone cannot say that a program from outside asks: this Mac asks first, natively, and names it.
       const no = (e: unknown) => { why = refusalOf(e); return false; };
-      const asked = !source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no);
-      if (!asked) result = "denied";
+      const allowed = !source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no);
+      if (!allowed) result = "denied";
       else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
         nothingSent: (reason) => { untouched = true; why = reason; },
-        point: ({ x, y }) => { if (!disposed && running === mine) say(t("computer.work.point", { app, x: String(x), y: String(y) })); },
+        point: ({ x, y }) => {
+          if (disposed || running !== mine) return;
+          asked = t("computer.work.point", { app, x: String(x), y: String(y) });
+          say(`${asked} ${t(seen ? "computer.work.pictureShown" : "computer.work.pictureWaiting")}`);
+        },
+        picture: () => { seen = true; if (!disposed && running === mine && asked) say(`${asked} ${t("computer.work.pictureShown")}`); },
         show: (review) => {
           if (disposed || running !== mine) throw new Error("no screen");
           reading.replaceChildren(renderStepReview(t, review));

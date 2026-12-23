@@ -1064,8 +1064,13 @@ describe("one supervised computer turn (synthetic only)", () => {
     // Native tells the main window what the phone was asked, before it hands anything over.
     let tell: (e: { payload: unknown }) => void = () => undefined;
     vi.stubGlobal("__TAURI__", { event: { listen: async (_name: string, on: typeof tell) => { tell = on; return () => { tell = () => undefined; }; } } });
-    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(async () => approved), invoke: async (cmd) => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const gate = vi.fn(async (..._args: unknown[]) => approved);
+    const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
       if (cmd === "computer_status") return over(cmd) ?? structuredClone(f.state);
+      const part = args?.input ?? args?.step;
+      // Arm and apply carry no choice of their own: native uses the one the phone approved.
+      if (part && !cmd.startsWith("computer_effect_")) sent.push([cmd, part as Record<string, unknown>]);
       if (cmd !== "computer_executor_recover") calls.push(cmd);
       if (cmd === "computer_executor_next") tell({ payload: { kind: "computer.input.v1", app: other.bundleId, op: "type", value: "Milk\nBread", x: null, y: null, target: { appName: "Mail", windowId: 3, windowTitle: "New message", field: { role: "text area", label: "Body" } } } });
       const special = over(cmd);
@@ -1079,7 +1084,12 @@ describe("one supervised computer turn (synthetic only)", () => {
     const button = (text: string) => root.all().find(n => n.tag === "button" && n.textContent === text);
     const press = (text: string) => button(text)!.handlers.get("click")!();
     const shows = (text: string) => wait(() => expect(root.all().some(n => n.textContent.includes(text))).toBe(true));
-    return { f, pane, calls, button, press, shows, end: () => { pane.dispose(); f.pane.dispose(); } };
+    const box = () => {
+      const label = root.all().find(n => n.tag === "label" && n.children.some(c => c.textContent === "Work in the background"));
+      return label?.children.find(n => n.tag === "input");
+    };
+    const behind = (on: boolean) => { box()!.checked = on; box()!.handlers.get("change")!(); };
+    return { f, pane, calls, sent, gate, box, behind, button, press, shows, end: () => { pane.dispose(); f.pane.dispose(); } };
   }
   it("starts a waiting step from the start screen in the app the step names", async () => {
     const w = await workPane();
@@ -1092,11 +1102,11 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.end();
   });
   // BIL-02 f: a click an agent asked for.
-  async function clickPane(over: (cmd: string) => unknown = () => undefined) {
+  async function clickPane(over: (cmd: string) => unknown = () => undefined, before: (w: Awaited<ReturnType<typeof workPane>>) => void = () => undefined, off: string[] = []) {
     const mail = "com.example.mail";
     const row = { runId: "r", stepId: "look", task: "Send the note", step: "Press send", app: mail, op: "look" };
     let asked = false;
-    const w = await workPane([], cmd => {
+    const w = await workPane(off, cmd => {
       const special = over(cmd);
       if (special !== undefined) return special;
       if (cmd === "computer_dispatch") return { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 };
@@ -1107,9 +1117,43 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.f.state.session!.actions = 1;
     w.press("Check for tasks");
     await w.shows("One click in Mail.");
+    before(w);
     w.press("Start on this Mac");
     return w;
   }
+  // BIL-07: front or background is said to the gate, to native with the picture, and to the phone with each step.
+  it.each([true, false])("says in every request whether the step runs in the background: %s", async (on) => {
+    const w = await clickPane(undefined, w => { expect(w.box()!.checked).toBe(false); if (on) w.behind(true); });
+    await w.shows("Done. The step was carried out once.");
+    expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual(
+      ["computer_dispatch", "computer_executor_look", "computer_executor_next"].map(cmd => [cmd, on || undefined]));
+    expect(w.gate.mock.calls.map(c => (c[1] as { background?: boolean }).background)).toEqual([on || undefined]);
+    w.end();
+  });
+  it("a change of mind while a step runs is for the next step", async () => {
+    let lists = 0;
+    const second = deferred<unknown>();
+    const w = await clickPane(cmd => (cmd === "computer_executor_offers" && lists++ ? second.promise : undefined), w => w.behind(true));
+    await wait(() => expect(lists).toBe(2));
+    w.behind(false);
+    second.resolve([{ runId: "r", stepId: "click", task: "Send the note", step: "Press send", app: "com.example.mail", op: "click" }]);
+    await wait(() => expect(w.calls).toContain("computer_executor_next"));
+    for (const [cmd, part] of w.sent) expect([cmd, part.background]).toEqual([cmd, true]);
+    w.end();
+  });
+  it("without its flag there is no choice and nothing says background", async () => {
+    const w = await clickPane(undefined, w => expect(w.box()).toBeUndefined(), ["bv.flags.computerBackground"]);
+    await w.shows("Done. The step was carried out once.");
+    expect(JSON.stringify([w.sent, w.gate.mock.calls])).not.toContain("background");
+    w.end();
+  });
+  it("keeps the choice when the pane is drawn again", async () => {
+    const w = await workPane();
+    w.behind(true);
+    await w.pane.refresh();
+    expect(w.box()!.checked).toBe(true);
+    w.end();
+  });
   it("takes its picture first for a click an agent asked for, then runs the click like any other", async () => {
     const w = await clickPane();
     await w.shows("Done. The step was carried out once.");
@@ -1380,7 +1424,7 @@ describe("programs outside this app (BIL-11)", () => {
 
   it("a step is asked about on this Mac first, and the phone only after a yes, also when the focus comes back shortly after it", async () => {
     const step = { action: { op: "step", runId: "r", stepId: "s" } };
-    const flags = [OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"];
+    const flags = [OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff", "bv.flags.computerBackground"];
     const offers = () => [{ runId: "r", stepId: "s", task: "Send", step: "Type it", app: app.bundleId, op: "type" }];
     for (const yes of [true, false]) {
       const w: Awaited<ReturnType<typeof outside>> = await outside(flags, { externalSource: true, session: { id: "two", controlId: "two", manual: false, actions: 0, maxActions: 50, remainingSecs: 30, readGranted: true } }, {
@@ -1388,12 +1432,17 @@ describe("programs outside this app (BIL-11)", () => {
         computer_external_step: () => { if (!yes) throw "the user said no on this computer"; setTimeout(() => w.focus(), 20); },
         computer_executor_next: () => { throw "no phone is connected to approve the step"; },
       });
+      // The question on this Mac does not name the background mode, so a step from outside never uses it.
+      const box = (w.pane.element as unknown as NodeStub).all().find(n => n.tag === "label" && n.children.some(c => c.textContent === "Work in the background"))!.children.find(n => n.tag === "input")!;
+      box.checked = true;
+      box.handlers.get("change")!();
       void w.ask(step);
       await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_reply")).toBe(true), 3_000);
       const names = w.calls.map(c => c[0]).filter(c => c === "computer_external_step" || c === "computer_executor_next");
       expect(names).toEqual(yes ? ["computer_external_step", "computer_executor_next"] : ["computer_external_step"]);
       const source = { kind: "sdk", label: "Agent SDK" };
       for (const name of names) expect(w.calls.find(c => c[0] === name)?.[1]).toMatchObject({ controlId: "two", step: { runId: "r", stepId: "s" }, externalSource: source });
+      expect(JSON.stringify(w.calls)).not.toContain("background");
       w.pane.dispose();
     }
   });
