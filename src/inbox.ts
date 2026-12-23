@@ -108,11 +108,15 @@ export interface DecideDeps {
   maxPages?: number;
   /** Injectable clock (ms) for the expiry check. */
   now?: () => number;
-  /** Per-decision deadline (default 15 s). On expiry nothing is approved and the id is released. */
+  /** Per-decision deadline (default 15 s, an outside control 40 s). On expiry nothing is approved and the id is released. */
   timeoutMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+// The platform asks the outside service twice (is it still so? then the action), up to 12 seconds each, before it answers.
+const EXTERNAL_TIMEOUT_MS = 40_000;
+const deadlineOf = (d: DecideDeps, a: PlatformApproval) =>
+  d.timeoutMs ?? (a.type === "EXTERNAL_CONTROL" ? EXTERNAL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
 
 function isNetworkFailure(e: unknown): boolean {
   const name = (e as { name?: string } | null)?.name;
@@ -172,7 +176,7 @@ export function createDecider(d: DecideDeps) {
   async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
     const online = d.isOnline ?? defaultOnline;
     if (!online()) return { ok: false, reason: "offline" }; // (c) fail-closed, no request
-    const signal = AbortSignal.timeout(d.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(deadlineOf(d, seen));
     try {
       const external = decision === "APPROVED" && seen.type === "EXTERNAL_CONTROL";
       const controlReview = external ? n8nReview(seen) : null;
@@ -224,7 +228,7 @@ export function createDecider(d: DecideDeps) {
         const session = captureSession(d.cfg); // it waits, so it belongs to the sign-in it was given in
         return cur.outcome.then(() => isCurrentSession(d.cfg, session) ? decider.decide(seen, decision, note) : { ok: false, reason: "changed" });
       }
-      const ms = d.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const ms = deadlineOf(d, seen);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<DecideOutcome>(r => { timer = setTimeout(() => r({ ok: false, reason: "offline" }), ms + 250); });
       const now: Running = { decision, withdrawn: false, outcome: deadline };

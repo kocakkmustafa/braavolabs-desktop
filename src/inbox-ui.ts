@@ -127,7 +127,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     return { control, forget() { reading += 1; detail.textContent = ""; button.disabled = false; } };
   }
 
-  // OTO-03: a stop needs written words. The field outlives the redraws of the poll for as long as the same card is shown.
+  // OTO-03: a stop needs written words. The field outlives the redraws of the poll for as long as the question waits.
   let reasonRows = new Map<string, HTMLInputElement>();
   function reasonField() {
     const field = document.createElement("input");
@@ -218,8 +218,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           label.textContent = a.description ?? a.id;
           row.append(label);
           const card = approvalFingerprint(a);
-          const reason = needsStopReason(a) ? reasonRows.get(card) ?? reasonField() : null;
-          if (reason) { nextReasons.set(card, reason); row.append(reason); }
+          const reason = needsStopReason(a) ? reasonRows.get(a.id) ?? reasonField() : null;
+          if (reason) { nextReasons.set(a.id, reason); row.append(reason); }
           if (isMakeReplay(a)) {
             const hint = document.createElement("small");
             hint.style.display = "block";

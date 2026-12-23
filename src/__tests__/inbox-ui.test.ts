@@ -47,9 +47,10 @@ describe("inbox panel", () => {
     const review = { approvalId: "s1", runId: "r1", userId: "u", connectionId: "c", targetId: "9", action: "STOP", revision: "a".repeat(64) };
     const S = { id: "s1", runId: "r1", type: "EXTERNAL_CONTROL", status: "PENDING", description: "STOP MAKE · c · 9 · r1", controlReview: review };
     const sent: unknown[] = [];
+    let shown: object = S;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
       if (init.method === "POST") { sent.push(JSON.parse(init.body)); return res(200, {}); }
-      return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : [S]);
+      return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : [shown]);
     }));
     const h = mountInbox(host as any, cfg(), t);
     h.open(); await flush();
@@ -65,6 +66,7 @@ describe("inbox panel", () => {
     expect(panel.all().find(e => e.attrs.role === "status")!.textContent).toBe(t("inbox.reasonNeeded"));
     first.value = "It sends twice";
     (document as any).activeElement = first;
+    shown = { ...S, artifact: { id: "another draft" } }; // a new draft of the company changes the card, not the question
     h.open(); await flush();
     expect(field()).toBe(first);
     expect(focused).toBe(2);
