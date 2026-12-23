@@ -144,7 +144,7 @@ static SETTING: Mutex<()> = Mutex::new(());
 
 /// No file is an empty setting; a file that cannot be read is an error, never "nothing was tried".
 fn stored(dir: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    const ODD: &str = "the settings of app trials cannot be read";
+    const ODD: &str = "the settings of app trials cannot be read (app-trial.json)";
     match std::fs::read_to_string(setting(dir)) {
         Ok(text) => serde_json::from_str(&text).map_err(|_| ODD.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
