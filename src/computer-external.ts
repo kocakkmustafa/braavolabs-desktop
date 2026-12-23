@@ -180,10 +180,14 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
       busy = true;
       try {
         const out = await deps.signedStep({ runId: req.action.runId, stepId: req.action.stepId, app: app.bundleId }, { ...req.source }, gone);
-        if (!out.ok) return refuse(req.requestId, out.sent ? "unconfirmed" : "denied", out.reason, who);
+        if (!out.ok) {
+          pauseUntil.set(who, deps.now() + COOLDOWN_MS); // the phone too is not asked again and again
+          return refuse(req.requestId, out.sent ? "unconfirmed" : "denied", out.reason, who);
+        }
         deps.audit(`external computer request ran: signed step in ${app.bundleId} (${who})`);
         return { ok: true, requestId: req.requestId, result: { ok: true } };
       } catch {
+        pauseUntil.set(who, deps.now() + COOLDOWN_MS);
         return refuse(req.requestId, "unconfirmed", "it is not known whether the step ran", who);
       } finally {
         busy = false;

@@ -19,7 +19,7 @@ impl Mac {
     fn new() -> Mac {
         let (send, events) = mpsc::unbounded_channel();
         let emit: Emit = Arc::new(move |event, payload| send.send((event.to_string(), payload)).is_ok());
-        Mac { home: tempfile::TempDir::new_in("/tmp").unwrap(), state: ExternalState::default(), events, emit }
+        Mac { home: tempfile::TempDir::new_in("/tmp").unwrap(), state: ExternalState::switched(true), events, emit }
     }
     fn file(&self) -> PathBuf {
         sources_file(self.home.path())
@@ -228,7 +228,8 @@ fn the_socket_is_for_this_user_and_for_one_copy_of_the_app() {
         mac.listen().unwrap();
         mac.listen().unwrap();
         assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
-        let second = ExternalState::default();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let second = ExternalState::switched(true);
         assert_eq!(second.listen(mac.file(), mac.home.path(), mac.emit.clone()), Err("another copy of Braavolabs serves outside programs".into()));
         second.close();
         assert!(path.exists(), "a copy that does not serve leaves the socket alone");
@@ -300,5 +301,73 @@ fn a_program_has_one_request_to_act_and_a_limit_a_minute() {
         let _second = mac.send(&line(&other)).await;
         assert_eq!(mac.event().await.0, "computer-external-request", "another program is not held up");
         drop(first);
+    });
+}
+
+/// What `computer_external_add` and `computer_external_listen` meet in a build without the switch,
+/// whatever the page has stored for its own flag.
+#[test]
+fn without_the_native_switch_no_key_is_made_and_no_socket_is_opened() {
+    run(async {
+        let mac = Mac::new();
+        let state = ExternalState::switched(false);
+        assert_eq!(state.add(&mac.file(), mac.home.path(), "sdk", "a").err().as_deref(), Some(SWITCHED_OFF));
+        assert_eq!(state.listen(mac.file(), mac.home.path(), mac.emit.clone()), Err(SWITCHED_OFF.into()));
+        assert_eq!(std::fs::read_dir(mac.home.path()).unwrap().count(), 0, "nothing on the disk");
+        // A program that is on the list from before can still be seen and removed.
+        let old = mac.add("sdk", "a").unwrap().source;
+        assert_eq!(state.list(&mac.file()).unwrap(), vec![old.clone()]);
+        assert_eq!(state.listen(mac.file(), mac.home.path(), mac.emit.clone()), Err(SWITCHED_OFF.into()));
+        assert!(!socket(mac.home.path()).exists());
+        state.remove(&mac.file(), &old.id).unwrap();
+        assert_eq!(state.list(&mac.file()), Ok(vec![]));
+        assert_eq!(ExternalState::default().0.on, option_env!("BRAAVO_BIL11_EXTERNAL") == Some("1"), "the app has the switch of its build");
+    });
+}
+
+#[test]
+fn connections_without_a_key_do_not_keep_a_program_out() {
+    run(async {
+        let mut mac = Mac::new();
+        let token = mac.add("sdk", "a").unwrap().token;
+        mac.listen().unwrap();
+        let mut idle = Vec::new();
+        for _ in 0..STRANGERS + 4 {
+            idle.push(mac.send("").await);
+        }
+        let asked = mac.send(&line(&token)).await;
+        let (_, payload) = mac.event().await;
+        assert!(hold(&mac.state.0.strangers).len() <= STRANGERS);
+        let mut first = String::new();
+        tokio::time::timeout(Duration::from_secs(2), idle[0].read_to_string(&mut first)).await.expect("the oldest one was closed").unwrap();
+        assert_eq!(first, "");
+        assert!(mac.state.answer(payload["callId"].as_str().unwrap(), json!({ "ok": true })).is_some());
+        assert_eq!(answer(asked).await["ok"], true);
+    });
+}
+
+#[test]
+fn a_program_that_shows_its_key_is_not_pushed_out_and_places_come_back() {
+    run(async {
+        let mut mac = Mac::new();
+        let tokens: Vec<_> = (0..=CONNECTIONS).map(|n| mac.add("sdk", &format!("p{n}")).unwrap().token).collect();
+        mac.listen().unwrap();
+        let mut open = Vec::new();
+        for token in &tokens[..CONNECTIONS] {
+            let stream = mac.send(&line(token)).await;
+            let (_, payload) = mac.event().await;
+            open.push((stream, payload["callId"].as_str().unwrap().to_string()));
+        }
+        assert_eq!(answer(mac.send(&line(&tokens[CONNECTIONS])).await).await["reason"], "too many programs are asking");
+        let mut idle = Vec::new();
+        for _ in 0..STRANGERS * 2 {
+            idle.push(mac.send("").await);
+        }
+        for (stream, call) in open {
+            assert!(mac.state.answer(&call, json!({ "ok": true })).is_some());
+            assert_eq!(answer(stream).await["ok"], true);
+        }
+        let _last = mac.send(&line(&tokens[CONNECTIONS])).await;
+        assert_eq!(mac.event().await.0, "computer-external-request");
     });
 }

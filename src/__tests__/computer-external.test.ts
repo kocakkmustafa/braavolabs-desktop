@@ -314,16 +314,22 @@ describe("external computer intake", () => {
       expect(signedStep).toHaveBeenCalledWith({ runId: "run1", stepId: "s1", app: "com.apple.Notes" }, { kind: "sdk", label: "Agent SDK" }, expect.any(AbortSignal));
       expect(s.gate).not.toHaveBeenCalled();
     });
-    it("reports not done, not known and a fault as what they are, and frees the next request", async () => {
+    it("reports not done, not known and a fault as what they are, waits 10 seconds after each, and frees the next request", async () => {
       const out = vi.fn<NonNullable<ExternalDeps["signedStep"]>>()
         .mockResolvedValueOnce({ ok: false, sent: false, reason: "not offered" })
         .mockResolvedValueOnce({ ok: false, sent: true, reason: "no answer" })
         .mockRejectedValueOnce(new Error("x"));
-      const s = setup({ signedStep: out });
-      expect(await s.handle(step)).toMatchObject({ code: "denied", reason: "not offered" });
-      expect(await s.handle({ ...step, requestId: "r2" })).toMatchObject({ code: "unconfirmed" });
-      expect(await s.handle({ ...step, requestId: "r3" })).toMatchObject({ code: "unconfirmed" });
-      expect(await s.handle(base({ requestId: "r4" }))).toMatchObject({ ok: true });
+      let t = NOW;
+      const s = setup({ signedStep: out, now: () => t });
+      const ends = [{ code: "denied", reason: "not offered" }, { code: "unconfirmed" }, { code: "unconfirmed" }];
+      for (const [n, end] of ends.entries()) {
+        expect(await s.handle({ ...step, requestId: `r${n}`, issuedAtMs: t })).toMatchObject(end);
+        t += 9_999;
+        expect(await s.handle({ ...step, requestId: `early${n}`, issuedAtMs: t })).toMatchObject({ code: "busy" });
+        expect(out).toHaveBeenCalledTimes(n + 1);
+        t += 1;
+      }
+      expect(await s.handle(base({ requestId: "r4", issuedAtMs: t }))).toMatchObject({ ok: true });
     });
   });
 });

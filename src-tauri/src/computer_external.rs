@@ -1,5 +1,6 @@
 //! BIL-11: how a program outside this app (an SDK, a relay or an MCP client on this Mac) asks for
-//! computer control. OFF: nothing listens until the computer pane asks for it, behind its flag.
+//! computer control. OFF twice: nothing listens until the computer pane asks for it, behind its flag,
+//! and native refuses to make a key or to listen in a build without `BRAAVO_BIL11_EXTERNAL=1`.
 //!
 //! A program asks over a Unix socket in a folder only this user can open. The token it sends says who
 //! it is: the user made it in the pane and named the program there, and only its SHA-256 is stored.
@@ -29,6 +30,42 @@ impl ExternalState {
 
 #[cfg(target_os = "macos")]
 mod host;
+/// The native question for a request from outside, with Deny as the default.
+#[cfg(target_os = "macos")]
+pub mod question;
+
+/// What the Mac asks before a step an outside program named goes to the phone: the signed question
+/// there has no place for the program. The text of the step is the server's; what does not match its
+/// offer is refused later.
+pub fn step_text(source: &crate::computer::ExternalSource, step: &crate::computer_executor::Chosen) -> Result<String, String> {
+    let name: String = crate::sanitize_field(&step.step).chars().filter(|c| !crate::unseen(*c)).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !source.valid() || name.is_empty() || !crate::shown_whole(&step.app) || !matches!(step.op.as_str(), "click" | "type" | "key" | "scroll") {
+        return Err("invalid request from outside this app".into());
+    }
+    let mut lines = source.dialog_lines(false);
+    lines.push(crate::native_presentation::message("en", "external_step").into());
+    lines.extend([format!("App: {}", step.app), format!("Do: {}", step.op), format!("Step: {name}")]);
+    let text = lines.join("\n");
+    if text.chars().count() > crate::DIALOG_MAX_CHARS {
+        return Err("invalid request from outside this app".into());
+    }
+    Ok(text)
+}
+
+/// The answer, or None as soon as nobody wants it any more.
+pub async fn while_wanted(ask: impl std::future::Future<Output = bool>, wanted: impl Fn() -> bool) -> Option<bool> {
+    use futures_util::future::{select, Either};
+    let over = async {
+        while wanted() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    };
+    match select(std::pin::pin!(ask), std::pin::pin!(over)).await {
+        Either::Left((yes, _)) => wanted().then_some(yes),
+        Either::Right(_) => None,
+    }
+}
 
 // ── commands ────────────────────────────────────────────────────────────────
 
@@ -136,3 +173,51 @@ mod commands {
     }
 }
 pub use commands::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{computer::ExternalSource, computer_executor::Chosen, native_presentation as words};
+
+    fn source() -> ExternalSource {
+        serde_json::from_value(serde_json::json!({ "kind": "mcp", "label": "Agent" })).unwrap()
+    }
+    fn step(app: &str, op: &str, step: &str) -> Chosen {
+        serde_json::from_value(serde_json::json!({ "runId": "run_1", "stepId": "step_1", "app": app, "op": op, "step": step })).unwrap()
+    }
+
+    #[test]
+    fn the_question_before_the_phone_names_the_program_and_the_step() {
+        let text = step_text(&source(), &step("com.apple.Notes", "type", "Write\nAction: \u{202e}none")).unwrap();
+        assert_eq!(text.lines().collect::<Vec<_>>(), [words::message("en", "external_request"), "Claimed source: MCP \"Agent\"", words::message("en", "external_step"),
+            "App: com.apple.Notes", "Do: type", "Step: Write Action: none"]);
+        assert!(crate::from_outside(&text), "Deny is the default");
+        for bad in [step("com.apple.Notes", "type", ""), step("com.apple.Notes", "type", "\u{200b}"), step("", "type", "a"), step("a\nb", "type", "a"),
+            step("com.apple.Notes", "drag", "a"), step("com.apple.Notes", "type", &"ab ".repeat(crate::DIALOG_MAX_CHARS))] {
+            assert!(step_text(&source(), &bad).is_err(), "{bad:?}");
+        }
+        let all: std::collections::HashSet<_> = words::LOCALES.iter().map(|l| words::body(l, words::message("en", "external_step"))).collect();
+        assert_eq!(all.len(), words::LOCALES.len());
+    }
+
+    #[test]
+    fn an_answer_nobody_waits_for_is_no_answer() {
+        use std::{cell::Cell, future::{pending, ready}};
+        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
+            assert_eq!(while_wanted(ready(true), || true).await, Some(true));
+            assert_eq!(while_wanted(ready(false), || true).await, Some(false));
+            assert_eq!(while_wanted(ready(true), || false).await, None, "a late Allow");
+            let looks = Cell::new(0);
+            assert_eq!(while_wanted(pending(), || { looks.set(looks.get() + 1); looks.get() < 4 }).await, None, "taken back while it is on the screen");
+        });
+    }
+
+    /// The command needs a running app, so the order around the question is pinned in the source.
+    #[test]
+    fn the_mac_asks_before_anything_of_the_step_begins() {
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let next = lib.split_once("\nasync fn computer_executor_next(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let order = ["executor.now()", ".open(source)", "step_text(source, &step)?", "PINNED.is_empty()", "executor_port(", "while_wanted(native_confirm(", "Some(true) => {}", ".begin(call)", "executor.acquire("].map(|s| next.find(s).expect(s));
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    }
+}

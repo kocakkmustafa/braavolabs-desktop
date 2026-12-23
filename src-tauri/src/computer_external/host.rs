@@ -4,16 +4,16 @@ use crate::computer::ExternalSource;
 use futures_util::future::{select, Either};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 
 /// The longest request line. The longest text the native dialog can show whole is far below.
 const LINE_MAX: u64 = 64 * 1024;
@@ -22,7 +22,14 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// As long as a control session: nothing can still be allowed after that.
 const CALL_MAX: Duration = Duration::from_secs(crate::computer::SESSION_MAX_SECS);
 const WRONG_TOKEN_PAUSE: Duration = Duration::from_secs(1);
+/// The switch of this build. A page cannot set it: without it no key is made and no socket is opened,
+/// whatever the page asks for.
+const SWITCH: bool = matches!(option_env!("BRAAVO_BIL11_EXTERNAL"), Some("1"));
+const SWITCHED_OFF: &str = "external computer control is off in this build";
+/// Programs whose key is good, at one time.
 const CONNECTIONS: usize = 4;
+/// Connections that have not shown a good key yet. A newer one takes the place of the oldest.
+const STRANGERS: usize = 16;
 const SOURCES: usize = 16;
 /// Requests one program may send in a minute. The page reads the host again for each of them.
 const PER_MINUTE: usize = 30;
@@ -119,14 +126,27 @@ struct Call {
 /// Hands an event to the main window. False when there is none.
 type Emit = Arc<dyn Fn(&str, Value) -> bool + Send + Sync>;
 
-#[derive(Default)]
 struct Shared {
+    /// [`SWITCH`]; only a test sets it by hand.
+    on: bool,
     calls: Mutex<HashMap<String, Call>>,
     /// One writer of the list at a time.
     list: Mutex<()>,
     server: Mutex<Option<Server>>,
     /// When each program asked during the last minute.
     recent: Mutex<HashMap<String, Vec<Instant>>>,
+    /// Who has not shown a good key yet, oldest first. Dropping the sender closes that connection.
+    strangers: Mutex<VecDeque<(u64, oneshot::Sender<()>)>>,
+    arrivals: AtomicU64,
+    places: Arc<Semaphore>,
+}
+
+/// The place of a connection among the strangers, given back when it ends in any way.
+struct Seat<'a>(&'a Shared, u64);
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        hold(&self.0.strangers).retain(|(n, _)| *n != self.1);
+    }
 }
 
 struct Server {
@@ -134,8 +154,14 @@ struct Server {
     socket: PathBuf,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ExternalState(Arc<Shared>);
+
+impl Default for ExternalState {
+    fn default() -> Self {
+        Self::switched(SWITCH)
+    }
+}
 
 fn hold<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
@@ -145,12 +171,36 @@ fn refusal(code: &str, reason: &str) -> Value {
     json!({ "ok": false, "requestId": null, "code": code, "reason": reason })
 }
 
+/// A request whose key is good.
+struct Known {
+    record: Record,
+    who: ExternalSource,
+    request: serde_json::Map<String, Value>,
+}
+
 impl ExternalState {
+    fn switched(on: bool) -> Self {
+        Self(Arc::new(Shared {
+            on,
+            calls: Mutex::default(),
+            list: Mutex::default(),
+            server: Mutex::default(),
+            recent: Mutex::default(),
+            strangers: Mutex::default(),
+            arrivals: AtomicU64::new(0),
+            places: Arc::new(Semaphore::new(CONNECTIONS)),
+        }))
+    }
+    fn allowed(&self) -> Result<(), String> {
+        self.0.on.then_some(()).ok_or_else(|| SWITCHED_OFF.to_string())
+    }
+
     pub fn list(&self, file: &Path) -> Result<Vec<SourceView>, String> {
         Ok(read(file)?.into_iter().map(|r| SourceView { id: r.id, kind: r.kind, label: r.label }).collect())
     }
 
     pub fn add(&self, file: &Path, home: &Path, kind: &str, label: &str) -> Result<Added, String> {
+        self.allowed()?;
         let _one = hold(&self.0.list);
         source(kind, label).ok_or("invalid name")?;
         let mut all = read(file)?;
@@ -212,6 +262,7 @@ impl ExternalState {
 
     /// Needs a tokio runtime around it.
     pub fn listen(&self, file: PathBuf, home: &Path, emit: Emit) -> Result<(), String> {
+        self.allowed()?;
         let mut server = hold(&self.0.server);
         if server.as_ref().is_some_and(|s| !s.task.is_finished()) {
             // The page was loaded again: nobody can answer what the old one was asked.
@@ -222,18 +273,15 @@ impl ExternalState {
         let listener = bind(&socket)?;
         let state = self.clone();
         let task = tokio::spawn(async move {
-            let places = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 };
-                let Ok(place) = places.clone().try_acquire_owned() else { continue };
                 let (state, file, emit) = (state.clone(), file.clone(), emit.clone());
                 tokio::spawn(async move {
                     let mut stream = stream;
                     let _ = state.serve(&mut stream, &file, &emit).await;
-                    drop(place);
                 });
             }
         });
@@ -257,11 +305,23 @@ impl ExternalState {
         }
         let (read_half, mut write_half) = stream.split();
         let mut reader = BufReader::new(read_half);
-        let mut line = Vec::new();
-        let whole = tokio::time::timeout(LINE_WAIT, (&mut reader).take(LINE_MAX).read_until(b'\n', &mut line)).await;
-        let answer = match whole {
-            Ok(Ok(_)) if line.last() == Some(&b'\n') => self.ask(&line, &mut reader, file, emit).await,
-            _ => Some(refusal("malformed", "one request line is needed")),
+        let heard = {
+            let (_seat, pushed_out) = self.sit();
+            match select(Box::pin(self.hear(&mut reader, file)), pushed_out).await {
+                Either::Left((heard, _)) => heard,
+                Either::Right(_) => return Ok(()),
+            }
+        };
+        let mut _place = None;
+        let answer = match heard {
+            Err(refused) => Some(refused),
+            Ok(known) => match self.0.places.clone().try_acquire_owned() {
+                Err(_) => Some(refusal("busy", "too many programs are asking")),
+                Ok(place) => {
+                    _place = Some(place);
+                    self.ask(known, &mut reader, file, emit).await
+                }
+            },
         };
         let Some(answer) = answer else { return Ok(()) }; // nobody is there any more
         let mut text = serde_json::to_vec(&answer)?;
@@ -270,10 +330,28 @@ impl ExternalState {
         Ok(())
     }
 
-    /// None: the caller left before there was an answer.
-    async fn ask(&self, line: &[u8], reader: &mut BufReader<tokio::net::unix::ReadHalf<'_>>, file: &Path, emit: &Emit) -> Option<Value> {
-        let malformed = || Some(refusal("malformed", "request is not a valid external computer request"));
-        let Ok(Value::Object(mut request)) = serde_json::from_slice::<Value>(line) else { return malformed() };
+    /// A place among those without a key. The oldest one leaves when there are too many, so nobody
+    /// keeps the others out by only holding connections open.
+    fn sit(&self) -> (Seat<'_>, oneshot::Receiver<()>) {
+        let (stay, pushed_out) = oneshot::channel();
+        let number = self.0.arrivals.fetch_add(1, SeqCst);
+        let mut strangers = hold(&self.0.strangers);
+        strangers.push_back((number, stay));
+        if strangers.len() > STRANGERS {
+            strangers.pop_front();
+        }
+        (Seat(&self.0, number), pushed_out)
+    }
+
+    /// One line, and whose key is in it. The error is the answer.
+    async fn hear(&self, reader: &mut BufReader<tokio::net::unix::ReadHalf<'_>>, file: &Path) -> Result<Known, Value> {
+        let mut line = Vec::new();
+        let whole = tokio::time::timeout(LINE_WAIT, reader.take(LINE_MAX).read_until(b'\n', &mut line)).await;
+        if !matches!(whole, Ok(Ok(_))) || line.last() != Some(&b'\n') {
+            return Err(refusal("malformed", "one request line is needed"));
+        }
+        let malformed = || Err(refusal("malformed", "request is not a valid external computer request"));
+        let Ok(Value::Object(mut request)) = serde_json::from_slice::<Value>(&line) else { return malformed() };
         let token = request.remove("token");
         // Only this side says who is asking.
         if request.contains_key("source") {
@@ -283,14 +361,20 @@ impl ExternalState {
         let record = read(file).unwrap_or_default().into_iter().find(|r| Some(&r.token_sha256) == known.as_ref());
         let Some((record, who)) = record.and_then(|r| r.source().map(|who| (r, who))) else {
             tokio::time::sleep(WRONG_TOKEN_PAUSE).await;
-            return Some(refusal("unauthorized", "this program has no access to computer control"));
+            return Err(refusal("unauthorized", "this program has no access to computer control"));
         };
+        Ok(Known { record, who, request })
+    }
+
+    /// None: the caller left before there was an answer.
+    async fn ask(&self, known: Known, reader: &mut BufReader<tokio::net::unix::ReadHalf<'_>>, file: &Path, emit: &Emit) -> Option<Value> {
+        let Known { record, who, mut request } = known;
         if !self.may_ask(&record.id) {
             return Some(refusal("busy", "too many requests; wait a minute"));
         }
         let asks = request.get("action").and_then(|a| a.get("op")).and_then(Value::as_str) != Some("session");
         request.insert("source".into(), json!({ "kind": record.kind, "label": record.label }));
-        let Ok(id) = random(16) else { return malformed() };
+        let Ok(id) = random(16) else { return Some(refusal("off", "no random numbers")) };
         let (answer, answered) = oneshot::channel();
         let begun = Arc::new(AtomicBool::new(false));
         {
@@ -348,7 +432,13 @@ fn bind(socket: &Path) -> Result<UnixListener, String> {
         }
         std::fs::remove_file(socket).map_err(failed)?;
     }
-    UnixListener::bind(socket).map_err(failed)
+    let listener = UnixListener::bind(socket).map_err(failed)?;
+    // The folder is the border; the socket says the same for itself.
+    if let Err(e) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(socket);
+        return Err(failed(e));
+    }
+    Ok(listener)
 }
 
 #[cfg(test)]

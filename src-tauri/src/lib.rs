@@ -1879,6 +1879,8 @@ const APPROVAL_DIALOG_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 /// `false` (deny): the gate is fail-closed by construction.
 async fn native_confirm(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, enforced_body: &str) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    #[cfg(target_os = "macos")]
+    if let Some(window) = parent.filter(|_| from_outside(enforced_body)) { return confirm_outside(app, window, enforced_body).await; }
 
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
@@ -1911,6 +1913,33 @@ async fn native_confirm(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, 
         Ok(Err(_)) => false,             // sender dropped → deny
         Err(_) => {                      // timed out → deny (fail-closed)
             if let Some(window) = parent { dismiss_approval_sheet(window); }
+            false
+        }
+    }
+}
+
+/// BIL-11: the first line native writes for a request from outside this app, and only for one.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn from_outside(enforced_body: &str) -> bool {
+    enforced_body.lines().next() == Some(native_presentation::message("en", "external_request"))
+}
+
+/// The same question with Deny as the default, for a request from outside this app.
+#[cfg(target_os = "macos")]
+async fn confirm_outside(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
+    let text = |key| native_presentation::message(&locale, key);
+    computer_external::question::show(window, computer_external::question::Words {
+        title: text("title").into(),
+        text: format!("{}\n\n{}\n\n{}", text("intro"), native_presentation::body(&locale, enforced_body), text("question")),
+        allow: text("Allow").into(),
+        deny: text("Deny").into(),
+    }, tx);
+    match tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await {
+        Ok(answer) => answer.unwrap_or(false),
+        Err(_) => {
+            dismiss_approval_sheet(window);
             false
         }
     }
@@ -6322,9 +6351,11 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     // An outside program may name a step. It approves nothing: only the phone's signature does.
     let mut outside_call = None;
+    let mut question = String::new();
     if let Some(source) = &external_source {
         outside_call = app.state::<computer_external::ExternalState>().open(source);
         if !source.valid() || outside_call.is_none() { return Err("invalid request from outside this app".into()); }
+        question = computer_external::step_text(source, &step)?;
         if let Ok(mut gate) = app.state::<Governance>().0.lock() {
             audit_append(&app, &mut gate, "computer.interact", "-", "asked", &format!("{} start a step that waits for this computer", source.tag()), computer_dispatch::wall_ms());
         }
@@ -6340,9 +6371,25 @@ async fn computer_executor_next(app: AppHandle, window: tauri::WebviewWindow, st
     if !state.in_control(&control_id) { return Err("computer control changed or expired".into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
-    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id))?;
-    // From here on the step may be done, and a program that is cut off is told so.
-    if outside_call.is_some_and(|call| !app.state::<computer_external::ExternalState>().begin(&call)) { return Err("invalid request from outside this app".into()); }
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), Some(control_id.clone()))?;
+    if let (Some(source), Some(call)) = (&external_source, &outside_call) {
+        // The phone's signed question has no place for the program, so this Mac names it first. Yes here
+        // only lets the phone be asked. The question goes away with the request, a Stop or the session.
+        let outside = app.state::<computer_external::ExternalState>();
+        let wanted = || outside.is_open(call) && executor.now() == since && state.in_control(&control_id);
+        let answer = computer_external::while_wanted(native_confirm(&app, Some(&window), &question), wanted).await;
+        if answer.is_none() { dismiss_approval_sheet(&window); }
+        if let Ok(mut gate) = app.state::<Governance>().0.lock() {
+            audit_append(&app, &mut gate, "computer.interact", "-", if answer == Some(true) { "passed to the phone" } else { "rejected" }, &format!("{} start a step that waits for this computer", source.tag()), computer_dispatch::wall_ms());
+        }
+        match answer {
+            Some(true) => {}
+            Some(false) => return Err("the user said no on this computer".into()),
+            None => return Err("stopped".into()),
+        }
+        // From here on the step may be done, and a program that is cut off is told so.
+        if !outside.begin(call) { return Err("invalid request from outside this app".into()); }
+    }
     let want = computer_executor::Wanted { chosen: step, since };
     executor.acquire(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir, want).await.map_err(String::from)
 }

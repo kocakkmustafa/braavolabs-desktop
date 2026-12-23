@@ -5,8 +5,15 @@ computer control. It gets nothing the user's own pane does not have: the same bl
 keys, one-time approval per action and host checks. On top of that the native dialog says who asks, and
 every screenshot asks again.
 
-OFF: the pane mounts this only with `bv.flags.computerExternal` = `1`. Without it nothing listens, no
-socket exists and the pane looks and works as before. macOS only.
+OFF, twice:
+
+- In the page: the pane mounts this only with `bv.flags.computerExternal` = `1`. Without it the pane looks
+  and works as before.
+- In native code: a build made without `BRAAVO_BIL11_EXTERNAL=1` in its environment refuses to make a key
+  and to listen, whatever a page asks for. No socket exists. A page cannot change this. Programs that are
+  already on the list can still be seen and removed.
+
+macOS only. To try it, build with `BRAAVO_BIL11_EXTERNAL=1` and set the page flag.
 
 ## The way of a request
 
@@ -14,7 +21,7 @@ socket exists and the pane looks and works as before. macOS only.
    `mcp`, `relay`) and a name. The app shows a key once. `~/.braavo/computer-sources.json` (0600) keeps
    only its SHA-256.
 2. While the user's own session is live, `src-tauri/src/computer_external.rs` listens on
-   `~/.braavo/computer-external/ask.sock` (folder 0700, same user only).
+   `~/.braavo/computer-external/ask.sock` (folder 0700, socket 0600, same user only).
 3. The program connects and sends one JSON line with its key. Native looks the key up and writes the
    `source` itself; a request that names its own source is refused.
 4. The main window gets the request (`computer-external-request`). `src/computer-external-bridge.ts`
@@ -46,7 +53,7 @@ typed stops where it is.
 | `type` | `text`, `revision` | the native dialog |
 | `key` | `keys`, for example `cmd+s`, `revision` | the native dialog |
 | `scroll` | `x`, `y`, `dx`, `dy`, `revision` | the native dialog |
-| `step` | `runId`, `stepId` | the user's phone, see below |
+| `step` | `runId`, `stepId` | the native dialog, then the user's phone, see below |
 
 `revision` comes with a screenshot. An input spends it: take a new screenshot after every action. A picture
 is good for 60 seconds, and the user's decision is part of them.
@@ -65,8 +72,10 @@ Example client: `scripts/external-computer-client.mjs`.
 ## A step the phone approves
 
 `step` starts one step the platform already offers this computer (BIL-02, `docs/supervised-effects.md`). The
-program only names it. The approval is the phone's signature over exactly that step, checked in native
-code; the local dialog is not asked and the program's request is never an approval. Available only when the
+program only names it. The phone's signed question has no place for the program, so this Mac asks first: the native
+dialog names the program, the app and the step. Allow there approves nothing, it only lets the step go to
+the phone. The approval is the phone's signature over exactly that step, checked in native code; the
+program's request is never an approval. When the program hangs up or the user stops, the question goes away. Available only when the
 computer effect flag is on too. An external action that is not such a step cannot be approved on the phone.
 
 ## Rules
@@ -75,8 +84,11 @@ computer effect flag is on too. An external action that is not such a step canno
   a full id set refuses instead of evicting.
 - The user's live session (same id) and an app on the user's allow list.
 - One request at a time and 30 a minute for a program, 120 s for the answer. After a refusal, a timeout, a
-  hang-up or a blocked app that program waits 10 s. A wrong key costs 1 s. At most four connections (one more is closed
-  without an answer) and 16 programs.
+  hang-up, a blocked app or a step that was not done that program waits 10 s. A wrong key costs 1 s. At most
+  16 programs on the list, and four with a good key at one time (one more gets `busy`).
+- At most 16 connections that have not shown a good key. One more closes the oldest of them without an
+  answer, so nobody keeps the places by only holding connections open.
+- In the native dialog for a request from outside, Deny is the first button and Return presses it.
 - An external screenshot never opens the session's read grant, and an external input needs that program's own
   latest screenshot. The host takes the picture again right before the input; it must be the same. For keys and
   text it also compares the window and the focused field, as for a phone step.
@@ -92,9 +104,10 @@ computer effect flag is on too. An external action that is not such a step canno
 - An app whose window changes by itself (a video, a clock with seconds) cannot get an external input: the
   picture is never the same twice. A blinking caret is waited out.
 - The key and the pane's own page are the border. Another process of the same user can read that user's files,
-  and it can put its own socket in the place of this one while no session is live and so collect keys. The
-  switch and the list of programs are kept by the page: a page under foreign control could turn them on, or
-  leave the source out so that the dialog reads like one of the pane. It still could not approve anything.
+  and it can put its own socket in the place of this one while no session is live and so collect keys. In a
+  build with the native switch the page flag and the list of programs are kept by the page: a page under
+  foreign control could turn them on, or leave the source out so that the dialog reads like one of the pane. It still could not approve anything.
 - Letters written from right to left, mixed with digits or signs, can stand in the dialog in another order than
   they are typed. Characters that turn the order around are refused.
+- A program that opens new connections without a pause can still push others out before they show their key.
 - After the 120 s the native dialog can stay open for a while. A late Allow does nothing.
