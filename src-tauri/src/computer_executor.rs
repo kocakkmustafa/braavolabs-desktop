@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
+use crate::computer_frame::Picture;
 use crate::computer_review::{Place, Review, TOO_LONG, UNSHOWN};
 use key::Identity;
 
@@ -47,7 +48,7 @@ pub enum Ask {
 }
 
 /// The capture this computer holds of an app, as the platform names it (`POST /assignments/:id/click`).
-/// The picture itself is not in it.
+/// The picture itself is not sent with it: it goes its own way, and is never written anywhere.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Shown {
@@ -59,6 +60,23 @@ pub struct Shown {
     pub points_width: u32,
     pub points_height: u32,
     pub age_ms: u64,
+    /// BIL-07: the click will not take the focus. The phone says so, and the yes is for that only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    #[serde(skip)]
+    pub picture: Option<Picture>,
+}
+
+/// The phone was asked about a point: its question, and the point for the person here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub approval_id: String,
+    pub point: Point,
+}
+
+/// Whether this is the id of a phone question. It becomes part of what is sent and compared.
+fn is_approval(id: &str) -> bool {
+    id.strip_prefix("p16_").is_some_and(dispatch::is_uuid)
 }
 
 /// The point the phone is asked about, for the person at this computer.
@@ -78,7 +96,14 @@ pub trait Port: Send + Sync {
     fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a Place>) -> Later<'a, Ask>;
     /// Ask the owner's phone whether the point an agent named is the one to click, on this capture.
     /// `Err(true)`: refused before the phone was asked. `Err(false)`: nobody knows.
-    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Point, bool>>;
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a Shown) -> Later<'a, Result<Asked, bool>>;
+    /// Give the phone the picture its question is about. `Some(true)`: it can open it. `Some(false)`:
+    /// not taken, for example because the phone has not opened the question. `None`: nobody knows.
+    fn deposit<'a>(&'a self, approval: &'a str, picture: &'a Picture) -> Later<'a, Option<bool>>;
+    /// Take the picture back. `false`: nobody confirmed it.
+    fn revoke<'a>(&'a self, approval: &'a str) -> Later<'a, bool>;
+    /// The phone has the picture: say so on this screen.
+    fn seen(&self) {}
     /// The supervised capture of `app` that a click could still use.
     fn capture(&self, app: &str) -> Result<Shown, &'static str>;
     /// Where an input for `app` would go now, read from the system.
@@ -110,6 +135,10 @@ const LEASE_MS: u64 = 15_000;
 const WAIT: Duration = Duration::from_secs(360);
 /// A click needs a preview younger than this (`Session::take_preview`): a later yes is no use.
 const CLICK_WAIT: Duration = Duration::from_secs(60);
+
+/// How often the picture is offered. The phone cannot have it before it has opened the question.
+const OFFER_EVERY: u32 = 6; // × RETRY = 3 s
+pub const NO_PICTURE: &str = "the phone did not have the picture of this window";
 
 /// An answer, or `None` when there was none or it proves nothing.
 async fn call(port: &dyn Port, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Option<(u16, Value)> {
@@ -193,6 +222,18 @@ struct Held {
     until: Deadline,
     /// Where the person was shown that it goes. None for a click.
     place: Option<Place>,
+    /// Approved for the background. Read from what the phone was asked, not from the start screen.
+    background: bool,
+}
+
+/// The last question about a click. The click of that run is done only when it was approved with this
+/// very question and the phone had the picture. A new capture, Stop or a new question ends it.
+#[derive(Clone, Debug)]
+struct Question {
+    run_id: String,
+    approval_id: String,
+    background: bool,
+    seen: bool,
 }
 
 enum Phase {
@@ -344,7 +385,7 @@ impl Turn {
     }
 
     /// Poll with a fresh signature until the server releases the work under a consumed grant.
-    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer, want: &Chosen, place: Option<Place>) -> Result<Held, &'static str> {
+    async fn release(&self, pins: &[DispatchPin<'_>], effects: &Path, offer: &Offer, want: &Chosen, place: Option<Place>, question: Option<Question>) -> Result<Held, &'static str> {
         let assignment = self.assignment();
         let mut shown: Option<Review> = None;
         let begun = self.port.mono();
@@ -380,6 +421,10 @@ impl Turn {
                     if place.is_some() && !shown.as_ref().ok_or(UNSHOWN).map(|review| work.is_read(review))? {
                         return Err("the work is not the step that was shown");
                     }
+                    // Another approval is a yes to another picture.
+                    if question.as_ref().is_some_and(|q| !work.is_approved_by(&q.approval_id)) {
+                        return Err(NO_PICTURE);
+                    }
                     let window = work.start_within_ms().ok_or(dispatch::NO_GRANT)?.min(LEASE_MS);
                     let until = Deadline::after(sent, sent_wall, window);
                     if proof_ms == 0 || until.left_ms(self.port.mono(), self.port.wall_ms()) == 0 {
@@ -388,7 +433,8 @@ impl Turn {
                     if dispatch::was_attempted(effects, work.effect_id()) {
                         return Err("this effect was already attempted");
                     }
-                    return Ok(Held { work, until, place });
+                    let background = question.as_ref().map(|q| q.background).or(place.as_ref().map(|p| p.background)).unwrap_or(false);
+                    return Ok(Held { work, until, place, background });
                 }
                 answer @ (None | Some((204, _))) => {
                     if answer.is_some() && !asked && waited >= ask_after {
@@ -443,6 +489,7 @@ pub struct ExecutorState {
     busy: Arc<tokio::sync::Mutex<()>>,
     recovering: Arc<tokio::sync::Mutex<()>>,
     beginning: Arc<Mutex<()>>,
+    question: Arc<Mutex<Option<Question>>>,
 }
 
 /// The offered step the user started here, as the start screen showed it.
@@ -454,6 +501,10 @@ pub struct Chosen {
     pub app: String,
     pub op: String,
     pub step: String,
+    /// BIL-07: do it without taking the focus. The person chose it on the start screen; the phone is
+    /// asked for exactly that.
+    #[serde(default)]
+    pub background: bool,
 }
 
 pub struct Wanted {
@@ -473,7 +524,21 @@ impl ExecutorState {
 
     /// Stop waiting and drop released work nobody began. An attempt that has begun is still reported.
     pub fn stop(&self) {
+        *lock(&self.question) = None;
         self.generation.fetch_add(1, SeqCst);
+    }
+
+    /// This computer took another capture: a yes to the picture before it is good for nothing, and
+    /// that picture is taken back.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only macOS captures
+    pub fn new_capture(&self) {
+        if let Some(turn) = self.current() {
+            let mut phase = lock(&turn.phase);
+            if matches!(&*phase, Phase::Looking(..)) {
+                *phase = Phase::Over;
+            }
+        }
+        *lock(&self.question) = None; // last: `look` writes it only while the turn still looks
     }
 
     /// The attempt ended before any input: there is nothing to report and nothing is settled.
@@ -501,6 +566,27 @@ impl ExecutorState {
         if want.chosen.op == LOOK {
             return Err("bad step");
         }
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN);
+        }
+        // A click is never claimed on a yes to something the phone could not see.
+        let question = if want.chosen.op == "click" {
+            // What ends every step is said first: it is the reason the person can do something about.
+            if !row_id(&want.chosen.run_id) || !row_id(&want.chosen.step_id) {
+                return Err("bad step");
+            }
+            if self.now() != want.since {
+                return Err("stopped");
+            }
+            let looking = |t: &Turn| matches!(&*lock(&t.phase), Phase::Looking(run, _) if *run == want.chosen.run_id);
+            if self.busy.try_lock().is_err() || self.current().is_some_and(|t| !t.over() && !looking(&t)) {
+                return Err(BUSY);
+            }
+            let q = lock(&self.question).clone().filter(|q| q.run_id == want.chosen.run_id && q.seen);
+            Some(q.ok_or(NO_PICTURE)?)
+        } else {
+            None
+        };
         // The phone's yes to the point ended the look on the server: the click of that run follows it.
         if let Some(turn) = self.current() {
             let mut phase = lock(&turn.phase);
@@ -509,7 +595,7 @@ impl ExecutorState {
             }
         }
         let (_busy, turn) = self.open(pins, backend, owner, port, &want, Phase::Waiting).await?;
-        let out = Self::run(&turn, pins, folder, &want.chosen).await;
+        let out = Self::run(&turn, pins, folder, &want.chosen, question).await;
         if out.is_err() {
             *lock(&turn.phase) = Phase::Over;
         }
@@ -526,17 +612,66 @@ impl ExecutorState {
         if pins.is_empty() {
             return Err(dispatch::NO_PIN);
         }
+        *lock(&self.question) = None;
         let shown = port.capture(&want.chosen.app)?; // before the claim: without one there is nothing to ask
         let until = port.mono() + CLICK_WAIT.saturating_sub(Duration::from_millis(shown.age_ms));
         let (_busy, turn) = self.open(pins, backend, owner, port, &want, Phase::Looking(want.chosen.run_id.clone(), until)).await?;
-        let out = Self::ask_point(&turn, &want.chosen).await;
-        if out.is_err() {
-            *lock(&turn.phase) = Phase::Over;
+        match Self::ask_point(&turn, &want.chosen).await {
+            Ok((asked, picture)) => {
+                let phase = lock(&turn.phase);
+                if !matches!(&*phase, Phase::Looking(..)) {
+                    return Err(NO_CAPTURE); // another capture came while the phone was asked
+                }
+                *lock(&self.question) = Some(Question { run_id: want.chosen.run_id, approval_id: asked.approval_id.clone(), background: want.chosen.background, seen: false });
+                drop(phase);
+                tokio::spawn(Self::show_the_phone(self.question.clone(), turn, asked.approval_id, picture));
+                Ok(asked.point)
+            }
+            Err(reason) => {
+                *lock(&turn.phase) = Phase::Over;
+                Err(reason)
+            }
         }
-        out
     }
 
-    async fn ask_point(turn: &Arc<Turn>, want: &Chosen) -> Result<Point, &'static str> {
+    /// The phone gets the picture as soon as it has opened the question, and only while the question is
+    /// open: a yes, a no, Stop, a new capture and the end of the capture take it back. What cannot be
+    /// taken back ends on the server within 60 s.
+    async fn show_the_phone(question: Arc<Mutex<Option<Question>>>, turn: Arc<Turn>, approval: String, picture: Picture) {
+        let (mut there, mut maybe, mut lost, mut round) = (false, false, false, 0);
+        while !turn.over() {
+            // After a lost answer at once: the phone may show the picture, and a yes would find it missing here.
+            if !there && (lost || round % OFFER_EVERY == 0) {
+                if maybe {
+                    // The server takes a picture once: free the place, then offer it again. A lost offer may
+                    // still arrive later, so from now on this is done before every offer, and at the end.
+                    let _ = tokio::time::timeout(NORMAL, turn.port.revoke(&approval)).await;
+                }
+                lost = false;
+                match tokio::time::timeout(NORMAL, turn.port.deposit(&approval, &picture)).await {
+                    Ok(Some(true)) => {
+                        there = true;
+                        if let Some(q) = lock(&question).as_mut().filter(|q| q.approval_id == approval) {
+                            q.seen = true;
+                        }
+                        turn.port.seen();
+                    }
+                    Ok(Some(false)) => {}
+                    Ok(None) | Err(_) => (lost, maybe) = (!maybe, true), // at once only the first time
+                }
+            }
+            round += 1;
+            tokio::time::sleep(RETRY).await;
+        }
+        for _ in 0..if there || maybe { 3 } else { 0 } {
+            if matches!(tokio::time::timeout(NORMAL, turn.port.revoke(&approval)).await, Ok(true)) {
+                return;
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    }
+
+    async fn ask_point(turn: &Arc<Turn>, want: &Chosen) -> Result<(Asked, Picture), &'static str> {
         Self::claim(turn, want).await?;
         let assignment = turn.assignment();
         for tries in 0..3 {
@@ -544,10 +679,14 @@ impl ExecutorState {
             if let Some(reason) = turn.blocked() {
                 return Err(reason);
             }
+            if turn.over() {
+                return Err(NO_CAPTURE); // too old, or another one was made
+            }
             // Read again for its age and for the window it shows. The server binds the click to it.
-            let shown = turn.port.capture(&want.app)?;
+            let shown = Shown { background: want.background, ..turn.port.capture(&want.app)? };
+            let picture = shown.picture.clone().filter(|p| p.sha256 == shown.png_sha256).ok_or(NO_CAPTURE)?;
             match tokio::time::timeout(NORMAL, turn.port.ask_click(&assignment, &random_uuid()?, &shown)).await {
-                Ok(Ok(point)) if point.app == want.app => return Ok(point),
+                Ok(Ok(asked)) if asked.point.app == want.app && is_approval(&asked.approval_id) => return Ok((asked, picture)),
                 // Nothing was asked: a lost race in the server's database looks the same as a refusal.
                 Ok(Err(true)) => {}
                 // The phone may ask about a point nobody here can read: a yes to it leads to nothing.
@@ -578,11 +717,11 @@ impl ExecutorState {
         Ok((busy, turn))
     }
 
-    async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen) -> Result<Released, &'static str> {
+    async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen, question: Option<Question>) -> Result<Released, &'static str> {
         // Read before the claim: a step that has nowhere to go must not use the attempt up.
-        let place = if want.op == "click" { None } else { Some(turn.port.place(&want.app, &want.op)?) };
+        let place = if want.op == "click" { None } else { Some(Place { background: want.background, ..turn.port.place(&want.app, &want.op)? }) };
         let offer = Self::claim(turn, want).await?;
-        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want, place).await?;
+        let held = turn.release(pins, &folder.join(EFFECTS), &offer, want, place, question).await?;
         let released = Released { computer_id: turn.me.computer_id.clone(), connection_id: turn.connection.clone(), start_within_ms: held.until.left_ms(turn.port.mono(), turn.port.wall_ms()), work: held.work.clone() };
         let mut phase = lock(&turn.phase);
         if !matches!(&*phase, Phase::Waiting) {
@@ -618,12 +757,12 @@ impl ExecutorState {
         Ok(offer)
     }
 
-    /// The held work, where it goes and what is left of its window, for the native check before arming.
-    pub fn held(&self) -> Option<(Executor, Work, Option<Place>, u64)> {
+    /// The held work, where it goes, whether it stays in the background and what is left of its window, for the native check before arming.
+    pub fn held(&self) -> Option<(Executor, Work, Option<Place>, bool, u64)> {
         let turn = self.current().filter(|t| !t.over())?;
         let phase = lock(&turn.phase);
         let Phase::Held(h) = &*phase else { return None };
-        Some((turn.executor(), h.work.clone(), h.place.clone(), h.until.left_ms(turn.port.mono(), turn.port.wall_ms())))
+        Some((turn.executor(), h.work.clone(), h.place.clone(), h.background, h.until.left_ms(turn.port.mono(), turn.port.wall_ms())))
     }
 
     /// Last check of the claim, then `spend` records the effect id. From here on it counts as attempted.

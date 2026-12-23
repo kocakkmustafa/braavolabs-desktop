@@ -1221,6 +1221,9 @@ struct ActionDetail {
     body: Option<String>,
     files: Option<Vec<String>>,
     draft: Option<bool>,
+    /// computer.* (BIL-07): the step does not take the focus. Bound, so that a step approved for the
+    /// front never runs in the background, nor the other way round.
+    background: Option<bool>,
 }
 
 impl ActionDetail {
@@ -1233,7 +1236,7 @@ impl ActionDetail {
     /// struct, so adding the fields keeps host mint/consume in step.
     fn binding(&self, kind: &str) -> String {
         format!(
-            "{kind}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{kind}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             self.argv,
             self.cwd,
             self.path,
@@ -1256,7 +1259,8 @@ impl ActionDetail {
             self.title,
             self.body,
             self.files,
-            self.draft
+            self.draft,
+            self.background.unwrap_or(false)
         )
     }
     fn summary_or(&self, kind: &str) -> String {
@@ -1323,6 +1327,9 @@ impl ActionDetail {
             }
             if kind == "computer.read" {
                 lines.push("Read the screen for this session".into());
+            }
+            if self.background == Some(true) {
+                lines.push("In the background: the app does not come to the front".into());
             }
             let k = self.interact_kind.as_deref().unwrap_or("");
             if let (Some(x), Some(y)) = (self.x, self.y) {
@@ -4008,6 +4015,19 @@ mod mcp_tests {
         assert!(typing.enforced_dialog_text("computer.interact").contains("Type: hello world"));
         let read = ActionDetail { app: Some("com.apple.Notes".into()), selector: Some("cs_1".into()), ..Default::default() };
         assert!(read.enforced_dialog_text("computer.read").contains("Read the screen for this session"));
+        // BIL-07: a yes to a step in front is no yes to the same step in the background, nor the other way round.
+        for (step, kind) in [(&click, "computer.interact"), (&typing, "computer.interact"), (&read, "computer.read")] {
+            let behind = ActionDetail { background: Some(true), ..step.clone() };
+            assert_ne!(step.binding(kind), behind.binding(kind));
+            assert_eq!(step.binding(kind), ActionDetail { background: Some(false), ..step.clone() }.binding(kind));
+            assert!(behind.enforced_dialog_text(kind).contains("In the background: the app does not come to the front"));
+            assert!(!step.enforced_dialog_text(kind).contains("background"));
+            let mut gate = GateState::default();
+            for (approved, used) in [(step, &behind), (&behind, step)] {
+                super::governance_tests::seed_token(&mut gate, "t", kind, &approved.binding(kind));
+                assert!(!try_consume_token(&mut gate, "t", kind, &used.binding(kind)));
+            }
+        }
         // A blocked app or launcher key never reaches the dialog.
         assert!(computer::deny_reason(Some("com.apple.Terminal"), Some("type"), Some("ls")).is_some());
         assert!(computer::deny_reason(Some("com.apple.Notes"), Some("key"), Some("cmd+space")).is_some());
@@ -4524,7 +4544,7 @@ mod governance_tests {
 
     // ── R4: key_get token gate — the shared one-time consumption contract ──
 
-    fn seed_token(gate: &mut GateState, token: &str, kind: &str, binding: &str) {
+    pub(super) fn seed_token(gate: &mut GateState, token: &str, kind: &str, binding: &str) {
         gate.tokens.insert(
             token.to_string(),
             Bound {
@@ -5421,9 +5441,6 @@ struct ComputerOut {
     points_width: Option<f64>,
     points_height: Option<f64>,
     revision: Option<u64>,
-    /// The redacted picture of a supervised capture, for the phone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    picture: Option<computer_frame::Picture>,
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     frame: Option<computer::Preview>,
@@ -5462,7 +5479,7 @@ impl ComputerState {
 fn computer_preview_requires_same_app_and_latest_unspent_capture() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A"), picture: Some(computer_dispatch::tests::PICTURE.into()) }), window_id: Some(3),
+    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A"), title: "List".into(), picture: Some(computer_frame::Picture { png_base64: String::new(), sha256: computer_dispatch::tests::PICTURE.into() }) }), window_id: Some(3),
         points_width: Some(240.0), points_height: Some(120.0), ..Default::default() });
     let first = state.finish_action(&id, true, image()).unwrap().revision.unwrap();
     let second = state.finish_action(&id, true, image()).unwrap().revision.unwrap();
@@ -5653,7 +5670,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
             let place = permit.as_ref().and_then(|p| p.place.clone());
             let exact_place = || -> Result<(), String> {
                 match &place {
-                    Some(p) if computer_review::place(&target, &op_owned)? != *p => Err(computer_review::MOVED.into()),
+                    Some(p) if (computer_review::Place { background, ..computer_review::place(&target, &op_owned)? }) != *p => Err(computer_review::MOVED.into()),
                     // The app in front need not have the keyboard: a panel of another app can hold it.
                     Some(p) if !background && !computer_review::has_keyboard(p, &op_owned) => Err(computer_review::MOVED.into()),
                     _ => Ok(()),
@@ -5677,20 +5694,24 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                     current()?;
                     if !host::screen_granted() { return Err("preview changed".into()); }
                     let captured = std::time::Instant::now();
-                    let (png, win) = if supervised {
+                    let (png, win, title) = if supervised {
                         let win = host::target_window(&target)?;
                         current()?;
+                        // The phone shows the title with the picture, so both are of one moment: a window
+                        // that changed its title around the capture has no picture.
+                        let title = host::window_title(win.id);
                         let png = host::supervised_frame(win.id).ok_or("preview changed")?;
-                        (png, win)
-                    } else { host::screenshot_window(&target)? };
+                        let title = Some(title).filter(|t| *t == host::window_title(win.id));
+                        (png, win, title)
+                    } else { let (png, win) = host::screenshot_window(&target)?; (png, win, None) };
                     let (w, h) = computer::png_size(&png).ok_or("screenshot is not a PNG")?;
                     let (pw, ph) = (win.width, win.height);
                     // Hashed here, never by the webview. Without a picture the preview still serves
                     // the person at the computer, but no phone approval can name it.
                     // A window resized between its measure and the capture has no true scale: then no picture.
                     let (across, down) = (f64::from(w) / pw, f64::from(h) / ph);
-                    let picture = if supervised && (across - down).abs() < 0.02 { computer_frame::redacted(&png, across) } else { None };
-                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), picture: picture.as_ref().map(|p| p.sha256.clone()) }), picture, revision: None };
+                    let picture = if title.is_some() && (across - down).abs() < 0.02 { computer_frame::redacted(&png, across) } else { None };
+                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), title: title.unwrap_or_default(), picture }), revision: None };
                     current()?;
                     if !host::screen_granted() { return Err("preview changed".into()); }
                     Ok(result)
@@ -5708,6 +5729,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
                             current()?;
                             let window = shot_window.ok_or("preview changed")?;
                             frame.verify(host::supervised_frame(window).as_deref())?;
+                            // The phone approved this title too. It need not be in the capture itself.
+                            if signed && host::window_title(window) != frame.title { return Err(computer_review::MOVED.into()); }
                         }
                         if locate()? != (px, py) { return Err("target moved".into()); }
                         current()?;
@@ -5764,6 +5787,17 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, sup
             }
 }
 
+/// How the audit log names a step that does not take the focus (BIL-07).
+const BEHIND: &str = " in the background";
+
+/// Nobody sees a step in the background happen, so its line is written before it is done. No line, no
+/// step. The outcome is a second line.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
+fn background_line(app: &AppHandle, gov: &Governance, kind: &str, summary: &str, ts: u64) -> Result<(), String> {
+    let saved = gov.0.lock().map(|mut gate| audit_append_saved(app, &mut gate, kind, "-", "started", summary, ts, "").1);
+    if matches!(saved, Ok(Ok(()))) { Ok(()) } else { Err(computer_review::NO_LINE.into()) }
+}
+
 #[tauri::command]
 async fn computer_dispatch(
     app: AppHandle,
@@ -5780,9 +5814,10 @@ async fn computer_dispatch(
         "click" | "double_click" | "right_click" | "type" | "key" | "scroll" => "computer.interact",
         _ => return Err(format!("unknown computer op: {op}")),
     };
+    let behind = if input.background { BEHIND } else { "" };
     let summary = match op {
-        "type" => format!("type {} chars in {}", input.value.as_deref().map(|v| v.chars().count()).unwrap_or(0), input.app),
-        _ => format!("{op} in {}", input.app),
+        "type" => format!("type {} chars in {}{behind}", input.value.as_deref().map(|v| v.chars().count()).unwrap_or(0), input.app),
+        _ => format!("{op} in {}{behind}", input.app),
     };
     let audit = |outcome: &str, note: &str| {
         if let Ok(mut gate) = gov.0.lock() {
@@ -5805,7 +5840,7 @@ async fn computer_dispatch(
             audit("denied", reason);
             return Err(reason.into());
         }
-        s.read_granted
+        s.read_granted && s.read_behind == input.background
     };
     // 2. Policy, before the token is spent.
     let interact_kind = if kind == "computer.interact" { Some(op) } else { None };
@@ -5828,10 +5863,11 @@ async fn computer_dispatch(
     }
     // 3. Token, bound exactly as computerActionToGate minted it.
     if !(kind == "computer.read" && read_granted && token.is_none()) {
+        let background = input.background.then_some(true);
         let detail = if kind == "computer.read" {
-            ActionDetail { app: Some(input.app.clone()), selector: Some(input.session_id.clone()), ..Default::default() }
+            ActionDetail { app: Some(input.app.clone()), selector: Some(input.session_id.clone()), background, ..Default::default() }
         } else {
-            ActionDetail { app: Some(input.app.clone()), selector: Some(input.session_id.clone()), interact_kind: Some(op.to_string()), x: input.x, y: input.y, value: input.value.clone(), ..Default::default() }
+            ActionDetail { app: Some(input.app.clone()), selector: Some(input.session_id.clone()), interact_kind: Some(op.to_string()), x: input.x, y: input.y, value: input.value.clone(), background, ..Default::default() }
         };
         let consumed = {
             let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
@@ -5847,14 +5883,24 @@ async fn computer_dispatch(
     {
         let supervised = input.supervised;
         let background = input.background;
+        // Whatever comes of it, the capture before it is no longer the one a click may use.
+        let new_capture = || if op == "screenshot" { app.state::<computer_executor::ExecutorState>().new_capture(); };
+        if op == "screenshot" {
+            // A yes to a look in one way is no yes to a look in the other.
+            state.in_session(&input.session_id, |s| s.read_behind = input.background)?;
+            state.in_session(&input.session_id, |s| s.preview = None)?;
+        }
+        new_capture();
+        if background { background_line(&app, &gov, kind, &summary, ts)?; }
         let target = input.app.clone();
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, supervised, background, None, &std::sync::atomic::AtomicBool::new(false), op_owned, x, y, value))
         .await
-        .map_err(|e| e.to_string())?;
+        .unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
         let result = state.finish_action(&input.session_id, kind == "computer.read", result);
+        new_capture(); // a question asked while the capture was made is about none that is left
         match &result {
             Ok(_) => audit("success", ""),
             Err(e) => audit("error", e),
@@ -5890,6 +5936,9 @@ struct EffectInput {
     /// Where the person was shown that a text, keys or a scroll go. Native fills it too.
     #[serde(skip)]
     place: Option<computer_review::Place>,
+    /// BIL-07: what the phone was asked for. Native fills it too.
+    #[serde(skip)]
+    background: bool,
 }
 
 /// The claim's last check before `spend` records the effect id.
@@ -5948,6 +5997,7 @@ impl ComputerState {
             value_digest: computer::value_digest(input.value.as_deref()),
             png_sha256: accepted.png_sha256,
             place: input.place.clone(),
+            background: input.background,
             expires: end.at, expires_wall_ms: end.wall_ms,
         }).map_err(String::from)
     }
@@ -5987,9 +6037,10 @@ fn computer_effect_arm(window: tauri::WebviewWindow, state: State<'_, ComputerSt
 /// Put the work native itself read next to the webview's request, and cap the window by what is left
 /// of the grant since that read was sent.
 fn attach_work(executor: &computer_executor::ExecutorState, input: &mut EffectInput) -> Option<computer_dispatch::Executor> {
-    let (me, work, place, left_ms) = executor.held()?;
+    let (me, work, place, background, left_ms) = executor.held()?;
     input.dispatch = Some(work);
     input.place = place;
+    input.background = background;
     input.ttl_ms = input.ttl_ms.min(left_ms);
     Some(me)
 }
@@ -6017,7 +6068,7 @@ impl computer_executor::Port for ExecutorPort {
             api_proxy::executor_ask(&self.app.state(), &dir, backend.as_ref(), &self.session, assignment, request, place).await
         })
     }
-    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a computer_executor::Shown) -> computer_executor::Later<'a, Result<computer_executor::Point, bool>> {
+    fn ask_click<'a>(&'a self, assignment: &'a str, request: &'a str, shown: &'a computer_executor::Shown) -> computer_executor::Later<'a, Result<computer_executor::Asked, bool>> {
         Box::pin(async move {
             let dir = config_dir(&self.app).map_err(|_| true)?;
             let backend = make_backend(&dir);
@@ -6028,8 +6079,27 @@ impl computer_executor::Port for ExecutorPort {
         let shown = self.control.as_ref().and_then(|id| self.app.state::<ComputerState>().shown(id, app)).ok_or(computer_executor::NO_CAPTURE)?;
         // Named like the window of a scroll. Another window in front is not the one in the picture.
         let place = computer_review::place(app, "scroll")?;
-        if place.window_id != shown.window_id { return Err(computer_review::MOVED); }
-        Ok(computer_executor::Shown { window_title: place.window_title, ..shown })
+        // The title is the one recorded with the picture: a window that has another one now shows something else.
+        if place.window_id != shown.window_id || place.window_title != shown.window_title { return Err(computer_review::MOVED); }
+        Ok(shown)
+    }
+    fn deposit<'a>(&'a self, approval: &'a str, picture: &'a computer_frame::Picture) -> computer_executor::Later<'a, Option<bool>> {
+        Box::pin(async move {
+            let Ok(dir) = config_dir(&self.app) else { return Some(false) };
+            let backend = make_backend(&dir);
+            api_proxy::executor_deposit(&self.app.state(), &dir, backend.as_ref(), &self.session, approval, picture).await
+        })
+    }
+    fn revoke<'a>(&'a self, approval: &'a str) -> computer_executor::Later<'a, bool> {
+        Box::pin(async move {
+            let Ok(dir) = config_dir(&self.app) else { return false };
+            let backend = make_backend(&dir);
+            api_proxy::executor_revoke(&self.app.state(), &dir, backend.as_ref(), &self.session, approval).await
+        })
+    }
+    // Only that the phone has the picture, never the picture.
+    fn seen(&self) {
+        let _ = self.app.emit_to(MAIN_WINDOW_LABEL, "computer-picture-sent", ());
     }
     fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
         computer_review::place(app, op)
@@ -6154,9 +6224,11 @@ async fn computer_effect_apply(
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
     let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome, why: None };
+    let behind = std::sync::atomic::AtomicBool::new(executor.held().is_some_and(|held| held.3));
+    let line = |behind: bool| format!("{} {} {} in {}{}", input.approval_id, input.action_hash, input.op, input.app, if behind { BEHIND } else { "" });
     let audit = |s: &computer::Settlement, note: &str| {
         if let Ok(mut gate) = gov.0.lock() {
-            audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{} {} {} in {}{}{}", s.approval_id, s.action_hash, input.op, input.app, if note.is_empty() { "" } else { " · " }, note), ts);
+            audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{}{}{}", line(behind.load(std::sync::atomic::Ordering::SeqCst)), if note.is_empty() { "" } else { " · " }, note), ts);
         }
     };
     if !cfg!(target_os = "macos") {
@@ -6191,10 +6263,17 @@ async fn computer_effect_apply(
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
         let effect_id = permit.effect_id.clone();
+        // What was approved decides, not what the webview or this function would like.
+        let background = permit.background;
+        behind.store(background, std::sync::atomic::Ordering::SeqCst);
+        let written = if background { background_line(&app, &gov, "computer.effect", &line(true), ts) } else { Ok(()) };
         let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_begun = begun.clone();
         // A click needs the one unspent supervised preview; its revision rides in `value`.
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, false, Some(permit), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
+        let result = match written {
+            Ok(()) => tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, true, background, Some(permit), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))),
+            Err(no_line) => Err(no_line),
+        };
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let native = result.as_ref().err().cloned();

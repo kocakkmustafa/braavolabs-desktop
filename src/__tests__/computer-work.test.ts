@@ -146,7 +146,10 @@ describe("how a step ends", () => {
     await f.says("waiting");
     expect(f.start.mock.calls[0][1]).toMatchObject({ op: "look" });
     progress.point!({ app: offer.app, x: 3, y: 4 });
-    await f.says("point", { app: "Notes", x: "3", y: "4" });
+    const asked = t("computer.work.point", { app: "Notes", x: "3", y: "4" });
+    await vi.waitFor(() => expect(f.status.textContent).toBe(`${asked} ${t("computer.work.pictureWaiting")}`));
+    progress.picture!();
+    expect(f.status.textContent).toBe(`${asked} ${t("computer.work.pictureShown")}`);
     end("applied");
     await f.says("done");
     progress.point!({ app: offer.app, x: 5, y: 6 }); // late
@@ -190,6 +193,10 @@ describe("what is read before a text, keys or a scroll", () => {
     expect(words(draw())).not.toContain(t("computer.work.reviewOrder"));
     expect(words(draw())).toContain(offer.app); // two apps can have one name
   });
+  it("says that a step runs in the background, and only then", () => {
+    expect(words(draw({ target: { ...review.target, background: true } }))).toContain(t("computer.work.reviewBehind"));
+    expect(words(draw())).not.toContain(t("computer.work.reviewBehind"));
+  });
   it("says why an approved step was not done when the window changed", async () => {
     const f = screen({ start: (p) => { p.nothingSent?.("moved"); return "unconfirmed"; } });
     await f.listed();
@@ -207,10 +214,10 @@ describe("what is read before a text, keys or a scroll", () => {
   });
   it.each([...LOCALES])("has all its words in %s", locale => {
     const l = makeT(locale);
-    for (const over of [{}, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
+    for (const over of [{}, { target: { ...review.target, background: true } }, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod", "phonePicture", "notBehind", "tookFocus", "noLine", "pictureWaiting", "pictureShown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
     const point = l("computer.work.point", { app: "Notes", x: "31", y: "42" });
     expect(point).not.toMatch(/computer\.work|\{/);
     for (const part of ["Notes", "31", "42"]) expect(point).toContain(part);
@@ -230,7 +237,7 @@ describe("what is read before a text, keys or a scroll", () => {
     expect(() => show(review)).toThrow(); // late: nobody waits for it any more
     expect(words(f.root)).not.toContain("Bread");
   });
-  it.each(["noWindow", "noField", "password", "tooLong", "unshown", "keyboard", "inputMethod"] as const)("says why a step that could not be read was not done: %s", async (why) => {
+  it.each(["noWindow", "noField", "password", "tooLong", "unshown", "keyboard", "inputMethod", "phonePicture", "notBehind", "tookFocus", "noLine"] as const)("says why a step that could not be read was not done: %s", async (why) => {
     const f = screen({ start: (p) => { p.refused?.(why); return "denied"; } });
     await f.listed();
     f.press("start");

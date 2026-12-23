@@ -23,6 +23,13 @@ pub const NO_KEY: &str = "this keyboard has no key for the approved combination"
 /// Nothing is typed into one: it could make other characters of the approved ones.
 pub const INPUT_METHOD: &str = "an input method is active, or macOS does not name the keyboard";
 
+/// BIL-07: a step in the background is written down before it is done, or it is not done.
+pub const NO_LINE: &str = "the step could not be written to the audit log";
+
+/// BIL-07: what macOS or this app does not allow without taking the focus is refused, never done in front instead.
+pub const NOT_BEHIND: &str = "this step cannot be done in the background";
+pub const TOOK_FOCUS: &str = "the app came to the front by itself, so background control stopped for this session";
+
 /// The focused field as the app names it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +71,9 @@ pub struct Place {
     pub window_id: u32,
     pub window_title: String,
     pub field: Option<Field>,
+    /// BIL-07: the step runs without taking the focus. Said only when it does, and then the phone says it too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     #[serde(skip)]
     pub spot: Spot,
 }
@@ -106,9 +116,11 @@ impl Place {
 /// sentences above, never what was typed.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, TOOK_FOCUS].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
+        _ if native.starts_with("background control stopped") => Some(TOOK_FOCUS),
+        _ if native.contains("in background mode") || native.contains("; background mode ") => Some(NOT_BEHIND),
         _ => native.ends_with(" is no longer in front").then_some(MOVED),
     })
 }
@@ -147,7 +159,7 @@ pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     };
     let spot = Spot { pid: window.owner_pid, element, size: (window.width, window.height) };
     let field = field.map(|(role, label)| Field { role, label });
-    Place { app_name, window_id: window.id, window_title, field, spot }.fits(op)
+    Place { app_name, window_id: window.id, window_title, field, background: false, spot }.fits(op)
 }
 /// The place has the keyboard now. A scroll needs none: it goes to a point.
 #[cfg(target_os = "macos")]
@@ -164,7 +176,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn note() -> Place {
-        Place { app_name: "Notes".into(), window_id: 3, window_title: "Shopping list".into(), field: Some(Field { role: "text area".into(), label: "Note".into() }), spot: Spot::default() }
+        Place { app_name: "Notes".into(), window_id: 3, window_title: "Shopping list".into(), field: Some(Field { role: "text area".into(), label: "Note".into() }), background: false, spot: Spot::default() }
     }
     fn element(n: i32) -> Element {
         #[cfg(target_os = "macos")]
@@ -219,7 +231,8 @@ pub(crate) mod tests {
     #[test]
     fn the_person_is_told_why_nothing_was_sent_in_fixed_words_only() {
         for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), (NO_KEY, Some(NO_KEY)), (INPUT_METHOD, Some(INPUT_METHOD)), ("com.apple.Notes is no longer in front", Some(MOVED)),
-            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), ("", None)] {
+            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
+            ("this key combination opens a launcher and is refused in background mode", Some(NOT_BEHIND)), ("background control stopped: the app took focus earlier in this session; start a new session", Some(TOOK_FOCUS)), ("", None)] {
             assert_eq!(why(native), said, "{native}");
         }
         assert!(include_str!("lib.rs").contains("if s.outcome == \"failed\" { s.why = native.as_deref().and_then(computer_review::why); }"));
@@ -231,6 +244,12 @@ pub(crate) mod tests {
         assert!(review.is_for("a.b", "type", &note()) && review.is_for("a.b", "type", &seen()));
         assert!(!review.is_for("a.c", "type", &note()) && !review.is_for("a.b", "key", &note()));
         assert!(!review.is_for("a.b", "type", &Place { window_title: "Bank".into(), ..note() }));
+        // The front and the background are two different steps.
+        let behind = Place { background: true, ..note() };
+        assert!(!review.is_for("a.b", "type", &behind));
+        assert!(!Review { target: behind.clone(), ..review.clone() }.is_for("a.b", "type", &note()));
+        assert!(Review { target: behind.clone(), ..review.clone() }.is_for("a.b", "type", &behind));
+        assert!(serde_json::to_value(note()).unwrap().get("background").is_none() && serde_json::to_value(behind).unwrap()["background"] == true);
         assert!(!Review { kind: "computer.input.v2".into(), ..review.clone() }.is_for("a.b", "type", &note()));
         assert!(!Review { value: String::new(), ..review.clone() }.is_for("a.b", "type", &note()));
         let mut json = serde_json::to_value(&review).unwrap();
@@ -266,6 +285,26 @@ pub(crate) mod tests {
         assert_eq!(body("scroll").matches("set_flags(CGEventFlags::empty())").count(), 2);
         assert!(body("focused_field").contains("ax_string(inside.as_CFTypeRef(), \"AXTitle\")"));
         assert!(include_str!("computer_review.rs").split_once("mod tests {").unwrap().0.contains("host::focused_field(&window).map(|(field, element, title)|"));
+        // BIL-07: the way the step is done comes from the approval, and a step nobody sees has its line
+        // in the audit log before it is done.
+        let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_string();
+        let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
+        assert!(apply.contains("let background = permit.background;"));
+        assert!(apply.contains("native_action(&worker_app, target, control, true, background, Some(permit),"));
+        assert!(apply.find("background_line(&app").unwrap() < apply.find("Ok(()) => tauri::async_runtime::spawn_blocking").unwrap());
+        assert_eq!(apply.matches("native_action(").count(), 1);
+        let token = part("\nasync fn computer_dispatch(", "\n#[derive(Deserialize, Clone)]");
+        assert!(token.find("try_consume_token(").unwrap() < token.find("background_line(&app").unwrap());
+        assert!(token.find("background_line(&app").unwrap() < token.find("native_action(").unwrap());
+        // The title belongs to the picture, and a new capture ends the question about the one before.
+        assert!(native.contains("if signed && host::window_title(window) != frame.title {"));
+        // The capture before is gone first, and a question asked meanwhile ends with the new one.
+        let (before, after) = token.split_once("native_action(").unwrap();
+        assert!(before.find("|s| s.preview = None").unwrap() < before.find("new_capture();\n").unwrap());
+        assert!(after.find("finish_action(").unwrap() < after.find("new_capture();").unwrap());
+        // A yes to a look in one way is none to the other.
+        assert!(before.contains("s.read_granted && s.read_behind == input.background"));
+        assert!(before.find("try_consume_token(").unwrap() < before.find("|s| s.read_behind = input.background").unwrap());
         // Shown to the main window only, and never written anywhere.
         assert!(lib.contains("emit_to(MAIN_WINDOW_LABEL, \"computer-step-review\""));
         assert!(!lib.contains("emit(\"computer-step-review\""));
