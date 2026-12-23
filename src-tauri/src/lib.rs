@@ -6437,6 +6437,17 @@ impl computer_executor::Port for ExecutorPort {
     fn phone(&self) -> bool {
         api_proxy::executor_phone(&self.app.state(), &self.session)
     }
+    fn caller(&self) -> bool {
+        proves_caller(&self.app)
+    }
+    fn key_changed(&self) {
+        self.app.state::<api_proxy::ApiState>().caller.clear();
+    }
+}
+
+/// EK1-06: the switch of the build, never the webview's.
+fn proves_caller(app: &AppHandle) -> bool {
+    app.state::<api_proxy::ApiState>().caller.on()
 }
 
 fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, control: Option<String>) -> Result<(computer_executor::key::Owner, std::sync::Arc<ExecutorPort>), String> {
@@ -6544,7 +6555,7 @@ async fn computer_executor_offers(app: AppHandle, window: tauri::WebviewWindow) 
 #[tauri::command]
 async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, ts: Option<u64>) -> Result<Option<computer_executor::key::Forgotten>, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     // The account is the one signed in when the question was asked: a change since then ends it.
@@ -6557,6 +6568,54 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
         audit_append(&app, &mut gate, "computer.key.forget", "-", outcome, &note, ts.unwrap_or(0));
     }
     out.map(Some).map_err(String::from)
+}
+
+/// EK1-06: what the settings may know of this computer. It decides nothing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallerView {
+    /// The server's name for this installation. `None`: not connected.
+    application_id: Option<String>,
+}
+
+/// `None`: this build does not prove which app is calling, and the settings show nothing about it.
+#[tauri::command]
+async fn computer_executor_caller(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<CallerView>, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if !proves_caller(&app) { return Ok(None); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, _) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let me = computer_executor::key::enrolled(backend.as_ref(), &owner)?;
+    Ok(Some(CallerView { application_id: me.map(|me| format!("executor:{}", me.computer_id)) }))
+}
+
+/// Connect this computer because the user asked for it here. `code`: the one from the e-mail, once the
+/// server wants it. It is neither logged nor stored.
+#[tauri::command]
+async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, code: Option<String>, ts: Option<u64>) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let out = executor.connect(computer_dispatch::PINNED, backend.as_ref(), owner, port, code.as_deref()).await;
+    if let Ok(mut gate) = gov.0.lock() {
+        let (outcome, note) = match out { Ok(()) => ("success", "connected"), Err(e) => ("error", e) };
+        audit_append(&app, &mut gate, "computer.key.connect", "-", outcome, note, ts.unwrap_or(0));
+    }
+    out.map_err(String::from)
+}
+
+/// Have the code for [`computer_executor_connect`] e-mailed to the owner.
+#[tauri::command]
+async fn computer_executor_code(app: AppHandle, window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    executor.send_code(computer_dispatch::PINNED, backend.as_ref(), owner, port).await.map_err(String::from)
 }
 
 #[tauri::command]
@@ -6747,6 +6806,9 @@ pub fn run() {
             computer_executor_look,
             computer_executor_offers,
             computer_executor_forget,
+            computer_executor_caller,
+            computer_executor_connect,
+            computer_executor_code,
             computer_executor_stop,
             computer_executor_recover,
             computer_external::computer_external_sources,

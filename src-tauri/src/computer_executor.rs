@@ -11,7 +11,9 @@
 //! reading back, never by a second input.
 //!
 //! OFF: no dispatch key is pinned, so the commands refuse before they read a key or send anything.
+//! With the switch of [`caller`] (EK1-06) this computer's key can be made and forgotten even then.
 
+pub mod caller;
 pub mod key;
 
 use std::fs;
@@ -116,6 +118,12 @@ pub trait Port: Send + Sync {
     fn phone(&self) -> bool {
         true
     }
+    /// EK1-06: this build proves to the server which app is calling.
+    fn caller(&self) -> bool {
+        false
+    }
+    /// The key counts from now on, or signs nothing any more: whoever holds a copy reads it again.
+    fn key_changed(&self) {}
     fn wall_ms(&self) -> u64 {
         dispatch::wall_ms()
     }
@@ -828,6 +836,10 @@ impl ExecutorState {
         if pins.is_empty() {
             return Err(dispatch::NO_PIN);
         }
+        self.deliver(backend, owner, port, folder).await
+    }
+
+    async fn deliver(&self, backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<(), &'static str> {
         let Ok(_one) = self.recovering.try_lock() else { return Ok(()) };
         let Some(me) = key::enrolled(backend, &owner)? else { return Ok(()) };
         let turn = Turn { me, port, connection: String::new(), assignment: Default::default(), phase: Mutex::new(Phase::Over), lost: AtomicBool::new(false), generation: Default::default(), mine: 0 };
@@ -835,21 +847,40 @@ impl ExecutorState {
         Ok(())
     }
 
-    /// Forget this account's computer key. Not while a step is in progress: Stop comes first. What
-    /// could not be delivered is tried once more, because without the key it never can be.
-    pub async fn forget(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<key::Forgotten, &'static str> {
-        if pins.is_empty() {
+    /// EK1-06: enroll this computer because the user asked for it here, with the code from the e-mail
+    /// when the server wants one. The other way to a key is the first step a user starts.
+    pub async fn connect(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, code: Option<&str>) -> Result<(), &'static str> {
+        let _busy = self.ready(pins, &*port)?;
+        key::enroll_with(backend, &owner, &*port, code).await.map(drop)
+    }
+
+    /// Have the code for [`ExecutorState::connect`] e-mailed.
+    pub async fn send_code(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>) -> Result<(), &'static str> {
+        let _busy = self.ready(pins, &*port)?;
+        key::send_code(backend, &owner, &*port).await
+    }
+
+    /// One change of the key at a time, only for the signed-in account and only when something uses it.
+    fn ready(&self, pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
+        if pins.is_empty() && !port.caller() {
             return Err(dispatch::NO_PIN);
         }
-        let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
+        let busy = self.busy.try_lock().map_err(|_| BUSY)?;
         if self.current().is_some_and(|t| !t.over()) {
             return Err(BUSY);
         }
         if !port.live() {
             return Err("not signed in");
         }
+        Ok(busy)
+    }
+
+    /// Forget this account's computer key. Not while a step is in progress: Stop comes first. What
+    /// could not be delivered is tried once more, because without the key it never can be.
+    pub async fn forget(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<key::Forgotten, &'static str> {
+        let _busy = self.ready(pins, &*port)?;
         // A damaged key delivers nothing, but it can be forgotten. A delivery that runs already is waited for.
-        let _ = self.recover(pins, backend, owner.clone(), port.clone(), folder).await;
+        let _ = self.deliver(backend, owner.clone(), port.clone(), folder).await;
         let _one = self.recovering.lock().await;
         let (left, computer) = key::forget(backend, &owner, &*port).await?;
         *lock(&self.turn) = None; // the ended turn still had the key
