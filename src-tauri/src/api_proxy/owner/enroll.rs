@@ -222,6 +222,19 @@ struct Client<'a> {
 }
 impl Client<'_> {
     async fn post<T: serde::de::DeserializeOwned>(&self, path: &str, body: Value) -> Option<T> {
+        let (status, bytes) = self.reply(path, body).await?;
+        let expected = if path.ends_with("/paired-review") {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        };
+        if status != expected {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+    /// One request, never repeated: the status and the bounded body of its answer.
+    async fn reply(&self, path: &str, body: Value) -> Option<(StatusCode, Vec<u8>)> {
         let permit = Permit {
             id: self.id.clone(),
             issue: false,
@@ -242,15 +255,7 @@ impl Client<'_> {
         };
         let mut response = post_once(self.state, &p, self.backend, &body, &permit).await?;
         drop(body);
-        if response.status()
-            != if path.ends_with("/paired-review") {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            }
-        {
-            return None;
-        }
+        let status = response.status();
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.ok()? {
             if bytes.len() + chunk.len() > 65536 {
@@ -258,10 +263,18 @@ impl Client<'_> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        if !permit.current(self.state) {
-            return None;
+        permit.current(self.state).then_some((status, bytes))
+    }
+    /// The server's cost offer for a run of this pipeline. `Some(None)`: no consent is asked for,
+    /// because the switch is off or the server is older than the route. `None`: no clear answer.
+    async fn cost_offer(&self, pipeline: &str) -> Option<Option<CostOffer>> {
+        let path = format!("/pipelines/{pipeline}/cost-quote");
+        let (status, bytes) = self.reply(&path, json!({})).await?;
+        match status {
+            StatusCode::NOT_FOUND => Some(None),
+            StatusCode::OK => cost_offer(&serde_json::from_slice(&bytes).ok()?, pipeline),
+            _ => None,
         }
-        serde_json::from_slice(&bytes).ok()
     }
     async fn status(&self, hash: &str, r: &Review) -> Option<u64> {
         let v: Review = self
@@ -593,6 +606,143 @@ struct ReviewReceipt {
     review_only: bool,
 }
 
+/// MAL-02: the part of a run-cost-quote.v1 that a person approves.
+struct CostOffer {
+    quote_id: String,
+    /// USD with 6 decimals, only when verified. `None` is unknown and never shown or sent as zero.
+    upper_bound_usd: Option<String>,
+    /// The server accepts the quote until then; an older server names no expiry.
+    valid_until: Option<u64>,
+}
+impl CostOffer {
+    fn line(&self) -> String {
+        match &self.upper_bound_usd {
+            Some(usd) => format!("Cost limit you approve: USD {usd}"),
+            None => "Cost limit you approve: unknown, not verified".into(),
+        }
+    }
+    fn consent(&self) -> Value {
+        json!({"quoteId":self.quote_id,"upperBoundUsd":self.upper_bound_usd})
+    }
+    fn expired(&self) -> bool {
+        self.valid_until.is_some_and(|end| now() >= end)
+    }
+}
+
+/// Strict: an answer that is not exactly an offer for this pipeline is no answer (`None`).
+fn cost_offer(answer: &Value, pipeline: &str) -> Option<Option<CostOffer>> {
+    let q = answer.get("quote")?;
+    if q.get("version")? != "run-cost-quote.v1"
+        || q.get("pipelineId")? != pipeline
+        || q.get("planHash").is_some()
+    {
+        return None;
+    }
+    let quote_id = q.get("quoteId")?.as_str().filter(|id| hex(id))?;
+    let upper = q.get("upperBoundUsd").and_then(usd)?;
+    let budget = q.get("taskBudgetUsd").and_then(usd)?;
+    let enforced = q.get("enforcedBy")?;
+    let reasons = q.get("unverifiedReasons")?.as_array()?;
+    if reasons.len() > 32 || !reasons.iter().all(|r| r.as_str().is_some_and(reason)) {
+        return None;
+    }
+    // Status and amounts must agree; a mixed answer is not an offer.
+    let agrees = match q.get("status")?.as_str()? {
+        "verified" => {
+            upper.is_some()
+                && upper == budget
+                && enforced == "provider-spend-cap"
+                && reasons.is_empty()
+        }
+        "unverified" => {
+            upper.is_none() && budget.is_some() && enforced.is_null() && !reasons.is_empty()
+        }
+        "unbounded" => {
+            upper.is_none() && budget.is_none() && enforced.is_null() && reasons.is_empty()
+        }
+        _ => false,
+    };
+    if !agrees {
+        return None;
+    }
+    let valid_until = match q.get("validUntil") {
+        None => None,
+        Some(at) => Some(utc_ms(at.as_str()?)?),
+    };
+    let required = answer.get("consentRequired")?.as_bool()?;
+    Some(required.then(|| CostOffer {
+        quote_id: quote_id.into(),
+        upper_bound_usd: upper.map(Into::into),
+        valid_until,
+    }))
+}
+
+/// `null` or a decimal USD string with exactly 6 places.
+fn usd(v: &Value) -> Option<Option<&str>> {
+    if v.is_null() {
+        return Some(None);
+    }
+    let text = v.as_str()?;
+    let (whole, places) = text.split_once('.')?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    ((1..=12).contains(&whole.len()) && places.len() == 6 && digits(whole) && digits(places))
+        .then_some(Some(text))
+}
+
+fn reason(code: &str) -> bool {
+    (1..=81).contains(&code.len())
+        && !code.starts_with('-')
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-')
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.fraction]Z` as milliseconds; `None` for anything else or a day that does not exist.
+fn utc_ms(text: &str) -> Option<u64> {
+    let s = text.strip_suffix('Z').filter(|s| s.is_ascii())?;
+    let (s, fraction) = match s.split_once('.') {
+        Some((s, f)) if (1..=9).contains(&f.len()) && f.bytes().all(|b| b.is_ascii_digit()) => {
+            (s, f)
+        }
+        Some(_) => return None,
+        None => (s, ""),
+    };
+    let shaped = s.len() == 19
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        });
+    if !shaped {
+        return None;
+    }
+    let part = |from: usize, to: usize| s[from..to].parse::<u64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    let (hour, minute, second) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);
+    let leap = |y: u64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let length = |m: u64| match m {
+        2 => 28 + u64::from(leap(year)),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if year < 1970
+        || !(1..=12).contains(&month)
+        || !(1..=length(month)).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let days = (1970..year).map(|y| 365 + u64::from(leap(y))).sum::<u64>()
+        + (1..month).map(length).sum::<u64>()
+        + day
+        - 1;
+    let millis = format!("{fraction:0<3}")[..3].parse::<u64>().ok()?;
+    Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millis)
+}
+
 fn uuid4(id: &str) -> bool {
     id.len() == 36
         && id.as_bytes()[14] == b'4'
@@ -703,15 +853,33 @@ async fn transition<F: std::future::Future<Output = bool>>(
         (Phase::Bound(hash, r), Operation::RequestReview { pipeline }) => {
             // One attempt per verified enrollment, including ambiguous outcomes.
             // The renderer can choose a pipeline, never a target or task binding.
-            if !identifier(&pipeline) || pipeline.contains(':') || !uuid4(&f.name)
+            if !identifier(&pipeline)
+                || pipeline.contains(':')
+                || !uuid4(&f.name)
                 || f.attempted.swap(true, SeqCst)
-                || !confirm(format!("Braavolabs · Request phone review only\nPipeline: {pipeline}\nDevice: {}\nKey: {}\nSHA-256: {}\nUses one run quota unit. No execution.", r.device_id, r.key_id, r.fingerprint)).await {
+            {
+                return None;
+            }
+            // Read here, not taken from the renderer: the person approves what the server offers.
+            let offer = client.cost_offer(&pipeline).await?;
+            let limit = offer
+                .as_ref()
+                .map_or(String::new(), |o| format!("\n{}", o.line()));
+            if !confirm(format!("Braavolabs · Request phone review only\nPipeline: {pipeline}\nDevice: {}\nKey: {}\nSHA-256: {}{limit}\nUses one run quota unit. No execution.", r.device_id, r.key_id, r.fingerprint)).await {
                 return None;
             }
             f.until.fetch_min(client.status(&hash, &r).await?, SeqCst);
-            let receipt: ReviewReceipt = client.post(&format!("/pipelines/{pipeline}/paired-review"),
-                json!({"pairedStep":{"surface":"desktop","relaySessionId":relay,"requestId":f.name,
-                    "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash}})).await?;
+            let mut body = json!({"pairedStep":{"surface":"desktop","relaySessionId":relay,"requestId":f.name,
+                "deviceId":r.device_id,"keyId":r.key_id,"challengeHash":hash}});
+            if let Some(offer) = offer {
+                if offer.expired() {
+                    return None;
+                }
+                body["costConsent"] = offer.consent();
+            }
+            let receipt: ReviewReceipt = client
+                .post(&format!("/pipelines/{pipeline}/paired-review"), body)
+                .await?;
             if !receipt.review_only
                 || !uuid4(receipt.run_id.strip_prefix("pr16_")?)
                 || !uuid4(receipt.approval_id.strip_prefix("p16_")?)
@@ -758,6 +926,17 @@ async fn transition<F: std::future::Future<Output = bool>>(
     }
 }
 
+#[cfg(test)]
+pub(in crate::api_proxy) fn offer_for_test(
+    answer: &Value,
+    pipeline: &str,
+) -> Option<Option<Value>> {
+    cost_offer(answer, pipeline).map(|o| o.map(|o| o.consent()))
+}
+#[cfg(test)]
+pub(in crate::api_proxy) fn utc_ms_for_test(text: &str) -> Option<u64> {
+    utc_ms(text)
+}
 #[cfg(test)]
 impl Registration {
     pub(in crate::api_proxy) fn erased(&self) -> bool {
