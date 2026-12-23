@@ -243,7 +243,7 @@ enum Phase {
     Looking(String, Instant),
     Held(Box<Held>),
     /// The one attempt was begun: Stop no longer ends the reporting.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only the macOS input path reports an outcome
     Running(Box<Work>),
     Over,
 }
@@ -530,7 +530,7 @@ impl ExecutorState {
 
     /// This computer took another capture: a yes to the picture before it is good for nothing, and
     /// that picture is taken back.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only macOS captures
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only macOS captures
     pub fn new_capture(&self) {
         if let Some(turn) = self.current() {
             let mut phase = lock(&turn.phase);
@@ -785,14 +785,14 @@ impl ExecutorState {
 
     /// Whether an attempt that has begun may send its next input: not after Stop, a sign-out or another
     /// account, the end of the control session, or once the server no longer gives us the assignment.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path asks
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only the macOS input path asks
     pub fn may_go_on(&self) -> Result<(), &'static str> {
         self.current().and_then(|t| t.blocked()).map_or(Ok(()), Err)
     }
 
     /// Record how the attempt ended and return the settlement still to be sent. `None`: it is not
     /// known whether the input happened (or it was too late), and the effect stays unknown.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only the macOS input path reports an outcome
     pub fn finish(&self, folder: &Path, effect_id: &str, outcome: &str) -> Option<impl Future<Output = Settled> + Send + 'static> {
         let turn = self.current()?;
         let work = {
@@ -923,7 +923,7 @@ impl Record {
     fn sealed(&self) -> [Value; 5] {
         [json!(self.effect_id), json!(self.effect_hash), json!(self.assignment_id), json!(self.connection_id), json!([self.outcome, self.result_hash])]
     }
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only the macOS input path reports an outcome
     fn save(&self, folder: &Path) -> std::io::Result<()> {
         let dir = folder.join(SETTLEMENTS);
         fs::create_dir_all(&dir)?;

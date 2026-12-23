@@ -89,7 +89,7 @@ mod computer_dispatch;
 mod computer_executor;
 mod computer_external; // BIL-11: programs outside this app; nothing listens without the switch of the build
 mod computer_focus;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, native_computer))]
 mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
@@ -5297,8 +5297,8 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
         (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
     }).unwrap_or_default();
     let allow_apps = computer_allow(&app);
-    #[cfg(target_os = "macos")]
-    {
+    #[cfg(native_computer)]
+    if computer_platform::enabled() {
         let apps = computer::host::running_apps()
             .into_iter()
             .map(|(bundle_id, name)| {
@@ -5306,26 +5306,20 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session, platform: computer_platform::report(), external_source: true }
+        return ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session, platform: computer_platform::report(), external_source: cfg!(target_os = "macos") };
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session, platform: computer_platform::report(), external_source: false }
-    }
+    ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session, platform: computer_platform::report(), external_source: false }
 }
 
 /// Ask macOS to list Braavolabs under Accessibility or Screen Recording (its own prompt).
 #[tauri::command]
 fn computer_request_access(kind: String) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(if kind == "screen" { computer::host::request_screen() } else { computer::host::request_accessibility() })
+    #[cfg(native_computer)]
+    if computer_platform::enabled() {
+        return Ok(if kind == "screen" { computer::host::request_screen() } else { computer::host::request_accessibility() });
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = kind;
-        Err(computer_platform::unsupported_message(computer_platform::current_os()))
-    }
+    let _ = kind;
+    Err(computer_platform::unsupported_message(computer_platform::current_os()))
 }
 
 /// BRA-UI-11: the new-version banner's "Download" button. Only https links under the project's own
@@ -5341,7 +5335,7 @@ fn computer_open_settings(pane: String) -> Result<(), String> {
     {
         computer::host::open_settings(&pane)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(native_computer))]
     {
         let _ = pane;
         Err(computer_platform::unsupported_message(computer_platform::current_os()))
@@ -5498,11 +5492,11 @@ fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: Stat
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComputerInput {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     #[serde(default)]
     supervised: bool,
     /// BIL-07: act without taking the user's focus (see computer_focus.rs). Default off.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     #[serde(default)]
     background: bool,
     op: String,
@@ -5568,7 +5562,7 @@ fn outside_place(state: &ComputerState, kind: &str, detail: &ActionDetail) -> Re
 }
 
 /// The outside program an input is for, its open request, and the picture the input was chosen on.
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 struct Outside {
     source: computer::ExternalSource,
     call: String,
@@ -5586,15 +5580,15 @@ struct ComputerOut {
     points_height: Option<f64>,
     revision: Option<u64>,
     #[serde(skip)]
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     frame: Option<computer::Preview>,
     /// Window the screenshot showed; kept in the session, not sent to the webview.
     #[serde(skip)]
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only by the macOS path
+    #[cfg_attr(not(native_computer), allow(dead_code))] // read only by the macOS path
     window_id: Option<u32>,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(native_computer, test))]
 impl ComputerState {
     fn in_session<R>(&self, id: &str, f: impl FnOnce(&mut computer::Session) -> R) -> Result<R, String> {
         let mut cur = self.0.lock().map_err(|_| "computer state poisoned")?;
@@ -5878,7 +5872,7 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 
 /// The native action itself, shared by the token path (`computer_dispatch`) and the supervised
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 #[allow(clippy::too_many_arguments)]
 fn native_action(worker_app: &AppHandle, target: String, session_id: String, outside: Option<&Outside>, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
@@ -6099,7 +6093,7 @@ const BEHIND: &str = " in the background";
 
 /// Nobody sees a step in the background happen, so its line is written before it is done. No line, no
 /// step. The outcome is a second line.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
+#[cfg_attr(not(native_computer), allow(dead_code))] // only macOS acts in the background
 fn background_line(app: &AppHandle, gov: &Governance, kind: &str, summary: &str, ts: u64) -> Result<(), String> {
     let saved = gov.0.lock().map(|mut gate| audit_append_saved(app, &mut gate, kind, "-", "started", summary, ts, "").1);
     if matches!(saved, Ok(Ok(()))) { Ok(()) } else { Err(computer_review::NO_LINE.into()) }
@@ -6122,7 +6116,7 @@ async fn computer_dispatch(
 }
 
 /// Everything between a request to act and the act. `begun` is set right before the first input.
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+#[cfg_attr(not(native_computer), allow(unused_variables))]
 async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerState, token: Option<String>, input: ComputerInput, ts: Option<u64>, begun: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<ComputerOut, String> {
     let ts = ts.unwrap_or(0);
     let op = input.op.as_str();
@@ -6149,8 +6143,8 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
             audit_append(&app, &mut gate, kind, "-", outcome, &format!("{summary}{}{note}", if note.is_empty() { "" } else { " · " }), ts);
         }
     };
-    if !cfg!(target_os = "macos") {
-        return Err("computer control is available on macOS for now".into());
+    if !computer_platform::enabled() {
+        return Err(computer_platform::unsupported_message(computer_platform::current_os()));
     }
 
     // 1. Session.
@@ -6177,7 +6171,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         audit("denied", "not in the allowed apps");
         return Err(format!("{} is not in the allowed apps (Computer control → Allowed apps)", input.app));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     {
         if kind == "computer.read" && !computer::host::screen_granted() {
             return Err("Screen Recording is not allowed for Braavolabs yet (System Settings → Privacy & Security)".into());
@@ -6198,7 +6192,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         }
     }
     // 4. Act, off the main thread: bring the app forward, re-check, then the event.
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     {
         // The next outside input is compared with this capture, so the host always keeps it.
         let supervised = input.supervised || source.is_some();
@@ -6230,7 +6224,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         return result;
     }
     #[allow(unreachable_code)]
-    Err("computer control is available on macOS for now".into())
+    Err(computer_platform::unsupported_message(computer_platform::current_os()))
 }
 
 // ── BIL-02: supervised native effect ────────────────────────────────────────
@@ -6324,7 +6318,7 @@ impl ComputerState {
         }).map_err(String::from)
     }
 
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
     fn take_effect(&self, input: &EffectInput) -> Result<computer::EffectPermit, String> {
         let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
         let live = slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == input.control_id && s.exhausted().is_none());
@@ -6424,6 +6418,12 @@ impl computer_executor::Port for ExecutorPort {
         let _ = self.app.emit_to(MAIN_WINDOW_LABEL, "computer-picture-sent", ());
     }
     fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
+        // Windows knows a focus only for the app in front, so the app the person starts a step for comes
+        // forward before its field is read. macOS reads it where it is.
+        #[cfg(target_os = "windows")]
+        if op != "scroll" && !computer::host::bring_forward(app) {
+            return Err(computer_review::NO_WINDOW);
+        }
         computer_review::place(app, op)
     }
     // Private text: to the main window only, never to the menu bar window or the log.
@@ -6516,9 +6516,9 @@ fn executor_start(app: &AppHandle, window: &tauri::WebviewWindow, state: &Comput
     // First of all: without a pinned key no secret is read and nothing is sent.
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
     // Never take an attempt this computer could not carry out.
-    #[cfg(target_os = "macos")]
-    let able = computer::host::accessibility_granted() && computer::host::screen_granted();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(native_computer)]
+    let able = computer_platform::enabled() && computer::host::accessibility_granted() && computer::host::screen_granted();
+    #[cfg(not(native_computer))]
     let able = false;
     if !able { return Err("computer permissions are not granted".into()); }
     if !state.in_control(&control_id) { return Err("computer control changed or expired".into()); }
@@ -6599,8 +6599,8 @@ async fn computer_effect_apply(
             audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{}{}{}", line(behind.load(std::sync::atomic::Ordering::SeqCst)), if note.is_empty() { "" } else { " · " }, note), ts);
         }
     };
-    if !cfg!(target_os = "macos") {
-        return Err("computer control is available on macOS for now".into());
+    if !computer_platform::enabled() {
+        return Err(computer_platform::unsupported_message(computer_platform::current_os()));
     }
     // Refusals that need no permit come first: they end it without spending the effect id on disk.
     let refuse = |note: &str, reason: &str| {
@@ -6614,7 +6614,7 @@ async fn computer_effect_apply(
     if !computer_allow(&app).contains(&input.app) {
         return refuse("not in the allowed apps", "app no longer allowed");
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     if !computer::host::accessibility_granted() || !computer::host::screen_granted() {
         return refuse("permissions", "computer permissions are not granted");
     }
@@ -6626,7 +6626,7 @@ async fn computer_effect_apply(
             return Err(e);
         }
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     {
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
@@ -6654,10 +6654,10 @@ async fn computer_effect_apply(
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
         return Ok(s);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(native_computer))]
     let _ = permit;
     #[allow(unreachable_code)]
-    Err("computer control is available on macOS for now".into())
+    Err(computer_platform::unsupported_message(computer_platform::current_os()))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

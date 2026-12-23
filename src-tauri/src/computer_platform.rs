@@ -6,6 +6,70 @@
 //! hard limit of the OS that the driver must never try to bypass.
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+/// Whether this build may control the computer it runs on. macOS: yes, as before. The Windows driver
+/// stays off until it was tried on real machines: only a build made with `BRAAVO_BIL10_DRIVER=1` runs it.
+pub fn enabled() -> bool {
+    cfg!(target_os = "macos") || (option_env!("BRAAVO_BIL10_DRIVER") == Some("1") && driver_ready(current_os()))
+}
+
+/// (app id, name) of the program at `path`, for the systems that give an app no id of its own. The id
+/// names the whole path: another program with the same file name is another app. It keeps to the
+/// letters of a macOS bundle id, which is what the allowed apps and the server take.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub fn app_id(os: Os, path: &str) -> Option<(String, String)> {
+    let windows = os == Os::Windows;
+    let file = path.rsplit(|c| c == '/' || (windows && c == '\\')).next().filter(|f| !f.is_empty())?;
+    let whole = if windows { path.to_lowercase() } else { path.to_string() };
+    let hash: String = Sha256::digest(whole.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let plain: String = file.to_lowercase().chars().take(80).map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let name = if windows { file.rsplit_once('.').map_or(file, |(name, _)| name) } else { file };
+    Some((format!("{}{plain}.{hash}", if windows { "win." } else { "linux." }), name.to_string()))
+}
+
+/// Programs that are never controlled, by their file name in lower case without ".exe": system,
+/// security, shells and whatever runs commands, installers, password managers, and this app.
+pub const BLOCKED_PROGRAMS: &[&str] = &[
+    // Windows
+    "applicationframehost", "cmd", "conhost", "consent", "control", "credentialuibroker", "dllhost", "explorer", "lockapp", "logonui", "mmc", "msconfig", "mshta", "msiexec",
+    "openconsole", "powershell", "powershell_ise", "pwsh", "regedit", "rundll32", "searchhost", "securityhealthsystray", "shellexperiencehost", "startmenuexperiencehost",
+    "systemsettings", "taskmgr", "windowsterminal", "wscript", "cscript", "wt", "bash", "wsl", "python", "pythonw", "java", "javaw", "node",
+    // Linux
+    "sh", "zsh", "fish", "dash", "xterm", "urxvt", "konsole", "gnome-terminal", "gnome-terminal-server", "ptyxis", "kgx", "gnome-console", "xfce4-terminal", "mate-terminal", "lxterminal",
+    "qterminal", "terminator", "tilix", "guake", "yakuake", "foot", "st", "gnome-control-center", "gnome-shell", "plasmashell", "kwin_x11", "gnome-software", "plasma-discover",
+    "synaptic", "seahorse", "kwalletmanager", "gnome-system-monitor", "plasma-systemmonitor", "gnome-disks", "gparted", "polkit-gnome-authentication-agent-1",
+    "polkit-kde-authentication-agent-1", "pinentry", "pinentry-gtk-2", "pinentry-qt", "pinentry-gnome3", "gcr-prompter", "gjs", "gjs-console", "perl", "ruby",
+    // both
+    "alacritty", "kitty", "wezterm", "wezterm-gui", "ghostty", "hyper", "warp", "tabby", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keepassxc", "yubioath-desktop", "authenticator",
+    "braavolabs", "braavolabs-desktop",
+];
+
+/// Web browsers by file name: web pages go through the Braavo browser instead.
+pub const BROWSER_PROGRAMS: &[&str] = &[
+    "chrome", "google-chrome", "chromium", "chromium-browser", "firefox", "firefox-bin", "firefox-esr", "msedge", "microsoft-edge", "iexplore", "brave", "brave-browser", "opera", "vivaldi",
+    "vivaldi-bin", "zen", "zen-bin", "librewolf", "waterfox", "tor", "epiphany", "falkon", "arc",
+];
+
+/// The file name in an id of `app_id`, without ".exe".
+fn program(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("win.").or_else(|| id.strip_prefix("linux."))?;
+    let file = rest.rsplit_once('.').map_or(rest, |(file, _)| file);
+    Some(file.strip_suffix(".exe").unwrap_or(file))
+}
+
+/// `Some(true)`: an id of `app_id` that is a web browser. `Some(false)`: another program that is never
+/// controlled. A version at the end of the name does not hide it ("python3.12").
+pub fn never(id: &str) -> Option<bool> {
+    let id = id.to_ascii_lowercase();
+    let name = program(&id)?;
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    let in_list = |list: &[&str]| list.iter().any(|n| *n == name || *n == bare);
+    if in_list(BROWSER_PROGRAMS) {
+        return Some(true);
+    }
+    in_list(BLOCKED_PROGRAMS).then_some(false)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,11 +112,12 @@ const MACOS: &[Capability] = &[
 ];
 
 const WINDOWS: &[Capability] = &[
-    cap("window-capture", State::Planned, "PrintWindow / Windows.Graphics.Capture on the HWND; protected (DRM) windows capture black and must not count as proof"),
-    cap("pointer-and-keys", State::Planned, "SendInput; UIPI silently drops input to an elevated or higher-integrity target while still reporting success, so its return value is never proof"),
-    cap("focus-check", State::Planned, "GetForegroundWindow and process image; foreground lock can refuse SetForegroundWindow"),
-    cap("secure-field-guard", State::Planned, "UI Automation IsPassword; no equivalent for custom-drawn fields, so typing there stays refused"),
+    cap("window-capture", State::Native, "PrintWindow on the window; a window that hides from captures and a picture of one colour are refused"),
+    cap("pointer-and-keys", State::Native, "SendInput, after the rights of the target were compared; UIPI silently drops input to an elevated or higher-integrity target while still reporting success, so its return value is never proof"),
+    cap("focus-check", State::Native, "GetForegroundWindow, process image and UI Automation focus; when the foreground lock refuses SetForegroundWindow the step is cancelled"),
+    cap("secure-field-guard", State::Native, "UI Automation IsPassword; a field it does not name is refused"),
     cap("permission-prompts", State::Refused, "Windows has no per-app input grant; the app allow list is the only consent gate"),
+    cap("background", State::Refused, "Windows keeps no keyboard focus for an app that is not in front"),
     cap("secure-desktop", State::Refused, "UAC, lock screen and Ctrl+Alt+Del run on a desktop SendInput cannot reach"),
 ];
 
@@ -105,7 +170,7 @@ pub fn driver_ready(os: Os) -> bool {
 pub fn unsupported_message(os: Os) -> String {
     match os {
         Os::Macos => "computer control is available on this Mac".into(),
-        Os::Windows => "computer control has no Windows driver yet (capture, SendInput and the focus check are not built); nothing was done".into(),
+        Os::Windows => "computer control is not switched on for Windows in this version; nothing was done".into(),
         Os::LinuxX11 => "computer control has no Linux X11 driver yet (XTEST capture and input are not built); nothing was done".into(),
         Os::LinuxWayland => "computer control has no Linux Wayland driver yet and Wayland gives clients no silent input or focus query; nothing was done".into(),
     }
@@ -121,7 +186,7 @@ pub struct Report {
 
 pub fn report() -> Report {
     let os = current_os();
-    Report { os, driver_ready: driver_ready(os), capabilities: capabilities(os) }
+    Report { os, driver_ready: enabled(), capabilities: capabilities(os) }
 }
 
 #[cfg(test)]
@@ -129,9 +194,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_macos_has_a_ready_driver() {
+    fn a_program_is_named_by_its_whole_path() {
+        let id = |os, path| app_id(os, path).unwrap();
+        let (notes, name) = id(Os::Windows, r"C:\Windows\System32\notepad.exe");
+        assert_eq!(name, "notepad");
+        assert!(notes.starts_with("win.notepad.exe.") && crate::computer::is_bundle_id(&notes));
+        assert_eq!(id(Os::Windows, r"c:\windows\system32\NOTEPAD.EXE").0, notes, "Windows does not tell letter case apart");
+        assert_ne!(id(Os::Windows, r"C:\Users\me\notepad.exe").0, notes, "the same name elsewhere is another app");
+        assert_ne!(id(Os::LinuxX11, "/usr/bin/gedit").0, id(Os::LinuxX11, "/usr/bin/Gedit").0);
+        assert!(crate::computer::is_bundle_id(&id(Os::LinuxX11, "/opt/Çok Uzun/Uygulama Adı").0));
+        assert_eq!(app_id(Os::LinuxX11, "/usr/bin/"), None);
+    }
+
+    #[test]
+    fn shells_system_tools_and_browsers_are_never_controlled() {
+        let blocked = |os, path| crate::computer::blocked_reason(Some(&app_id(os, path).unwrap().0), None);
+        for path in [r"C:\Windows\System32\cmd.exe", r"C:\x\PowerShell.exe", r"C:\Windows\regedit.exe", r"C:\p\1Password.exe", r"C:\py\python3.12.exe", r"C:\b\MyBank.exe"] {
+            assert!(blocked(Os::Windows, path).is_some(), "{path}");
+        }
+        for path in ["/usr/bin/xterm", "/usr/bin/python3.12", "/usr/libexec/gnome-terminal-server", "/usr/bin/keepassxc", "/usr/bin/bash"] {
+            assert!(blocked(Os::LinuxX11, path).is_some(), "{path}");
+        }
+        assert!(blocked(Os::Windows, r"C:\Program Files\Google\Chrome\Application\chrome.exe").unwrap().contains("Braavo browser"));
+        assert!(blocked(Os::LinuxX11, "/usr/lib/firefox/firefox").unwrap().contains("Braavo browser"));
+        for (os, path) in [(Os::Windows, r"C:\Windows\notepad.exe"), (Os::LinuxX11, "/usr/bin/gedit")] {
+            assert!(blocked(os, path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_macos_is_on_without_the_build_switch() {
+        if option_env!("BRAAVO_BIL10_DRIVER").is_none() {
+            assert_eq!(enabled(), cfg!(target_os = "macos"));
+        }
+    }
+
+    #[test]
+    fn macos_and_windows_have_a_driver() {
         assert!(driver_ready(Os::Macos));
-        assert!(!driver_ready(Os::Windows));
+        assert!(driver_ready(Os::Windows));
         assert!(!driver_ready(Os::LinuxX11));
         assert!(!driver_ready(Os::LinuxWayland));
     }
@@ -145,8 +246,8 @@ mod tests {
             }
             assert!(caps.iter().all(|c| !c.note.is_empty()));
         }
-        // Windows and Linux never inherit macOS "Native".
-        for os in [Os::Windows, Os::LinuxX11, Os::LinuxWayland] {
+        // Linux never inherits "Native" from another system.
+        for os in [Os::LinuxX11, Os::LinuxWayland] {
             assert!(capabilities(os).iter().all(|c| c.state != State::Native));
         }
     }
@@ -173,6 +274,6 @@ mod tests {
         let os = current_os();
         assert_eq!(os == Os::Macos, cfg!(target_os = "macos"));
         assert_eq!(os == Os::Windows, cfg!(target_os = "windows"));
-        assert_eq!(report().driver_ready, driver_ready(os));
+        assert_eq!(report().driver_ready, enabled());
     }
 }

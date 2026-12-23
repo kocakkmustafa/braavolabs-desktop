@@ -6,7 +6,7 @@
 
 use crate::computer::{is_signed_combo, key_blocked, parse_combo};
 use crate::computer_focus::{background_key_refused, place_moves_focus};
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 use crate::computer_review::INPUT_METHOD;
 use crate::computer_review::NO_KEY;
 
@@ -39,6 +39,7 @@ fn forbidden(combo: &str, background: bool) -> bool {
 
 /// The key for an approved combination. `gives` says which character a place gives with these modifiers
 /// in the active layout (`None`: none, or only an accent that waits for the next letter).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn find(combo: &str, background: bool, gives: impl Fn(u16, u64) -> Option<String>) -> Result<(u64, u16), &'static str> {
     if !is_signed_combo(combo) || forbidden(combo, background) {
         return Err(NO_KEY);
@@ -77,6 +78,62 @@ pub fn needs_plain_layout(combo: &str) -> bool {
 pub fn between_parts(check: impl Fn() -> Result<(), String>) -> impl Fn() -> Result<(), String> {
     let first = std::cell::Cell::new(true);
     move || if first.take() { Ok(()) } else { check() }
+}
+
+/// What is sent on Windows, as virtual keys: the ones held, and the one pressed.
+#[cfg(any(test, target_os = "windows"))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strokes {
+    pub held: Vec<u16>,
+    pub vk: u16,
+    /// The key of the block between letters and numbers, not its twin on the number pad.
+    pub extended: bool,
+}
+#[cfg(target_os = "windows")]
+pub type Press = Strokes;
+
+/// The keys for an approved combination on Windows; `gives` finds the key that gives a character alone
+/// in the active layout. Refused there, because it would do another thing than the words say:
+/// cmd (the Windows key belongs to the system), "delete" (backspace on a Mac, another key here), ctrl
+/// with alt (AltGr: a character on many keyboards), and what Windows takes for itself.
+#[cfg(any(test, target_os = "windows"))]
+pub fn strokes(combo: &str, gives: impl Fn(char) -> Option<u16>) -> Result<Strokes, &'static str> {
+    if !is_signed_combo(combo) {
+        return Err(NO_KEY);
+    }
+    let (flags, _) = parse_combo(combo).ok_or(NO_KEY)?;
+    let name = combo.rsplit_once('+').map_or(combo, |(_, name)| name);
+    let (ctrl, alt) = (flags & CTRL != 0, flags & ALT != 0);
+    if flags & CMD != 0 || name == "delete" || ctrl && alt || alt && matches!(name, "tab" | "escape" | "space") || ctrl && name == "escape" {
+        return Err(NO_KEY);
+    }
+    let named = [("return", 0x0D, false), ("tab", 0x09, false), ("space", 0x20, false), ("backspace", 0x08, false), ("escape", 0x1B, false), ("forwarddelete", 0x2E, true),
+        ("home", 0x24, true), ("end", 0x23, true), ("pageup", 0x21, true), ("pagedown", 0x22, true), ("left", 0x25, true), ("right", 0x27, true), ("down", 0x28, true), ("up", 0x26, true),
+        ("f1", 0x70, false), ("f2", 0x71, false), ("f3", 0x72, false), ("f4", 0x73, false), ("f5", 0x74, false), ("f6", 0x75, false), ("f7", 0x76, false), ("f8", 0x77, false)];
+    let (vk, extended) = match named.iter().find(|(n, ..)| *n == name) {
+        Some((_, vk, extended)) => (*vk, *extended),
+        None => {
+            let mut chars = name.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else { return Err(NO_KEY) };
+            (gives(c).ok_or(NO_KEY)?, false)
+        }
+    };
+    let held = [(CTRL, 0x11), (ALT, 0x12), (SHIFT, 0x10)].iter().filter(|(bit, _)| flags & bit != 0).map(|(_, vk)| *vk).collect();
+    Ok(Strokes { held, vk, extended })
+}
+
+#[cfg(target_os = "windows")]
+pub fn look_up(_app: &tauri::AppHandle, combo: &str, _background: bool) -> Result<Press, String> {
+    use crate::computer::host;
+    if needs_plain_layout(combo) && !host::plain_layout() {
+        return Err(INPUT_METHOD.into());
+    }
+    Ok(strokes(combo, host::key_for)?)
+}
+
+#[cfg(target_os = "windows")]
+pub fn no_input_method(_app: &tauri::AppHandle) -> Result<(), String> {
+    if crate::computer::host::plain_layout() { Ok(()) } else { Err(INPUT_METHOD.into()) }
 }
 
 /// macOS answers questions about the layout only on the main thread. `None`: no answer in time.
@@ -181,6 +238,21 @@ pub mod mac {
 mod tests {
     use super::*;
     use crate::computer::key_code;
+
+    #[test]
+    fn windows_gets_the_keys_of_the_words_or_none() {
+        let us = |c: char| c.is_ascii_alphanumeric().then(|| c.to_ascii_uppercase() as u16);
+        let keys = |held: &[u16], vk, extended| Ok(Strokes { held: held.to_vec(), vk, extended });
+        assert_eq!(strokes("ctrl+s", us), keys(&[0x11], 0x53, false));
+        assert_eq!(strokes("ctrl+shift+left", us), keys(&[0x11, 0x10], 0x25, true));
+        assert_eq!(strokes("alt+f4", us), keys(&[0x12], 0x73, false));
+        assert_eq!(strokes("return", us), keys(&[], 0x0D, false));
+        assert_eq!(strokes("ctrl+a", |_| Some(0x51)), keys(&[0x11], 0x51, false), "by the character, not by the place");
+        for combo in ["cmd+s", "cmd+space", "delete", "ctrl+delete", "ctrl+alt+e", "ctrl+alt+forwarddelete", "alt+tab", "alt+shift+tab", "alt+escape", "alt+space", "ctrl+escape",
+            "ctrl+shift+escape", "ctrl+space", "ctrl+.", "shift+ctrl+a", "", "ctrl", "é"] {
+            assert_eq!(strokes(combo, us), Err(NO_KEY), "{combo}");
+        }
+    }
 
     /// Which character each place gives, with and without cmd. Made up from the American places.
     fn board(changed: &'static [(&'static str, &'static str)]) -> impl Fn(u16, u64) -> Option<String> {

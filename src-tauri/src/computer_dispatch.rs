@@ -65,7 +65,7 @@ impl Work {
     pub fn effect_id(&self) -> &str {
         &self.effect_id
     }
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only the macOS input path reports an outcome
     pub fn effect_hash(&self) -> &str {
         &self.effect_hash
     }
@@ -317,7 +317,7 @@ pub const EXPIRED: &str = "approval expired";
 
 /// The permit's window, repeated right before the input: bringing the app forward takes time, and
 /// an effect must not begin after its window. `None` = not a supervised effect.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn in_time(until: Option<Deadline>) -> Result<(), String> {
     match until {
         Some(t) if t.passed() => Err(EXPIRED.into()),
@@ -328,7 +328,7 @@ pub fn in_time(until: Option<Deadline>) -> Result<(), String> {
 /// The honest outcome of a native attempt. `begun` is set right before the first event could be
 /// posted. Only `applied` and `failed` are settled, and the owner may run a failed effect again:
 /// whatever may have been sent is `uncertain`, and too late is `denied` (the contract settles neither).
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn outcome(begun: bool, native: Option<&str>, finished: bool) -> &'static str {
     match native {
         None if finished => "applied",

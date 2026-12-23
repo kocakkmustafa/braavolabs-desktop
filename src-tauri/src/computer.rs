@@ -64,6 +64,12 @@ pub fn blocked_reason(bundle_id: Option<&str>, name: Option<&str>) -> Option<&'s
     if BROWSER_PREFIXES.iter().any(|p| id.starts_with(p)) {
         return Some("web pages are driven only through the Braavo browser, whose URL policy blocks banking, payment and government sites");
     }
+    // Windows and Linux have no bundle ids; an app is named after its program there (BIL-10).
+    match crate::computer_platform::never(id) {
+        Some(true) => return Some("web pages are driven only through the Braavo browser, whose URL policy blocks banking, payment and government sites"),
+        Some(false) => return Some("this app cannot be controlled (system, security or Braavolabs itself)"),
+        None => {}
+    }
     for s in [Some(id), name].into_iter().flatten() {
         let lower = s.to_lowercase();
         if FINANCE_IDENTITY_WORDS.iter().any(|w| lower.contains(w)) || words(s).iter().any(|w| FINANCE_IDENTITY_WHOLE.contains(&w.as_str())) {
@@ -183,7 +189,7 @@ impl ExternalSource {
 // ── session ─────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(native_computer), allow(dead_code))]
 pub struct Preview {
     pub app: String,
     pub size: (f64, f64),
@@ -197,10 +203,11 @@ pub struct Preview {
     pub place: Option<crate::computer_review::Place>,
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, native_computer))]
 impl Preview {
     // Window Services may report success with transparent black when it
     // cannot read the window. Identical unreadable images are never proof.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Windows: `encode_window`
     pub fn visible(alpha: &[u8]) -> bool {
         alpha.iter().any(|&a| a != 0)
     }
@@ -240,7 +247,7 @@ pub struct Session {
     /// BIL-07: whether that read was approved as one in the background. Only such reads need no new yes.
     pub read_behind: bool,
     /// Id of the window the last screenshot showed; click/scroll are bound to it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
+    #[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
     pub preview: Option<Preview>,
     /// Who asked for the last successful screenshot; None is the user's own pane. Its preview and
@@ -282,7 +289,7 @@ impl Session {
     }
     /// As `take_preview`, for a click asked by `source`. The pane needs its session read grant. An
     /// external source needs its own latest capture, which was approved by itself.
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, native_computer))]
     pub fn take_preview_for(&mut self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<Preview, String> {
         self.preview_for(app, revision, source)?;
         self.preview.take().ok_or_else(|| "preview changed".into())
@@ -311,7 +318,7 @@ impl Session {
         })
     }
     /// Remember the window of the last screenshot (None after a failed one).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    #[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
     pub fn bind_screenshot(&mut self, window: Option<u32>) {
         self.shot_window = window;
     }
@@ -324,7 +331,7 @@ impl Session {
     }
     /// As `record_action`, for an action asked by `source`. An approved external screenshot is one
     /// read: it never opens the session read grant, for the pane or for anyone else.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     pub fn record_action_for(&mut self, is_read: bool, ok: bool, window: Option<u32>, source: Option<&ExternalSource>) {
         self.actions += 1;
         if is_read {
@@ -340,7 +347,7 @@ impl Session {
         source.is_none() && self.read_granted
     }
     /// The window a click or scroll of `source` is bound to: only one that source captured itself.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
     pub fn shot_window_for(&self, source: Option<&ExternalSource>) -> Option<u32> {
         if self.capture_source.as_ref() == source { self.shot_window } else { None }
     }
@@ -390,20 +397,20 @@ pub struct EffectPermit {
     pub y: Option<i64>,
     pub value_digest: [u8; 32],
     /// The picture the phone approved (signed in the step). Set for a click, and only there.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // compared on the macOS input path
     pub png_sha256: Option<String>,
     /// Where the person was shown that a text, keys or a scroll go. Set for those, and only there.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // compared on the macOS input path
     pub place: Option<crate::computer_review::Place>,
     /// BIL-07: the phone was asked for a step that does not take the focus. Never carried out the other way.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // read on the macOS input path
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // read on the macOS input path
     pub background: bool,
     pub expires: Instant,
     /// The same end on the wall clock, which also counts while the Mac sleeps.
     pub expires_wall_ms: u64,
 }
 
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn value_digest(value: Option<&str>) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(value.unwrap_or("").as_bytes()).into()
@@ -542,7 +549,7 @@ pub fn parse_combo(combo: &str) -> Option<(u64, u16)> {
 }
 
 /// Width and height from a PNG's IHDR chunk.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // BRA-544: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // BRA-544: used only by the macOS path
 pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[1..4] != b"PNG" {
         return None;
@@ -554,7 +561,7 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 
 /// One entry of the on-screen window list, in points (front-to-back order from the system).
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: filled only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: filled only by the macOS path
 pub struct WindowInfo {
     pub id: u32,
     pub owner_pid: i32,
@@ -604,13 +611,13 @@ pub fn window_from_raw(raw: &RawWindow) -> Option<WindowInfo> {
 }
 
 /// Smallest window edge (points) worth capturing; filters out invisible helper windows.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 const MIN_WINDOW_EDGE: f64 = 40.0;
 
 /// The window to capture: the topmost normal (layer 0), on-screen window owned by one of the
 /// target app's processes. None when there is none: the caller must then refuse, never fall
 /// back to the whole screen.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn pick_window(windows: &[WindowInfo], target_pids: &[i32]) -> Option<WindowInfo> {
     windows
         .iter()
@@ -624,7 +631,7 @@ pub fn pick_window(windows: &[WindowInfo], target_pids: &[i32]) -> Option<Window
 pub type ScreenRect = (f64, f64, f64, f64);
 
 /// The click/scroll must act on the very window the screenshot showed.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn check_bound_window(captured: Option<u32>, current_id: u32) -> Result<(), &'static str> {
     if captured == Some(current_id) {
         Ok(())
@@ -636,7 +643,7 @@ pub fn check_bound_window(captured: Option<u32>, current_id: u32) -> Result<(), 
 /// The topmost visible window (any layer) at a screen point must be the captured window
 /// itself: another app's window, and also another window of the target app that the
 /// screenshot did not show (sheet, panel), counts as a cover.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64) -> Result<(), &'static str> {
     let top = windows.iter().find(|w| w.on_screen && w.alpha > 0.0 && sx >= w.x && sx < w.x + w.width && sy >= w.y && sy < w.y + w.height);
     match top {
@@ -647,7 +654,7 @@ pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64
 }
 
 /// The screen point must lie on one of the displays.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn check_on_screen(screens: &[ScreenRect], sx: f64, sy: f64) -> Result<(), &'static str> {
     if screens.iter().any(|&(x, y, w, h)| sx >= x && sx < x + w && sy >= y && sy < y + h) {
         Ok(())
@@ -658,7 +665,7 @@ pub fn check_on_screen(screens: &[ScreenRect], sx: f64, sy: f64) -> Result<(), &
 
 /// All checks for one pointer action: same window as the screenshot, the point inside the
 /// window and on a display, and nothing of another app on top of it. Returns the screen point.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn authorize_point(
     frame: &WindowInfo,
     captured: Option<u32>,
@@ -687,7 +694,7 @@ pub fn capture_args(window_id: u32, out: &std::path::Path) -> Vec<std::ffi::OsSt
 /// A point in the captured window (points, origin at the window's top-left, as in the
 /// screenshot divided by its scale) to a screen point. None when the point is outside the
 /// window: the action must then be refused.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+#[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn window_point_to_screen(frame: &WindowInfo, x: f64, y: f64) -> Option<(f64, f64)> {
     if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 || x >= frame.width || y >= frame.height {
         return None;
@@ -780,7 +787,7 @@ fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map(|_| ())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(native_computer, test))]
 pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, mut send: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
     // A Tab or a line end can move the focus, so it is a part of its own: the check before the next
     // part then sees where the rest would go. macOS takes about 20 UTF-16 units of one event and drops
@@ -848,6 +855,36 @@ fn supervised_frame_rejects_transparent_or_missing_content() {
     assert!(!Preview::visible(&[]));
     assert!(Preview::visible(&[0, 255, 255, 0]));
 }
+
+/// A window as PNG, from its pixels. None for a picture of one colour: a protected, sleeping or not yet
+/// drawn window looks like that, and it proves nothing about what the window shows.
+#[cfg(any(test, target_os = "windows"))]
+pub fn encode_window(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 || rgba.chunks_exact(4).all(|p| p == &rgba[..4]) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().ok()?.write_image_data(rgba).ok()?;
+    Some(out)
+}
+
+#[test]
+fn a_window_of_one_colour_is_no_picture() {
+    assert!(encode_window(&[0, 0, 0, 255].repeat(6), 3, 2).is_none());
+    let mut two = [0, 0, 0, 255].repeat(6);
+    two[4] = 9;
+    assert_eq!(png_size(&encode_window(&two, 3, 2).unwrap()), Some((3, 2)));
+    assert!(encode_window(&two, 2, 2).is_none() && encode_window(&[], 0, 0).is_none());
+}
+
+// ── Windows host (BIL-10) ───────────────────────────────────────────────────
+
+#[cfg(target_os = "windows")]
+#[path = "computer_windows.rs"]
+pub mod host;
 
 // ── macOS host ──────────────────────────────────────────────────────────────
 

@@ -77,6 +77,35 @@ pub fn place_moves_focus(flags: u64, code: u16) -> bool {
 #[cfg(target_os = "macos")]
 pub use mac::Deliver;
 
+/// Windows keeps no focus for an app that is not in front, so a step there is done in front or not at all.
+#[cfg(target_os = "windows")]
+pub struct Deliver(());
+
+#[cfg(target_os = "windows")]
+impl Deliver {
+    pub fn begin(_target: &str, _session: &str, background: bool, _op: &str, _value: Option<&str>) -> Result<Deliver, String> {
+        if background { Err(crate::computer_review::NOT_BEHIND.into()) } else { Ok(Deliver(())) }
+    }
+    pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
+        crate::computer::host::window_point(target, captured, size, x, y)
+    }
+    pub fn click(&self, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::click(x, y, kind, current)
+    }
+    pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::type_text(text, current)
+    }
+    pub fn key(&self, press: crate::computer_keys::Press) -> Result<(), String> {
+        crate::computer::host::key(press)
+    }
+    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32) -> Result<(), String> {
+        crate::computer::host::scroll(x, y, dx, dy)
+    }
+    pub fn focused_is_secure(&self) -> bool {
+        crate::computer::host::focused_is_secure()
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
