@@ -533,7 +533,8 @@ fn dialog(open: &server::Open) -> String {
 pub async fn site_read_document(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, target: Target) -> Result<Option<String>, String> {
     admit(&window)?;
     let audit = |outcome: &str, summary: &str| ledger(&app, &gov, "site.read", outcome, summary);
-    let check = Live { server: Session::open(&app)?, asks: &asks, now: &crate::now_ms };
+    let session = Session::open(&app)?;
+    let check = Live { server: &session, asks: &asks, now: &crate::now_ms };
     look(&Deps { browser: &browser, revocations: &revocations(&app)?, check, audit: &audit, now: &crate::now_ms }, &target).await
 }
 
@@ -541,7 +542,8 @@ pub async fn site_read_document(app: AppHandle, window: tauri::WebviewWindow, go
 pub async fn site_read_page(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, target: Target) -> Result<String, String> {
     admit(&window)?;
     let audit = |outcome: &str, summary: &str| ledger(&app, &gov, "site.read", outcome, summary);
-    let check = Live { server: Session::open(&app)?, asks: &asks, now: &crate::now_ms };
+    let session = Session::open(&app)?;
+    let check = Live { server: &session, asks: &asks, now: &crate::now_ms };
     read_page(&Deps { browser: &browser, revocations: &revocations(&app)?, check, audit: &audit, now: &crate::now_ms }, &target).await
 }
 
@@ -606,4 +608,4 @@ pub async fn site_read_report(app: AppHandle, window: tauri::WebviewWindow, gov:
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

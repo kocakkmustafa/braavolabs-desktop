@@ -369,12 +369,17 @@ it("asks the phone only through the native port, never for always", async () => 
   const phone = { origin, duration: "task", surface: "phone" } as const;
   expect(await clientOf(p).ask(phone)).toBeNull();
   const asked = { decisionId: "d", actionHash, expiresAt: Date.now() + 1000, phoneApprovalId: "p16_x" };
-  const phoneRequest = vi.fn(async () => ({ asked }));
-  const client = clientOf(p, { phoneRequest });
+  const ask = vi.fn(async () => ({ asked }));
+  const claim = vi.fn(async () => ({ status: "claimed" }));
+  const client = clientOf(p, { native: { ask, claim } });
   expect(await client.ask({ ...phone, duration: "always" })).toBeNull();
-  expect(phoneRequest).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
   expect(await client.ask(phone)).toEqual(asked);
-  expect(phoneRequest).toHaveBeenCalledWith({ context, ...phone }, undefined);
+  expect(ask).toHaveBeenCalledWith({ context, ...phone });
+  // The answer is taken natively as well: only then can this computer use it.
+  expect(await client.claim("d", signal())).toBe(true);
+  expect(claim).toHaveBeenCalledWith("d");
+  expect(p.count("/claim") + p.count("/request")).toBe(0);
   expect(p.fetchImpl).not.toHaveBeenCalled();
 });
 
@@ -397,4 +402,47 @@ it("refuses another person's or run's answer, an ended run and another session",
   own.token = "someone else";
   await expect(client.held()).rejects.toThrow("Session changed");
   expect(p.fetchImpl).not.toHaveBeenCalled();
+});
+
+it("gives the native check what the permission was given under, and nothing for one read", async () => {
+  const mine = saved();
+  const p = platform([mine]);
+  const invoke = native();
+  const reader = await (await open(p, invoke)).reader(mine.decisionId, "dom");
+  expect(await reader.read(dom)).toBe("page");
+  const { baseline, restriction, mode, costMicros, thresholdMicros } = check;
+  const grant = { baseline, restriction, mode, costMicros, thresholdMicros };
+  const target = { ...principal, decisionId: mine.decisionId, actionHash, toolName: "browser.read", origin, expiresAt: mine.expiresAt, what: "dom", grant };
+  const sent = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd).map((c) => c[1]?.target);
+  expect(sent("site_read_document")).toEqual([target, target]);
+  expect(sent("site_read_page")).toEqual([{ ...target, documentId: "TOP:L1" }]);
+
+  p.state.asked = { decisionId: "one", actionHash, expiresAt: Date.now() + 60_000 };
+  p.state.answers = ["claimed"];
+  const sites = await open(p, invoke);
+  await sites.ask({ origin, duration: "once", surface: "desktop" });
+  expect(await sites.claim("one", signal())).toBe(true);
+  invoke.mockClear();
+  expect(await (await sites.reader("one", "dom")).read(dom)).toBe("page");
+  expect(sent("site_read_page")).toEqual([expect.objectContaining({ decisionId: "one", grant: null })]);
+});
+
+it("lists and ends without a run, and asks for nothing", async () => {
+  const mine = saved();
+  const p = platform([mine]);
+  p.state.principal = null;
+  const sites = await open(p, native(), clientOf(p, { context: undefined }));
+  expect((await sites.held()).map((e) => e.decisionId)).toEqual([mine.decisionId]);
+  expect(p.first("/list")).toEqual({});
+  await expect(sites.ask({ origin, duration: "task", surface: "desktop" })).rejects.toThrow("No run");
+  await expect(sites.reader(mine.decisionId, "dom")).rejects.toThrow();
+  expect(await sites.end(mine.decisionId)).toBe(true);
+});
+
+it("the decision on this computer is only what the native question answered", async () => {
+  const p = platform();
+  const invoke = vi.fn(async (cmd: string) => (cmd === "site_read_revocations" ? [] : cmd === "site_read_decide" ? "yes" : null));
+  const sites = await openSitePermissions(invoke, clientOf(p), () => true);
+  expect(await sites?.decide("d")).toBe(false);
+  expect(invoke).toHaveBeenCalledWith("site_read_decide", { decisionId: "d" });
 });

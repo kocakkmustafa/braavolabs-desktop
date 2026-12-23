@@ -256,7 +256,7 @@ impl Asks {
 
 /// The check of every use: the session's own account, then the server or the taken "once".
 pub(super) struct Live<'a, S> {
-    pub server: S,
+    pub server: &'a S,
     pub asks: &'a Asks,
     pub now: &'a (dyn Fn() -> u64 + Sync),
 }
@@ -268,7 +268,7 @@ impl<S: Server + Sync> super::ServerCheck for Live<'_, S> {
         }
         match &target.grant {
             None => self.asks.once(target, how, (self.now)()),
-            Some(grant) => checked(&self.server, target, grant).await,
+            Some(grant) => checked(self.server, target, grant).await,
         }
     }
 }

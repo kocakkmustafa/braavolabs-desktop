@@ -535,6 +535,24 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
             tauri::http::Response::builder().status(200).body("{}".to_owned()).unwrap().into()
         });
         assert!(executor_revoke(&s, &d, &b, &at(0), "p16_1").await);
+        // BIL-03: a site question. The webview's words, plus the phone and the handle only native has.
+        let question = json!({"context":{"companyId":"c1","agentId":"a1","runId":"r1","planVersion":1},"origin":"https://app.example.com","duration":"task","surface":"phone"});
+        s.owner_fake = Some(|req| {
+            assert_eq!(req.url().as_str(), format!("{BASE}/site-permissions/v1/request"));
+            assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
+            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+            let hash = format!("{:x}", Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes()));
+            assert_eq!(body["phone"], json!({"relaySessionId":"relay_one","host":"desktop","deviceId":"phone","keyId":"key","challengeHash":hash}));
+            assert_eq!((&body["origin"], &body["duration"], body.as_object().unwrap().len()), (&json!("https://app.example.com"), &json!("task"), 5));
+            tauri::http::Response::builder().status(200).body(r#"{"asked":null}"#.to_owned()).unwrap().into()
+        });
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(0), question.clone()).await, Ok(json!({"asked":null})));
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into());
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(0), question.clone()).await, Err(false));
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(400).body(String::new()).unwrap().into());
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(0), question.clone()).await, Err(true));
+        s.owner_fake = Some(refused);
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(1), question).await, Err(true));
         call(&s, &d, &b, json!({"op":"cancel"})).await;
         assert!(!executor_phone(&s, &at(0)), "the pairing ended");
     });
