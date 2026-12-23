@@ -1173,7 +1173,7 @@
   "playbook.notSaved.person": "Not saved: only a run started by a person can become a playbook.",
   "playbook.notSaved.approval": "Not saved: an approval of this run was rejected or is still open.",
   "playbook.notSaved.delivery": "Not saved: approve the result of this run first.",
-  "playbook.notSaved.limits": "Not saved: this run went over its own limits.",
+  "playbook.notSaved.limits": "Not saved: this run went over its own limits, or they cannot be read.",
   "playbook.notSaved.changed": "Not saved: the job, its agents or the settings changed after this run. Run it again and save that run.",
   "playbook.notSaved.replay": "Not saved: this is already a run of a playbook.",
   "playbook.notSaved.archived": "Not saved: the workspace is archived.",
@@ -1181,5 +1181,6 @@
   "playbook.notSaved.failed": "Not saved. Try again.",
   "playbook.start": "Start",
   "playbook.started": "Started. You will find it among your runs.",
-  "playbook.notStarted": "Not started: the server refused it or could not be reached."
+  "playbook.notStarted": "Not started: the server refused it or could not be reached.",
+  "playbook.notSaved.unknown": "No clear answer. Try again: a run is saved only once."
 }

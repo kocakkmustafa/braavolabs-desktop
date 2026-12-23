@@ -1173,7 +1173,7 @@
   "playbook.notSaved.person": "لم تُحفظ: يصلح فقط تشغيل بدأه شخص.",
   "playbook.notSaved.approval": "لم تُحفظ: إحدى موافقات هذا التشغيل مرفوضة أو ما زالت معلّقة.",
   "playbook.notSaved.delivery": "لم تُحفظ: وافق أولاً على نتيجة هذا التشغيل.",
-  "playbook.notSaved.limits": "لم تُحفظ: تجاوز هذا التشغيل حدوده.",
+  "playbook.notSaved.limits": "لم تُحفظ: تجاوز هذا التشغيل حدوده أو تعذّرت قراءتها.",
   "playbook.notSaved.changed": "لم تُحفظ: تغيّرت المهمة أو وكلاؤها أو الإعدادات بعد هذا التشغيل. شغّلها مجدداً ثم احفظ ذلك التشغيل.",
   "playbook.notSaved.replay": "لم تُحفظ: هذا بالفعل تشغيل لمهمة محفوظة.",
   "playbook.notSaved.archived": "لم تُحفظ: مساحة العمل مؤرشفة.",
@@ -1181,5 +1181,6 @@
   "playbook.notSaved.failed": "لم تُحفظ. حاول مرة أخرى.",
   "playbook.start": "بدء",
   "playbook.started": "بدأت. ستجدها ضمن عمليات التشغيل.",
-  "playbook.notStarted": "لم تبدأ: رفض الخادم الطلب أو تعذّر الوصول إليه."
+  "playbook.notStarted": "لم تبدأ: رفض الخادم الطلب أو تعذّر الوصول إليه.",
+  "playbook.notSaved.unknown": "لم يصل رد واضح. حاول مرة أخرى: يُحفظ التشغيل مرة واحدة فقط."
 }

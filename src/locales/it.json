@@ -1198,7 +1198,7 @@
   "playbook.notSaved.person": "Non salvato: serve un’esecuzione avviata da una persona.",
   "playbook.notSaved.approval": "Non salvato: un’approvazione di questa esecuzione è stata rifiutata o è ancora in attesa.",
   "playbook.notSaved.delivery": "Non salvato: approva prima il risultato di questa esecuzione.",
-  "playbook.notSaved.limits": "Non salvato: questa esecuzione ha superato i propri limiti.",
+  "playbook.notSaved.limits": "Non salvato: questa esecuzione ha superato i propri limiti, oppure non sono leggibili.",
   "playbook.notSaved.changed": "Non salvato: il lavoro, i suoi agenti o le impostazioni sono cambiati dopo questa esecuzione. Eseguilo di nuovo e salva quella esecuzione.",
   "playbook.notSaved.replay": "Non salvato: questa è già l’esecuzione di un lavoro salvato.",
   "playbook.notSaved.archived": "Non salvato: l’area di lavoro è archiviata.",
@@ -1206,5 +1206,6 @@
   "playbook.notSaved.failed": "Non salvato. Riprova.",
   "playbook.start": "Avvia",
   "playbook.started": "Avviato. Lo trovi tra le tue esecuzioni.",
-  "playbook.notStarted": "Non avviato: il server ha rifiutato o non era raggiungibile."
+  "playbook.notStarted": "Non avviato: il server ha rifiutato o non era raggiungibile.",
+  "playbook.notSaved.unknown": "Nessuna risposta chiara. Riprova: un’esecuzione viene salvata una sola volta."
 }

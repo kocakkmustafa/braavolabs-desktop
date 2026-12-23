@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../config";
+import { invalidateSession } from "../client";
 import { makeT } from "../i18n";
 import { disposeActiveInbox, mountInbox } from "../inbox-ui";
 import { blockedKey, capLines, savePlaybook } from "../playbooks";
@@ -23,6 +24,8 @@ class El {
     b.handlers.get("click")!({ isTrusted: true });
     await flush();
   }
+  querySelector() { return this.all().find(e => e.attrs.role === "dialog") ?? null; }
+  dispatchEvent(e: unknown) { this.handlers.get("keydown")?.(e); return true; }
   says(text: string) { return this.all().some(e => e.textContent === text); }
 }
 const t = makeT("en");
@@ -33,17 +36,22 @@ const job = (id: string, more: object = {}) => ({
   id, companyId: "co", name: `Job ${id}`, description: null, createdAt: "2026-12-23T00:00:00.000Z", stepCount: 2, sourceRunId: "r1", imported: false,
   cap: { maxUsd: 0.5, maxSteps: 4, timeoutMs: 90_000, warnRatio: 0.8 }, capSource: "run", refusal: null, ...more,
 });
+const quote = (pipelineId: string) => ({ version: "run-cost-quote.v1", pipelineId, status: "verified", upperBoundUsd: "0.500000", taskBudgetUsd: "0.500000",
+  enforcedBy: "provider-spend-cap", unverifiedReasons: [], quoteId: "a".repeat(64) });
 const PATH = "/marketplace/templates/playbooks";
 
 let list: (cursor: string | null) => unknown;
 let save: () => unknown;
 let start: () => unknown;
+let consentRequired: boolean;
 let calls: string[];
 beforeEach(() => {
   calls = [];
   list = () => res(200, { items: [], nextCursor: null });
   save = () => res(201, { id: "new" });
   start = () => res(201, { id: "r2", status: "PENDING" });
+  consentRequired = false;
+  vi.stubGlobal("KeyboardEvent", class { key: string; constructor(_type: string, init: { key: string }) { this.key = init.key; } });
   vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
     const u = new URL(url);
@@ -51,8 +59,9 @@ beforeEach(() => {
     if (path.startsWith(PATH) || path.startsWith("/pipelines/")) calls.push(`${init.method} ${path}${u.search}`);
     if (path === PATH) return list(u.searchParams.get("cursor"));
     if (path === `${PATH}/from-run`) return save();
+    if (path.endsWith("/cost-quote")) return res(200, { consentRequired, quote: quote(path.split("/")[2]!) });
     if (path.startsWith("/pipelines/")) return start();
-    if (path.includes("/runs")) return res(200, { runs: [{ id: "r1", status: "COMPLETED" }, { id: "r0", status: "RUNNING" }], nextCursor: null });
+    if (path.includes("/runs")) return res(200, { runs: u.searchParams.get("bucket") === "done" ? [{ id: "r1", status: "COMPLETED" }] : u.searchParams.get("bucket") === "working" ? [{ id: "r0", status: "RUNNING" }] : [], nextCursor: null });
     return res(200, []);
   }));
 });
@@ -111,7 +120,7 @@ describe("playbooks in the jobs panel", () => {
     expect(host.says(t("playbook.blocked.agents")) && host.says(t("playbook.imported"))).toBe(true);
     expect(host.all().filter(e => e.textContent === t("playbook.start"))).toHaveLength(1);
     await host.click(t("playbook.start"));
-    expect(calls.filter(c => c.includes("/pipelines/"))).toEqual(["POST /pipelines/a/run"]);
+    expect(calls.filter(c => c.includes("/pipelines/"))).toEqual(["POST /pipelines/a/cost-quote", "POST /pipelines/a/run"]);
     expect(host.says(t("playbook.started"))).toBe(true);
   });
 
@@ -122,9 +131,55 @@ describe("playbooks in the jobs panel", () => {
     const host = await open();
     await host.click(t("playbook.title"));
     await host.click(t("playbook.start"));
+    expect(calls).toContain("POST /pipelines/a/run");
     expect(host.says(t("playbook.blocked.steps"))).toBe(true);
+    expect(host.says(t("playbook.notStarted"))).toBe(true);
     expect(host.find(t("playbook.start"))).toBeUndefined();
-    expect(host.says(t("playbook.started"))).toBe(false);
+  });
+
+  it("no clear answer to a start: says that it may have started", async () => {
+    list = () => res(200, { items: [job("a")], nextCursor: null });
+    start = () => res(502, { error: "x" });
+    const host = await open();
+    await host.click(t("playbook.title"));
+    await host.click(t("playbook.start"));
+    expect(host.says(t("runCost.failed"))).toBe(true);
+  });
+
+  it("closing the list with the cost question open declines it, and the next start works", async () => {
+    list = () => res(200, { items: [job("a")], nextCursor: null });
+    consentRequired = true;
+    const host = await open();
+    await host.click(t("playbook.title"));
+    await host.click(t("playbook.start"));
+    expect(host.querySelector()).not.toBeNull();
+    const [head] = host.all().filter(e => e.tag === "h3" && e.textContent === t("playbook.title"));
+    head!.parent!.find(t("inbox.close"))!.handlers.get("click")!();
+    await flush();
+    expect(calls).not.toContain("POST /pipelines/a/run");
+    consentRequired = false;
+    await host.click(t("playbook.title"));
+    await host.click(t("playbook.start"));
+    expect(calls.filter(c => c === "POST /pipelines/a/run")).toHaveLength(1);
+  });
+
+  it("a run that started while the list was opened again or closed is still reported, and is not started twice", async () => {
+    list = () => res(200, { items: [job("a")], nextCursor: null });
+    let answer = () => {};
+    start = () => new Promise(done => { answer = () => done(res(201, { id: "r2" })); });
+    const host = await open();
+    await host.click(t("playbook.title"));
+    await host.click(t("playbook.start"));
+    await host.click(t("playbook.title"));
+    expect(host.find(t("playbook.start"))!.disabled).toBe(true);
+    answer(); await flush();
+    expect(host.says(t("playbook.started"))).toBe(true);
+    await host.click(t("playbook.start"));
+    host.all().find(e => e.tag === "h3" && e.textContent === t("playbook.title"))!.parent!.find(t("inbox.close"))!.handlers.get("click")!();
+    answer(); await flush();
+    await host.click(t("playbook.title"));
+    expect(host.says(t("playbook.started"))).toBe(true);
+    expect(calls.filter(c => c === "POST /pipelines/a/run")).toHaveLength(2);
   });
 
   it("a list that cannot be read offers a retry", async () => {
@@ -136,6 +191,26 @@ describe("playbooks in the jobs panel", () => {
     await host.click(t("chat.retry"));
     expect(host.says(t("playbook.empty"))).toBe(true);
   });
+});
+
+it("saves through the desktop host with the epoch of the account, and not at all after an account change", async () => {
+  const requests: { method: string; path: string; libraryEpoch?: string }[] = [];
+  const config = cfg();
+  let onEpoch = () => {};
+  vi.stubGlobal("__TAURI__", { core: { invoke: async (name: string, args?: { req: { method: string; path: string; libraryEpoch?: string } }) => {
+    if (name === "library_epoch") { onEpoch(); return "7"; }
+    requests.push(args!.req);
+    return { status: 201, statusText: "", headers: {}, body: "{}" };
+  } } });
+  expect(await savePlaybook({ cfg: config }, "r1")).toEqual({ key: "playbook.saved", done: true });
+  expect(requests).toMatchObject([{ method: "POST", path: `${PATH}/from-run`, libraryEpoch: "7" }]);
+  onEpoch = () => invalidateSession(config);
+  expect((await savePlaybook({ cfg: config }, "r1")).done).toBe(false);
+  expect(requests).toHaveLength(1);
+});
+
+it("never shows a small limit as zero", () => {
+  expect(capLines({ maxUsd: 0.00003, warnRatio: 0.8 }, t)).toEqual([t("playbook.cap.usd", { value: "$0.00003" })]);
 });
 
 it("takes an unknown reason safely", async () => {

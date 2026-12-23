@@ -1173,7 +1173,7 @@
   "playbook.notSaved.person": "保存されませんでした: 人が開始した実行だけを保存できます。",
   "playbook.notSaved.approval": "保存されませんでした: この実行の承認が却下されたか、まだ保留中です。",
   "playbook.notSaved.delivery": "保存されませんでした: 先にこの実行の結果を承認してください。",
-  "playbook.notSaved.limits": "保存されませんでした: この実行は自身の上限を超えました。",
+  "playbook.notSaved.limits": "保存されませんでした: この実行は自身の上限を超えたか、上限を読み取れません。",
   "playbook.notSaved.changed": "保存されませんでした: この実行の後にジョブ、エージェント、または設定が変更されました。もう一度実行し、その実行を保存してください。",
   "playbook.notSaved.replay": "保存されませんでした: これはすでに保存したジョブの実行です。",
   "playbook.notSaved.archived": "保存されませんでした: ワークスペースはアーカイブされています。",
@@ -1181,5 +1181,6 @@
   "playbook.notSaved.failed": "保存されませんでした。もう一度お試しください。",
   "playbook.start": "開始",
   "playbook.started": "開始しました。実行の一覧で確認できます。",
-  "playbook.notStarted": "開始されませんでした: サーバーに拒否されたか、接続できませんでした。"
+  "playbook.notStarted": "開始されませんでした: サーバーに拒否されたか、接続できませんでした。",
+  "playbook.notSaved.unknown": "明確な応答がありませんでした。もう一度お試しください。1 つの実行が保存されるのは 1 回だけです。"
 }

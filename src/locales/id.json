@@ -1198,7 +1198,7 @@
   "playbook.notSaved.person": "Tidak disimpan: hanya proses yang dimulai oleh orang yang dapat disimpan.",
   "playbook.notSaved.approval": "Tidak disimpan: ada persetujuan proses ini yang ditolak atau masih menunggu.",
   "playbook.notSaved.delivery": "Tidak disimpan: setujui dulu hasil proses ini.",
-  "playbook.notSaved.limits": "Tidak disimpan: proses ini melampaui batasnya sendiri.",
+  "playbook.notSaved.limits": "Tidak disimpan: proses ini melampaui batasnya sendiri, atau batasnya tidak dapat dibaca.",
   "playbook.notSaved.changed": "Tidak disimpan: pekerjaan, agennya, atau pengaturan berubah setelah proses ini. Jalankan lagi lalu simpan proses itu.",
   "playbook.notSaved.replay": "Tidak disimpan: ini sudah merupakan proses dari pekerjaan tersimpan.",
   "playbook.notSaved.archived": "Tidak disimpan: ruang kerja diarsipkan.",
@@ -1206,5 +1206,6 @@
   "playbook.notSaved.failed": "Tidak disimpan. Coba lagi.",
   "playbook.start": "Mulai",
   "playbook.started": "Dimulai. Anda akan menemukannya di antara proses Anda.",
-  "playbook.notStarted": "Tidak dimulai: server menolak atau tidak dapat dihubungi."
+  "playbook.notStarted": "Tidak dimulai: server menolak atau tidak dapat dihubungi.",
+  "playbook.notSaved.unknown": "Tidak ada jawaban yang jelas. Coba lagi: satu proses hanya disimpan sekali."
 }

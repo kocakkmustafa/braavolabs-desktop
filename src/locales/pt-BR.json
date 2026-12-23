@@ -1173,7 +1173,7 @@
   "playbook.notSaved.person": "Não salvo: só serve uma execução iniciada por uma pessoa.",
   "playbook.notSaved.approval": "Não salvo: uma aprovação desta execução foi recusada ou ainda está pendente.",
   "playbook.notSaved.delivery": "Não salvo: primeiro aprove o resultado desta execução.",
-  "playbook.notSaved.limits": "Não salvo: esta execução passou dos próprios limites.",
+  "playbook.notSaved.limits": "Não salvo: esta execução passou dos próprios limites, ou eles não podem ser lidos.",
   "playbook.notSaved.changed": "Não salvo: o trabalho, seus agentes ou as configurações mudaram depois desta execução. Execute de novo e salve essa execução.",
   "playbook.notSaved.replay": "Não salvo: esta já é uma execução de um trabalho salvo.",
   "playbook.notSaved.archived": "Não salvo: o espaço de trabalho está arquivado.",
@@ -1181,5 +1181,6 @@
   "playbook.notSaved.failed": "Não salvo. Tente de novo.",
   "playbook.start": "Iniciar",
   "playbook.started": "Iniciado. Você o encontra entre suas execuções.",
-  "playbook.notStarted": "Não iniciado: o servidor recusou ou não pôde ser contatado."
+  "playbook.notStarted": "Não iniciado: o servidor recusou ou não pôde ser contatado.",
+  "playbook.notSaved.unknown": "Sem resposta clara. Tente de novo: uma execução é salva apenas uma vez."
 }

@@ -1198,7 +1198,7 @@
   "playbook.notSaved.person": "Nie zapisano: można zapisać tylko uruchomienie rozpoczęte przez osobę.",
   "playbook.notSaved.approval": "Nie zapisano: zatwierdzenie w tym uruchomieniu odrzucono lub nadal czeka.",
   "playbook.notSaved.delivery": "Nie zapisano: najpierw zatwierdź wynik tego uruchomienia.",
-  "playbook.notSaved.limits": "Nie zapisano: to uruchomienie przekroczyło własne limity.",
+  "playbook.notSaved.limits": "Nie zapisano: to uruchomienie przekroczyło własne limity lub nie można ich odczytać.",
   "playbook.notSaved.changed": "Nie zapisano: zadanie, agenci lub ustawienia zmieniły się po tym uruchomieniu. Uruchom ponownie i zapisz nowe uruchomienie.",
   "playbook.notSaved.replay": "Nie zapisano: to już jest uruchomienie zapisanego zadania.",
   "playbook.notSaved.archived": "Nie zapisano: obszar roboczy jest zarchiwizowany.",
@@ -1206,5 +1206,6 @@
   "playbook.notSaved.failed": "Nie zapisano. Spróbuj ponownie.",
   "playbook.start": "Uruchom",
   "playbook.started": "Uruchomiono. Znajdziesz je wśród swoich uruchomień.",
-  "playbook.notStarted": "Nie uruchomiono: serwer odmówił lub był nieosiągalny."
+  "playbook.notStarted": "Nie uruchomiono: serwer odmówił lub był nieosiągalny.",
+  "playbook.notSaved.unknown": "Brak jednoznacznej odpowiedzi. Spróbuj ponownie: uruchomienie zapisuje się tylko raz."
 }

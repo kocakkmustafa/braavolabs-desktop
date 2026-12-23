@@ -22,6 +22,9 @@ export function mountPlaybooks(d: {
   let starting = false;
   /** Only the list opened last may draw. */
   let view = 0;
+  let opened = false;
+  /** The result of a start that came while the list was closed: shown at the next opening. */
+  let missed = "";
   const savers = new Map<string, HTMLElement>();
   const live = () => !stop.signal.aborted && isCurrentSession(cfg, owner);
   const net = () => ({ cfg, save: d.save, fetchImpl: d.fetchImpl, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
@@ -38,14 +41,21 @@ export function mountPlaybooks(d: {
     b.addEventListener("click", click);
     return b;
   };
+  /** Ends an open cost question as "no": without its dialog nobody could answer it. */
+  const endQuestion = () => { root.querySelector("[role=dialog]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); };
   function close() {
     view++;
+    opened = false;
+    endQuestion();
     root.replaceChildren();
   }
 
-  async function show(note = "") {
+  async function show(note = missed) {
     if (!live()) return;
     const mine = ++view;
+    opened = true;
+    missed = "";
+    endQuestion();
     const shown = () => live() && mine === view;
     const status = text("p", "…");
     status.setAttribute("role", "status");
@@ -85,22 +95,25 @@ export function mountPlaybooks(d: {
       if (starting || !shown()) return;
       starting = start.disabled = true;
       status.textContent = "…";
-      // No deadline over the whole: the person may take longer to answer than a request may.
       const out = await startRunWithConsent({
         cfg, save: d.save, fetchImpl: d.fetchImpl, signal: stop.signal, pipelineId: p.id,
         ask: (_view, offer) => askRunCostConsent(root, offer, t),
       });
       starting = start.disabled = false;
-      if (!shown()) return;
-      switch (out.status) {
-        case "started": status.textContent = t("playbook.started"); return;
-        case "declined": status.textContent = ""; return;
-        case "refused": status.textContent = refusalText(out.reason, t); return;
-        case "reoffer": status.textContent = refusalText("stale", t); return;
-        // Not sent, refused, or no clear answer: the fresh list says what can still be started.
-        default: await show(t(out.status === "failed" ? "runCost.failed" : "playbook.notStarted"));
-      }
+      if (!live()) return;
+      const refusedByServer = out.status === "failed" && out.httpStatus >= 400 && out.httpStatus < 500;
+      const message = out.status === "started" ? t("playbook.started")
+        : out.status === "declined" ? ""
+        : out.status === "refused" ? refusalText(out.reason, t)
+        : out.status === "reoffer" ? refusalText("stale", t)
+        : t(out.status === "failed" && !refusedByServer ? "runCost.failed" : "playbook.notStarted");
+      // The person must learn of a started run, also when the list was opened again or closed meanwhile.
+      if (!opened) missed = message;
+      // Not started: the fresh list says what can still be started.
+      else if (!shown() || out.status === "failed" || out.status === "quote-failed") await show(message);
+      else status.textContent = message;
     });
+    start.disabled = starting;
     box.append(start);
     return box;
   }
