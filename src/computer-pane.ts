@@ -12,6 +12,9 @@ import { computerActionToGate, governedComputer, type ComputerAction, type Compu
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { createComputerReview } from "./computer-review";
+import { externalComputerDriver } from "./computer-external";
+import { createExternalBridge } from "./computer-external-bridge";
+import { createSourcesPanel } from "./computer-sources";
 import { createFrameKeeper, type FramePort } from "./approval-frame";
 import type { Translator } from "./i18n";
 
@@ -25,6 +28,8 @@ export interface ComputerStatus {
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
   session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
+  /** BIL-11: this host names an outside program in its dialog. */
+  externalSource?: boolean;
 }
 
 /** The host command for an already-gated action: the same fields the gate bound. */
@@ -99,6 +104,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
   let work: ReturnType<typeof createWorkScreen> | undefined;
+  let outside: { bridge: ReturnType<typeof createExternalBridge>; panel: ReturnType<typeof createSourcesPanel> } | undefined;
+  // The user's own session runs and is not in their hands: only then may an outside program ask.
+  const live = () => !!state && !disposed && !stopping && !stopFailed && !statusFailed && !handoffPending
+    && !state.session?.manual && active(state.session) && now() < sessionUntil;
+  /** The session, the apps or the permissions may have changed. */
+  const changed = () => { work?.update(); void outside?.bridge.update(live()); };
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -113,6 +124,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     try { return globalThis.localStorage?.getItem("bv.flags.computerHandoff") === "1"; }
     catch { return false; }
   })();
+  const FOCUS_BACK_MS = 300;
   const authority = (s: ComputerStatus["session"]) => s?.controlId ?? s?.id;
   let takeOver: (() => void) | undefined;
   let preview = 0;
@@ -179,7 +191,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     session.readGranted = false;
     clearPreview();
     raise(null);
-    work?.update();
+    changed();
   };
   const revisionOf = (s: ComputerStatus["session"]) => s?.revision ?? s?.actions;
   const active = (s: ComputerStatus["session"]) =>
@@ -338,7 +350,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           session.id = "";
           session.readGranted = false;
           review?.suspend();
-          work?.update();
+          changed();
           let error: string | undefined;
           const stuck = setTimeout(() => { if (!disposed && handoffPending === transfer) raise(manual ? "return" : "take"); }, HANDOFF_STALL_MS);
           try {
@@ -348,7 +360,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           if (disposed || handoffPending !== transfer) return;
           raise(null);
           handoffPending = undefined;
-          if (await readStatus({ controlId, manual, failed: error !== undefined }) && error && !disposed && !stopping) say(error, true);
+          if (await track(readStatus({ controlId, manual, failed: error !== undefined })) && error && !disposed && !stopping) say(error, true);
         };
         if (!manual) takeOver = () => void change();
         button.addEventListener("click", change);
@@ -415,7 +427,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
-  const refresh = () => readStatus();
+  let reading: Promise<boolean> | undefined;
+  const track = (read: Promise<boolean>) => {
+    reading = read;
+    void read.finally(() => { if (reading === read) reading = undefined; });
+    return read;
+  };
+  const refresh = () => track(readStatus());
+  const allowedIn = (s: ComputerStatus) => s.allowApps.filter(id => canRead(s, id)); // as the pane: a name can block an app too
+  /** For outside programs: joins a reading that is on its way, so the pane's own is not thrown away. */
+  const join = () => reading ?? refresh();
   async function readStatus(transfer?: { controlId: string; manual: boolean; failed: boolean }): Promise<boolean> {
     if (disposed || stopping || stopFailed || handoffPending) return false;
     statusFailed = false;
@@ -456,7 +477,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
-      work?.update();
+      changed();
       if (transfer && sameTransfer) review?.begin()?.(transfer.failed ? "unchanged" : transfer.manual ? "returned" : "taken");
       return true;
     } catch (e) {
@@ -612,7 +633,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       session.readGranted = false;
       clearPreview();
       review.suspend();
-      work?.update();
+      changed();
     } else {
       if (shot.hidden && !statusFailed) return;
       resetSession();
@@ -629,6 +650,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     raise(null);
     if (waiting) effects.stop();
     work?.dispose();
+    void outside?.bridge.dispose();
+    outside?.panel.dispose();
   }
   const currentFor = (control: string, bundle: string) =>
     () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
@@ -704,7 +727,22 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // that app must be the selected one; choosing it here is the same choice as in the list above.
   const appName = (id: string) => (state && !state.session?.manual && !!session.id && canRead(state, id)
     ? state.apps.find(a => a.bundleId === id)?.name || id : null);
+  // BIL-11, OFF by default.
+  const outsideOn = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerExternal") === "1"; }
+    catch { return false; }
+  })();
   work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
+    outside: outsideOn,
+    askHere: async (step, externalSource, signal) => {
+      const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); }; // takes the question away
+      signal.addEventListener("abort", stop, { once: true });
+      try { await invoke("computer_external_step", { controlId: session.id, step, externalSource }); }
+      finally { signal.removeEventListener("abort", stop); }
+      // The focus that comes back from the native dialog makes this pane read the host again.
+      await new Promise(r => setTimeout(r, FOCUS_BACK_MS));
+      await join();
+    },
     t, invoke, now, appName,
     start: async (bundle, step, signal, progress) => {
       if (state && target?.id !== bundle && appName(bundle) !== null) {
@@ -719,6 +757,25 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     },
   }) : undefined;
   if (work) root.append(work.element);
+  // BIL-11: programs outside this app. The flag only shows it; the native build switch is the barrier.
+  if (outsideOn) {
+    const panel = createSourcesPanel({ t, invoke, steps: !!work });
+    outside = {
+      panel,
+      bridge: createExternalBridge({
+        invoke, fresh: join, state: panel.listening, after: () => void join(),
+        intake: {
+          now, gate: (kind, detail, signal) => deps.gate(kind, detail, signal), driver: externalComputerDriver(invoke),
+          session: () => (state?.session && live() ? { id: authority(state.session)!, active: true, allowApps: allowedIn(state) } : null),
+          hostNamesSource: () => state?.externalSource === true,
+          audit: () => undefined, // native writes these lines itself, also for a refused request
+          signedStep: work?.startFor,
+        },
+      }),
+    };
+    root.append(panel.element);
+    void panel.refresh();
+  }
   /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
   const frame = { sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
   return { element: root, supervise, applyDispatch, refresh, screenshot, discardPreview, session, stop, dispose, frame };

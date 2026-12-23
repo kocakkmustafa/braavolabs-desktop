@@ -1,7 +1,8 @@
 // BIL-02: the start screen for steps that wait for this Mac. OFF with the computer effect flag.
 // It lists what the server offers, starts one step when the user says so, and says honestly how it
 // ended. It decides nothing: the claim, the phone's grant and every check are native.
-import type { ClickPoint, Refusal, StepRef } from "./computer-dispatch";
+import { refusalOf, type ClickPoint, type Refusal, type StepRef } from "./computer-dispatch";
+import type { ExternalSource, ExternalStep, StepOutcome } from "./computer-external";
 import { renderStepReview, type StepReview } from "./computer-step-review";
 import { waitingSteps, type WaitingStep } from "./computer-steps";
 import type { Translator } from "./i18n";
@@ -20,6 +21,10 @@ export interface StepProgress {
 }
 
 export interface WorkScreenDeps {
+  /** BIL-11: the question on this Mac that names an outside program. Rejects when the answer is no. */
+  askHere?: (step: StepRef, source: ExternalSource, signal: AbortSignal) => Promise<void>;
+  /** BIL-11: outside programs may start a step here, so there is a line that names them. */
+  outside?: boolean;
   t: Translator;
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   now: () => number;
@@ -47,6 +52,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   const list = el("div", "cc-work-list");
   const status = el("p", "cp-sub"); status.setAttribute("role", "status");
   const reading = el("div", "cc-work-reading"); // what the phone was asked, only while a step runs
+  const outside = el("p", "cp-hint"); outside.setAttribute("role", "status"); // who started it, when it was not the user
   let steps: WaitingStep[] | undefined;
   let running: AbortController | undefined;
   let working = false; // a list or a forget is on its way
@@ -93,19 +99,28 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     }
   }
 
-  async function run(step: WaitingStep): Promise<void> {
-    if (disposed || working || running || !step.app || !step.op || deps.appName(step.app) === null) return;
+  /** `source`: an outside program named this step. The user reads that here; the phone decides as always. */
+  async function run(step: WaitingStep, source?: ExternalSource, gone?: AbortSignal): Promise<StepOutcome> {
+    if (disposed || working || running || !step.app || !step.op || deps.appName(step.app) === null || gone?.aborted) return { ok: false, sent: false, reason: "the step cannot start now" };
     const mine = new AbortController();
     running = mine;
     const app = deps.appName(step.app) ?? step.app;
     let why = "refused" as Refusal; // set by the callback below
     let untouched = false;
+    const leave = () => mine.abort();
+    gone?.addEventListener("abort", leave, { once: true });
     cancel.hidden = false;
+    outside.textContent = source ? t("computer.outside.step", { name: source.label }) : "";
     say(t("computer.work.waiting"));
     render();
     let result: StepResult = "failed";
     try {
-      result = await deps.start(step.app, { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step }, mine.signal, {
+      const chosen = { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step };
+      // The phone cannot say that a program from outside asks: this Mac asks first, natively, and names it.
+      const no = (e: unknown) => { why = refusalOf(e); return false; };
+      const asked = !source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no);
+      if (!asked) result = "denied";
+      else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
         nothingSent: (reason) => { untouched = true; why = reason; },
@@ -117,9 +132,13 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       });
     } catch { /* nobody can say how far it came */ }
     running = undefined;
+    gone?.removeEventListener("abort", leave);
+    outside.textContent = "";
     reading.replaceChildren(); // it may be private
+    const none = result === "stalled" || (result === "denied" && why !== "unknown") || (result === "unconfirmed" && untouched);
+    const ended: StepOutcome = result === "applied" ? { ok: true } : { ok: false, sent: !none, reason: none ? `the step was not done: ${result === "stalled" ? "expired" : why}` : "it is not known whether the step ran" };
     steps = steps?.filter(s => s !== step); // never start the same offer twice from one list
-    if (disposed) return;
+    if (disposed) return ended;
     cancel.hidden = true;
     render();
     // Only an answer that says so is a success or a refusal. Everything else is unknown.
@@ -128,6 +147,17 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
     else say(t("computer.work.unknown", { app }), true);
+    return ended;
+  }
+
+  /** BIL-11: start the one waiting step an outside program names. The list comes from the server first,
+   * so the program cannot describe a step, only point at one. */
+  async function startFor(named: ExternalStep, source: ExternalSource, gone: AbortSignal): Promise<StepOutcome> {
+    if (disposed || working || running) return { ok: false, sent: false, reason: "another step is in progress" };
+    await refresh();
+    const step = steps?.find(s => s.runId === named.runId && s.stepId === named.stepId && s.app === named.app);
+    if (!step) return { ok: false, sent: false, reason: "no such step waits for this computer" };
+    return run(step, source, gone);
   }
 
   async function forgetKey(): Promise<void> {
@@ -151,11 +181,12 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   const actions = el("div", "cp-inline");
   actions.append(check, cancel, forget);
-  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, reading, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
+  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, ...(deps.outside ? [outside] : []), reading, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
   render();
   return {
     element: root,
     refresh,
+    startFor,
     /** The session or the allowed apps changed: a step may be startable now, or no longer. */
     update: () => { if (!disposed) render(); },
     /** Stop, handoff or the end of the session. */
