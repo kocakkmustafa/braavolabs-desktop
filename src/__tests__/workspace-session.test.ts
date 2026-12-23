@@ -749,7 +749,7 @@ describe("budget of a chat or direct call, switch ON (MAL-01)", () => {
   });
   it.each([["SPEND_COMPANY_NEEDED", 409, "company"], ["SPEND_STOPPED", 402, "budget"]] as const)("chat explains the refusal %s", async (code, status, text) => {
     for (const on of [true, false]) {
-      const f = fixture("cascade", on);
+      const f = fixture("cascade", undefined, on);
       f.fetchImpl.mockImplementation(async () => answer(status, { error: "server text", code }) as never);
       await f.run();
       expect(JSON.stringify(f.renderErrorCard.mock.calls).includes(`spendHold.${text}`)).toBe(on);
