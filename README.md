@@ -172,6 +172,20 @@ Pick a current model from each provider's own docs and paste it into the
 composer's optional model field — the defaults above are pinned so a build never
 silently changes behavior.
 
+**Budget of a direct call (`direct-holds.ts`, build switch
+`VITE_BRAAVO_MAL01_HOLDS=1`, OFF).** While signed in, a direct call asks the server
+for room in the tenant and company budget before it leaves and reports the counted
+tokens afterwards. Only sizes, provider, model and company are sent, never the text or
+the key. Without a clear yes the call is not sent; a server without this route is not
+asked further. Every provider then gets an output limit of 4,096 tokens. The company
+field is shown for Cascade and Direct too, because a company budget needs it. The
+server side is `PROVIDER_SPEND_CAP`.
+
+**Reported calls (`usage-reports.ts`, build switch `VITE_BRAAVO_MAL01_REPORTS=1`,
+OFF).** Settings → Approvals shows administrators the reported calls that wait for a
+cost (one or up to 100 saved together), known costs to correct, and reports a limit
+turned away. An unknown cost is never shown as zero.
+
 **Key storage (OS keychain, S-010).** The Rust host stores BYOK keys — and the
 auth token/refresh — in the **macOS Keychain** or **Windows Credential Manager**
 on those operating systems (via the `keyring`

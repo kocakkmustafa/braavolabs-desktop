@@ -53,12 +53,16 @@ export interface DirectChatResult {
   content: string;
   model: string;
   provider: DirectProvider;
+  /** Only when asked for (`maxOutputTokens`): what the provider counted, absent when it did not say. */
+  usage?: { inputTokens: number; outputTokens: number };
+  /** The model the provider says answered. */
+  servedModel?: string;
 }
 
 interface ProviderSpec {
   url: string;
   headers: (apiKey: string) => Record<string, string>;
-  body: (model: string, question: string) => unknown;
+  body: (model: string, question: string, maxOutputTokens?: number) => unknown;
   parse: (json: any) => string;
 }
 
@@ -71,9 +75,9 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
     }),
-    body: (model, question) => ({
+    body: (model, question, maxOutputTokens) => ({
       model,
-      max_tokens: 4096, // thinking is on by default on current models; 1024 could end before any text
+      max_tokens: maxOutputTokens ?? 4096, // thinking is on by default on current models; 1024 could end before any text
       messages: [{ role: "user", content: question }],
     }),
     parse: (json) => {
@@ -88,8 +92,9 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, question) => ({
+    body: (model, question, maxOutputTokens) => ({
       model,
+      ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
       messages: [{ role: "user", content: question }],
     }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
@@ -101,8 +106,9 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, question) => ({
+    body: (model, question, maxOutputTokens) => ({
       model,
+      ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
       messages: [{ role: "user", content: question }],
     }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
@@ -115,13 +121,24 @@ export function resolveDirectModel(provider: DirectProvider, explicit?: string):
   return m ? m : DIRECT_DEFAULT_MODEL[provider];
 }
 
+/** Input and output tokens as the provider counted them; undefined unless both are there. */
+function usageOf(json: any): DirectChatResult["usage"] {
+  const u = json?.usage;
+  // Anthropic counts cached input beside input_tokens.
+  const input = u?.prompt_tokens ?? (u?.input_tokens === undefined ? undefined
+    : u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0));
+  const output = u?.completion_tokens ?? u?.output_tokens;
+  // A prompt is never empty: zero input means the provider did not count.
+  return Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output >= 0 ? { inputTokens: input, outputTokens: output } : undefined;
+}
+
 /** Single-shot completion straight to `provider` using a locally stored BYOK key. */
 export async function directChat(
   provider: DirectProvider,
   apiKey: string,
   model: string,
   question: string,
-  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
+  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number; maxOutputTokens?: number } = {},
 ): Promise<DirectChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   const spec = SPECS[provider];
@@ -131,14 +148,16 @@ export async function directChat(
     return await withinRequestBudget(async signal => {
       const res = await fetchImpl(spec.url, {
         method: "POST", redirect: "error", headers: spec.headers(apiKey),
-        body: JSON.stringify(spec.body(model, question)), signal,
+        body: JSON.stringify(spec.body(model, question, o.maxOutputTokens)), signal,
       });
       const json = await boundedJson(res, signal);
       signal.throwIfAborted();
       if (!res.ok) {
         throw new DirectApiError(provider, res.status, safe(json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`));
       }
-      return { content: maskExactKey(spec.parse(json)), model, provider };
+      const usage = o.maxOutputTokens ? usageOf(json) : undefined;
+      return { content: maskExactKey(spec.parse(json)), model, provider, ...(usage ? { usage } : {}),
+        ...(o.maxOutputTokens && typeof json?.model === "string" && json.model ? { servedModel: json.model } : {}) };
     }, o);
   } catch (error) {
     if (error instanceof DirectApiError) throw error;

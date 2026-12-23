@@ -2440,6 +2440,12 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 }
 .sheet .scope-budgets-row select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .sheet .scope-budgets-row .key-input { width: 9rem; }
+.sheet .usage-reports[hidden], .sheet .usage-reports .set-btn[hidden] { display: none; }
+.sheet .usage-reports-list { display: flex; flex-direction: column; gap: var(--space-3); max-height: 24rem; overflow-y: auto; }
+.sheet .usage-reports-item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
+.sheet .usage-reports-item .key-input { width: 9rem; }
+.sheet .usage-reports-id { overflow-wrap: anywhere; user-select: text; }
+.sheet .scope-budgets-row .usage-reports-reason { width: 20rem; max-width: 100%; }
 .sheet .key-row, .sheet .mcp-row, .sheet .mcp-tool-row, .sheet .keys-sec, .sheet .mcp-sec { border: 0; background: var(--surface-card); border-radius: var(--r-card); }
 .sheet .keys-sec, .sheet .mcp-sec { background: transparent; }
 .sheet .mcp-call-btn, .sheet .key-remove { border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); }

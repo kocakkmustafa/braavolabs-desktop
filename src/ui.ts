@@ -28,6 +28,9 @@ import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
 import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
+import { usageReportsEnabled } from "./usage-reports";
+import { mountUsageReports } from "./usage-reports-view";
+import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
@@ -238,6 +241,7 @@ let activeRoomAbort: (() => void) | undefined;
 let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
 let activeBudgetAbort: (() => void) | undefined;
+let activeUsageAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
@@ -299,7 +303,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Each callback belongs to one workspace or companion registration.
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
-    for (const abort of [activeReceiptAbort, activeRoomAbort, activeProfileAbort, activeWebhookAbort, activeBudgetAbort, activeLibraryAbort]) {
+    for (const abort of [activeReceiptAbort, activeRoomAbort, activeProfileAbort, activeWebhookAbort, activeBudgetAbort, activeUsageAbort, activeLibraryAbort]) {
       try {
         abort?.();
       } catch {
@@ -1197,6 +1201,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   companyInput.placeholder = t("chat.companyId");
   companyInput.setAttribute("aria-label", t("chat.companyId"));
   companyInput.style.display = "none"; // only for compare mode
+  const budgetCompany = spendHoldsEnabled() && !!cfg.token;
   const compareControls = createCompareControls(cfg, t, () => companyInput.value.trim(), () => !workspaceDisposed);
   compareControls.element.style.display = "none";
   const knowledgeControls = createKnowledgeControls({ cfg, t, company: () => companyInput.value.trim(), mounted: () => !workspaceDisposed });
@@ -1259,7 +1264,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     localBtn.classList.toggle("active", m === "local");
     directBtn.classList.toggle("active", m === "direct");
     daemonBtn.classList.toggle("active", m === "daemon");
-    companyInput.style.display = m === "compare" ? "block" : "none";
+    // MAL-01 (flag OFF): a chat or direct call may name the company whose budget it counts against.
+    companyInput.style.display = m === "compare" || (budgetCompany && (m === "cascade" || m === "direct")) ? "block" : "none";
     compareControls.element.style.display = m === "compare" ? "" : "none";
     if (m !== "compare") compareControls.invalidate();
     knowledgeControls.show(m === "compare");
@@ -1862,11 +1868,17 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     ? mountScopeBudgets({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   activeBudgetAbort = scopeBudgets?.close;
+  // MAL-01: reported calls without a known cost; build flag OFF, nothing mounts and nothing is sent.
+  const usageReports = cfg.token && usageReportsEnabled()
+    ? mountUsageReports({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
+  activeUsageAbort = usageReports?.close;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
     ...(scopeBudgets ? [scopeBudgets.root] : []),
+    ...(usageReports ? [usageReports.root] : []),
   );
 
   // APP & DATA — a WORKING reduced-motion toggle + the honest telemetry line.
@@ -1933,6 +1945,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
+    if (settingsOpen && currentPage === "approvals") usageReports?.open(); else usageReports?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -2929,8 +2942,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         if (!ownsRun()) return;
         let raw;
         try {
-          raw = await cascade(cfg, conversationId ? { prompt: wire, conversationId } : { prompt: wire }, { signal: controller.signal });
+          const request = conversationId ? { prompt: wire, conversationId } : { prompt: wire };
+          raw = await cascade(cfg, budgetCompany && runCompanyId ? { ...request, companyId: runCompanyId } : request, { signal: controller.signal });
         } catch (e) {
+          const refusal = budgetCompany && e instanceof ApiError ? spendRefusal(e.code) : null;
+          // The budget refused it before any call: the conversation is still good.
+          if (refusal) throw new Error(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
           if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) chatConversation.forget();
           throw e;
@@ -3031,7 +3048,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               scroll.append(thinking);
               scrollToEnd();
               try {
-                const res = await directChat(provider, apiKey, model, wire, { signal: controller.signal });
+                const res = budgetCompany
+                  ? await withSpendHold({ cfg, companyId: runCompanyId || undefined, provider, model, question: wire, signal: controller.signal },
+                    maxOutputTokens => directChat(provider, apiKey, model, wire, { signal: controller.signal, maxOutputTokens }))
+                  : await directChat(provider, apiKey, model, wire, { signal: controller.signal });
                 if (!ownsRun()) return;
                 removeThinking(thinking);
                 showAnswerMotion(res.content);
@@ -3043,7 +3063,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               } catch (e) {
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                const msg = e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
+                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
                 setRunMotion("error", msg);
                 renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
                 recordRun("error", msg);
@@ -3297,6 +3317,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     memberKeys?.clearSecret();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
+    usageReports?.close();
+    if (activeUsageAbort === usageReports?.close) activeUsageAbort = undefined;
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();

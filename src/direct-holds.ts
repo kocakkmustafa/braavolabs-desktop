@@ -1,0 +1,108 @@
+// MAL-01: a direct call (the key stays on this computer) asks the server for
+// room in the tenant and company budget before it leaves, and says afterwards
+// what it used. Without this, a call here and a call elsewhere see the same free
+// budget. Platform contract: modules/spend-cap/session-holds.md; the same rules
+// as the CLI's docs/spend-holds.md. Sent: sizes, provider, model, company. Never
+// sent: text, the key or an amount.
+//
+// While it is on it fails closed: no clear yes from the server, no call.
+import { apiFetch, type RequestOpts } from "./client";
+import type { Config } from "./config";
+import { DirectApiError, type DirectChatResult, type DirectProvider } from "./direct";
+import { withinRequestBudget } from "./request-budget";
+
+/** Build-time opt-in; the shipped default is OFF: nothing is asked, sent or changed. */
+export const spendHoldsEnabled = () => import.meta.env.VITE_BRAAVO_MAL01_HOLDS === "1";
+
+/** With a reservation every provider gets an output limit: without one the worst case has no bound. */
+export const HELD_OUTPUT_TOKENS = 4096;
+const RESERVE_LIMIT_MS = 10_000, CLOSE_LIMIT_MS = 4_000;
+
+/** `code` names the text the person sees (spendHold.<code>). The call was not sent. */
+export type HoldRefusal = "budget" | "company" | "unpriced" | "waiting" | "quota" | "unclear";
+export class HoldRefused extends Error {
+  constructor(readonly code: HoldRefusal) { super(code); this.name = "HoldRefused"; }
+}
+const REASONS: Record<string, HoldRefusal> = {
+  budget: "budget", halted: "budget", "company-needed": "company", "unknown-scope": "company", unpriced: "unpriced",
+  "budget-unreadable": "unpriced", "unknown-cost": "waiting", quota: "quota", "open-limit": "quota",
+};
+/** The provider refused before any output: nothing was billed. Every other failure may have been. */
+const NOT_BILLED = new Set([400, 401, 403, 404, 413, 422, 429]);
+
+/** The text for a server refusal of a paid call, when it is one of the two a person can act on. */
+export const spendRefusal = (code: string | undefined): HoldRefusal | null =>
+  code === "SPEND_COMPANY_NEEDED" ? "company" : code === "SPEND_STOPPED" ? "budget" : null;
+
+export interface HeldCall {
+  cfg: Config; companyId?: string; provider: DirectProvider; model: string; question: string;
+  signal?: AbortSignal; fetchImpl?: RequestOpts["fetchImpl"]; wait?: (ms: number) => Promise<void>;
+}
+
+/** Reserve, send once, close. `send` gets the output limit it has to pass on. */
+export async function withSpendHold(c: HeldCall, send: (maxOutputTokens: number) => Promise<DirectChatResult>): Promise<DirectChatResult> {
+  const wait = c.wait ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
+  const callId = `desktop.${crypto.randomUUID()}`;
+  const provider = c.provider.toUpperCase();
+  const messages = [{ role: "user", content: c.question }];
+  const hold = {
+    version: "session-hold.v1", callId, sessionId: callId, ...(c.companyId ? { companyId: c.companyId } : {}), provider, model: c.model,
+    inputBytes: new TextEncoder().encode(JSON.stringify(messages)).length, messageCount: 1, maxOutputTokens: HELD_OUTPUT_TOKENS,
+  };
+  const post = (path: string, body: unknown, timeoutMs: number, signal?: AbortSignal) => withinRequestBudget(
+    s => apiFetch(path, { cfg: c.cfg, fetchImpl: c.fetchImpl, method: "POST", raw: true, body, signal: s }), { signal, timeoutMs },
+  ) as Promise<{ status: number; body: any }>;
+
+  let lost = false;
+  /** The bookkeeping goes on when the person stops the call. After two tries the server's 24-hour sweep closes it. */
+  const report = async (path: string, body: unknown) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await wait(500);
+      try {
+        const { status } = await post(path, body, CLOSE_LIMIT_MS);
+        // 404 to a cancel: the reservation may still be on its way.
+        if (status < 500 && status !== 429 && !(status === 404 && lost)) return;
+      } catch { /* once more */ }
+    }
+  };
+  const close = (action: "settle" | "cancel", body: object) => report(`/spend/session-holds/${callId}/${action}`, body);
+  const cancel = () => close("cancel", { hold });
+
+  let answer: { status: number; body: any } | undefined;
+  // The same id twice is one reservation, so a lost answer may be asked for again.
+  for (let attempt = 0; attempt < 2 && !c.signal?.aborted; attempt++) {
+    if (attempt) await wait(250);
+    try { answer = await post("/spend/session-holds", hold, RESERVE_LIMIT_MS, c.signal); } catch { answer = undefined; }
+    if (answer && answer.status < 500) break;
+    lost = true;
+  }
+  const reserved = answer?.status === 201 && answer.body?.status === "reserved";
+  const notNeeded = answer?.status === 200 && answer.body?.status === "not-required";
+  // A server without this route (switched off there) answers a plain 404, without a status.
+  const off = answer?.status === 404 && typeof answer.body?.status !== "string";
+  if (c.signal?.aborted || !(reserved || notNeeded || off)) {
+    if (lost || answer?.status === 201) await cancel();
+    c.signal?.throwIfAborted();
+    const reason = answer?.status === 404 ? answer.body?.status : answer?.status === 200 && answer.body?.status === "refused" ? answer.body.reason : undefined;
+    throw new HoldRefused(typeof reason === "string" && Object.hasOwn(REASONS, reason) ? REASONS[reason] : "unclear");
+  }
+  lost = false;
+
+  let result: DirectChatResult;
+  try { result = await send(HELD_OUTPUT_TOKENS); }
+  catch (error) {
+    // Unknown cost (cut, timeout, 5xx): the reservation stays and the server counts it in full.
+    if (reserved && error instanceof DirectApiError && NOT_BILLED.has(error.status)) await cancel();
+    throw error;
+  }
+  const { usage } = result;
+  // Another model answered: its price is not the reserved one, so the reservation stays too.
+  const same = !result.servedModel || result.servedModel === c.model || result.servedModel.startsWith(`${c.model}-`);
+  if (reserved) { if (usage && same) await close("settle", { hold, ...usage }); }
+  // No budget yet: the call is still written down, so one set later this month knows it.
+  else if (notNeeded && c.companyId) {
+    await report("/spend/usage-reports", { version: "client-usage-report.v1", callId, route: "tenant-key", provider, model: same ? c.model : result.servedModel,
+      inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null, reportedAt: new Date().toISOString(), scope: { companyId: c.companyId } });
+  }
+  return result;
+}

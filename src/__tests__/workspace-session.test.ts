@@ -1,5 +1,6 @@
 import { chatUsage } from "../sessionUsage";
 import { settleWithin } from "../hard-stop";
+import { HoldRefused, spendRefusal, withSpendHold, type HeldCall } from "../direct-holds";
 import { formatUsd } from "../i18n";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -43,7 +44,8 @@ function delayed<T>() {
 function element() {
   return { style: {} as Record<string, string>, value: "", textContent: "", disabled: false, append: vi.fn(), remove: vi.fn(), replaceChildren: vi.fn(), focus: vi.fn() };
 }
-function fixture(mode = "cascade") {
+/** `budgetCompany`: MAL-01, false in the shipped build. */
+function fixture(mode = "cascade", budgetCompany = false) {
   const values = new Map<string, string>();
   const sessionStore = createSessionStore({ getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); } }, () => "synthetic-session");
   const cfg: Config = { apiUrl: "https://api.example.invalid/api/v1", token: "A-token", refreshToken: "A-refresh" };
@@ -111,6 +113,9 @@ function fixture(mode = "cascade") {
     toCascadeView, toCompareView, cascade, startCompare, pollCompare, cancelCompare,
     resolveOllamaHost: () => "http://localhost:11434", resolveOllamaModel, ollamaChat,
     isDirectProvider: () => true, resolveDirectModel: () => "synthetic-model", directChat,
+    // The real reservation over the synthetic transport.
+    budgetCompany, HoldRefused, spendRefusal,
+    withSpendHold: (c: HeldCall, send: Parameters<typeof withSpendHold>[1]) => withSpendHold({ ...c, fetchImpl: fetchImpl as never, wait: async () => {} }, send),
     OllamaUnreachableError: class extends Error {}, DirectApiError: class extends Error {},
     daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, chatUsage, getLocale: () => "en",
@@ -727,6 +732,42 @@ describe("UI-02 sohbet durum/hata kartları (gerçek kapanışlar)", () => {
     const calls = f.startCompare.mock.calls.length;
     expect(retry!()).toBe(false);
     expect(f.startCompare.mock.calls.length).toBe(calls);
+  });
+});
+
+describe("budget of a chat or direct call, switch ON (MAL-01)", () => {
+  const answer = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
+  it("chat sends the named company, and only a named one", async () => {
+    const f = fixture("cascade", true);
+    await f.run();
+    expect(f.cascade.mock.calls[0][1]).toEqual({ prompt: "A-prompt", companyId: "A-company" });
+    f.companyInput.value = " "; f.ta.value = "again";
+    await f.run();
+    expect(f.cascade.mock.calls[1][1]).toEqual({ prompt: "again" });
+  });
+  it.each([["SPEND_COMPANY_NEEDED", 409, "company"], ["SPEND_STOPPED", 402, "budget"]] as const)("chat explains the refusal %s", async (code, status, text) => {
+    for (const on of [true, false]) {
+      const f = fixture("cascade", on);
+      f.fetchImpl.mockImplementation(async () => answer(status, { error: "server text", code }) as never);
+      await f.run();
+      expect(JSON.stringify(f.renderErrorCard.mock.calls).includes(`spendHold.${text}`)).toBe(on);
+    }
+  });
+  it("direct reserves before the send and settles after it", async () => {
+    const f = fixture("direct", true), sentBefore: number[] = [];
+    f.fetchImpl.mockImplementation(async () => { sentBefore.push(f.directChat.mock.calls.length); return answer(201, { status: "reserved" }) as never; });
+    f.directChat.mockImplementation(async () => ({ content: "A-answer", model: "synthetic-model", usage: { inputTokens: 5, outputTokens: 2 } }) as never);
+    await f.run();
+    expect(sentBefore).toEqual([0, 1]);
+    expect(f.fetchImpl.mock.calls.map(c => c[0].split("/").at(-1))).toEqual(["session-holds", "settle"]);
+    expect(f.sessionStore.list()[0]!.entries.map(e => e.role)).toEqual(["user", "assistant"]);
+  });
+  it("direct is not sent when the budget does not cover it", async () => {
+    const f = fixture("direct", true);
+    f.fetchImpl.mockImplementation(async () => answer(200, { status: "refused", reason: "budget" }) as never);
+    await f.run();
+    expect(f.directChat).not.toHaveBeenCalled();
+    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: "spendHold.budget" });
   });
 });
 
