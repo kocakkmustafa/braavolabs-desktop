@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { capNeedsManual, portableJobConfig } from "./playbook-cap";
 
 export const teamFileLimit = 512 * 1024;
 // Only the public starter names may contain spaces.
@@ -49,8 +50,8 @@ const team = z.object({
       name: label, trigger: z.enum(["MANUAL", "SCHEDULED", "WEBHOOK", "EVENT"]),
       schedule: z.string().refine(portableSchedule).optional(),
       managerAgentHandle: handle.optional(), maxDelegationDepth: z.number().int().min(0).max(10),
-      pipelineType: z.enum(["SEQUENTIAL", "HIERARCHICAL"]), steps: z.array(step), config: z.object({}).strict(),
-    }).strict()),
+      pipelineType: z.enum(["SEQUENTIAL", "HIERARCHICAL"]), steps: z.array(step), config: portableJobConfig,
+    }).strict().refine(capNeedsManual)),
   }).strict(),
 }).strict();
 
