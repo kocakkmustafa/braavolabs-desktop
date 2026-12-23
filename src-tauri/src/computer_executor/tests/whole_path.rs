@@ -403,3 +403,45 @@ fn with_the_real_platform() {
         tell("ended.json", json!({ "outcome": outcome, "confirmed": settled == Some(Settled::Confirmed), "clicks": mac.clicks as usize + mac.sent.len(), "forgotten": left == Ok(key::Forgotten::Removed) }));
     });
 }
+
+/// MOB-05: this computer falls asleep while the phone is asked, and wakes. What the phone reads
+/// meanwhile is checked by the platform's test.
+#[test]
+#[ignore = "started by the platform's executor-power.db.test.ts"]
+fn sleep_with_the_real_platform() {
+    use crate::computer_executor::sleep::Power;
+    let folder = std::path::PathBuf::from(std::env::var("BRAAVO_WHOLE_PATH").expect("the folder with given.json"));
+    let given: Value = serde_json::from_slice(&fs::read(folder.join("given.json")).unwrap()).unwrap();
+    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default(), captured: Default::default() });
+    assert!(port.text("url").starts_with("http://127.0.0.1:"), "only a server of a test on this computer");
+    let owner = Owner { api: port.text("url"), tenant_id: port.text("tenantId"), user_id: port.text("userId") };
+    // Never used: no work is released to a computer that sleeps.
+    let key = TestKey::new();
+    let pins = [key.pin()];
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let (executor, store, power) = (ExecutorState::default(), Store::default(), Power::default());
+        let step = waiting(&pins, &*port).await.unwrap().pop().expect("the step is offered");
+        let mut row = serde_json::to_value(&step).unwrap();
+        row.as_object_mut().unwrap().remove("task");
+        let want = Wanted { chosen: serde_json::from_value(row).unwrap(), since: executor.now() };
+        let nights = async {
+            let told = |name: &'static str| {
+                let file = folder.join(name);
+                async move {
+                    while !file.exists() {
+                        wait(50).await;
+                    }
+                }
+            };
+            told("sleep").await;
+            executor.sleeping(&power).await;
+            fs::write(folder.join("asleep"), "").unwrap();
+            told("wake").await;
+            power.woke().await;
+            fs::write(folder.join("awake"), "").unwrap();
+        };
+        let (released, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(executor.acquire(&pins, &store, owner, port.clone(), &folder, want), nights) }).await.unwrap();
+        assert_eq!(released.err(), Some("stopped"));
+        assert!(executor.held().is_none());
+    });
+}

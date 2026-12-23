@@ -11,6 +11,7 @@ import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
+import { stopAfterSleep } from "./sleep-signal";
 import { createComputerReview } from "./computer-review";
 import type { Translator } from "./i18n";
 
@@ -637,6 +638,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     resetSession();
     raise(null);
     if (waiting) effects.stop();
+    awake?.();
     work?.dispose();
   }
   const currentFor = (control: string, bundle: string) =>
@@ -664,6 +666,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
   const effects = deps.dispatchPort ?? nativeDispatchPort(invoke);
   let waiting = false;
+  let awake: (() => void) | undefined;
   // Outcomes that could not be delivered earlier. Never an input.
   const recover = () => { void invoke("computer_executor_recover").catch(() => undefined); };
   if (effectsOn()) recover();
@@ -729,6 +732,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       return step.op === "look" ? applyClick(bundle, step, signal, progress) : applyDispatch(bundle, step, signal, progress);
     },
   }) : undefined;
+  // MOB-05: what was started before the computer slept is not done after it.
+  if (work) awake = stopAfterSleep(() => { work?.stop(); if (waiting) effects.stop(); });
   if (work) root.append(work.element);
   return { element: root, supervise, applyDispatch, refresh, screenshot, discardPreview, session, stop, dispose };
 }
