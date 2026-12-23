@@ -44,7 +44,7 @@ pub struct TrialView {
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone, Default)]
-pub struct TrialState;
+pub struct TrialState {}
 
 #[cfg(not(target_os = "macos"))]
 impl TrialState {
