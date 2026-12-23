@@ -309,6 +309,32 @@ it("an answer for one read ends when the role or a revision changes after it", a
   }
 });
 
+it("waits on through a lost connection until the question ends, but not after a cancel", async () => {
+  const p = platform();
+  const asked = { decisionId: "q1", actionHash, expiresAt: Date.now() + 60_000 };
+  const claim = vi.fn<(id: string) => Promise<unknown>>().mockRejectedValueOnce("no answer").mockRejectedValueOnce("no answer").mockResolvedValue({ status: "claimed" });
+  const client = clientOf(p, { native: { ask: async () => ({ asked }), claim } });
+  await client.ask({ origin, duration: "task", surface: "phone" });
+  expect(await client.claim("q1", signal())).toBe(true);
+  expect(claim).toHaveBeenCalledTimes(3);
+  claim.mockReset().mockRejectedValue("not asked here");
+  await expect(client.claim("q1", signal())).rejects.toBe("not asked here");
+  claim.mockReset().mockRejectedValue("no answer");
+  asked.decisionId = "q2";
+  asked.expiresAt = Date.now() - 1;
+  await client.ask({ origin, duration: "task", surface: "phone" });
+  await expect(client.claim("q2", signal())).rejects.toBe("no answer");
+  expect(claim).toHaveBeenCalledTimes(1);
+  await expect(client.claim("q2", AbortSignal.abort())).rejects.toThrow();
+  expect(claim).toHaveBeenCalledTimes(1);
+});
+
+it("says which permissions hold now", async () => {
+  const good = saved();
+  const old = saved({ check: { ...check, policyRevision: "41" } });
+  expect((await clientOf(platform([good, old])).held()).map((e) => [e.decisionId, e.now])).toEqual([[good.decisionId, true], [old.decisionId, false]]);
+});
+
 it("finds a permission whose claim answer was lost", async () => {
   const mine = saved();
   const p = platform([mine]);

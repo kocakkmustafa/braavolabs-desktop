@@ -134,6 +134,8 @@ export function sitePermissionsClient(deps: {
   // It holds only under the principal it was asked for (the server takes no answer under another one).
   const once = new Map<string, Asked & { origin: string; who: string; state: "asked" | "granted" | "over" }>();
   let grants = new Map<string, Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> }>();
+  // When the question about it ends. Until then a lost answer is asked for again.
+  const deadline = new Map<string, number>();
   // Rises with every revoke: an answer given before it is not used after it.
   let revokes = 0;
   // Revokes the server did not confirm. Nothing saved is used before they are done.
@@ -198,6 +200,13 @@ export function sitePermissionsClient(deps: {
     return !open || end(open.decisionId);
   }
 
+  /** Whether an entry holds for this run, role and policy as they are now. */
+  const holds = (who: z.infer<typeof principal> | null, e: Entry): e is Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> } =>
+    !!who && e.verified && !!e.check && e.companyId === who.companyId && e.agentId === who.agentId &&
+    (e.runId === null || e.runId === who.runId) && (e.duration === "always") === (e.runId === null) &&
+    e.check.planVersion === who.planVersion && e.check.role === who.role &&
+    e.check.authorizationRevision === who.authorizationRevision && e.check.policyRevision === who.policyRevision;
+
   /** The permissions that hold for this run right now, bound to the principal. */
   async function usable(signal?: AbortSignal) {
     if (unchecked.length) await settle(unchecked);
@@ -208,14 +217,7 @@ export function sitePermissionsClient(deps: {
     if (at !== revokes) throw new Error("Revoked meanwhile");
     const who = got.principal;
     const next: typeof grants = new Map();
-    for (const e of got.entries) {
-      if (!who || !e.verified || !e.check || e.companyId !== who.companyId || e.agentId !== who.agentId ||
-          (e.runId !== null && e.runId !== who.runId) || (e.duration === "always") !== (e.runId === null) ||
-          e.check.planVersion !== who.planVersion || e.check.role !== who.role ||
-          e.check.authorizationRevision !== who.authorizationRevision || e.check.policyRevision !== who.policyRevision)
-        continue;
-      next.set(e.decisionId, { ...e, check: e.check });
-    }
+    for (const e of got.entries) if (holds(who, e)) next.set(e.decisionId, e);
     grants = next;
     return { principal: who, entries: got.entries };
   }
@@ -223,13 +225,22 @@ export function sitePermissionsClient(deps: {
   const bind = (who: z.infer<typeof principal>, g: { decisionId: string; origin: string; expiresAt: number }, actionHash: string, what: What) =>
     ({ ...who, decisionId: g.decisionId, actionHash, toolName: "browser.read" as const, origin: g.origin, expiresAt: g.expiresAt, what });
 
-  /** Waits for the person's answer. "claimed" is said once per question. */
+  /**
+   * Waits for the person's answer. "claimed" is said once per question. A failed request does not end
+   * the wait before the question ends: the answer may still come, or was taken and its reply was lost.
+   */
   async function answer(decisionId: string, signal: AbortSignal) {
     for (;;) {
-      const { status } = deps.native
-        ? await own(answered, () => deps.native?.claim(decisionId))
-        : await post(answered, "/claim", { decisionId }, signal);
-      if (status !== "pending") return status;
+      signal.throwIfAborted();
+      try {
+        const { status } = deps.native
+          ? await own(answered, () => deps.native?.claim(decisionId))
+          : await post(answered, "/claim", { decisionId }, signal);
+        if (status !== "pending") return status;
+      } catch (e) {
+        const final = !isCurrentSession(cfg, session) || String(e).includes("not asked here");
+        if (final || signal.aborted || Date.now() >= (deadline.get(decisionId) ?? 0)) throw e;
+      }
       await pause(deps.pollMs ?? POLL_MS, signal);
     }
   }
@@ -300,6 +311,7 @@ export function sitePermissionsClient(deps: {
       const reply = deps.native
         ? await own(asked, () => deps.native?.ask(body))
         : await post(asked, "/request", body, signal);
+      if (reply.asked) deadline.set(reply.asked.decisionId, reply.asked.expiresAt);
       if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, who, state: "asked" });
       return reply.asked;
     },
@@ -332,8 +344,13 @@ export function sitePermissionsClient(deps: {
       const { baseline, restriction, mode, costMicros, thresholdMicros } = check;
       return { baseline, restriction, mode, costMicros, thresholdMicros };
     },
-    /** Everything the person can end, also what cannot be used by this run or not be verified. */
-    held: async () => (await list()).entries,
+    /** Everything the person can end, also what cannot be used by this run or not be verified. `now`: it can be used. */
+    held: async () => {
+      const { principal: who, entries } = await list();
+      return entries.map((e) => ({ ...e, now: holds(who, e) }));
+    },
+    /** Whether a "once" was allowed and not used up by a read. */
+    unread: (decisionId: string) => once.get(decisionId)?.state === "granted",
     /**
      * After a start: a revocation that is saved on this computer but that the
      * server never took. True when the server holds none of them any more.
@@ -376,6 +393,7 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
     ask: client.ask,
     claim: client.claim,
     held: client.held,
+    unread: client.unread,
     /** The native question about something asked with `ask` for this computer. False: refused. */
     decide: async (decisionId: string) => (await invoke("site_read_decide", { decisionId })) === true,
     /** Everything the native process needs to check a saved permission itself. Rejects when it does not hold now. */

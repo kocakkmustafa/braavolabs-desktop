@@ -23,6 +23,8 @@ class El {
   addEventListener(name: string, fn: () => void) { this.handlers[name] = fn; }
   click() { if (!this.disabled) this.handlers.click?.(); }
   all(): El[] { return this.children.flatMap((c) => [c, ...c.all()]); }
+  focus() { El.focused = this; }
+  static focused: El | null = null;
   querySelectorAll(tag: string) { return this.all().filter((n) => n.tag === tag); }
 }
 const parse = (html: string) => ({
@@ -36,7 +38,7 @@ const RUN = { companyId: "c1", planVersion: 3, agents: [{ id: "a1", name: "Reade
 const later = Date.now() + 3_600_000;
 const given = (over: Record<string, unknown> = {}) => ({
   decisionId: "d1", duration: "task", surface: "desktop", expiresAt: later, verified: true, origin: SITE, toolName: "browser.read",
-  companyId: "c1", agentId: "a1", runId: "r1", check: {}, ...over,
+  companyId: "c1", agentId: "a1", runId: "r1", check: {}, now: true, ...over,
 });
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
@@ -50,6 +52,7 @@ function rig(over: { permissions?: Record<string, unknown>; deps?: Partial<SiteP
     held: vi.fn(async () => entries),
     target: vi.fn(async () => ({ decisionId: "d1", grant: {} })),
     reader: vi.fn(async () => ({ read: async () => "<title>Prices</title><p>Pro $19</p><script>x</script>" })),
+    unread: vi.fn(() => false),
     end: vi.fn(async () => { entries = []; return true; }),
     ...over.permissions,
   };
@@ -98,7 +101,8 @@ const kept = new Map<string, string>();
 beforeEach(() => {
   open = [];
   kept.clear();
-  vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
+  vi.stubGlobal("document", { createElement: (tag: string) => new El(tag), get activeElement() { return El.focused; } });
+  El.focused = null;
   vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null });
 });
 afterEach(() => { for (const r of open) r.pane.dispose(); vi.unstubAllGlobals(); });
@@ -165,6 +169,65 @@ describe("site permissions pane (BIL-03)", () => {
     expect(r.has(t("sites.cancel"))).toBe(false);
   });
 
+  it("takes nothing after a cancel in the dialog, and shows what was taken in that very moment", async () => {
+    let allow!: (v: boolean) => void;
+    const r = await make({ permissions: { decide: () => new Promise<boolean>((ok) => { allow = ok; }) } });
+    r.site(SITE);
+    await r.press(t("sites.askHere"));
+    await r.press(t("sites.cancel"));
+    allow(true);
+    await settle();
+    expect(r.permissions.claim).not.toHaveBeenCalled();
+    // The native claim does not know the signal: its answer still comes.
+    let taken!: (v: boolean) => void;
+    const late = await make({ permissions: { claim: () => new Promise<boolean>((ok) => { taken = ok; }) } });
+    late.site(SITE);
+    await late.pick(2, "task");
+    await late.press(t("sites.askPhone"));
+    await late.press(t("sites.cancel"));
+    late.give(given());
+    taken(true);
+    await settle();
+    expect(late.text()).toContain(t("sites.granted", { origin: SITE }));
+    expect(late.has(t("sites.end"))).toBe(true);
+  });
+
+  it("does not wait for an answer after Stop", async () => {
+    let signal!: AbortSignal;
+    const r = await make({ permissions: { claim: (_: string, s: AbortSignal) => { signal = s; return new Promise(() => {}); } } });
+    r.site(SITE);
+    await r.press(t("sites.askPhone"));
+    r.pane.reset();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("keeps the one read when another page was open, and lists after a wait that failed", async () => {
+    const r = await make({ permissions: { unread: () => true, reader: async () => ({ read: async () => null }) } });
+    r.site(SITE);
+    await r.press(t("sites.askHere"));
+    await r.press(t("sites.read"));
+    expect(r.text()).toContain(t("sites.readFailed"));
+    expect(r.has(t("sites.read"))).toBe(true);
+    const lost = await make({ permissions: { claim: async () => { throw new Error("offline"); } } });
+    lost.site(SITE);
+    lost.give(given());
+    await lost.press(t("sites.askPhone"));
+    expect(lost.text()).toContain(t("sites.failed"));
+    expect(lost.has(t("sites.end"))).toBe(true);
+  });
+
+  it("does not call an unread list empty, and offers no read of a permission that no longer holds", async () => {
+    const r = await make({ permissions: { held: async () => { throw new Error("offline"); } } });
+    expect(r.text()).toContain(t("sites.unknown"));
+    expect(r.text()).not.toContain(t("sites.none"));
+    const old = await make(undefined, given({ now: false }), given({ decisionId: "d2", origin: "https://b.example.com:8443" }));
+    expect(old.text()).toContain(t("sites.stale"));
+    expect(old.all("button").filter((b) => b.textContent === t("sites.read"))).toHaveLength(1);
+    // A browser of its own needs a plain name on the usual port.
+    expect(old.has(t("sites.ownOpen"))).toBe(false);
+    expect(old.all("button").find((b) => b.textContent === t("sites.end"))?.attrs.get("aria-label")).toBe(`${t("sites.end")}: ${SITE}`);
+  });
+
   it("lists what was given; only what this task and agent may use can be read, all of it can be ended", async () => {
     const r = await make(undefined, given(), given({ decisionId: "d2", agentId: "a2", origin: "https://b.example.com" }), { decisionId: "d3", duration: "task", surface: "cli", expiresAt: later, verified: false });
     expect(r.all("button").filter((b) => b.textContent === t("sites.read"))).toHaveLength(1);
@@ -201,23 +264,51 @@ describe("site permissions pane (BIL-03)", () => {
     await new Promise((ok) => setTimeout(ok, 60));
     expect(r.open.mock.calls.length).toBe(after);
     const pending = await make({ permissions: { end: vi.fn(async () => false) } }, given());
+    const opened = pending.open.mock.calls.length;
+    pending.permissions.revokesFinished = false;
     await pending.press(t("sites.end"));
     expect(pending.text()).toContain(t("sites.endPending"));
+    await vi.waitFor(() => expect(pending.open.mock.calls.length).toBeGreaterThan(opened + 1));
     const failed = await make({ permissions: { end: vi.fn(async () => { throw new Error("disk"); }) } }, given());
     await failed.press(t("sites.end"));
     expect(failed.text()).toContain(t("sites.endFailed"));
   });
 
-  it("drops an answer for an agent that is no longer chosen", async () => {
-    const r = await make();
-    let answer!: (v: unknown) => void;
-    r.permissions.held.mockImplementationOnce(() => new Promise((ok) => { answer = ok as never; }));
-    const first = r.pick(1, "a2");
-    await first;
-    r.pane.dispose();
-    answer([given()]);
+  it("an earlier retry does not stop the retry of a later end", async () => {
+    const r = await make({ permissions: { end: vi.fn(async () => false) } }, given(), given({ decisionId: "d2" }));
+    let first!: (v: SitePermissions) => void;
+    r.open.mockImplementationOnce(() => new Promise((ok) => { first = ok; }));
+    const opened = r.open.mock.calls.length;
+    await r.press(t("sites.end"));
+    await vi.waitFor(() => expect(r.open.mock.calls.length).toBe(opened + 1));
+    await r.press(t("sites.end"), 1);
+    first({ ...r.permissions, revokesFinished: true } as unknown as SitePermissions);
+    await vi.waitFor(() => expect(r.open.mock.calls.length).toBeGreaterThan(opened + 1));
+  });
+
+  it("can end a permission while another agent is loading, and drops what is gone from the screen", async () => {
+    const r = await make(undefined, given());
+    let connected!: (v: SitePermissions) => void;
+    r.open.mockImplementationOnce(() => new Promise((ok) => { connected = ok; }));
+    await r.pick(1, "a2");
+    await r.press(t("sites.end"));
+    expect(r.permissions.end).toHaveBeenCalledWith("d1");
+    connected(r.permissions as unknown as SitePermissions);
     await settle();
+    expect(r.text()).toContain(t("sites.none"));
+    r.pane.dispose();
+    r.give(given());
+    await r.pane.refresh();
     expect(r.text()).not.toContain(SITE);
+  });
+
+  it("leaves the keyboard on a button when the list is drawn again", async () => {
+    const r = await make(undefined, given(), given({ decisionId: "d2" }));
+    const end = r.all("button").find((b) => b.textContent === t("sites.end"));
+    end?.focus();
+    await r.press(t("sites.end"));
+    expect(El.focused).not.toBe(end);
+    expect(r.all("button")).toContain(El.focused);
   });
 });
 
@@ -237,6 +328,11 @@ describe("the browser for one site (BIL-09)", () => {
     expect(sign.checked).toBe(false);
     expect(r.text()).toContain(t("sites.blocked", { hosts: "ads.example.org" }));
     expect(r.text()).toContain(t("sites.signedIn"));
+    const go = r.all("button").find((b) => b.textContent === t("sites.ownGo"));
+    state = { ...own, refused: [{ host: "ads.example.org", times: 9 }, { host: "b.example.org", times: 1 }] };
+    await vi.waitFor(() => expect(r.text()).toContain("b.example.org"));
+    // Only the sentence changed: the buttons are the same ones.
+    expect(r.all("button")).toContain(go);
     await r.press(t("sites.ownGo"));
     expect(r.calls.find(([c]) => c === "browser_dispatch")?.[1]).toMatchObject({ token: "one-time", action: { op: "navigate", url: `${SITE}/` } });
     state = null;

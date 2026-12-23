@@ -58,6 +58,13 @@ export function siteOrigin(text: string): string | null {
   return url.protocol === "https:" && !url.username && !url.password && url.hostname.includes(".") ? url.origin : null;
 }
 
+/** Whether a site can have a browser of its own: a name on the usual port, as the native half wants it. */
+const named = (origin: string) => {
+  const { hostname, port } = new URL(origin);
+  return !port && !/^[\d.]+$/.test(hostname) && !hostname.startsWith("[");
+};
+const MAX_EXTRA = 8;
+
 /** The agents of a run as `GET /runs/:id` gives it. Rejects when it is not a run with a plan. */
 export function siteRun(run: any): SiteRun {
   if (typeof run?.companyId !== "string" || !Number.isSafeInteger(run.planVersion)) throw new Error("Unexpected run");
@@ -150,18 +157,22 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   signIn.type = "checkbox";
   const ownForm = el("div", "cp-inline");
   ownForm.append(labelled(t("sites.minutes"), minutes), labelled(t("sites.extra"), extra), labelled(t("sites.signIn"), signIn));
+  const ownRow = el("div");
   const ownState = el("div", "cp-sub");
   ownState.setAttribute("role", "status");
-  own.append(el("div", "company-name", t("sites.ownTitle")), el("p", "cp-hint", t("sites.ownNote")), ownForm, ownState);
+  own.append(el("div", "company-name", t("sites.ownTitle")), el("p", "cp-hint", t("sites.ownNote")), ownForm, ownRow, ownState);
 
   root.append(form, buttons, status, result, el("div", "company-name", t("sites.held")), heldNote, held, own);
 
   let permissions: SitePermissions | null = null;
+  /** The last one that was there. Ending needs no task, so it works while another one is chosen. */
+  let last: SitePermissions | null = null;
   let context: SiteContext | undefined;
   /** Rises when another task or agent is chosen: an answer for the earlier one is dropped. */
   let chosen = 0;
   let plan: SiteRun | null = null;
-  let entries: Held[] = [];
+  /** Null: not known yet, which is not the same as none. */
+  let entries: Held[] | null = null;
   /** A "once" that was allowed and not read yet. */
   let single: { decisionId: string; origin: string } | null = null;
   let waiting: AbortController | null = null;
@@ -170,6 +181,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   let openBrowser: OwnBrowser | null = null;
   let look: ReturnType<typeof setTimeout> | undefined;
   let later: ReturnType<typeof setTimeout> | undefined;
+  /** Rises with every end: a retry for an earlier one says nothing about a later one. */
+  let ends = 0;
 
   const say = (text: string, error = false) => {
     status.textContent = text;
@@ -181,7 +194,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     askPhone.disabled = !ready || lasts.value === "always";
     cancel.hidden = !waiting;
     again.disabled = runPick.disabled = agentPick.disabled = busy || disposed;
-    for (const b of [...held.querySelectorAll("button"), ...ownState.querySelectorAll("button")]) {
+    for (const b of [...held.querySelectorAll("button"), ...ownRow.querySelectorAll("button")]) {
       // Ending is always possible, also while a question is open.
       if (!b.hasAttribute("data-end")) b.disabled = busy || disposed;
     }
@@ -205,9 +218,10 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   const finishLater = (done: boolean) => {
     clearTimeout(later);
     if (done || disposed) return;
+    const mine = ends;
     later = setTimeout(async () => {
       const next = await deps.open(context).catch(() => null);
-      if (disposed) return;
+      if (disposed || mine !== ends) return;
       finishLater(next?.revokesFinished === true);
       if (next?.revokesFinished && !busy) void list();
     }, deps.againMs ?? 60_000);
@@ -215,17 +229,19 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
 
   const connect = async () => {
     const mine = chosen;
+    const before = ends;
     const next = await deps.open(context);
     if (disposed || mine !== chosen) return;
     permissions = next;
-    if (next) finishLater(next.revokesFinished);
+    last = next ?? last;
+    if (next && before === ends) finishLater(next.revokesFinished);
   };
 
   const list = async () => {
     const mine = chosen;
     const got = await permissions?.held();
-    if (disposed || mine !== chosen) return;
-    entries = got ?? [];
+    if (!got || disposed || mine !== chosen) return;
+    entries = got;
     show();
   };
 
@@ -235,19 +251,30 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     const name = el("div", "company-name", text);
     name.dir = "auto";
     words.append(name, el("div", "cp-sub", sub));
+    for (const act of acts) act.setAttribute("aria-label", `${act.textContent}: ${text}`);
     const side = el("div", "cp-inline");
     side.append(...acts);
     line.append(words, side);
     return line;
   };
 
-  const show = () => {
-    held.replaceChildren();
+  /** Draws the buttons of `box` again and leaves the keyboard where it was. */
+  const redraw = (box: HTMLElement, draw: () => void) => {
+    const at = [...box.querySelectorAll("button")].findIndex((b) => b === document.activeElement);
+    box.replaceChildren();
+    draw();
+    sync();
+    if (at < 0) return;
+    const now = [...box.querySelectorAll("button")];
+    (now[Math.min(at, now.length - 1)] ?? again).focus();
+  };
+
+  const show = () => redraw(held, () => {
     if (single) {
       const { decisionId, origin } = single;
       held.append(row(origin, t("sites.once"), button(t("sites.read"), () => read(decisionId))));
     }
-    for (const e of entries) {
+    for (const e of entries ?? []) {
       const end = button(t("sites.end"), () => finish(e.decisionId));
       end.setAttribute("data-end", "");
       if (!e.verified) {
@@ -255,13 +282,12 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
         continue;
       }
       const forThis = !!context && !!e.check && e.companyId === context.companyId && e.agentId === context.agentId && (e.runId === null || e.runId === context.runId);
-      const acts = forThis ? [button(t("sites.read"), () => read(e.decisionId)), button(t("sites.ownOpen"), () => start(e.decisionId))] : [];
-      held.append(row(e.origin, `${t(e.duration === "task" ? "sites.task" : "sites.always")} · ${t("sites.until", { time: when(e.expiresAt) })}`, ...acts, end));
+      const acts = forThis && e.now ? [button(t("sites.read"), () => read(e.decisionId)), ...(named(e.origin) ? [button(t("sites.ownOpen"), () => start(e.decisionId))] : [])] : [];
+      held.append(row(e.origin, `${t(e.duration === "task" ? "sites.task" : "sites.always")} · ${forThis && !e.now ? t("sites.stale") : t("sites.until", { time: when(e.expiresAt) })}`, ...acts, end));
     }
-    if (!held.childElementCount) held.append(el("p", "cp-hint", t("sites.none")));
-    heldNote.hidden = entries.length < 2;
-    sync();
-  };
+    if (!held.childElementCount) held.append(el("p", "cp-hint", t(entries ? "sites.none" : "sites.unknown")));
+    heldNote.hidden = (entries?.length ?? 0) < 2;
+  });
 
   // ── choosing the task and the agent ──
   const choose = async () => {
@@ -296,11 +322,14 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     if (runs?.some((r) => r.id === before)) runPick.value = before;
     say(runs && !runs.length ? t("sites.noRuns") : "");
     // What was given can be ended without a task, and without its details.
-    await chooseRun().catch(async (e) => {
-      await choose();
-      throw e;
-    });
-    await watch();
+    try {
+      await chooseRun().catch(async (e) => {
+        await choose();
+        throw e;
+      });
+    } finally {
+      await watch();
+    }
   });
 
   // ── asking, reading, ending ──
@@ -316,21 +345,27 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     waiting = stop;
     sync();
     say(t("sites.asking"));
+    let listed = false;
     try {
       const asked = await mine.ask({ origin, duration, surface }, stop.signal);
       if (disposed || stop.signal.aborted) return;
-      if (!asked) return say(t("sites.nobody"), true);
-      if (surface === "desktop" && !(await mine.decide(asked.decisionId))) return say(t("sites.refused"));
-      const yes = await mine.claim(asked.decisionId, stop.signal);
+      if (!asked) return say(t(surface === "phone" ? "sites.nobodyPhone" : "sites.nobody"), true);
+      if (surface === "desktop" && !(await mine.decide(asked.decisionId))) return say(stop.signal.aborted ? "" : t("sites.refused"));
       if (disposed || stop.signal.aborted) return;
+      const yes = await mine.claim(asked.decisionId, stop.signal);
+      if (disposed || (stop.signal.aborted && duration === "once")) return;
       if (yes && duration === "once") single = { decisionId: asked.decisionId, origin };
-      say(yes ? t("sites.granted", { origin }) : t("sites.refused"));
+      // Taken in the very moment of the cancel: it holds, so it is said.
+      if (yes || !stop.signal.aborted) say(yes ? t("sites.granted", { origin }) : t("sites.refused"));
+      listed = yes;
       await list();
     } catch (e) {
       if (!stop.signal.aborted) throw e;
     } finally {
       waiting = null;
-      if (stop.signal.aborted && !disposed) say("");
+      if (stop.signal.aborted && !disposed && !listed) say("");
+      // A lost answer may have left a permission: the list knows.
+      if (!listed) await list().catch(() => undefined);
     }
   });
 
@@ -342,12 +377,17 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     const mine = permissions;
     if (!mine) return;
     clear();
-    if (single?.decisionId === decisionId) single = null; // one read, whatever comes of it
     say(t("sites.reading"));
-    const html = await (await mine.reader(decisionId, "dom")).read({ op: "read", what: "dom" });
+    let html: unknown;
+    try {
+      html = await (await mine.reader(decisionId, "dom")).read({ op: "read", what: "dom" });
+    } finally {
+      // One read, whatever came of it. Another page was open: nothing was read, so it is still there.
+      if (single?.decisionId === decisionId && !mine.unread(decisionId)) single = null;
+      if (!disposed) show();
+    }
     if (disposed) return;
-    show();
-    if (html === null) return say(t("sites.readFailed"), true);
+    if (typeof html !== "string") return say(t("sites.readFailed"), true);
     const page = pageText(html, deps.parse);
     const head = el("div", "cp-row-between");
     head.append(el("div", "company-name", page.title), button(t("browser.addToMessage"), () => deps.addToMessage(fenceUntrusted("", page.title, page.text))));
@@ -358,15 +398,17 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
 
   /** Not behind `busy`: an end must never wait for anything else. */
   const finish = async (decisionId: string) => {
-    const mine = permissions;
+    const mine = permissions ?? last;
     if (!mine || disposed) return;
+    const at = ++ends;
     clear();
     single = null;
     try {
       const done = await mine.end(decisionId);
       if (disposed) return;
       say(t(done ? "sites.ended" : "sites.endPending"), !done);
-      finishLater(done);
+      // One end that the server took ends all of them there, also an earlier one.
+      if (done || at === ends) finishLater(done);
     } catch {
       if (!disposed) say(t("sites.endFailed"), true);
     }
@@ -380,7 +422,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     if (!mine) return;
     const lines = extra.value.split(/\s+/).filter(Boolean);
     const more = lines.map(siteOrigin);
-    if (more.some((o) => !o) || more.length > 8) return say(t("sites.badSite"), true);
+    if (more.some((o) => !o || !named(o)) || more.length > MAX_EXTRA) return say(t("sites.badSite"), true);
     say(t("sites.asking"));
     const target = await mine.target(decisionId);
     const wish = { target, minutes: Math.min(60, Math.max(1, Math.round(Number(minutes.value)) || 1)), extra: more, signIn: signIn.checked };
@@ -412,18 +454,17 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     clearTimeout(look);
     openBrowser = got;
     ownForm.hidden = !!got;
-    const now = JSON.stringify(got);
-    // The buttons keep their focus while nothing changes.
-    if (now !== shown || !ownState.childElementCount) {
+    const blocked = got?.refused.length ? t("sites.blocked", { hosts: got.refused.map((r) => r.host).join(", ") }) : "";
+    if (ownState.textContent !== blocked) ownState.textContent = blocked;
+    const now = got ? JSON.stringify([got.origin, got.extra, got.signedIn, got.endsAt]) : "";
+    if (now !== shown) {
       shown = now;
-      ownState.replaceChildren();
-      if (got) {
+      redraw(ownRow, () => {
+        if (!got) return;
         const end = button(t("sites.ownEnd"), endOwn);
         end.setAttribute("data-end", "");
-        ownState.append(row([got.origin, ...got.extra].join(", "), [t("sites.until", { time: when(got.endsAt) }), ...(got.signedIn ? [t("sites.signedIn")] : [])].join(" · "), button(t("sites.ownGo"), () => go(got.origin)), end));
-        if (got.refused.length) ownState.append(el("p", "cp-hint", t("sites.blocked", { hosts: got.refused.map((r) => r.host).join(", ") })));
-      }
-      sync();
+        ownRow.append(row([got.origin, ...got.extra].join(", "), [t("sites.until", { time: when(got.endsAt) }), ...(got.signedIn ? [t("sites.signedIn")] : [])].join(" · "), button(t("sites.ownGo"), () => go(got.origin)), end));
+      });
     }
     if (got) look = setTimeout(() => void watch(), deps.lookMs ?? 2_000);
   };
@@ -438,6 +479,11 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     refresh,
     /** For tests and for the caller's own state: the browser that is open now. */
     current: () => openBrowser,
+    /** Everything is being stopped: an open question is not waited for, and what was read goes away. */
+    reset() {
+      waiting?.abort();
+      clear();
+    },
     dispose() {
       disposed = true;
       waiting?.abort();
