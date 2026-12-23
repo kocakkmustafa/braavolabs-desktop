@@ -1,6 +1,7 @@
 import { chatUsage } from "../sessionUsage";
 import { settleWithin } from "../hard-stop";
-import { formatUsd } from "../i18n";
+import { formatUsd, makeT, type Locale } from "../i18n";
+import { conversationDisplay, createChatConversation } from "../conversation-usage";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -43,7 +44,7 @@ function delayed<T>() {
 function element() {
   return { style: {} as Record<string, string>, value: "", textContent: "", disabled: false, append: vi.fn(), remove: vi.fn(), replaceChildren: vi.fn(), focus: vi.fn() };
 }
-function fixture(mode = "cascade") {
+function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Record<string, unknown> = () => ({})) {
   const values = new Map<string, string>();
   const sessionStore = createSessionStore({ getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); } }, () => "synthetic-session");
   const cfg: Config = { apiUrl: "https://api.example.invalid/api/v1", token: "A-token", refreshToken: "A-refresh" };
@@ -115,6 +116,7 @@ function fixture(mode = "cascade") {
     daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, chatUsage, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
+    ...extra(cfg, fetchImpl),
   }) as { run(): Promise<void>; typed(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
   ui.setMode(mode);
   const switchOwner = (boundary: "logout" | "B" | "base" | "dispose" | "same-pair") => {
@@ -848,4 +850,107 @@ it("never uses the choice for a programmatic dispatch", async () => {
   await f.run();
   expect(f.localAwake.take).not.toHaveBeenCalled();
   expect(f.localAwake.start).not.toHaveBeenCalled();
+});
+
+// EK1-04: a chat, its close and its total with the real send closure, the real control under the answer, the real
+// conversation controller and client calls. The server is synthetic and the flag is ON.
+class Node {
+  children: Node[] = []; parent: Node | null = null; attrs: Record<string, string> = {}; style: Record<string, string> = {};
+  disabled = false; type = ""; textContent = ""; private handlers = new Map<string, () => void>();
+  constructor(readonly tag: string, public className = "") {}
+  append(...c: Node[]) { for (const x of c) { x.parent = this; this.children.push(x); } }
+  replaceChildren() { this.children = []; }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  addEventListener(n: string, h: () => void) { this.handlers.set(n, h); }
+  click() { this.handlers.get("click")!(); }
+  all(): Node[] { return [this, ...this.children.flatMap(c => c.all?.() ?? [])]; } // a text node has no children
+  querySelectorAll(selector: string) { return this.all().filter(n => n.className === selector.slice(1)); }
+}
+const makeNode = (tag: string, cls?: string, text?: string) => { const n = new Node(tag, cls); if (text !== undefined) n.textContent = text; return n; };
+const controlSource = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderConversationControl")!.getText(source);
+const control = runInNewContext(`${ts.transpileModule(controlSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}\nrenderConversationControl;`,
+  { el: makeNode, conversationDisplay }) as unknown;
+const FIRST = "11111111-1111-4111-8111-111111111111", SECOND = "22222222-2222-4222-8222-222222222222";
+
+function chatFixture(locale: Locale = "en") {
+  const ids = [FIRST, SECOND];
+  const server = { calls: 2, unknown: false, closeFails: false, closed: null as string | null };
+  const sent: any[] = [];
+  const scroll = new Node("div");
+  const f = fixture("cascade", (cfg, fetchImpl) => {
+    const o = { fetchImpl, save: () => {} };
+    const answer = (body: unknown, status = 200) => ({ ok: status < 300, status, json: async () => body });
+    let opened = 0;
+    fetchImpl.mockImplementation(async (url: string, init: any) => {
+      const path = new URL(url).pathname.replace("/api/v1", "");
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      if (path === "/research/conversations") return answer({ id: ids[opened++] }, 201);
+      const [, id, action] = /^\/research\/conversations\/([^/]+)\/(close|usage)$/.exec(path) ?? [];
+      if (action === "close") return server.closeFails ? answer({ error: "unavailable" }, 500) : answer({ id, closed: true });
+      if (action === "usage") return answer(server.unknown
+        ? { version: "conversation-usage.v1", conversationId: id, closed: true, status: "unknown", reason: "call-open", openCalls: 1, totalMicroUsd: null, calls: null, tokens: null }
+        : { version: "conversation-usage.v1", conversationId: id, closed: true, status: "matched", final: true, openCalls: 0, totalMicroUsd: "12300", calls: server.calls, cancelled: 0, tokens: null });
+      sent.push(body);
+      if (server.closed && body.conversationId === server.closed) return answer({ error: "Conversation is closed" }, 409);
+      return answer({ answer: "A-answer", attempts: [] });
+    });
+    return {
+      t: makeT(locale), el: makeNode, scroll, isChatConversationsEnabled: () => true, renderConversationControl: control,
+      chatConversation: createChatConversation({ open: () => client.openChatConversation(cfg, o),
+        close: id => client.closeChatConversation(cfg, id, o), usage: id => client.chatConversationUsage(cfg, id, o) }),
+    };
+  });
+  const rows = () => scroll.querySelectorAll(".conv-row");
+  const button = () => scroll.all().find(n => n.tag === "button" && n.textContent === makeT(locale)("chat.convClose"));
+  const line = () => rows()[0]!.all().find(n => n.attrs.role === "status")!;
+  const close = async () => { button()!.click(); await vi.waitFor(() => expect(line().textContent).not.toBe("")); };
+  return { ...f, server, sent, rows, button, line, close };
+}
+
+describe("actual chat total", () => {
+  it("sends in one conversation, closes it and says the total in a status line that was already there", async () => {
+    const f = chatFixture();
+    await f.run(); f.ta.value = "again"; await f.run();
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, FIRST]);
+    expect(f.rows()).toHaveLength(1);
+    expect(f.line().textContent).toBe(""); // the live region exists before its text, so a screen reader says it
+    await f.close();
+    expect(f.line().textContent).toBe("Chat total: $0.0123 (2 calls)");
+    expect(f.button()).toBeUndefined();
+  });
+  it.each([["en", 1, "Chat total: $0.0123 (1 call)"], ["de", 1, "Chat-Summe: $0.0123 (1 Aufruf)"], ["de", 3, "Chat-Summe: $0.0123 (3 Aufrufe)"],
+    ["fr", 1, "Total du chat : $0.0123 (1 appel)"], ["es-419", 1, "Total del chat: $0.0123 (1 llamada)"], ["pt-BR", 1, "Total do chat: $0.0123 (1 chamada)"],
+    ["it", 1, "Totale della chat: $0.0123 (1 chiamata)"], ["ar", 1, "إجمالي المحادثة: $0.0123، استدعاء واحد (1)"], ["ar", 2, "إجمالي المحادثة: $0.0123، استدعاءان (2)"],
+    ["tr", 1, "Sohbet toplamı: $0.0123 (1 çağrı)"]] as const)("counts the calls in %s: %i", async (locale, calls, text) => {
+    const f = chatFixture(locale);
+    f.server.calls = calls;
+    await f.run(); await f.close();
+    expect(f.line().textContent).toBe(text);
+  });
+  it("an unknown total says so without promising it later", async () => {
+    const f = chatFixture();
+    f.server.unknown = true;
+    await f.run(); await f.close();
+    expect(f.line().textContent).toBe("Chat total: unknown. The cost could not be confirmed.");
+  });
+  it("a failed close is said and can be tried again", async () => {
+    const f = chatFixture();
+    f.server.closeFails = true;
+    await f.run(); await f.close();
+    expect(f.line().textContent).toBe("Could not close the chat. Try again.");
+    expect(f.button()!.disabled).toBe(false);
+  });
+  it("a conversation the server closed meanwhile takes its button along; retry sends the question in a new one", async () => {
+    const f = chatFixture();
+    await f.run();
+    f.server.closed = FIRST;
+    f.ta.value = "A-prompt";
+    await f.run();
+    expect(f.renderErrorCard).toHaveBeenCalledWith("409 · Conversation is closed");
+    expect(f.rows()).toHaveLength(0); // its close could only fail from now on
+    expect(f.retries.at(-1)!()).toBe(true);
+    await vi.waitFor(() => expect(f.rows()).toHaveLength(1));
+    expect(f.sent.at(-1)).toEqual({ prompt: "A-prompt", conversationId: SECOND });
+  });
 });

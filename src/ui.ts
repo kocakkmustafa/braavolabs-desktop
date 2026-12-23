@@ -28,6 +28,8 @@ import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
 import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
+import { scopeStopEnabled } from "./scope-stop";
+import { mountScopeStop } from "./scope-stop-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
@@ -1111,6 +1113,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
       t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      readRun: (id, signal) => apiFetch("/runs/" + encodeURIComponent(id), { cfg, save: deps.persist, signal }),
       gate: (kind, detail, signal, takeOver) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && !signal?.aborted, signal, takeOver),
     });
     activeComputerStop = computerPane.stop;
@@ -1862,10 +1865,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     ? mountScopeBudgets({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   activeBudgetAbort = scopeBudgets?.close;
+  // ONY-05: the server's Stop; build flag OFF, nothing mounts and nothing is sent. The local Stop does not close it.
+  const scopeStop = cfg.token && scopeStopEnabled()
+    ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
+    ...(scopeStop ? [scopeStop.root] : []),
     ...(scopeBudgets ? [scopeBudgets.root] : []),
   );
 
@@ -1933,6 +1941,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
+    if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -2932,7 +2941,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           raw = await cascade(cfg, conversationId ? { prompt: wire, conversationId } : { prompt: wire }, { signal: controller.signal });
         } catch (e) {
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
-          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) chatConversation.forget();
+          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) {
+            chatConversation.forget();
+            for (const row of scroll.querySelectorAll(".conv-row")) row.remove(); // its close could only fail from now on
+          }
           throw e;
         }
         if (!ownsRun()) return;
@@ -3295,6 +3307,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    scopeStop?.close();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
@@ -3444,7 +3457,8 @@ function renderConversationControl(scroll: HTMLElement, t: Translator, conv: Ret
     btn.disabled = true;
     void conv.closeAndTotal().then(total => {
       const d = conversationDisplay(total);
-      out.textContent = t(d.key, d.vars);
+      // The count has its own plural string; the total line takes it as text.
+      out.textContent = t(d.key, d.vars && { usd: d.vars.usd, calls: t("chat.convCalls", { calls: d.vars.calls }) });
       if (total === "failed") btn.disabled = false; // retryable; any other answer closed it
       else btn.remove();
     });
