@@ -21,7 +21,7 @@
  *      that forbids the call, or one that cannot be read, sends no approval. Rejecting is always possible.
  */
 
-import { isWebhookTrigger, n8nReview } from "./external-automation";
+import { isWebhookTrigger, n8nReview, needsStopReason } from "./external-automation";
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
@@ -95,7 +95,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -177,6 +177,8 @@ export function createDecider(d: DecideDeps) {
       const external = decision === "APPROVED" && seen.type === "EXTERNAL_CONTROL";
       const controlReview = external ? n8nReview(seen) : null;
       if (external && !controlReview && !isWebhookTrigger(seen)) return { ok: false, reason: "changed" };
+      const words = note?.trim();
+      if (controlReview && needsStopReason(seen) && !words) return { ok: false, reason: "reasonNeeded" };
       const connectorTool = decision === "APPROVED" && isOrderedRulesEnabled() && seen.metadata?.toolName?.startsWith("mcp_")
         ? seen.metadata.toolName : null;
       const session = external || connectorTool ? captureSession(d.cfg) : null;
@@ -194,7 +196,8 @@ export function createDecider(d: DecideDeps) {
       await decideApproval(
         d.cfg,
         seen.id,
-        { decision, ...(controlReview ? { controlReview } : {}), ...(note ? { note } : {}) },
+        // The platform takes the words of a control decision as its reason, never as a note.
+        { decision, ...(controlReview ? { controlReview, ...(words ? { reason: words } : {}) } : note ? { note } : {}) },
         { fetchImpl: d.fetchImpl, save: d.save, signal },
       );
       settled.add(seen.id);

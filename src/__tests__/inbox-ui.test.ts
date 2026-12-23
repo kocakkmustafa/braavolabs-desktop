@@ -42,6 +42,45 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("inbox panel", () => {
+  it("OTO-03: a stop asks for a reason, keeps the typed words over a redraw and sends them", async () => {
+    const host = stubDom();
+    const review = { approvalId: "s1", runId: "r1", userId: "u", connectionId: "c", targetId: "9", action: "STOP", revision: "a".repeat(64) };
+    const S = { id: "s1", runId: "r1", type: "EXTERNAL_CONTROL", status: "PENDING", description: "STOP MAKE · c · 9 · r1", controlReview: review };
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (init.method === "POST") { sent.push(JSON.parse(init.body)); return res(200, {}); }
+      return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : [S]);
+    }));
+    const h = mountInbox(host as any, cfg(), t);
+    h.open(); await flush();
+    const panel = host.children[0];
+    const field = () => panel.all().find(e => e.tag === "input") as El & { value: string; focus(): void };
+    const first = field();
+    let focused = 0;
+    first.value = ""; first.focus = () => { focused++; };
+    expect(first.attrs["aria-label"]).toBe(t("inbox.stopReason"));
+    panel.button("Approve").handlers.get("click")!(); await flush();
+    expect(sent).toEqual([]);
+    expect(focused).toBe(1);
+    expect(panel.all().find(e => e.attrs.role === "status")!.textContent).toBe(t("inbox.reasonNeeded"));
+    first.value = "It sends twice";
+    (document as any).activeElement = first;
+    h.open(); await flush();
+    expect(field()).toBe(first);
+    expect(focused).toBe(2);
+    panel.button("Approve").handlers.get("click")!(); await flush();
+    expect(sent).toEqual([{ decision: "APPROVED", controlReview: review, reason: "It sends twice" }]);
+  });
+  it("OTO-03: a Make retry says that today's scenario runs; a pause shows neither line nor field", async () => {
+    for (const [action, shown] of [["RETRY", true], ["PAUSE", false]] as const) {
+      const host = stubDom();
+      stubNet([{ id: "s1", runId: "r1", type: "EXTERNAL_CONTROL", status: "PENDING", description: `${action} MAKE · c · 9 · r1`,
+        controlReview: { approvalId: "s1", runId: "r1", userId: "u", connectionId: "c", targetId: "9", action, revision: "a".repeat(64) } }]);
+      mountInbox(host as any, cfg(), t).open(); await flush();
+      expect(host.children[0].all().some(e => e.textContent === t("inbox.makeReplay"))).toBe(shown);
+      expect(host.children[0].all().some(e => e.tag === "input")).toBe(false);
+    }
+  });
   it("decision error message survives the redraw", async () => {
     const host = stubDom();
     // Pending list shows A, but by decide time it is gone from the platform -> "gone"

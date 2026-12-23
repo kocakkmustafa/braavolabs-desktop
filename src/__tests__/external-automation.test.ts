@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isMakeReplay } from "../external-automation";
 import { createDecider } from "../inbox";
 
 const review = {
@@ -45,6 +46,28 @@ describe("n8n inbox", () => {
       expect(await refused.d.decide(other, "APPROVED")).toMatchObject({ ok: false });
       expect(refused.posts).toEqual([]);
     }
+  });
+  it("approves a retry of one execution, for n8n and Make", async () => {
+    for (const platform of ["N8N", "MAKE"]) {
+      const retry = { ...row, description: `RETRY ${platform} · conn · wf · job`, controlReview: { ...review, action: "RETRY" } };
+      const { d, posts } = setup(retry);
+      expect(await d.decide(retry, "APPROVED")).toMatchObject({ ok: true });
+      expect(posts).toEqual([{ decision: "APPROVED", controlReview: retry.controlReview }]);
+      expect(isMakeReplay(retry)).toBe(platform === "MAKE");
+    }
+  });
+  it("sends a stop only with written words, as its reason; a rejection needs none", async () => {
+    const stop = { ...row, description: "STOP N8N · conn · wf · job", controlReview: { ...review, action: "STOP" } };
+    const { d, posts } = setup(stop);
+    for (const words of [undefined, "", "   "]) {
+      expect(await d.decide(stop, "APPROVED", words)).toEqual({ ok: false, reason: "reasonNeeded" });
+    }
+    expect(posts).toEqual([]);
+    expect(await d.decide(stop, "APPROVED", " It sends twice ")).toMatchObject({ ok: true });
+    expect(posts).toEqual([{ decision: "APPROVED", controlReview: stop.controlReview, reason: "It sends twice" }]);
+    const no = setup(stop);
+    expect(await no.d.decide(stop, "REJECTED")).toMatchObject({ ok: true });
+    expect(no.posts).toEqual([{ decision: "REJECTED" }]);
   });
   it("refuses old cards, misleading text, or a session switch", async () => {
     const { d, posts } = setup(row, true);
