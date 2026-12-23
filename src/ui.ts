@@ -26,6 +26,8 @@ import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
+import { scopeBudgetsEnabled } from "./scope-budgets";
+import { mountScopeBudgets } from "./scope-budgets-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
 import { openSuggestion } from "./suggestion";
 import { resolveTheme, THEMES } from "./theme";
@@ -233,6 +235,7 @@ let activeReceiptAbort: (() => void) | undefined;
 let activeRoomAbort: (() => void) | undefined;
 let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
+let activeBudgetAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
@@ -294,11 +297,14 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Each callback belongs to one workspace or companion registration.
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
-    activeReceiptAbort?.();
-    activeRoomAbort?.();
-    activeProfileAbort?.();
-    activeWebhookAbort?.();
-    activeLibraryAbort?.();
+    for (const abort of [activeReceiptAbort, activeRoomAbort, activeProfileAbort, activeWebhookAbort, activeBudgetAbort, activeLibraryAbort]) {
+      try {
+        abort?.();
+      } catch {
+        // One view that fails to close must not keep the rest of Stop from running. One line in the local ledger, without contents.
+        void Promise.resolve().then(() => gov.settle("stop.view", "error")).catch(() => {});
+      }
+    }
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
     const approvals = settleAllApprovals({ approved: false });
@@ -377,7 +383,7 @@ export interface UiDeps {
   defaultApiUrl?: string;
   /** Persist secrets after login/refresh/logout. */
   persist: (c: Config) => Promise<void> | void;
-  onSignedOut: () => void;
+  onSignedOut: (reason?: "closed") => void;
   onSignOutError?: (message: string) => void;
 }
 
@@ -550,7 +556,7 @@ function themeSelector(deps: UiDeps): HTMLElement {
 }
 
 // ── login view ────────────────────────────────────────────────────────────
-export function renderLogin(deps: UiDeps): void {
+export function renderLogin(deps: UiDeps, reason?: "closed"): void {
   const { root, cfg, t } = deps;
   invalidateSession(cfg);
   runWorkspaceTeardown();
@@ -567,6 +573,10 @@ export function renderLogin(deps: UiDeps): void {
   const errBox = el("div", "login-error");
   errBox.setAttribute("role", "alert");
   errBox.style.display = "none";
+  if (reason === "closed") {
+    errBox.textContent = t("login.errClosed");
+    errBox.style.display = "block";
+  }
 
   const emailInput = el("input");
   emailInput.type = "email";
@@ -1845,10 +1855,16 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const killBtn = el("button", "kill-btn", t("settings.killBtn"));
   killBtn.addEventListener("click", () => void showKillDialog(deps));
   const secGov = el("div", "sheet-sec");
+  // AJS-03: server limits of projects and agents; build flag OFF, nothing mounts and nothing is sent.
+  const scopeBudgets = cfg.token && scopeBudgetsEnabled()
+    ? mountScopeBudgets({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
+  activeBudgetAbort = scopeBudgets?.close;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
+    ...(scopeBudgets ? [scopeBudgets.root] : []),
   );
 
   // APP & DATA — a WORKING reduced-motion toggle + the honest telemetry line.
@@ -1914,6 +1930,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!settingsOpen || currentPage !== "connectors") profiles?.abort();
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
+    if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -3276,6 +3293,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    scopeBudgets?.close();
+    if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();

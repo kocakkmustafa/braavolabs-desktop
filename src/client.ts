@@ -107,6 +107,11 @@ export interface SessionSnapshot {
   refreshToken?: string;
 }
 const sessions = new WeakMap<Config, SessionSnapshot>();
+/** What the app does when the server says that the signed-in account was closed. */
+const closedAccountHandlers = new WeakMap<Config, () => void>();
+export function onAccountClosed(cfg: Config, handler: () => void): void {
+  closedAccountHandlers.set(cfg, handler);
+}
 const refreshes = new WeakMap<Config, { owner: SessionSnapshot; promise: Promise<string | undefined> }>();
 
 function currentSession(cfg: Config): SessionSnapshot {
@@ -234,6 +239,13 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
     });
   };
 
+  // Closed while signed in: end this session once, instead of an error on every screen.
+  const leaveClosedAccount = (status: number, body: { code?: unknown } | null) => {
+    if (!authed || status !== 403 || body?.code !== "ACCOUNT_CLOSED") return;
+    closedAccountHandlers.get(cfg)?.();
+    assertSession(cfg, owner);
+  };
+
   let res = await req(authed ? owner.token : undefined);
   assertSession(cfg, owner);
 
@@ -259,12 +271,14 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   if (opts.raw) {
     const body = res.status === 204 ? null : await res.json().catch(() => ({}));
     assertSession(cfg, owner);
+    leaveClosedAccount(res.status, body);
     return { status: res.status, statusText: res.statusText, body } satisfies RawResult;
   }
 
   if (!res.ok) {
     const b = (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: unknown };
     assertSession(cfg, owner);
+    leaveClosedAccount(res.status, b);
     throw new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);
   }
   if (opts.stream) return res;

@@ -58,7 +58,7 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
     ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
     rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, saveApiUrl,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
-  }) as { renderLogin(deps: unknown): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
+  }) as { renderLogin(deps: unknown, reason?: string): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
   const deps = { root: el("div"), cfg, t: makeT(locale), persist };
   beforeRender?.(cfg);
   ui.renderLogin(deps);
@@ -371,6 +371,14 @@ for (const locale of LOCALES) it(`${locale} states the 18-and-over rule and tell
     if (locale !== "en") expect(t(key)).not.toBe(makeT("en")(key));
   }
   expect(f.cfg.token).toBeUndefined(); expect(f.persist).not.toHaveBeenCalled(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+});
+
+it("the sign-in view says why when the account was closed during the session, and nothing otherwise", () => {
+  const f = fixture(); const before = f.nodes.length;
+  expect(f.error.style.display).toBe("none");
+  f.renderLogin(f.deps, "closed");
+  const shown = f.nodes.slice(before).find(node => node.className === "login-error")!;
+  expect(shown.textContent).toBe(makeT("en")("login.errClosed")); expect(shown.style.display).toBe("block");
 });
 
 it("another refusal of a sign-in keeps the general message", async () => {
