@@ -4245,10 +4245,33 @@ mod exposure_audit {
             } else {
                 lines
             };
-            let text = compact(&scanned.join("\n"));
-            for t in ["ACCT_TOKEN", "ACCT_REFRESH", "\"auth.", "auth.token", "auth.refreshToken"] {
-                assert!(!text.contains(t), "`{t}` outside the gate, in src/{file}");
-            }
+            let hit = account_name_hit(&file, &compact(&scanned.join("\n")));
+            assert!(hit.is_none(), "`{}` outside the gate, in src/{file}", hit.unwrap_or_default());
+        }
+    }
+
+    /// One exact exception: in `pty.rs`, the whole word `"auth.json"`. That is the login file of the codex program in
+    /// codex's own home (MAL-10), which `pty.rs` only checks for being a link; it is not our stored session.
+    fn account_name_hit(file: &str, compacted: &str) -> Option<&'static str> {
+        let text = if file == "pty.rs" { compacted.replace("\"auth.json\"", "\"\"") } else { compacted.to_owned() };
+        ["ACCT_TOKEN", "ACCT_REFRESH", "\"auth.", "auth.token", "auth.refreshToken"].into_iter().find(|t| text.contains(t))
+    }
+
+    #[test]
+    fn the_codex_login_file_is_the_only_exception_and_only_in_pty() {
+        assert_eq!(account_name_hit("pty.rs", r#"own.join("auth.json")"#), None);
+        for bad in [
+            r#"get("auth.token")"#,
+            r#"get("auth.refreshToken")"#,
+            r#"own.join("auth.json");get("auth.token")"#,
+            r#"get("auth.json.token")"#,
+            r#"get("auth.jso")"#,
+            "get(ACCT_TOKEN)",
+        ] {
+            assert!(account_name_hit("pty.rs", bad).is_some(), "{bad}");
+        }
+        for file in ["lib.rs", "api_proxy.rs", "x/pty.rs", "pty2.rs"] {
+            assert!(account_name_hit(file, r#"own.join("auth.json")"#).is_some(), "{file}");
         }
     }
 

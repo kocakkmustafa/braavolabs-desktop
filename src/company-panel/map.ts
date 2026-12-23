@@ -90,6 +90,8 @@ export interface TaskCounts { open: number; running: number; done: number; faile
 // ── CLI employees (plan 3.1) ─────────────────────────────────────────────────
 
 export const WORKER_ENGINES = ["claude-code", "codex", "gemini"] as const;
+/** What can be hired. No codex yet (MAL-10: the daemon refuses it); one hired before stays an employee. */
+export const HIRE_ENGINES = WORKER_ENGINES.filter(engine => engine !== "codex");
 export const APPROVAL_POLICIES = ["ask", "edits", "readonly"] as const;
 
 export interface ApprovalView { id: string; agentId: string | null; taskId: string | null; title: string; tool: string; paths: string[]; createdAt: string | null }
