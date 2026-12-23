@@ -12,8 +12,10 @@
  *  - the amount is a decimal string, never a float;
  *  - consent is built only from an explicit approval of exactly the offered
  *    quote id and amount, and is refused once the offer is older than
- *    QUOTE_TTL_MS (the server quote has no expiry; the desktop adds one so a
- *    stale screen cannot approve) or when anything differs from the offer;
+ *    QUOTE_TTL_MS or past the server's `validUntil`, whichever comes first,
+ *    or when anything differs from the offer;
+ *  - a pipeline quote counts only for the asked pipeline, and a plan quote
+ *    (POST /jobs/cost-quote, `pipelineId: null`) only for the asked plan hash;
  *  - a stale/required answer from the server is surfaced with its fresh quote
  *    for a new, separate approval; it is never re-approved automatically.
  *
@@ -25,7 +27,7 @@ import { apiFetch, type RawResult } from "./client";
 import type { Config } from "./config";
 
 export const RUN_COST_CONSENT_FLAG_KEY = "bv.flags.runCostConsent";
-/** Client-side offer lifetime. The server's quote id never expires on its own. */
+/** Longest time an offer stays open on this computer; the server's `validUntil` can only shorten it. */
 export const QUOTE_TTL_MS = 5 * 60_000;
 export const RUN_COST_QUOTE_VERSION = "run-cost-quote.v1";
 
@@ -45,7 +47,10 @@ export type CostBoundStatus = "verified" | "unverified" | "unbounded";
 
 export interface RunCostQuote {
   version: typeof RUN_COST_QUOTE_VERSION;
-  pipelineId: string;
+  /** null for a plan quote: its pipeline is created by the start. */
+  pipelineId: string | null;
+  /** Only on a plan quote. */
+  planHash?: string;
   status: CostBoundStatus;
   /** Decimal USD string with 6 places, only when status is "verified". */
   upperBoundUsd: string | null;
@@ -53,20 +58,40 @@ export interface RunCostQuote {
   enforcedBy: "provider-spend-cap" | null;
   unverifiedReasons: string[];
   quoteId: string;
+  /** The server accepts the quote id until then (ms); absent when an older server names no expiry. */
+  validUntilMs?: number;
 }
+
+/** What the quote was asked for: one pipeline, or one previewed plan. */
+export type QuoteSubject = string | { planHash: string };
 
 export interface RunCostConsent { quoteId: string; upperBoundUsd: string | null }
 
 const DECIMAL = /^\d{1,12}\.\d{6}$/;
 const QUOTE_ID = /^[0-9a-f]{64}$/;
 const REASON = /^[a-z0-9][a-z0-9-]{0,80}$/;
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+
+/** UTC ISO time to ms; NaN for anything else, a day that does not exist included. */
+function instantMs(value: unknown): number {
+  if (typeof value !== "string" || !INSTANT.test(value)) return Number.NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : Number.NaN;
+}
+
+function subjectMatches(q: Record<string, unknown>, asked?: QuoteSubject): boolean {
+  if (asked !== undefined && typeof asked !== "string") return q.pipelineId === null && !!asked.planHash && q.planHash === asked.planHash;
+  return typeof q.pipelineId === "string" && !!q.pipelineId && q.planHash === undefined && (asked === undefined || q.pipelineId === asked);
+}
 
 /** Strict parse of the server quote. Anything off-contract is rejected (null), never repaired. */
-export function parseRunCostQuote(raw: unknown, pipelineId?: string): RunCostQuote | null {
+export function parseRunCostQuote(raw: unknown, asked?: QuoteSubject): RunCostQuote | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const q = raw as Record<string, unknown>;
   if (q.version !== RUN_COST_QUOTE_VERSION) return null;
-  if (typeof q.pipelineId !== "string" || !q.pipelineId || (pipelineId !== undefined && q.pipelineId !== pipelineId)) return null;
+  if (!subjectMatches(q, asked)) return null;
+  const validUntilMs = q.validUntil === undefined ? undefined : instantMs(q.validUntil);
+  if (Number.isNaN(validUntilMs)) return null;
   if (q.status !== "verified" && q.status !== "unverified" && q.status !== "unbounded") return null;
   if (typeof q.quoteId !== "string" || !QUOTE_ID.test(q.quoteId)) return null;
   const upper = q.upperBoundUsd;
@@ -80,10 +105,34 @@ export function parseRunCostQuote(raw: unknown, pipelineId?: string): RunCostQuo
   if (q.status === "unverified" && (upper !== null || budget === null || q.enforcedBy !== null || !q.unverifiedReasons.length)) return null;
   if (q.status === "unbounded" && (upper !== null || budget !== null || q.enforcedBy !== null || q.unverifiedReasons.length)) return null;
   return {
-    version: RUN_COST_QUOTE_VERSION, pipelineId: q.pipelineId, status: q.status, upperBoundUsd: upper,
+    version: RUN_COST_QUOTE_VERSION, pipelineId: q.pipelineId as string | null, status: q.status, upperBoundUsd: upper,
     taskBudgetUsd: budget, enforcedBy: q.enforcedBy as RunCostQuote["enforcedBy"],
     unverifiedReasons: [...(q.unverifiedReasons as string[])], quoteId: q.quoteId,
+    ...(typeof q.planHash === "string" ? { planHash: q.planHash } : {}),
+    ...(validUntilMs === undefined ? {} : { validUntilMs }),
   };
+}
+
+/** `{ quote, consentRequired }` as the quote routes answer it, for exactly the asked subject. */
+export function parseQuoteAnswer(raw: unknown, asked: QuoteSubject, fetchedAt: number): { offer: CostOffer; consentRequired: boolean } | null {
+  const body = raw as { quote?: unknown; consentRequired?: unknown } | null | undefined;
+  const quote = parseRunCostQuote(body?.quote, asked);
+  if (!quote || typeof body?.consentRequired !== "boolean") return null;
+  return { offer: { quote, fetchedAt }, consentRequired: body.consentRequired };
+}
+
+/**
+ * The value of the budget field as the number the server takes, or null when it is not one positive
+ * amount with at most 6 decimals. Counted in micro-USD: an amount that a number cannot carry exactly
+ * to the server is refused, not rounded.
+ */
+export function parseRunBudget(text: string): { maxUsd: number } | null {
+  const m = /^(0|[1-9]\d{0,11})(?:\.(\d{1,6}))?$/.exec(text);
+  if (!m) return null;
+  const micros = Number(m[1] + (m[2] ?? "").padEnd(6, "0"));
+  const maxUsd = Number(text);
+  if (micros <= 0 || !Number.isSafeInteger(micros) || Math.round(maxUsd * 1e6) !== micros) return null;
+  return { maxUsd };
 }
 
 /** "5.000000" → "5.00", "0.012500" → "0.0125". String arithmetic only. */
@@ -114,7 +163,7 @@ export function localizeDecimal(ascii: string, locale: string): string {
 
 export interface CostOffer {
   quote: RunCostQuote;
-  /** When the quote was received (ms); the offer expires QUOTE_TTL_MS later. */
+  /** When the quote was received (ms); see offerExpiresAt. */
   fetchedAt: number;
 }
 
@@ -137,8 +186,13 @@ export function offerView(offer: CostOffer): OfferView {
   };
 }
 
+/** The earlier of the 5 minutes on this computer and the server's own `validUntil`. */
+export function offerExpiresAt(offer: CostOffer): number {
+  return Math.min(offer.fetchedAt + QUOTE_TTL_MS, offer.quote.validUntilMs ?? Number.POSITIVE_INFINITY);
+}
+
 export function isOfferExpired(offer: CostOffer, now: number): boolean {
-  return !Number.isFinite(now) || !Number.isFinite(offer.fetchedAt) || now < offer.fetchedAt || now - offer.fetchedAt >= QUOTE_TTL_MS;
+  return !Number.isFinite(now) || !Number.isFinite(offer.fetchedAt) || now < offer.fetchedAt || now >= offerExpiresAt(offer);
 }
 
 export type ConsentRefusal = "not-approved" | "expired" | "mismatch";
@@ -179,10 +233,8 @@ export async function fetchRunCostQuote(o: Net & { pipelineId: string; budget?: 
     return { ok: false, reason: "unavailable" };
   }
   if (res.status !== 200) return { ok: false, reason: "unavailable" };
-  const body = res.body as { quote?: unknown; consentRequired?: unknown } | null;
-  const quote = parseRunCostQuote(body?.quote, o.pipelineId);
-  if (!quote || typeof body?.consentRequired !== "boolean") return { ok: false, reason: "malformed" };
-  return { ok: true, consentRequired: body.consentRequired, offer: { quote, fetchedAt: (o.now ?? Date.now)() } };
+  const answer = parseQuoteAnswer(res.body, o.pipelineId, (o.now ?? Date.now)());
+  return answer ? { ok: true, ...answer } : { ok: false, reason: "malformed" };
 }
 
 export type StartOutcome =
@@ -201,6 +253,10 @@ export interface StartDeps extends Net {
   input?: unknown;
   /** Shows the offer and returns the person's approval, or null when they decline or close it. */
   ask: (view: OfferView, offer: CostOffer) => Promise<Approval | null>;
+  /** The fresh offer of a `reoffer` answer: it is shown instead of asking for another quote. It still needs its own approval. */
+  offer?: CostOffer;
+  /** Read right before the start is sent; false (sign-out, stop-all, other company) = declined, nothing sent. */
+  current?: () => boolean;
   now?: () => number;
 }
 
@@ -211,7 +267,9 @@ export interface StartDeps extends Net {
  */
 export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
   const now = d.now ?? Date.now;
-  const q = await fetchRunCostQuote({ ...d, now });
+  const q: QuoteResult = d.offer
+    ? d.offer.quote.pipelineId === d.pipelineId ? { ok: true, offer: d.offer, consentRequired: true } : { ok: false, reason: "malformed" }
+    : await fetchRunCostQuote({ ...d, now });
   if (!q.ok) return { status: "quote-failed", reason: q.reason };
   let costConsent: RunCostConsent | undefined;
   if (q.consentRequired) {
@@ -221,8 +279,9 @@ export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
     if (!built.ok) return { status: "refused", reason: built.reason };
     costConsent = built.consent;
   }
-  // /paired-review is deliberately not offered: the platform accepts only `pairedStep` there
-  // (paired-task.ts rejects any other key), so consent cannot be sent on that route yet.
+  if (d.current && !d.current()) return { status: "declined" };
+  // /paired-review is not started from here: the native side reads its own quote and sends the
+  // consent itself (src-tauri/src/api_proxy/owner/enroll.rs, RequestReview).
   const path = `${pipelinePath(d.pipelineId)}/run`;
   const body: Record<string, unknown> = {
     ...(d.budget === undefined ? {} : { budget: d.budget }),

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   QUOTE_TTL_MS, buildConsent, fetchRunCostQuote, formatUsdDecimal, isRunCostConsentEnabled, localizeDecimal, offerView,
-  parseRunCostQuote, startRunWithConsent, type CostOffer, type RunCostQuote,
+  offerExpiresAt, parseQuoteAnswer, parseRunBudget, parseRunCostQuote, startRunWithConsent, type CostOffer, type RunCostQuote,
 } from "../run-cost-consent";
 import { offerHeadline, reasonText } from "../run-cost-consent-ui";
 import { LOCALES, makeT } from "../i18n";
@@ -240,4 +240,51 @@ describe("locales", () => {
       }
     }
   });
+});
+
+describe("validUntil", () => {
+  const at = "2026-12-23T10:00:00.000Z";
+  const raw = (validUntil: unknown) => ({ ...verified(), validUntil });
+  it("is optional, strict, and refuses the quote when malformed", () => {
+    expect(parseRunCostQuote(verified())).not.toHaveProperty("validUntilMs");
+    expect(parseRunCostQuote(raw(at))?.validUntilMs).toBe(Date.parse(at));
+    for (const bad of [null, "", 5, "tomorrow", "2026-12-23", "2026-12-23T10:00:00+02:00", "2026-02-30T10:00:00Z"]) {
+      expect(parseRunCostQuote(raw(bad)), String(bad)).toBeNull();
+    }
+  });
+  it("ends the offer at the earlier of the server time and five minutes", () => {
+    const ok = { approved: true, quoteId: ID, upperBoundUsd: "5.000000" };
+    const early = offer(verified({ validUntilMs: 61_000 }));
+    expect(offerExpiresAt(early)).toBe(61_000);
+    expect(buildConsent(early, ok, 60_999).ok).toBe(true);
+    expect(buildConsent(early, ok, 61_000)).toEqual({ ok: false, reason: "expired" });
+    expect(offerExpiresAt(offer(verified({ validUntilMs: 9_000_000 })))).toBe(1_000 + QUOTE_TTL_MS);
+  });
+});
+
+it("takes a plan quote only for the asked plan and a pipeline quote only for a pipeline", () => {
+  const plan = { ...verified(), pipelineId: null, planHash: "v1:a" };
+  expect(parseRunCostQuote(plan, { planHash: "v1:a" })).toMatchObject({ pipelineId: null, planHash: "v1:a" });
+  expect(parseRunCostQuote(plan, { planHash: "v1:b" })).toBeNull();
+  expect(parseRunCostQuote(plan, "p1")).toBeNull();
+  expect(parseRunCostQuote(plan)).toBeNull();
+  expect(parseRunCostQuote({ ...plan, pipelineId: "p1" }, { planHash: "v1:a" })).toBeNull();
+  expect(parseRunCostQuote({ ...plan, pipelineId: "p1" }, "p1")).toBeNull();
+  expect(parseRunCostQuote(verified(), { planHash: "v1:a" })).toBeNull();
+  expect(parseQuoteAnswer({ quote: plan }, { planHash: "v1:a" }, 1)).toBeNull();
+  expect(parseQuoteAnswer({ quote: plan, consentRequired: true }, { planHash: "v1:a" }, 1)).toMatchObject({ consentRequired: true, offer: { fetchedAt: 1 } });
+});
+
+it("reads a budget only when the number carries it exactly", () => {
+  expect(parseRunBudget("2.50")).toEqual({ maxUsd: 2.5 });
+  expect(parseRunBudget("0.000001")).toEqual({ maxUsd: 0.000001 });
+  for (const bad of ["", "0", "0.000000", "01", "+1", "-1", "1,5", "1e3", "1.0000001", ".5", "5.", "999999999999.123456"]) expect(parseRunBudget(bad), bad).toBeNull();
+});
+
+it("sends nothing when the session ended after the approval", async () => {
+  const f = fake({ "/pipelines/p1/cost-quote": () => ({ status: 200, body: { quote: verified(), consentRequired: true } }) });
+  let live = true;
+  expect(await startRunWithConsent({ cfg, pipelineId: "p1", fetchImpl: f.fetchImpl, current: () => live,
+    ask: async (_v, o) => { live = false; return { approved: true, quoteId: o.quote.quoteId, upperBoundUsd: o.quote.upperBoundUsd }; } })).toEqual({ status: "declined" });
+  expect(f.calls).toHaveLength(1);
 });
