@@ -20,7 +20,7 @@ const WAKE_APART: Duration = Duration::from_secs(3);
 
 /// The turn the last sleep was told about, until the wake is told.
 #[derive(Clone, Default)]
-pub struct Power(Arc<Mutex<Option<Told>>>);
+pub struct Power(Arc<Mutex<Option<Told>>>, Arc<AtomicU64>);
 
 struct Told {
     turn: Arc<Turn>,
@@ -30,6 +30,15 @@ struct Told {
 
 impl Turn {
     async fn power(&self, event: &str, limit: Duration) -> Option<u16> {
+        let first = self.power_once(event, limit).await;
+        // A lost race with a heartbeat in the server's database is the same 409 as a refusal: send once more.
+        if first != Some(409) {
+            return first;
+        }
+        tokio::time::sleep(RETRY).await;
+        self.power_once(event, limit).await
+    }
+    async fn power_once(&self, event: &str, limit: Duration) -> Option<u16> {
         let assignment = self.assignment();
         let body = self.signed(&self.connection, "power", &[json!(1), json!(assignment), json!(event)], json!({ "v": 1, "assignmentId": assignment, "event": event }))?;
         call(&*self.port, "POST", "/power".into(), Some(body), limit).await.map(|(status, _)| status)
@@ -39,13 +48,14 @@ impl Turn {
 impl ExecutorState {
     /// Stop the turn, then say that this computer goes to sleep. Returns within [`SAY`].
     pub async fn sleeping(&self, power: &Power) {
+        power.1.fetch_add(1, SeqCst); // a wake that is still being told is no longer true
         let turn = self.current().filter(|t| !t.over() && !t.lost.load(SeqCst) && !t.assignment().is_empty());
         self.stop();
         let Some(turn) = turn else { return };
         let telling = turn.clone();
         // On its own: a request that is cut off here could lose a sign-in token that was just renewed.
         // No answer proves nothing, so only a refusal means that the server knows of no sleep.
-        let mut sent = tokio::spawn(async move { telling.power("sleep", SAY).await.is_none_or(|status| status == 200) });
+        let mut sent = tokio::spawn(async move { telling.power("sleep", SAY).await.map_or(true, |status| status == 200) });
         let pending = match tokio::time::timeout(SAY, &mut sent).await {
             Ok(Ok(true)) => None,
             Ok(_) => return,
@@ -58,6 +68,7 @@ impl ExecutorState {
 impl Power {
     /// Say that this computer is awake again, if it said that it sleeps.
     pub async fn woke(&self) {
+        let since = self.1.load(SeqCst);
         let Some(Told { turn, pending }) = lock(&self.0).take() else { return };
         // The wake must not overtake the sleep.
         if let Some(sent) = pending {
@@ -66,6 +77,10 @@ impl Power {
             }
         }
         for _ in 0..WAKE_TRIES {
+            if self.1.load(SeqCst) != since {
+                lock(&self.0).get_or_insert(Told { turn, pending: None }); // asleep again: told at the next wake
+                return;
+            }
             if turn.power("wake", NORMAL).await.is_some() {
                 return;
             }

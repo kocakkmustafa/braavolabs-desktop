@@ -88,3 +88,22 @@ fn a_refused_sleep_has_no_wake_and_a_lost_wake_is_repeated() {
         assert_eq!(events(&d), ["sleep", "wake", "wake", "wake"]);
     });
 }
+
+#[test]
+fn a_lost_race_is_repeated_once_and_a_second_sleep_ends_the_telling_of_the_wake() {
+    run(|| async {
+        let (d, power) = (Desk::new(), Power::default());
+        d.next().await.unwrap();
+        d.server.fault("power", Status(409));
+        d.state.sleeping(&power).await;
+        assert_eq!(events(&d), ["sleep", "sleep"]);
+        d.server.fault("power", Dropped);
+        tokio::join!(power.woke(), async {
+            wait(1_000).await;
+            d.state.sleeping(&power).await; // no turn any more, but it sleeps
+        });
+        assert_eq!(events(&d), ["sleep", "sleep", "wake"]);
+        power.woke().await;
+        assert_eq!(events(&d), ["sleep", "sleep", "wake", "wake"]);
+    });
+}

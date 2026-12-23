@@ -50,6 +50,7 @@ it("drops a gap seen while the page is hidden (timer throttling is not sleep)", 
   c.advance(300_000);
   expect(onGap).not.toHaveBeenCalled();
   hidden = false;
+  c.advance(5000); // seen again
   c.advance(300_000);
   expect(onGap).toHaveBeenCalledTimes(1);
 });

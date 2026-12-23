@@ -41,16 +41,22 @@ export function watchHostClock(opts: HostClockOptions): () => void {
   const threshold = Math.max(tickMs * 2, MIN_GAP_MS, finite(opts.gapMs, MIN_GAP_MS));
   const hidden = opts.hidden ?? pageHidden;
   let last = now();
+  // Hidden at any time since the last tick: the lateness proves nothing.
+  let wasHidden = hidden();
+  const seen = () => { wasHidden ||= hidden(); };
+  globalThis.document?.addEventListener?.("visibilitychange", seen);
   const id = set(() => {
     const at = now();
     const late = at - last - tickMs;
     const before = last;
     last = at;
+    const covered = wasHidden || hidden();
+    wasHidden = hidden();
     // A backwards wall clock (manual change, NTP step) is not a sleep.
-    if (!Number.isFinite(late) || late < threshold || hidden()) return;
+    if (!Number.isFinite(late) || late < threshold || covered) return;
     opts.onGap({ suspendedAtMs: before, resumedAtMs: at, gapMs: at - before });
   }, tickMs);
-  return () => clear(id);
+  return () => { globalThis.document?.removeEventListener?.("visibilitychange", seen); clear(id); };
 }
 
 function flagOn(): boolean {
