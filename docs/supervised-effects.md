@@ -36,7 +36,7 @@ version 1 of either is refused.
    (same gate, same allowed apps). Native claims the look (`computer_executor_look`), tells the platform which
    control session, window, revision and picture hash that preview has, and the phone is asked whether the point
    is the right one. The screen shows the point. A look carries no work: the lease ends with the preview, after
-   60 s at most. After the yes the platform offers the click as the next step of the same run, and it takes the
+   60 s at most, or as soon as the server says that the run ended (a no on the phone). After the yes the platform offers the click as the next step of the same run, and it takes the
    path above, with its own question on the phone and the same preview. Without a fresh preview, or with
    another window in front than the one in it, nothing is claimed.
    The phone sees what it decides about (BIL-05). The title of the window is read right before and right after the
