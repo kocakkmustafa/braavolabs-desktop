@@ -1,20 +1,10 @@
 // BIL-02: the start screen for steps that wait for this Mac. OFF with the computer effect flag.
 // It lists what the server offers, starts one step when the user says so, and says honestly how it
 // ended. It decides nothing: the claim, the phone's grant and every check are native.
-import type { Refusal, StepRef } from "./computer-dispatch";
+import type { ClickPoint, Refusal, StepRef } from "./computer-dispatch";
 import { renderStepReview, type StepReview } from "./computer-step-review";
+import { waitingSteps, type WaitingStep } from "./computer-steps";
 import type { Translator } from "./i18n";
-
-const OPS = ["click", "type", "key", "scroll"] as const;
-export interface WaitingStep {
-  runId: string;
-  stepId: string;
-  task: string;
-  step: string;
-  /** Null: a step this app cannot carry out. */
-  app: string | null;
-  op: (typeof OPS)[number] | null;
-}
 
 export type StepResult = "applied" | "denied" | "unconfirmed" | "stalled" | "failed";
 export interface StepProgress {
@@ -23,6 +13,8 @@ export interface StepProgress {
   refused?: (why: Refusal) => void;
   /** The phone was asked for exactly this. Returning means it is on the screen. */
   show?: (review: StepReview) => void;
+  /** The phone is asked about this point; nothing is clicked by its yes. */
+  point?: (at: ClickPoint) => void;
   /** The attempt ended before any input. */
   nothingSent?: (why: Refusal) => void;
 }
@@ -34,17 +26,6 @@ export interface WorkScreenDeps {
   /** Name to show for an app the user allowed in the running session. Null = it cannot be used now. */
   appName: (bundleId: string) => string | null;
   start: (bundleId: string, step: StepRef, signal: AbortSignal, progress: StepProgress) => Promise<StepResult>;
-}
-
-const text = (v: unknown): v is string => typeof v === "string";
-/** Only well-formed rows are shown; an answer that is no list is an error. */
-export function waitingSteps(raw: unknown): WaitingStep[] {
-  if (!Array.isArray(raw)) throw new Error("unreadable list");
-  return raw.flatMap((r: Record<string, unknown> | null) => {
-    if (!r || !text(r.runId) || !text(r.stepId) || !text(r.task) || !text(r.step)) return [];
-    const op = OPS.find(o => o === r.op) ?? null;
-    return [{ runId: r.runId, stepId: r.stepId, task: r.task, step: r.step, op, app: op && text(r.app) ? r.app : null }];
-  });
 }
 
 export function createWorkScreen(deps: WorkScreenDeps) {
@@ -84,7 +65,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       row.append(el("div", "company-name", step.step), el("p", "cp-hint", step.task));
       const name = step.app === null ? null : deps.appName(step.app);
       const what = !step.app || !step.op ? t("computer.work.unsupported")
-        : `${t(`computer.work.${step.op}`, { app: name ?? step.app })}${name === null ? ` ${t("computer.work.allow")}` : ""}`;
+        : `${t(`computer.work.${step.op === "look" ? "click" : step.op}`, { app: name ?? step.app })}${name === null ? ` ${t("computer.work.allow")}` : ""}`;
       row.append(el("p", "cp-hint", what));
       const start = button(t("computer.work.start"), () => { if (list.contains(row)) void run(step); });
       start.disabled = working || !!running || name === null;
@@ -128,6 +109,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
         nothingSent: (reason) => { untouched = true; why = reason; },
+        point: ({ x, y }) => { if (!disposed && running === mine) say(t("computer.work.point", { app, x: String(x), y: String(y) })); },
         show: (review) => {
           if (disposed || running !== mine) throw new Error("no screen");
           reading.replaceChildren(renderStepReview(t, review));

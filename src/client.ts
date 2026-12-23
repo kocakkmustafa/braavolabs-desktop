@@ -363,6 +363,11 @@ export async function decideApproval(
   return apiFetch(`/approvals/${encodeURIComponent(id)}/decide`, { cfg, method: "POST", body, ...o });
 }
 
+/** GET /approvals/:id/advice (ONY-07) — information about a waiting approval; 404 while the platform does not offer it. */
+export async function getApprovalAdvice(cfg: Config, id: string, o: JobsOpts = {}): Promise<unknown> {
+  return apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, ...o });
+}
+
 /** GET /runs/:id/receipt — 404 (run or receipt missing) throws ApiError. */
 export async function getRunReceipt(cfg: Config, runId: string, o: JobsOpts = {}): Promise<JobReceipt> {
   const r = await apiFetch(`/runs/${encodeURIComponent(runId)}/receipt`, { cfg, ...o });
