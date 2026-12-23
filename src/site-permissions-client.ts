@@ -287,7 +287,8 @@ export function sitePermissionsClient(deps: {
     if (single) {
       const who = (await list(signal)).principal;
       if (!who || JSON.stringify(who) !== single.who) {
-        single.state = "over"; // role, policy or plan moved on: it never holds again
+        // Role, policy or plan moved on: it never holds again. No principal at all can be a pause.
+        if (who) single.state = "over";
         throw new Error("No permission");
       }
       return bind(who, single, single.actionHash, what);

@@ -188,6 +188,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   let stops = 0;
   /** Puts the keyboard back on a button that was drawn again, once it may be used. */
   let refocus: (() => void) | null = null;
+  /** The button that began the work: some engines take the keyboard from it as soon as it is disabled. */
+  let began: Element | null = null;
 
   const say = (text: string, error = false) => {
     status.textContent = text;
@@ -208,6 +210,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   const once = async (work: () => Promise<void>) => {
     if (busy || disposed || deps.stopping?.()) return;
     busy = true;
+    began = document.activeElement;
     sync();
     try {
       await work();
@@ -217,6 +220,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       busy = false;
       if (!disposed) sync();
       refocus?.();
+      began = null;
     }
   };
 
@@ -267,7 +271,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
 
   /** Draws the buttons of `box` again and leaves the keyboard where it was. */
   const redraw = (box: HTMLElement, draw: () => void) => {
-    const at = [...box.querySelectorAll("button")].findIndex((b) => b === document.activeElement);
+    const at = [...box.querySelectorAll("button")].findIndex((b) => b === document.activeElement || b === began);
     box.replaceChildren();
     draw();
     sync();
@@ -323,6 +327,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     permissions = null;
     single = null;
     plan = null;
+    show();
     agentPick.replaceChildren();
     const id = runPick.value;
     if (id) {
@@ -408,7 +413,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       if (single?.decisionId === decisionId && !mine.unread(decisionId)) single = null;
       if (!disposed) show();
     }
-    if (disposed || at !== stops) return;
+    if (disposed) return;
+    if (at !== stops) return say("");
     if (typeof html !== "string") return say(t("sites.readFailed"), true);
     const page = pageText(html, deps.parse);
     const head = el("div", "cp-row-between");
@@ -424,7 +430,10 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     if (!mine || disposed) return;
     const at = ++ends;
     clear();
-    single = null;
+    if (single) {
+      single = null;
+      show();
+    }
     try {
       const done = await mine.end(decisionId);
       if (disposed) return;

@@ -354,6 +354,9 @@ it("an allowed once is unread until it is used, runs out or its role changes; a 
   expect(client.unread(old)).toBe(false);
   const lost = await ask(Date.now() + 60_000, "used");
   await expect(client.claim(lost, signal())).rejects.toThrow("Answer lost");
+  p.state.principal = null;
+  await expect(client.binding(good, "dom")(signal())).rejects.toThrow("No permission");
+  expect(client.unread(good)).toBe(true);
   p.state.principal = { ...principal, role: "ADMIN" };
   await expect(client.binding(good, "dom")(signal())).rejects.toThrow("No permission");
   p.state.principal = principal;

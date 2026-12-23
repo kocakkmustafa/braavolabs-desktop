@@ -311,6 +311,7 @@ describe("site permissions pane (BIL-03)", () => {
     await r.press(t("sites.askPhone"));
     expect(r.permissions.ask).not.toHaveBeenCalled();
     expect(r.has(t("sites.end"))).toBe(true);
+    expect(r.has(t("sites.read"))).toBe(false);
   });
 
   it("keeps an allowed read when the list cannot be read right after it", async () => {
@@ -329,9 +330,11 @@ describe("site permissions pane (BIL-03)", () => {
     r.all("button").find((b) => b.textContent === t("sites.read"))?.focus();
     await r.press(t("sites.read"));
     r.pane.reset();
+    El.focused = null; // as an engine that takes it from a disabled button
     page("<title>Prices</title><p>Pro $19</p>");
     await settle();
     expect(r.text()).not.toContain("Pro $19");
+    expect(r.text()).not.toContain(t("sites.reading"));
     expect(El.focused).toBe(r.all("button").find((b) => b.textContent === t("sites.read")));
   });
 

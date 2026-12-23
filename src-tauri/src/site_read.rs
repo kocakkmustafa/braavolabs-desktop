@@ -499,9 +499,12 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
     let open = asks.open(&session, &decision_id, crate::now_ms()).ok_or("not asked here")?;
     let yes = crate::native_confirm(&app, Some(&window), &dialog(&open)).await;
     // Stop, or a site browser that closed meanwhile: not taken, and not told as a refusal either.
-    if yes && browser.stop_epoch() != Ok(epoch) {
+    let stopped = || {
         let _ = ledger(&app, &gov, "site.permission", "stopped", &summary(&decision_id, None, Some(&open.origin)));
-        return Err("stopped while the question was open".into());
+        Err("stopped while the question was open".into())
+    };
+    if yes && browser.stop_epoch() != Ok(epoch) {
+        return stopped();
     }
     // It may have ended while the dialog was open.
     let yes = yes && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
@@ -517,6 +520,10 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
     } else {
         None
     };
+    // Signing took time: Stop still wins.
+    if yes && browser.stop_epoch() != Ok(epoch) {
+        return stopped();
+    }
     let done = server::decide(&session, &decision_id, client).await;
     let outcome = match (done, yes) {
         (true, true) => "allowed",
