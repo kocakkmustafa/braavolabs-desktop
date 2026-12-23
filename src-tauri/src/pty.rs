@@ -298,8 +298,9 @@ pub fn prepare_codex_home(own: &Path, person: &[PathBuf]) -> Result<PathBuf, Str
     own.canonicalize().map_err(|e| e.to_string())
 }
 
-/// No PTY session and no governed command works in a codex home: the person's (its login would be writable), the CLI's (a hook planted there
-/// runs outside the sandbox at the next `braavo spawn codex`), the desktop's, or a folder that holds one of them.
+/// No PTY session and no governed command works in a codex home: the person's (its login would be writable), the CLI's
+/// (a hook planted there runs outside the sandbox at the next `braavo spawn codex`), the desktop's, or a folder that
+/// holds one of them.
 pub fn check_pty_cwd(cwd: &Path, home: &Path, person: &[PathBuf]) -> Result<(), String> {
     let cli = home.join(".braavo").join(CLI_CODEX_HOME_NAME);
     let own = codex_own_home(home);

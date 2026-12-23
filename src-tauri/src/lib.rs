@@ -7295,13 +7295,14 @@ mod codex_wiring_tests {
             &[
                 ("let own_key_env = match pty::own_key_route(&vendor, &|k| std::env::var(k).ok()) {", true),
                 ("if vendor == \"codex\" && pty::overrides_login_method(norm_args.as_deref().unwrap_or(&[])) {", true),
+                ("if cfg!(target_os = \"linux\") && !own_key_env.is_empty() {", true),
                 ("let person_homes = pty::person_codex_homes(&home, std::env::var(\"CODEX_HOME\").ok());", false),
                 ("if let Err(e) = pty::check_pty_cwd(std::path::Path::new(&cwd), &home, &person_homes) {", true),
                 ("let own_home = pty::codex_own_home(&home); let is_codex = vendor == \"codex\"; if is_codex { if let Err(e) = pty::check_codex_home(&own_home, &person_homes) {", true),
                 // the approval is spent only after the checks above
                 ("try_consume_token(&mut gate, &token, \"pty.spawn\", &binding)", false),
                 ("is_codex.then(|| pty::prepare_codex_home(&own_home, &person_homes)).transpose()", false),
-                ("codex_home.clone().or_else(|| pty::vendor_state_dir(&vendor, &home))", false),
+                ("let vendor_dir = codex_home.clone().or_else(|| pty::vendor_state_dir(&vendor, &home)); let mut policy = pty::pty_policy(&cwd_path, vendor_dir.as_deref());", false),
                 ("match pty::codex_program(&bin_path, &person_homes) {", false),
                 ("if let Err(e) = pty::check_pty_cwd(&resolved.write_roots[0], &home, &person_homes) {", true),
                 ("argv.extend(pty::forced_login_args(&vendor)); argv.extend(norm_args.clone().unwrap_or_default());", false),

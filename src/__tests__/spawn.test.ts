@@ -182,6 +182,8 @@ describe("sign-in follows the MAL-10 table", () => {
       expect(j["laneB.signIn.ownKey"], f).toContain("{keys}");
       expect(j["laneB.signIn.ownKey"], f).toContain("braavo local"); // a local model is its own command
       expect(j["laneB.signIn.keptKey"], f).toContain("{file}");
+      expect(j["settings.vendorCliSub"], f).toMatch(/codex.*API/); // codex: never "your own subscription"
+      expect(j["panel.workerHire"], f).not.toContain("Codex"); // cannot be hired yet
     }
   });
 });
