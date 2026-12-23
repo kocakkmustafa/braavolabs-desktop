@@ -1,8 +1,9 @@
-# Permitted site reads (BIL-03, OFF)
+# Permitted site reads and site sessions (BIL-03, BIL-09, OFF)
 
 A user can allow an agent to read one HTTPS site for a while ("task" or "always") instead of approving
 each read. The permission lives on the platform (`packages/api/src/modules/approval/site-permission-api.md`).
-This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is unset and the native switch is off.
+This page describes the desktop side. Two switches, both off: `bv.flags.siteRead` in the webview (no screen
+without it) and the build variable `BRAAVO_SITE_READ=1` for the native commands (they refuse without it).
 
 ## Pieces
 
@@ -13,6 +14,11 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
 | Server transport, question, answer and list | `src/site-permissions-client.ts` |
 | Tauri ports for that host | `src/site-read-native.ts` |
 | Pinned document, saved revocations, ledger lines | `src-tauri/src/site_read.rs` |
+| Question, claim, signed answer and check with the server | `src-tauri/src/site_read/server.rs` |
+| The browser for one site: consent, start, watch, end | `src-tauri/src/site_read/session.rs` |
+| Its only way out | `src-tauri/src/site_proxy.rs` |
+| Its grant and clocks | `src-tauri/src/site_session.rs` |
+| The screen, under the browser pane | `src/site-permissions-pane.ts` |
 
 ## What the client does
 
@@ -22,8 +28,8 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
   authority value. `claim` waits for the answer and takes it; open the reader after that, so that the page of
   that moment is read. A "once" question has no saved permission: its taken answer is good for one read,
   under the role and revisions it was asked for.
-- **Phone questions** need the pairing handle, which only the native process holds. They go through the
-  injected `phoneRequest`; without it nothing is asked.
+- **Questions and claims go through the native process**, which adds the bound phone and the pairing handle
+  for a phone question. The webview never sees that handle.
 - **A permission is used only for this run's principal.** One given under another role, revision, agent or run
   stays in `held()`, is not used, and is ended with `end(decisionId)`: saved on this computer and sent to
   the server, under the person's own session only. The server is asked even when the saved ends cannot be read.
@@ -33,6 +39,12 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
 
 ## What the native side guarantees
 
+- **The server is asked natively**, with the person's own stored session, before the page is touched. Local
+  revocation, the time and Stop are looked at again before the value is handed out. The account of that session must be the one the permission names. For "once"
+  there is nothing to check later, so the native process itself asks and claims, and remembers that one read.
+- **An answer on this computer** is given in a native dialog and signed with this computer's key. Only a
+  question this process asked itself can be answered.
+- **No permission, no address.** `site_read_document` goes through the same check and writes a ledger line.
 - **Pinned document.** Only the top document of the connected page, on exactly the permitted origin. The
   document id is the frame id plus the loader id, so a new load of the same address is another document.
   The text is taken in an isolated script world of that document. `iframe`, `frame`, `fencedframe`,
@@ -57,15 +69,36 @@ This page describes the desktop side. No screen calls it, `bv.flags.siteRead` is
 The page script itself (`READ_JS`) is not covered by CI: the Rust tests use a scripted browser. Run
 `node scripts/check-site-read.mjs` (real headless Chrome, no network) after every change to it.
 
-## Before the switch (`ENABLED`) may change
+## The browser for one site (BIL-09)
 
-1. The server check must run in the native process, with the user's own session (`POST .../check`). The
-   webview's word is not enough: these commands need no approval token. `NoServerCheck` refuses everything.
-   `/check` needs `baseline`, `restriction`, `mode`, `costMicros` and `thresholdMicros` from the `/list`
-   entry; `Target` does not carry them, the webview client keeps them beside it.
-2. `site_read_document` answers without a permission and without a ledger line. Tie it to a checked
-   permission first: otherwise the webview can ask which site is open.
-3. A native sender for the phone question (`phoneRequest`) and for the signed decision made on this computer.
-4. The UI, and a click-through on a real computer.
+A "task" or "always" permission can open a browser of its own for that site, for a limited time.
+
+- **Consent** is a native dialog that names the site, every further host, the minutes and whether the sign-in
+  goes along. The server is asked before the dialog, after it, and every 15 seconds while the browser is open.
+- **Everything leaves through one proxy** on loopback: popups and new tabs, service workers, frames of other
+  sites, WebSocket, WebTransport and WebRTC as well. It opens tunnels to port 443 of the consented hosts only,
+  resolves the name itself, refuses private addresses and connects to the address it checked.
+- **The end closes every open tunnel.** It ends on: any revocation of a site permission, a server answer that
+  is not a clear yes (a network fault too), Stop, sign-out, the time, and a closed browser. The time runs on
+  the monotonic clock and on the wall clock; a wall clock set back by more than 5 seconds ends it.
+- **Sign-in only when chosen.** The cookies the ordinary Braavo browser would send to that site are copied. They
+  are not logged, not handed to the webview, and deleted with the temporary profile.
+- **The ordinary Braavo browser waits** and comes back afterwards. The two are never driven at once.
+
+Limits:
+
+- A consented site can pass data on by itself; no limit in the browser sees that.
+- If the app or the computer crashes, the temporary profile stays on disk until the system clears its
+  temporary folder. It can hold the copied sign-in.
+- If the monotonic clock stops while the computer sleeps, the wall clock still ends the session on waking.
+
+## Before the switches may change
+
+1. The Rust tests, including the one with a real headless Chrome (it is skipped where Chrome, `openssl` or
+   `python3` is missing), and `node scripts/check-site-read.mjs`.
+2. A click-through on a real computer with a test server.
+3. The routes of the platform are on.
+
+No agent tool asks for a permission by itself; the person starts every question.
 
 A page can still place text of another site in its own document. Origin pinning cannot see that.
