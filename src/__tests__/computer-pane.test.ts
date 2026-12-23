@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComputerPane, type ComputerStatus } from "../computer-pane";
 import vectors from "./fixtures/dispatch-proof.v2.json";
-import { makeT } from "../i18n";
+import { LOCALES, makeT, MESSAGES } from "../i18n";
+import { wordsFor } from "../computer-words";
 
 const vector = vectors.accepted.find(c => c.name.startsWith("type"))!;
 
@@ -33,7 +34,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function setup() {
+async function setup(host: Partial<ComputerStatus> = {}) {
   const events = new EventTarget();
   vi.stubGlobal("addEventListener", events.addEventListener.bind(events));
   vi.stubGlobal("removeEventListener", events.removeEventListener.bind(events));
@@ -42,7 +43,7 @@ async function setup() {
   const state: ComputerStatus = {
     generation: "7", supported: true, accessibility: true, screenRecording: true,
     apps: [{ ...app, blocked: null }], allowApps: [app.bundleId],
-    session: { id: "one", actions: 0, maxActions: 50, remainingSecs: 30, readGranted: false },
+    session: { id: "one", actions: 0, maxActions: 50, remainingSecs: 30, readGranted: false }, ...host,
   };
   const save = vi.fn(async (apps: string[]) => { state.allowApps = apps; return apps; });
   const dispatch = vi.fn(async () => image);
@@ -69,6 +70,54 @@ async function setup() {
   return { handoff, focus, startSession, pane, state, shot, save, clickStop, dispatch, gate, status, stop, root };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+describe("the system the host names", () => {
+  const keys = Object.keys(MESSAGES.en).filter(k => k.startsWith("computer."));
+  // Never shown away from macOS: the permission cards, and what says that only macOS works.
+  const onlyMac = ["computer.ask", "computer.unsupported"];
+
+  it.each([...LOCALES])("%s: no computer text speaks of a Mac on Windows or Linux", locale => {
+    const t = wordsFor(makeT(locale), () => ({ os: "windows" }));
+    for (const key of keys.filter(k => !onlyMac.includes(k))) expect(t(key), key).not.toMatch(/mac/i);
+  });
+
+  it("changes nothing on macOS, and nothing for a host that names no system", () => {
+    for (const platform of [{ os: "macos" }, {}, undefined]) {
+      const t = wordsFor(makeT("tr"), () => platform);
+      for (const key of keys) expect(t(key), key).toBe(MESSAGES.tr[key]);
+    }
+  });
+
+  it("reads well where the ending changes with the name, and leaves the names of apps alone", () => {
+    const on = (locale: "tr" | "pl" | "ko" | "ar" | "de") => wordsFor(makeT(locale), () => ({ os: "linuxX11" }));
+    expect(on("tr")("computer.work.start")).toBe("Bu bilgisayarda başlat");
+    expect(on("pl")("computer.work.stopped")).toContain("tym komputerze");
+    expect(on("ko")("computer.work.none")).toContain("이 PC를");
+    expect(on("ar")("computer.work.title")).toBe("مهام لهذا الكمبيوتر");
+    expect(on("de")("computer.work.title")).toMatch(/PC/);
+    expect(on("tr")("computer.work.noWindow", { app: "My Mac \uE0000\uE001" })).toContain("My Mac \uE0000\uE001");
+  });
+
+  it.each([["windows", "Windows NT 10.0; Win64; x64"], ["linuxX11", "X11; Linux x86_64"]])("%s: no macOS permission is asked for", async (os, agent) => {
+    vi.stubGlobal("navigator", { userAgent: `Mozilla/5.0 (${agent})` }); // for what is drawn before the host answers
+    const here = await setup({ platform: { os }, session: null, allowApps: [] });
+    const shown = here.root.all().map(n => n.textContent).join("\n");
+    expect(shown).not.toMatch(/Screen Recording|Accessibility|Mac|both permissions/);
+    expect(shown).toContain("Check at least one app to start.");
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    const mac = await setup({ platform: { os: "macos" } });
+    expect(mac.root.all().some(n => n.textContent === "Screen Recording")).toBe(true);
+  });
+
+  it("Wayland: says which session works, but only in a build that works there", async () => {
+    const shown = async (otherSession: boolean) => {
+      const { root } = await setup({ supported: false, session: null, platform: { os: "linuxWayland", otherSession } });
+      return root.all().map(n => n.textContent).join("\n");
+    };
+    expect(await shown(true)).toContain("X11 (Xorg)");
+    expect(await shown(false)).not.toContain("X11");
+  });
+});
 
 describe("computer pane preview lifetime", () => {
   it.each(["permission", "session"])("retires the image immediately on return after a %s change", async change => {

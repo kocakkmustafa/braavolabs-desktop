@@ -2,8 +2,7 @@
 //! per OS. Nothing here is inherited across platforms: macOS being proven says
 //! nothing about Windows or Linux, and a Windows CI run only proves the Windows
 //! build compiles. A capability is `Native` only when a driver for that OS exists
-//! in this crate; `Refused` is a
-//! hard limit of the OS that the driver must never try to bypass.
+//! in this crate; `Refused` is a hard limit of the OS that the driver must never try to bypass.
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -182,12 +181,14 @@ pub fn unsupported_message(os: Os) -> String {
 pub struct Report {
     pub os: Os,
     pub driver_ready: bool,
+    /// This build can control this computer, but only from an X11 session.
+    pub other_session: bool,
     pub capabilities: &'static [Capability],
 }
 
 pub fn report() -> Report {
     let os = current_os();
-    Report { os, driver_ready: enabled(), capabilities: capabilities(os) }
+    Report { os, driver_ready: enabled(), other_session: os == Os::LinuxWayland && option_env!("BRAAVO_BIL10_DRIVER") == Some("1"), capabilities: capabilities(os) }
 }
 
 #[cfg(test)]
