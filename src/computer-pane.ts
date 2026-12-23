@@ -359,7 +359,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           if (disposed || handoffPending !== transfer) return;
           raise(null);
           handoffPending = undefined;
-          if (await readStatus({ controlId, manual, failed: error !== undefined }) && error && !disposed && !stopping) say(error, true);
+          if (await track(readStatus({ controlId, manual, failed: error !== undefined })) && error && !disposed && !stopping) say(error, true);
         };
         if (!manual) takeOver = () => void change();
         button.addEventListener("click", change);
@@ -427,12 +427,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
 
   let reading: Promise<boolean> | undefined;
-  const refresh = () => {
-    const read = readStatus();
+  const track = (read: Promise<boolean>) => {
     reading = read;
     void read.finally(() => { if (reading === read) reading = undefined; });
     return read;
   };
+  const refresh = () => track(readStatus());
   const allowedIn = (s: ComputerStatus) => s.allowApps.filter(id => canRead(s, id)); // as the pane: a name can block an app too
   /** For outside programs: joins a reading that is on its way, so the pane's own is not thrown away. */
   const join = () => reading ?? refresh();

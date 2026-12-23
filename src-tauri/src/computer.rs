@@ -320,11 +320,11 @@ impl Session {
         }
     }
     /// May this screenshot run without its own token? Only the pane, after its own approved read.
-        pub fn read_open_for(&self, source: Option<&ExternalSource>) -> bool {
+    pub fn read_open_for(&self, source: Option<&ExternalSource>) -> bool {
         source.is_none() && self.read_granted
     }
     /// The window a click or scroll of `source` is bound to: only one that source captured itself.
-        #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     pub fn shot_window_for(&self, source: Option<&ExternalSource>) -> Option<u32> {
         if self.capture_source.as_ref() == source { self.shot_window } else { None }
     }
