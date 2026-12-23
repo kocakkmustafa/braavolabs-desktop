@@ -13,6 +13,7 @@
 import { apiFetch, ApiError, SessionChangedError, AuthenticationPersistenceError, AuthenticationProtocolError, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
+import { isSealedPayload } from "./relay-sealed-core";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
@@ -54,7 +55,7 @@ function retryable(error: unknown): boolean {
 }
 
 /** The server emits id:seq plus a session-bound command envelope. */
-function parseCommandFrame(block: string, sessionId: string) {
+function parseCommandFrame(block: string, sessionId: string, sealed: boolean) {
   const payload = parseSseEvent(block);
   if (!payload || typeof payload !== "object") return null;
   const envelope = payload as { sessionId?: unknown; seq?: unknown; ts?: unknown };
@@ -65,8 +66,10 @@ function parseCommandFrame(block: string, sessionId: string) {
     if (line.startsWith("id:")) id = line.slice(3).trim();
   }
   if (!/^\d+$/.test(id) || Number(id) !== envelope.seq) return null;
+  // Sealed frames go on as they are; the sealed layer checks and opens them (relay-sealed-desktop.ts).
+  if (sealed && isSealedPayload(payload)) return { command: payload as unknown, seq: envelope.seq };
   const parsed = ControlCommandSchema.safeParse(payload);
-  return parsed.success ? { command: parsed.data, seq: envelope.seq } : null;
+  return parsed.success ? { command: parsed.data as unknown, seq: envelope.seq } : null;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
@@ -85,6 +88,8 @@ export interface RelayTransportOptions {
   fetchImpl?: FetchLike;
   /** Persist cfg after a refresh; defaults to apiFetch's own default (see client.ts). */
   save?: (c: Config) => void | Promise<void>;
+  /** ONY-15: also ask for sealed frames and hand them on unopened. Default off. */
+  sealed?: boolean;
 }
 
 // ── pure SSE framing (unit-tested independent of any real network) ──────
@@ -191,7 +196,8 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           controller.signal.addEventListener("abort", abortConnection, { once: true });
           let reader: any;
           try {
-            const cursor = lastSeq > 0 ? `?lastEventId=${lastSeq}` : "";
+            const query = [...(lastSeq > 0 ? [`lastEventId=${lastSeq}`] : []), ...(opts.sealed ? ["include=sealed"] : [])].join("&");
+            const cursor = query && `?${query}`;
             const res = await apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/commands${cursor}`, {
               cfg, fetchImpl: opts.fetchImpl, save: opts.save,
               stream: true, signal: connection.signal,
@@ -216,7 +222,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                   gone = "done";
                   break;
                 }
-                const frame = parseCommandFrame(block, sessionId);
+                const frame = parseCommandFrame(block, sessionId, opts.sealed === true);
                 if (!frame || frame.seq <= lastSeq) continue;
                 // Record delivery before the callback: it may throw after
                 // taking effect, which must not cause that command to replay.
