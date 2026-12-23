@@ -68,6 +68,21 @@ describe("gate mapping and policy", () => {
     expect(await gov.consume(t2, kind, detail)).toBe(true);
     expect(await gov.consume(t2, kind, detail)).toBe(false);
   });
+
+  // BIL-07
+  it("a yes to a step in front is none for the background, and the other way round", async () => {
+    const gov = createMemoryGovernance();
+    for (const action of [{ op: "click", x: 10, y: 20 }, { op: "type", text: "a" }, { op: "screenshot" }] as const) {
+      const front = computerActionToGate(action, notes, "cs_1"), behind = computerActionToGate(action, notes, "cs_1", true);
+      expect(front.detail).not.toHaveProperty("background");
+      expect(behind.detail).toEqual({ ...front.detail, background: true, summary: `${front.detail.summary} in the background` });
+      for (const [asked, other] of [[front, behind], [behind, front]]) {
+        const { token } = await gov.approve((await gov.request(asked.kind, asked.detail)).actionId);
+        expect(await gov.consume(token, asked.kind, other.detail)).toBe(false);
+        expect(await gov.consume(token, asked.kind, asked.detail)).toBe(true);
+      }
+    }
+  });
 });
 
 describe("governedComputer", () => {

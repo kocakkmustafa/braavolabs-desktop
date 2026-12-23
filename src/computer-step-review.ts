@@ -6,6 +6,8 @@ import type { Translator } from "./i18n";
 import { reordered, scrollWays, visible } from "./visible-text";
 
 export const REVIEW_EVENT = "computer-step-review";
+/** Native gave the phone the picture of the click it is asked about. Without content. */
+export const PICTURE_EVENT = "computer-picture-sent";
 // Strict: a part this version does not know is a part it could not show.
 const schema = z.strictObject({
   kind: z.literal("computer.input.v1"),
@@ -19,6 +21,7 @@ const schema = z.strictObject({
     windowId: z.number().int().positive(),
     windowTitle: z.string(),
     field: z.strictObject({ role: z.string().min(1), label: z.string() }).nullable(),
+    background: z.literal(true).optional(),
   }),
 });
 export type StepReview = z.infer<typeof schema>;
@@ -77,6 +80,7 @@ export function renderStepReview(t: Translator, review: StepReview): HTMLElement
     if (field?.label) words("reviewRole", field.role);
   }
   if (review.x !== null && review.y !== null) row("reviewPoint", exact(`${review.x}, ${review.y}`, "cc-exact mono", "ltr"));
+  if (review.target.background) row("reviewMode", plain("reviewBehind"));
   if (marked) root.append(el("p", "cp-hint", t("computer.work.reviewMarks")));
   root.append(el("p", "cp-hint", t("computer.work.reviewUpdate")));
   return root;

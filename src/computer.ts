@@ -22,7 +22,6 @@
  */
 import type { ActionDetail, ActionKind } from "./governance";
 import type { GateFn } from "./browser";
-import type { NativePicture } from "./approval-frame";
 
 export const SESSION_MAX_ACTIONS = 50;
 export const SESSION_MAX_MINUTES = 15;
@@ -87,7 +86,12 @@ export type ComputerAction =
  * An action → its governance kind and detail. The summary (audit ledger) never carries
  * typed text — only its length; the raw text is bound and shown in the native dialog.
  */
-export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionId: string): { kind: ActionKind; detail: ActionDetail } {
+export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionId: string, background = false): { kind: ActionKind; detail: ActionDetail } {
+  const { kind, detail } = toGate(a, app, sessionId);
+  // BIL-07: said in the token, the dialog and the log, and only when it is so.
+  return { kind, detail: background ? { ...detail, background: true, summary: `${detail.summary} in the background` } : detail };
+}
+function toGate(a: ComputerAction, app: TargetApp, sessionId: string): { kind: ActionKind; detail: ActionDetail } {
   const who = app.name || app.bundleId;
   if (a.op === "screenshot") return { kind: "computer.read", detail: { app: app.bundleId, selector: sessionId, summary: `read the screen (session ${sessionId.slice(0, 8)})` } };
   const base = { selector: sessionId, app: app.bundleId, interactKind: a.op };
@@ -107,11 +111,11 @@ export function computerActionToGate(a: ComputerAction, app: TargetApp, sessionI
 
 // ── driver + governed chokepoint ────────────────────────────────────────────
 
-export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; picture?: NativePicture; width?: number; height?: number; scale?: number; error?: string }
+export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; width?: number; height?: number; scale?: number; error?: string }
 
 export interface ComputerDriver {
   /** Run an already-gated action; the host spends the token (screenshots after the first use the session grant). */
-  dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult>;
+  dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null, background?: boolean): Promise<ComputerResult>;
 }
 
 /**
@@ -120,16 +124,16 @@ export interface ComputerDriver {
  */
 export async function governedComputer(
   action: ComputerAction, app: TargetApp, session: { id: string; readGranted: boolean },
-  gate: GateFn, driver: ComputerDriver,
+  gate: GateFn, driver: ComputerDriver, background = false,
 ): Promise<{ ok: true; result: ComputerResult } | { ok: false; reason: string }> {
   const blocked = blockedReason(app);
   if (blocked) return { ok: false, reason: blocked };
   if (action.op === "key" && BLOCKED_KEYS.includes(normalizeKeys(action.keys))) return { ok: false, reason: `${normalizeKeys(action.keys)} is never sent` };
-  if (action.op === "screenshot" && session.readGranted) return { ok: true, result: await driver.dispatch(action, app, session.id, null) };
-  const { kind, detail } = computerActionToGate(action, app, session.id);
+  if (action.op === "screenshot" && session.readGranted) return { ok: true, result: await driver.dispatch(action, app, session.id, null, background) };
+  const { kind, detail } = computerActionToGate(action, app, session.id, background);
   const g = await gate(kind, detail);
   if (!g.ok) return { ok: false, reason: g.reason };
-  const result = await driver.dispatch(action, app, session.id, g.token);
+  const result = await driver.dispatch(action, app, session.id, g.token, background);
   if (action.op === "screenshot" && result.ok) session.readGranted = true;
   return { ok: true, result };
 }
