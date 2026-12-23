@@ -323,9 +323,10 @@ mod tests {
         assert_eq!(wanted("ctrl+shift+left"), want(true, false, true, Name::Sym(0xff51)));
         assert_eq!(wanted("alt+f4"), want(false, true, false, Name::Sym(0xffc1)));
         assert_eq!(wanted("f"), want(false, false, false, Name::Char('f')));
+        assert_eq!(wanted("ctrl+."), want(true, false, false, Name::Char('.')), "whether there is such a key, the active keyboard says later");
         assert_eq!(wanted("return"), want(false, false, false, Name::Sym(0xff0d)));
         for combo in ["cmd+s", "delete", "ctrl+delete", "ctrl+alt+e", "ctrl+alt+left", "alt+tab", "alt+shift+tab", "alt+escape", "alt+space", "alt+`", "alt+forwarddelete", "alt+f2", "ctrl+escape", "ctrl+f1", "ctrl+f8", "ctrl+space",
-            "ctrl+.", "shift+ctrl+a", "", "ctrl"] {
+            "shift+ctrl+a", "", "ctrl"] {
             assert_eq!(wanted(combo), Err(NO_KEY), "{combo}");
         }
     }
