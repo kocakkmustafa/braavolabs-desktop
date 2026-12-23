@@ -341,8 +341,8 @@ mod tests {
         let d = Deliver::begin(&target, "smoke", true, "key", Some("return")).expect("target running");
         let win = host::target_window(&target).expect("window"); let (x, y) = d.window_point(&target, Some(win.id), None, 40.0, 40.0).expect("window point");
         d.click(x, y, "click", || Ok(())).expect("click");
-        d.key(crate::computer_keys::Press { flags: 0, code: 36, board: 40 }).expect("key"); // Return, on an American board
-        d.scroll(x, y, 0, 10).expect("scroll");
+        d.key(crate::computer_keys::Press { flags: 0, code: 36, board: 40 }, || Ok(())).expect("key"); // Return, on an American board
+        d.scroll(x, y, 0, 10, || Ok(())).expect("scroll");
         let after = host::frontmost().map(|f| f.0);
         println!("frontmost after: {after:?}");
         assert_eq!(before, after, "focus moved");
