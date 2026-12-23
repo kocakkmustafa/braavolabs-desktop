@@ -25,7 +25,7 @@ const CALL_MAX: Duration = Duration::from_secs(crate::computer::SESSION_MAX_SECS
 const WRONG_TOKEN_PAUSE: Duration = Duration::from_secs(1);
 /// The switch of this build. A page cannot set it: without it no key is made and no socket is opened,
 /// whatever the page asks for.
-const SWITCH: bool = matches!(option_env!("BRAAVO_BIL11_EXTERNAL"), Some("1"));
+const SWITCH: Option<&str> = option_env!("BRAAVO_BIL11_EXTERNAL");
 const SWITCHED_OFF: &str = "external computer control is off in this build";
 /// Programs whose key is good, at one time.
 const CONNECTIONS: usize = 4;
@@ -148,7 +148,7 @@ impl Passed {
 type Emit = Arc<dyn Fn(&str, Value) -> bool + Send + Sync>;
 
 struct Shared {
-    /// [`SWITCH`]; only a test sets it by hand.
+    /// [`SWITCH`] is `1`; only a test sets it by hand.
     on: bool,
     calls: Mutex<HashMap<String, Call>>,
     /// One writer of the list at a time.
@@ -180,7 +180,7 @@ pub struct ExternalState(Arc<Shared>);
 
 impl Default for ExternalState {
     fn default() -> Self {
-        Self::switched(SWITCH)
+        Self::switched(SWITCH == Some("1"))
     }
 }
 
