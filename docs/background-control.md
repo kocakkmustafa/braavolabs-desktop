@@ -13,4 +13,4 @@ Limits, enforced in `src-tauri/src/computer_focus.rs`:
 
 Not covered: the supervised effect path (`computer_effect_apply`) still runs in foreground mode; macOS may ignore pid-addressed keyboard events for apps that need to be key (some Electron/Cocoa apps), then the action simply has no effect.
 
-A key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space). No key for the character: nothing is pressed.
+A key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space) or of the backtick (next window). No key for the character: nothing is pressed.

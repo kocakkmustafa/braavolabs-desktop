@@ -5,7 +5,7 @@
 //! person approved at this computer, and a signed text is not typed into an active input method.
 
 use crate::computer::{is_signed_combo, key_blocked, parse_combo};
-use crate::computer_focus::{background_key_refused, place_moves_spaces};
+use crate::computer_focus::{background_key_refused, place_moves_focus};
 #[cfg(target_os = "macos")]
 use crate::computer_review::INPUT_METHOD;
 use crate::computer_review::NO_KEY;
@@ -58,8 +58,8 @@ pub fn find(combo: &str, background: bool, gives: impl Fn(u16, u64) -> Option<St
         .find(|code| {
             [0, CMD, SHIFT, CMD | SHIFT].iter().filter_map(|with| gives(*code, *with)).all(|other| !forbidden(&format!("{modifiers}+{other}"), background))
         })
-        // macOS changes spaces by the place of a digit, whatever character the layout has there.
-        .filter(|code| !background || !place_moves_spaces(flags, *code))
+        // macOS changes spaces and windows by the place, whatever character the layout has there.
+        .filter(|code| !background || !place_moves_focus(flags, *code))
         // With alt or shift a key can be an accent that waits: it would change the letter after it.
         .filter(|code| flags & (CMD | CTRL) != 0 || gives(*code, flags & (ALT | SHIFT)).is_some())
         .map(|code| (flags, code))
@@ -303,6 +303,11 @@ mod tests {
         assert_eq!(find("ctrl+'", false, board(FRENCH)), Ok((CTRL, key_code("4").unwrap())));
         assert_eq!(find("ctrl+'", true, board(FRENCH)), Err(NO_KEY));
         assert!(find("ctrl+'", true, board(&[])).is_ok());
+        // Some layouts have a letter where macOS looks for cmd+`, the next window.
+        let window = |code: u16, _: u64| match code { 50 => Some("w".to_string()), 13 => Some("g".into()), _ => None };
+        assert_eq!(find("cmd+w", false, window), Ok((CMD, 50)));
+        assert_eq!(find("cmd+w", true, window), Err(NO_KEY));
+        assert!(find("cmd+g", true, window).is_ok());
         // A place that gives "x" with cmd and "q" without.
         let two = |code: u16, flags: u64| if flags & CMD == 0 && code == 7 { Some("q".into()) } else { board(&[])(code, flags) };
         assert_eq!(find("cmd+x", true, two), Err(NO_KEY));

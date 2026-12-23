@@ -55,7 +55,7 @@ pub fn background_key_refused(combo: &str) -> Option<&'static str> {
     if cmd && matches!(code, 48 | 50 | 4 | 46 | 49 | 12) {
         return Some("this key combination switches, hides or quits apps and is refused in background mode");
     }
-    if place_moves_spaces(flags, code) {
+    if place_moves_focus(flags, code) {
         return Some("this key combination changes spaces or mission control and is refused in background mode");
     }
     if ctrl && cmd && code == 3 {
@@ -67,10 +67,11 @@ pub fn background_key_refused(combo: &str) -> Option<&'static str> {
     None
 }
 
-/// ctrl with an arrow or a digit: macOS takes these by the place of the key, not by its character.
+/// ctrl with an arrow or a digit (spaces), cmd with the place of ` (next window): macOS takes these by the
+/// place of the key, not by its character.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn place_moves_spaces(flags: u64, code: u16) -> bool {
-    flags & 0x0004_0000 != 0 && matches!(code, 123..=126 | 18..=23 | 25 | 26 | 28)
+pub fn place_moves_focus(flags: u64, code: u16) -> bool {
+    flags & 0x0004_0000 != 0 && matches!(code, 123..=126 | 18..=23 | 25 | 26 | 28) || flags & 0x0010_0000 != 0 && code == 50
 }
 
 #[cfg(target_os = "macos")]
