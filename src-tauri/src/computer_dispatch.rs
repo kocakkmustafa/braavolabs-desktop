@@ -706,7 +706,7 @@ pub(crate) mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_owned();
         let native = part("\nfn native_action(", "\nasync fn computer_dispatch(");
-        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 2);
+        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 3);
         assert_eq!(native.matches("begun.store(true").count(), 4);
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         let (gate, act) = (apply.find("state.begin_effect(").unwrap(), apply.find("native_action(").unwrap());

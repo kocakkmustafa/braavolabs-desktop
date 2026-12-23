@@ -6006,7 +6006,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             let first = std::cell::Cell::new(true);
             let first_again = || -> Result<(), String> {
                 if cfg!(target_os = "macos") || !first.take() { return Ok(()); }
-                no_method()?; exact_place()?; current()?; in_front()
+                no_method()?; exact_place()?; current()?; in_front()?;
+                computer_dispatch::in_time(until)?; // all of that can take seconds
+                Ok(())
             };
             match op_owned.as_str() {
                 "screenshot" => {

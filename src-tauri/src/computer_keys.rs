@@ -483,6 +483,6 @@ mod tests {
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         assert!(parts.split_once(";\n").unwrap().0.contains("|| { first_again()?; between() }"));
         assert!(native.contains("computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() })"));
-        assert!(native.contains("if cfg!(target_os = \"macos\") || !first.take() { return Ok(()); }\n                no_method()?; exact_place()?; current()?; in_front()"));
+        assert!(native.contains("if cfg!(target_os = \"macos\") || !first.take() { return Ok(()); }\n                no_method()?; exact_place()?; current()?; in_front()?;\n                computer_dispatch::in_time(until)?;"));
     }
 }

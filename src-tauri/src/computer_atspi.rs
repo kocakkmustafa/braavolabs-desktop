@@ -84,12 +84,21 @@ pub fn session_here() -> bool {
         None => return false,
     }
     let session = Node("org.freedesktop.login1".into(), "/org/freedesktop/login1/session/auto".into());
-    let says = |name: &str| {
+    // A process that belongs to no session there (a service, an older logind) is not locked by it. Every other fault, a late answer too, counts as locked.
+    let says = |name: &str, wanted: bool| -> bool {
         let with = ("org.freedesktop.login1.Session", name).to_variant();
-        call(&system, &session, "org.freedesktop.DBus.Properties", "Get", Some(&with), "(v)", until)?.try_child_value(0)?.as_variant()?.get::<bool>()
+        let left = until.saturating_duration_since(Instant::now()).as_millis().clamp(1, 1_000) as i32;
+        match system.call_sync(Some(&session.0), &session.1, "org.freedesktop.DBus.Properties", "Get", Some(&with), VariantTy::new("(v)").ok(), DBusCallFlags::NONE, left, None::<&Cancellable>) {
+            Ok(answer) => answer.try_child_value(0).and_then(|v| v.as_variant()).and_then(|v| v.get::<bool>()) == Some(wanted),
+            Err(fault) => no_session(fault.message()),
+        }
     };
-    // An error means that this process belongs to no session there; an answer that takes too long is no.
-    says("Active") != Some(false) && says("LockedHint") != Some(true) && Instant::now() < until
+    says("Active", true) && says("LockedHint", false)
+}
+
+/// What logind answers a process that is in no session of its own.
+fn no_session(fault: &str) -> bool {
+    ["org.freedesktop.login1.NoSessionForPID", "org.freedesktop.DBus.Error.UnknownObject"].iter().any(|name| fault.contains(name))
 }
 
 fn node(pair: &Variant) -> Option<Node> {
