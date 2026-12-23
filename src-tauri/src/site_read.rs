@@ -498,8 +498,13 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
     let session = Session::open(&app)?;
     let open = asks.open(&session, &decision_id, crate::now_ms()).ok_or("not asked here")?;
     let yes = crate::native_confirm(&app, Some(&window), &dialog(&open)).await;
-    // It may have ended while the dialog was open, or everything was stopped.
-    let yes = yes && browser.stop_epoch() == Ok(epoch) && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
+    // Stop, or a site browser that closed meanwhile: not taken, and not told as a refusal either.
+    if yes && browser.stop_epoch() != Ok(epoch) {
+        let _ = ledger(&app, &gov, "site.permission", "stopped", &summary(&decision_id, None, Some(&open.origin)));
+        return Err("stopped while the question was open".into());
+    }
+    // It may have ended while the dialog was open.
+    let yes = yes && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
     let client = if yes {
         let dir = crate::config_dir(&app)?;
         let backend = crate::make_backend(&dir);

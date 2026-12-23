@@ -23,7 +23,7 @@ class El {
   addEventListener(name: string, fn: () => void) { this.handlers[name] = fn; }
   click() { if (!this.disabled) this.handlers.click?.(); }
   all(): El[] { return this.children.flatMap((c) => [c, ...c.all()]); }
-  focus() { El.focused = this; }
+  focus() { if (!this.disabled) El.focused = this; }
   static focused: El | null = null;
   querySelectorAll(tag: string) { return this.all().filter((n) => n.tag === tag); }
 }
@@ -300,6 +300,39 @@ describe("site permissions pane (BIL-03)", () => {
     r.give(given());
     await r.pane.refresh();
     expect(r.text()).not.toContain(SITE);
+  });
+
+  it("asks nothing for the earlier task when the chosen one cannot be loaded", async () => {
+    const r = await make({ deps: { run: async (id) => { if (id === "r2") throw new Error("offline"); return RUN; } } }, given());
+    r.site(SITE);
+    await r.pick(0, "r2");
+    expect(r.text()).toContain(t("sites.failed"));
+    await r.press(t("sites.askHere"));
+    await r.press(t("sites.askPhone"));
+    expect(r.permissions.ask).not.toHaveBeenCalled();
+    expect(r.has(t("sites.end"))).toBe(true);
+  });
+
+  it("keeps an allowed read when the list cannot be read right after it", async () => {
+    const r = await make();
+    r.permissions.held.mockRejectedValue(new Error("offline"));
+    r.site(SITE);
+    await r.press(t("sites.askHere"));
+    expect(r.text()).toContain(t("sites.granted", { origin: SITE }));
+    await r.press(t("sites.read"));
+    expect(r.permissions.reader).toHaveBeenCalledWith("d9", "dom");
+  });
+
+  it("shows nothing of a read that ends after Stop, and gives the keyboard back after one", async () => {
+    let page!: (v: string) => void;
+    const r = await make({ permissions: { reader: async () => ({ read: () => new Promise<string>((ok) => { page = ok; }) }) } }, given());
+    r.all("button").find((b) => b.textContent === t("sites.read"))?.focus();
+    await r.press(t("sites.read"));
+    r.pane.reset();
+    page("<title>Prices</title><p>Pro $19</p>");
+    await settle();
+    expect(r.text()).not.toContain("Pro $19");
+    expect(El.focused).toBe(r.all("button").find((b) => b.textContent === t("sites.read")));
   });
 
   it("leaves the keyboard on a button when the list is drawn again", async () => {

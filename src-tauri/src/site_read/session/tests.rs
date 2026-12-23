@@ -259,6 +259,9 @@ fn nothing_opens_without_a_saved_permission_a_yes_and_a_ledger_line() {
         assert!(rig.start(&wish(|_| {}), || { rig.revoked.store(true, Ordering::SeqCst); true }).await.is_err());
         rig.revoked.store(false, Ordering::SeqCst);
         assert!(rig.start(&wish(|_| {}), || { rig.browser.request_disconnect().unwrap(); true }).await.is_err());
+        // Another permission is ended here while the dialog is open: that takes them all.
+        assert!(rig.start(&wish(|_| {}), || { end_all(&rig.browser); true }).await.is_err());
+        assert!(rig.idle() && rig.args.lock().unwrap().is_empty());
         // A revocation after the last look at it and before there is anything to end.
         rig.revoked_after.store(5, Ordering::SeqCst);
         assert!(rig.start(&wish(|_| {}), || true).await.is_err());
@@ -270,7 +273,7 @@ fn nothing_opens_without_a_saved_permission_a_yes_and_a_ledger_line() {
         rig.ledger.lock().unwrap().clear();
         rig.ledger_broken.store(true, Ordering::SeqCst);
         assert!(rig.start(&wish(|_| {}), || true).await.is_err());
-        assert_eq!(rig.dialogs.lock().unwrap().len(), 6);
+        assert_eq!(rig.dialogs.lock().unwrap().len(), 7);
         assert!(rig.idle() && rig.args.lock().unwrap().is_empty() && rig.pid().is_none());
         assert_eq!(rig.outcomes().iter().filter(|o| o.starts_with("started")).count(), 0);
         assert!(serde_json::from_value::<Wish>(json!({ "target": target(|_| {}), "minutes": 5, "allow": true })).is_err());

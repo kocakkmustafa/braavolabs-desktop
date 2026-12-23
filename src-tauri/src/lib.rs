@@ -2691,6 +2691,8 @@ struct BrowserSession {
     in_flight: Option<tokio::sync::watch::Sender<()>>,
     /// BIL-09: `process` and `profile` are the site session's own browser; the ordinary one waits in it.
     site: Option<site_read::session::Site>,
+    /// Rises when site permissions end here. A site browser that was being opened then stays closed.
+    site_ends: u64,
 }
 
 impl BrowserSession {

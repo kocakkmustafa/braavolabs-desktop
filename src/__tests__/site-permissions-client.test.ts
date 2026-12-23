@@ -331,8 +331,33 @@ it("waits on through a lost connection until the question ends, but not after a 
 
 it("says which permissions hold now", async () => {
   const good = saved();
-  const old = saved({ check: { ...check, policyRevision: "41" } });
-  expect((await clientOf(platform([good, old])).held()).map((e) => [e.decisionId, e.now])).toEqual([[good.decisionId, true], [old.decisionId, false]]);
+  const old = [{ policyRevision: "41" }, { role: "ADMIN" }, { planVersion: 2 }, { authorizationRevision: "role0" }].map((over) => saved({ check: { ...check, ...over } }));
+  expect((await clientOf(platform([good, ...old])).held()).map((e) => e.now)).toEqual([true, false, false, false, false]);
+});
+
+it("an allowed once is unread until it is used, runs out or its role changes; a lost yes is no refusal", async () => {
+  const p = platform();
+  const ask = async (expiresAt: number, status = "claimed") => {
+    const decisionId = `d${++n}`;
+    p.state.asked = { decisionId, actionHash, expiresAt };
+    p.state.answers = [status];
+    await client.ask({ origin, duration: "once", surface: "desktop" });
+    return decisionId;
+  };
+  const client = clientOf(p);
+  const good = await ask(Date.now() + 60_000);
+  expect(client.unread(good)).toBe(false);
+  await client.claim(good, signal());
+  expect(client.unread(good)).toBe(true);
+  const old = await ask(Date.now() - 1);
+  await client.claim(old, signal());
+  expect(client.unread(old)).toBe(false);
+  const lost = await ask(Date.now() + 60_000, "used");
+  await expect(client.claim(lost, signal())).rejects.toThrow("Answer lost");
+  p.state.principal = { ...principal, role: "VIEWER" };
+  await expect(client.binding(good, "dom")(signal())).rejects.toThrow("No permission");
+  p.state.principal = principal;
+  expect(client.unread(good)).toBe(false);
 });
 
 it("finds a permission whose claim answer was lost", async () => {

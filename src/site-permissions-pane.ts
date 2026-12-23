@@ -183,6 +183,11 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   let later: ReturnType<typeof setTimeout> | undefined;
   /** Rises with every end: a retry for an earlier one says nothing about a later one. */
   let ends = 0;
+  /** Rises with every look at the list: an older answer never replaces a newer one. */
+  let looks = 0;
+  let stops = 0;
+  /** Puts the keyboard back on a button that was drawn again, once it may be used. */
+  let refocus: (() => void) | null = null;
 
   const say = (text: string, error = false) => {
     status.textContent = text;
@@ -211,6 +216,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     } finally {
       busy = false;
       if (!disposed) sync();
+      refocus?.();
     }
   };
 
@@ -239,8 +245,9 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
 
   const list = async () => {
     const mine = chosen;
-    const got = await permissions?.held();
-    if (!got || disposed || mine !== chosen) return;
+    const at = ++looks;
+    const got = await (permissions ?? last)?.held();
+    if (!got || disposed || mine !== chosen || at !== looks) return;
     entries = got;
     show();
   };
@@ -264,9 +271,17 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     box.replaceChildren();
     draw();
     sync();
-    if (at < 0) return;
-    const now = [...box.querySelectorAll("button")];
-    (now[Math.min(at, now.length - 1)] ?? again).focus();
+    if (at >= 0)
+      refocus = () => {
+        const now = [...box.querySelectorAll("button")];
+        const next = now[Math.min(at, now.length - 1)] ?? again;
+        if (next.disabled && busy) return; // when the work is done
+        refocus = null;
+        const has = document.activeElement;
+        // Someone who went on meanwhile stays there.
+        if (!has?.isConnected || has === document.body) next.focus();
+      };
+    refocus?.();
   };
 
   const show = () => redraw(held, () => {
@@ -303,6 +318,10 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   };
   const chooseRun = async () => {
     const mine = ++chosen;
+    // Nothing is asked or read for the earlier task, also when this one cannot be loaded.
+    context = undefined;
+    permissions = null;
+    single = null;
     plan = null;
     agentPick.replaceChildren();
     const id = runPick.value;
@@ -358,7 +377,9 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       // Taken in the very moment of the cancel: it holds, so it is said.
       if (yes || !stop.signal.aborted) say(yes ? t("sites.granted", { origin }) : t("sites.refused"));
       listed = yes;
-      await list();
+      show();
+      // What was just said stays, also when the list cannot be read now.
+      await list().catch(() => undefined);
     } catch (e) {
       if (!stop.signal.aborted) throw e;
     } finally {
@@ -377,6 +398,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     const mine = permissions;
     if (!mine) return;
     clear();
+    const at = stops;
     say(t("sites.reading"));
     let html: unknown;
     try {
@@ -386,7 +408,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       if (single?.decisionId === decisionId && !mine.unread(decisionId)) single = null;
       if (!disposed) show();
     }
-    if (disposed) return;
+    if (disposed || at !== stops) return;
     if (typeof html !== "string") return say(t("sites.readFailed"), true);
     const page = pageText(html, deps.parse);
     const head = el("div", "cp-row-between");
@@ -411,6 +433,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       if (done || at === ends) finishLater(done);
     } catch {
       if (!disposed) say(t("sites.endFailed"), true);
+      // An earlier end may still wait for the server.
+      if (at === ends) finishLater(false);
     }
     await list().catch(() => undefined);
     await watch();
@@ -422,7 +446,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     if (!mine) return;
     const lines = extra.value.split(/\s+/).filter(Boolean);
     const more = lines.map(siteOrigin);
-    if (more.some((o) => !o || !named(o)) || more.length > MAX_EXTRA) return say(t("sites.badSite"), true);
+    if (more.length > MAX_EXTRA) return say(t("sites.extra"), true);
+    if (more.some((o) => !o || !named(o))) return say(t("sites.badSite"), true);
     say(t("sites.asking"));
     const target = await mine.target(decisionId);
     const wish = { target, minutes: Math.min(60, Math.max(1, Math.round(Number(minutes.value)) || 1)), extra: more, signIn: signIn.checked };
@@ -481,6 +506,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     current: () => openBrowser,
     /** Everything is being stopped: an open question is not waited for, and what was read goes away. */
     reset() {
+      stops++;
       waiting?.abort();
       clear();
     },

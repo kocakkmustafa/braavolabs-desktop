@@ -286,7 +286,10 @@ export function sitePermissionsClient(deps: {
     const single = once.get(decisionId);
     if (single) {
       const who = (await list(signal)).principal;
-      if (!who || JSON.stringify(who) !== single.who) throw new Error("No permission");
+      if (!who || JSON.stringify(who) !== single.who) {
+        single.state = "over"; // role, policy or plan moved on: it never holds again
+        throw new Error("No permission");
+      }
       return bind(who, single, single.actionHash, what);
     }
     const { principal: who } = await usable(signal);
@@ -323,6 +326,8 @@ export function sitePermissionsClient(deps: {
       if (single) {
         if (single.state !== "asked") return false; // ended here meanwhile
         single.state = status === "claimed" ? "granted" : "over";
+        // The yes was taken, its reply was lost: it cannot be used, but it was no refusal.
+        if (status === "used") throw new Error("Answer lost");
         return status === "claimed";
       }
       if (status !== "used") return status === "claimed";
@@ -350,7 +355,10 @@ export function sitePermissionsClient(deps: {
       return entries.map((e) => ({ ...e, now: holds(who, e) }));
     },
     /** Whether a "once" was allowed and not used up by a read. */
-    unread: (decisionId: string) => once.get(decisionId)?.state === "granted",
+    unread(decisionId: string): boolean {
+      const single = once.get(decisionId);
+      return single?.state === "granted" && single.expiresAt > Date.now();
+    },
     /**
      * After a start: a revocation that is saved on this computer but that the
      * server never took. True when the server holds none of them any more.

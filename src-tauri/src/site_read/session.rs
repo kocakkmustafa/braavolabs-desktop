@@ -78,7 +78,11 @@ fn close_if(browser: &BrowserHostState, which: impl FnOnce(&Site) -> bool) -> bo
 
 /// A permission was revoked here, or the app ends.
 pub(crate) fn end_all(browser: &BrowserHostState) {
-    close_if(browser, |_| true);
+    let mut s = browser.0.lock().unwrap_or_else(|e| e.into_inner());
+    s.site_ends += 1;
+    let gone = close(&mut s);
+    drop(s);
+    drop(gone);
 }
 
 /// Start of the folder name of a site browser's profile. The ordinary one has another.
@@ -186,7 +190,7 @@ async fn start<C: ServerCheck, F: std::future::Future<Output = bool>>(host: &Hos
         return Err("bad site session".into());
     }
     let line = summary(&target.decision_id, None, Some(&target.origin));
-    let epoch = {
+    let (epoch, ends) = {
         // Nobody is asked for what cannot be done.
         let s = host.browser.0.lock().map_err(|_| "browser state poisoned")?;
         if s.site.is_some() {
@@ -195,7 +199,7 @@ async fn start<C: ServerCheck, F: std::future::Future<Output = bool>>(host: &Hos
         if wish.sign_in && s.conn.is_none() {
             return Err("the Braavo browser is not connected".into());
         }
-        s.stop_epoch
+        (s.stop_epoch, s.site_ends)
     };
     let left = allowed(host, check, wish, epoch, &line).await?;
     // Read once here so that the dialog shows the canonical sites, and what cannot be shown is refused.
@@ -213,8 +217,8 @@ async fn start<C: ServerCheck, F: std::future::Future<Output = bool>>(host: &Hos
     let grant = SiteSessionGrant::new(&target.origin, &extra, now, left.min(target.expires_at.saturating_sub(now)))?;
     let proxy = Proxy::start(grant.clone(), host.policy.clone(), host.resolver.clone(), host.dial.clone()).await?;
     let site = Site { id: 0, decision_id: target.decision_id.clone(), signed_in: wish.sign_in, grant: grant.clone(), proxy, ordinary: (None, None) };
-    let opened = match open(host, epoch, site) {
-        // Revoked since the last look, when there was nothing open yet that could be ended.
+    let opened = match open(host, (epoch, ends), site) {
+        // Revoked since the last look, in another copy of the app.
         Ok((id, _)) if (host.revoked)(&target.decision_id) => {
             close_if(host.browser, |site| site.id == id);
             Err("site session refused".into())
@@ -235,9 +239,10 @@ async fn start<C: ServerCheck, F: std::future::Future<Output = bool>>(host: &Hos
 }
 
 /// Starts the browser and sets the ordinary one aside. Nothing changes when it cannot start.
-fn open(host: &Host<'_>, epoch: u64, mut site: Site) -> Result<(u64, std::path::PathBuf), String> {
+fn open(host: &Host<'_>, (epoch, ends): (u64, u64), mut site: Site) -> Result<(u64, std::path::PathBuf), String> {
     let mut s = host.browser.0.lock().map_err(|_| "browser state poisoned")?;
-    if s.stop_epoch != epoch {
+    // One end takes every permission of the person, so this one as well, whichever it named.
+    if s.stop_epoch != epoch || s.site_ends != ends {
         return Err("browser launch cancelled".into());
     }
     if s.site.is_some() {
