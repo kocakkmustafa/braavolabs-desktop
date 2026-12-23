@@ -36,15 +36,23 @@ describe("approval advice (ONY-07)", () => {
   it("says so when an amount could not be read, and shows no money for a card that costs nothing", () => {
     const none = { limitMicros: null, remainingMicros: null, estimateMicros: null };
     expect(text({ budget: { state: "unknown", ...none }, agentMonth: { state: "unknown", limitMicros: null, usedMicros: "5" } }).slice(1, 3))
-      .toEqual(["The run's budget could not be read.", "The agent's spending this month could not be read."]);
+      .toEqual(["This run has no budget that could be read.", "The agent's monthly spending or limit could not be read."]);
     expect(text({ budget: { state: "not_paid", ...none }, agentMonth: null, unchecked: [] })).toHaveLength(2);
+  });
+  it("names the refusals by what the server means", () => {
+    const why = (code: string) => text({ restriction: "deny", refusedBy: [code] })[0];
+    expect(why("call_cap")).toContain("number of paid calls allowed in one run");
+    expect(why("step_allowance")).toContain("this step's share");
+    expect(why("plan")).toContain("plan or subscription");
+    expect(why("provider_key")).toContain("missing or could not be read");
+    expect(why("monthly_limit")).toContain("company");
   });
   it("is written in every language, every reason included", () => {
     const refusedBy = ["policy", "paid_calls_off", "agent_paid_off", "run_budget", "call_cap", "step_allowance", "agent_month", "monthly_limit",
       "task_effect", "plan", "provider_key", "rate_limit"];
     const seen = new Set<string>();
     for (const locale of LOCALES) {
-      const out = text({ restriction: "deny", refusedBy, unchecked: ["agent_tool_list", "connector_limits"] }, locale).join("\n");
+      const out = text({ restriction: "deny", refusedBy, unchecked: ["agent_tool_list", "run_stops", "connector_limits"] }, locale).join("\n");
       expect(out, locale).not.toMatch(/advice\.|[a-z]_[a-z]|\{\d\}/);
       seen.add(out);
       for (const key of Object.keys(MESSAGES.en).filter(k => k.startsWith("advice."))) expect(MESSAGES[locale][key], locale + key).toBeTruthy();

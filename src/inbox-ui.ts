@@ -113,7 +113,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       let text = t("advice.none");
       try {
         const advice = parseApprovalAdvice(id, await getApprovalAdvice(cfg, id, { save, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) }));
-        if (advice) text = approvalAdviceText(advice, t);
+        // The time of the reading stands first: the numbers move on while the card waits.
+        if (advice) text = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" }).format(new Date()) + " · " + approvalAdviceText(advice, t);
       } catch { /* Off, gone, forbidden or offline: no advice; the decision buttons stay as they are. */ }
       if (disposed) return;
       detail.textContent = isCurrentSession(cfg, owner) ? text : "";
@@ -207,6 +208,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               btn.disabled = true;
               const o = await decider.decide(a, d);
               if (disposed) return;
+              adviceRows.clear(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
               else { msg.textContent = t(`inbox.${o.reason}`); if (o.reason === "offline" || o.reason === "error") btn.disabled = false; }
               if (o.ok || (o.reason !== "offline" && o.reason !== "error")) {

@@ -118,6 +118,22 @@ describe("advice on a waiting approval (ONY-07)", () => {
       expect(panel.button("Check before deciding").disabled).toBe(false);
       expect(panel.button("Approve").disabled).toBe(false);
     });
+  it("carries the time of the reading, and no reading outlives a decision on another card", async () => {
+    const host = stubDom(); const B = { ...A, id: "b1", description: "Other" }; let pending = [A, B];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (url.includes("/advice")) return res(200, body);
+      if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+      if (init.method === "POST") { pending = [A]; return res(200, {}); }
+      return res(200, pending);
+    }));
+    mountInbox(host as any, cfg(), t).open(); await flush();
+    const panel = host.children[0];
+    panel.button("Check before deciding").handlers.get("click")!(); await flush();
+    expect(said(panel)).toMatch(/\d{1,2}:\d{2}.* · The server would refuse/);
+    panel.all().filter(e => e.tag === "button" && e.textContent === "Reject")[1].handlers.get("click")!(); await flush();
+    expect(panel.button("Check before deciding")).toBeTruthy();
+    expect(said(panel)).not.toContain("The server would refuse");
+  });
   it("stays on the card over a poll, and goes when the card changes", async () => {
     vi.useFakeTimers();
     const host = stubDom(); let card: Record<string, unknown> = A;

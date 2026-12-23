@@ -33,7 +33,7 @@ export function parseApprovalAdvice(id: string, x: unknown): ApprovalAdvice | nu
 }
 
 const REASONS = new Set(["policy", "paid_calls_off", "agent_paid_off", "run_budget", "call_cap", "step_allowance", "agent_month", "monthly_limit",
-  "task_effect", "plan", "provider_key", "rate_limit", "agent_tool_list", "connector_limits"]);
+  "task_effect", "plan", "provider_key", "rate_limit", "agent_tool_list", "run_stops", "connector_limits"]);
 
 export function approvalAdviceText(a: ApprovalAdvice, t: Translator, locale: string = getLocale()): string {
   const usd = (v: string) => new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(Number(v) / 1e6);
