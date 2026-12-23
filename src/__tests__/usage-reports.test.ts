@@ -40,7 +40,8 @@ function server(o: { role?: string; waiting?: number } = {}) {
       return reply(200, { version: "usage-report-settlement-results.v1", results, remaining: waiting.filter(w => w.settledCostMicros === null).length });
     }
     const m = path.match(/^\/spend\/usage-reports\/(\w+)\/correction$/);
-    const r = known.find(k => k.callId === m?.[1]);
+    const r = [...known, ...waiting].find(k => k.callId === m?.[1]);
+    if (r && (r.settledCostMicros ?? r.costMicros) === null) return reply(409, { status: "cost-unknown" });
     if (!r) return reply(404, { status: "unknown-report" });
     const now = r.correctedCostMicros ?? r.settledCostMicros ?? r.costMicros;
     if (now !== body.expectedCostMicros) return reply(409, { status: "conflict", costMicros: now });
@@ -92,10 +93,50 @@ it("ships OFF", () => {
 });
 
 it("reads amounts exactly; an empty field is not a zero", () => {
-  expect(["", "  "].map(typedMicros)).toEqual(["empty", "empty"]);
-  expect(["0", "0.01", "0,000001", "$1.5", "1000000", "12,34"].map(typedMicros)).toEqual(["0", "10000", "1", "1500000", "1000000000000", "12340000"].map(micros => ({ micros })));
+  expect(["", "  "].map(v => typedMicros(v))).toEqual(["empty", "empty"]);
+  expect(["0", "0.01", "0,000001", "$1.5", "1000000", "12,34"].map(v => typedMicros(v))).toEqual(["0", "10000", "1", "1500000", "1000000000000", "12340000"].map(micros => ({ micros })));
   for (const bad of ["-1", "1e3", "1,234", "1,234.5", "0.0000001", "1000000.01", "abc", "$", "."]) expect(typedMicros(bad), bad).toBe("invalid");
-  expect(["0", "1", "10000", "1500000", "1234567"].map(usdOf)).toEqual(["0.00", "0.000001", "0.01", "1.50", "1.234567"]);
+  expect(["0", "1", "10000", "1500000", "1234567"].map(v => usdOf(v))).toEqual(["0.00", "0.000001", "0.01", "1.50", "1.234567"]);
+});
+
+it("uses the reader's notation, and refuses the form that could mean a thousand there", () => {
+  expect(["1234567", "1234500000"].map(v => usdOf(v, "tr"))).toEqual(["1,234567", "1.234,50"]);
+  expect(usdOf("1234500000", "en")).toBe("1,234.50");
+  expect(usdOf("1500000", "ar")).toMatch(/^1[.,]50$/);
+  for (const locale of ["tr", "de"]) {
+    expect(typedMicros("1.234", locale)).toBe("invalid");
+    expect(typedMicros("1,234", locale)).toEqual({ micros: "1234000" });
+    expect(typedMicros("0.50", locale)).toEqual({ micros: "500000" });
+  }
+});
+
+it("finds an old call that still waits behind pages of settled ones, and moves on to the new rows", async () => {
+  const srv = server({ waiting: 303 });
+  srv.waiting.forEach((r, i) => { if (i !== 250 && i !== 302) r.settledCostMicros = "5"; });
+  const s = await view(srv);
+  expect(s.root.textContent.match(/Cost unknown/g)).toHaveLength(1);
+  expect(s.log.filter(l => l.method === "GET" && l.path.includes("unknown-cost"))).toHaveLength(3);
+  const more = s.root.find("button").find(b => b.text === "Show more")!;
+  more.focus(); await s.click("Show more");
+  expect(more.hidden).toBe(true);
+  expect((document as any).activeElement).toBe(s.amount("w300"));
+});
+
+it("closes when the account changes: a late answer writes nothing", async () => {
+  let signedIn = true;
+  const s = await view(server(), () => signedIn);
+  s.reason("bill"); s.type("w0", "1"); s.save();
+  const pending = s.confirm(); signedIn = false; await pending;
+  expect(s.root.textContent).not.toContain("Saved");
+  s.save(); await s.confirm();
+  expect(s.posts()).toHaveLength(1);
+});
+
+it("a double click on the question sends once", async () => {
+  const s = await view();
+  s.reason("bill"); s.type("w0", "1"); s.save();
+  await Promise.all([s.confirm(), s.confirm()]);
+  expect(s.posts()).toHaveLength(1);
 });
 
 it("shows nothing to a member and asks nothing further", async () => {
@@ -126,10 +167,13 @@ it("saves many costs in one request, only after the question, and says what is l
   expect(s.posts().map(p => [p.path, p.body])).toEqual([["/spend/usage-reports/settlements", { version: "usage-report-settlements.v1", settlements: [
     { callId: "w0", costMicros: "250000", reason: "provider bill" }, { callId: "w2", costMicros: "0", reason: "provider bill" }] }]]);
   expect(s.root.textContent).toContain("Saved: 2 of 2. Still waiting: 1.");
-  expect(s.amount("w0").disabled).toBe(true);
-  expect(s.amount("w1").disabled).toBe(false);
+  // A cost typed wrongly can be corrected on the same row, together with a new one.
+  s.type("w0", "0.5");
   s.type("w1", "1"); s.save(); await s.confirm();
-  expect(s.root.textContent).toContain("No call is waiting any more.");
+  expect(s.root.textContent).toContain("Saved: 2 of 2. No call is waiting any more.");
+  expect(s.posts().slice(1).map(p => p.path)).toEqual(["/spend/usage-reports/settlements", "/spend/usage-reports/w0/correction"]);
+  expect(s.posts()[2].body).toMatchObject({ expectedCostMicros: "250000", costMicros: "500000" });
+  expect(s.root.textContent).toContain("Cost: $0.50");
 });
 
 it("sends nothing when one amount is wrong, and a change after the question takes the question back", async () => {

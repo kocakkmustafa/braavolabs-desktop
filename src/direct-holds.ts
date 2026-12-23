@@ -29,10 +29,19 @@ const REASONS: Record<string, HoldRefusal> = {
 };
 /** The provider refused before any output: nothing was billed. Every other failure may have been. */
 const NOT_BILLED = new Set([400, 401, 403, 404, 413, 422, 429]);
+/** A 400 about the output limit can come after tokens were made: not certain, so not cancelled. */
+const surelyFree = (error: unknown) => error instanceof DirectApiError && NOT_BILLED.has(error.status) &&
+  !(error.status === 400 && /output limit|max_(completion_|output_)?tokens/i.test(error.message));
+/** The model asked for, or a dated Claude snapshot of it: the same price. Any other name may cost more (the server's rule, spend-policy.md). */
+const samePrice = (asked: string, served?: string) => !served || served === asked || (asked.startsWith("claude-") && served.replace(/-\d{8}$/, "") === asked);
 
-/** The text for a server refusal of a paid call, when it is one of the two a person can act on. */
+/** The text for a server refusal of a paid chat call: nothing was sent. */
+const SERVER_CODES: Record<string, HoldRefusal> = {
+  SPEND_COMPANY_NEEDED: "company", SPEND_COMPANY_UNKNOWN: "company", SPEND_STOPPED: "budget", SPEND_HALTED: "budget",
+  SPEND_COST_WAITING: "waiting", SPEND_PRICE_UNKNOWN: "unpriced", SPEND_BUDGET_UNREADABLE: "unpriced", SPEND_COMPANY_INACTIVE: "unclear", SPEND_UNAVAILABLE: "unclear",
+};
 export const spendRefusal = (code: string | undefined): HoldRefusal | null =>
-  code === "SPEND_COMPANY_NEEDED" ? "company" : code === "SPEND_STOPPED" ? "budget" : null;
+  code !== undefined && Object.hasOwn(SERVER_CODES, code) ? SERVER_CODES[code] : null;
 
 export interface HeldCall {
   cfg: Config; companyId?: string; provider: DirectProvider; model: string; question: string;
@@ -79,7 +88,8 @@ export async function withSpendHold(c: HeldCall, send: (maxOutputTokens: number)
   const reserved = answer?.status === 201 && answer.body?.status === "reserved";
   const notNeeded = answer?.status === 200 && answer.body?.status === "not-required";
   // A server without this route (switched off there) answers a plain 404, without a status.
-  const off = answer?.status === 404 && typeof answer.body?.status !== "string";
+  // After a lost answer it says nothing: that reservation may exist.
+  const off = !lost && answer?.status === 404 && typeof answer.body?.status !== "string";
   if (c.signal?.aborted || !(reserved || notNeeded || off)) {
     if (lost || answer?.status === 201) await cancel();
     c.signal?.throwIfAborted();
@@ -88,21 +98,24 @@ export async function withSpendHold(c: HeldCall, send: (maxOutputTokens: number)
   }
   lost = false;
 
+  /** No budget yet: the call is still written down, unknown counts as unknown, so a budget set later this month knows it. */
+  const record = (model: string, usage?: DirectChatResult["usage"]) => report("/spend/usage-reports", { version: "client-usage-report.v1", callId,
+    route: "tenant-key", provider, model, inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null,
+    reportedAt: new Date().toISOString(), scope: { companyId: c.companyId } });
+
+  // From here on the bookkeeping runs beside the answer (`report` never throws): neither waits for it, and Stop cannot lose a paid answer to it.
   let result: DirectChatResult;
   try { result = await send(HELD_OUTPUT_TOKENS); }
   catch (error) {
     // Unknown cost (cut, timeout, 5xx): the reservation stays and the server counts it in full.
-    if (reserved && error instanceof DirectApiError && NOT_BILLED.has(error.status)) await cancel();
+    if (surelyFree(error)) { if (reserved) void cancel(); }
+    else if (notNeeded && c.companyId) void record(c.model);
     throw error;
   }
   const { usage } = result;
   // Another model answered: its price is not the reserved one, so the reservation stays too.
-  const same = !result.servedModel || result.servedModel === c.model || result.servedModel.startsWith(`${c.model}-`);
-  if (reserved) { if (usage && same) await close("settle", { hold, ...usage }); }
-  // No budget yet: the call is still written down, so one set later this month knows it.
-  else if (notNeeded && c.companyId) {
-    await report("/spend/usage-reports", { version: "client-usage-report.v1", callId, route: "tenant-key", provider, model: same ? c.model : result.servedModel,
-      inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null, reportedAt: new Date().toISOString(), scope: { companyId: c.companyId } });
-  }
+  const same = samePrice(c.model, result.servedModel);
+  if (reserved) { if (usage && same) void close("settle", { hold, ...usage }); }
+  else if (notNeeded && c.companyId) void record(same ? c.model : result.servedModel!, usage);
   return result;
 }

@@ -1178,7 +1178,7 @@
   "usageReport.rejected": "サーバーが受け付けませんでした。何も保存していません。",
   "usageReport.forbidden": "費用を保存できるのは管理者だけです。",
   "usageReport.none.waiting": "費用待ちの呼び出しはありません。",
-  "usageReport.none.known": "費用が確定した報告済みの呼び出しはありません。",
+  "usageReport.none.known": "費用が判明した報告済みの呼び出しはありません。",
   "usageReport.none.refused": "受け付けなかった報告はありません。",
   "usageReport.storedSince": "後で再送信され、算入されました。",
   "usageReport.refused.tenant-daily": "未算入: 組織の1日の上限に達していました。",

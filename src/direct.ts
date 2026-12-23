@@ -128,8 +128,8 @@ function usageOf(json: any): DirectChatResult["usage"] {
   const input = u?.prompt_tokens ?? (u?.input_tokens === undefined ? undefined
     : u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0));
   const output = u?.completion_tokens ?? u?.output_tokens;
-  // A prompt is never empty: zero input means the provider did not count.
-  return Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output >= 0 ? { inputTokens: input, outputTokens: output } : undefined;
+  // Neither a prompt nor an answer is empty: a zero means the provider did not count.
+  return Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output > 0 ? { inputTokens: input, outputTokens: output } : undefined;
 }
 
 /** Single-shot completion straight to `provider` using a locally stored BYOK key. */
@@ -150,7 +150,11 @@ export async function directChat(
         method: "POST", redirect: "error", headers: spec.headers(apiKey),
         body: JSON.stringify(spec.body(model, question, o.maxOutputTokens)), signal,
       });
-      const json = await boundedJson(res, signal);
+      // With a reservation the status of a refusal counts even when its body is no JSON (a proxy's page).
+      const json = await boundedJson(res, signal).catch(error => {
+        if (res.ok || !o.maxOutputTokens || signal.aborted) throw error;
+        return undefined;
+      });
       signal.throwIfAborted();
       if (!res.ok) {
         throw new DirectApiError(provider, res.status, safe(json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`));
