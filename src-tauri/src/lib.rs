@@ -6437,10 +6437,15 @@ impl computer_executor::Port for ExecutorPort {
     fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
         // Windows and Linux know a focus only for the app in front, so the app the person starts a step for
         // comes forward before its field is read. macOS reads it where it is.
+        // It waits for that app and for its answer about the field; other work goes on meanwhile.
         #[cfg(not(target_os = "macos"))]
-        if op != "scroll" && !computer::host::bring_forward(app) {
-            return Err(computer_review::NO_WINDOW);
-        }
+        return tokio::task::block_in_place(|| {
+            if op != "scroll" && !computer::host::bring_forward(app) {
+                return Err(computer_review::NO_WINDOW);
+            }
+            computer_review::place(app, op)
+        });
+        #[cfg(target_os = "macos")]
         computer_review::place(app, op)
     }
     // Private text: to the main window only, never to the menu bar window or the log.
@@ -6567,7 +6572,7 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
     // The account is the one signed in when the question was asked: a change since then ends it.
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
-    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "forget_computer")).await { return Ok(None); }
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, native_presentation::FORGET)).await { return Ok(None); }
     let out = executor.forget(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match &out { Ok(left) => ("success", format!("{left:?}")), Err(e) => ("error", (*e).to_string()) };

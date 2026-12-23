@@ -15,11 +15,19 @@ An app has no id of its own there. Its id is `win.` or `linux.`, the file name, 
 
 What is refused rather than done less safely:
 
-- Windows: a target with higher rights (UIPI drops the input and still reports success), the secure desktop, a field that UI Automation does not name.
-- X11: a locked screen, or any program that holds the keyboard or the pointer; a program in a container of its own (Flatpak, Snap); a covered window while there is no compositor; a field that AT-SPI does not name; an input method; a character the active layout has no key for; Caps Lock or any key that is held down.
+- Windows: a target with higher rights (UIPI drops the input and still reports success), the secure desktop, a field that UI Automation does not name or does not say "no password" about; a window that hangs; a window Windows stretches because its program does not know the scale of the screen; an input method; Caps Lock before a shortcut without Ctrl or Alt; a console window.
+- X11: a locked screen, or any program that holds the keyboard or the pointer; a program in a container of its own (Flatpak, Snap); a covered window that gives no picture of its own; a window with a window of another program inside it; a server on another machine, and Xwayland; a field that AT-SPI does not name; an input method; a character the active layout has no key for; Caps Lock or any key that is held down.
 - Both: password fields, and work in the background. Neither system gives keys to a window that is not in front.
 - Wayland: everything. It tells a program neither which window is in front nor where a window is, so an approval could not be held to its window. The RemoteDesktop portal does not change that: it sends input to a place on the screen or to whatever has the keyboard. The pane says that an X11 (Xorg) session is needed.
 
-On X11 the last look and the input happen while the server is held (`GrabServer`), so nothing comes between them.
+On X11 the last look and the input happen while the server is held (`GrabServer`), so nothing comes between them: the window, its place, the program behind it and the key that gives a character are read again there. Windows has no such hold. There the window in front, the field and the pointer are read again just before each input, and a program that takes the front in the moment after that look still gets it.
+
+Known limits, for whoever turns the switch on:
+
+- A move of the focus from one field to another inside the same approved window, after the last look, is not seen on X11.
+- On X11 a second keyboard with another layout can give the test device another layout than the one that was read.
+- An app is known by the path of its program. A copy of a blocked program under another name is not recognized, and a hostile program that already runs as the same person is outside what a driver can hold back.
+- Without logind (`org.freedesktop.login1`) a lock that holds neither the keyboard nor the pointer is not seen on Linux.
+- An input method that Windows does not report for this process is judged by the keyboard layout alone.
 
 Tests: `cargo test` covers the rules on every system. `scripts/x11-live-test.sh` runs the X11 driver against Xvfb, openbox and a GTK window; the job `linux-rust` starts it.

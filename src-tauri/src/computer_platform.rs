@@ -233,9 +233,9 @@ mod tests {
 
     #[test]
     fn only_macos_is_on_without_the_build_switch() {
-        if option_env!("BRAAVO_BIL10_DRIVER").is_none() {
-            assert_eq!(enabled(), cfg!(target_os = "macos"));
-        }
+        let switched = option_env!("BRAAVO_BIL10_DRIVER") == Some("1");
+        assert!(enabled() || !cfg!(target_os = "macos"));
+        assert!(!enabled() || cfg!(target_os = "macos") || switched);
     }
 
     #[test]

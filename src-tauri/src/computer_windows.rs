@@ -14,12 +14,12 @@ use super::{authorize_point, pick_window, ScreenRect, WindowInfo};
 use crate::computer_keys::Press;
 use crate::computer_review::Element;
 use std::time::{Duration, Instant};
-use windows::core::{BOOL, PWSTR};
+use windows::core::{Interface, BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HDC, HMONITOR,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
@@ -34,7 +34,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, GetKeyState, MapVirtualKeyExW, MAPVK_VK_TO_CHAR,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::Ime::ImmIsIME;
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE, TF_PROFILETYPE_INPUTPROCESSOR,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, SM_SWAPBUTTON, SW_RESTORE, WDA_NONE,
@@ -400,9 +404,18 @@ pub fn supervised_frame(id: u32) -> Option<Vec<u8>> {
     picture.recv_timeout(Duration::from_secs(5)).ok().flatten()
 }
 
+/// Windows enlarges the window of a program that does not know this screen's scale. Its picture then has
+/// another size than the window on the screen, and a point in it is another point there.
+fn stretched(window: HWND) -> bool {
+    let (mut x, mut y) = (0u32, 0u32);
+    // SAFETY: plain questions about a window and its screen; the numbers live through the call.
+    let (own, screen) = unsafe { (GetDpiForWindow(window), GetDpiForMonitor(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y)) };
+    screen.is_err() || own != x
+}
+
 fn frame(id: u32) -> Option<Vec<u8>> {
     // SAFETY: a plain question about a window.
-    if id == 0 || !screen_granted() || unsafe { IsHungAppWindow(hwnd(id)) }.as_bool() {
+    if id == 0 || !screen_granted() || unsafe { IsHungAppWindow(hwnd(id)) }.as_bool() || stretched(hwnd(id)) {
         return None;
     }
     let win = info(hwnd(id)).filter(|w| w.sharing != 0)?;
@@ -505,8 +518,17 @@ fn send(events: &[INPUT]) -> Result<(), String> {
     if sent as usize == events.len() {
         return Ok(());
     }
-    // What went down comes up again.
-    for event in events.iter().take(sent as usize).rev() {
+    for up in releases(&events[..(sent as usize).min(events.len())]) {
+        // SAFETY: one whole INPUT value and its size.
+        unsafe { SendInput(&[up], size_of::<INPUT>() as i32) };
+    }
+    Err("Windows did not take the input".into())
+}
+
+/// What went down and has not come up again, last one first.
+fn releases(sent: &[INPUT]) -> Vec<INPUT> {
+    let mut out: Vec<INPUT> = Vec::new();
+    for event in sent.iter().rev() {
         let mut up = *event;
         // SAFETY: the type says which part of the union is set.
         unsafe {
@@ -519,10 +541,10 @@ fn send(events: &[INPUT]) -> Result<(), String> {
             } else {
                 continue;
             }
-            SendInput(&[up], size_of::<INPUT>() as i32);
         }
+        out.push(up);
     }
-    Err("Windows did not take the input".into())
+    out
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, amount: i32) -> INPUT {
@@ -614,12 +636,26 @@ pub fn scroll(_app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -
 
 // ── keyboard layout ─────────────────────────────────────────────────────────
 
+/// A text service (the newer kind of input method, Vietnamese Telex for one) is the active keyboard.
+/// ImmIsIME does not name those. A system that does not answer is judged by the layout alone.
+fn text_service() -> bool {
+    let _com = Com::start();
+    let mut active = TF_INPUTPROCESSORPROFILE::default();
+    // SAFETY: COM is started on this thread and the answer lives through the call.
+    let asked = unsafe {
+        CoCreateInstance::<_, ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
+            .and_then(|p| p.cast::<ITfInputProcessorProfileMgr>())
+            .and_then(|p| p.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active))
+    };
+    asked.is_ok() && active.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+}
+
 /// The layout of the window in front; None when an input method is on top of it.
 fn layout() -> Option<HKL> {
     // SAFETY: plain questions; the thread is the one of the window in front.
     unsafe {
         let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
-        (!layout.is_invalid() && !ImmIsIME(layout).as_bool()).then_some(layout)
+        (!layout.is_invalid() && !ImmIsIME(layout).as_bool() && !text_service()).then_some(layout)
     }
 }
 pub fn plain_layout() -> bool {
@@ -628,10 +664,12 @@ pub fn plain_layout() -> bool {
 
 /// The key that gives `c` with no modifier in the layout that is active now.
 pub fn key_for(c: char) -> Option<u16> {
+    key_in(layout()?, c)
+}
+fn key_in(layout: HKL, c: char) -> Option<u16> {
     let mut units = [0u16; 2];
     let [unit] = c.encode_utf16(&mut units) else { return None };
     // SAFETY: a character and a layout.
-    let layout = layout()?;
     let found = unsafe { VkKeyScanExW(*unit, layout) };
     // A dead key writes nothing by itself and changes the next letter.
     if unsafe { MapVirtualKeyExW(found as u32 & 0xFF, MAPVK_VK_TO_CHAR, Some(layout)) } & 0x8000_0000 != 0 {
@@ -639,4 +677,68 @@ pub fn key_for(c: char) -> Option<u16> {
     }
     // The high byte names the modifiers it needs; -1 is no key at all.
     (found >> 8 == 0).then_some(found as u16 & 0xFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{LoadKeyboardLayoutW, KLF_NOTELLSHELL};
+
+    fn kind(i: &INPUT) -> (u16, bool) {
+        // SAFETY: only keyboard events are asked.
+        unsafe { (i.Anonymous.ki.wVk.0, i.Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP)) }
+    }
+
+    #[test]
+    fn half_a_key_combination_is_let_go_in_reverse() {
+        let down = |vk| keyboard(vk, 0, KEYBD_EVENT_FLAGS(0));
+        let sent = [down(0x11), down(0x10), down(0x53)];
+        assert_eq!(releases(&sent).iter().map(kind).collect::<Vec<_>>(), [(0x53, true), (0x10, true), (0x11, true)]);
+        assert!(releases(&[]).is_empty());
+    }
+
+    #[test]
+    fn half_a_click_lets_the_same_button_go() {
+        for (down, up) in [(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP), (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)] {
+            let out = releases(&[mouse(down, 0)]);
+            // SAFETY: a mouse event.
+            assert!(out.len() == 1 && unsafe { out[0].Anonymous.mi.dwFlags } == up);
+        }
+        assert!(releases(&[mouse(MOUSEEVENTF_WHEEL, 120)]).is_empty());
+    }
+
+    #[test]
+    fn a_window_id_names_the_same_window_again() {
+        for id in [1u32, 0x0001_0a2c, 0xFFFF_FFFE] {
+            assert_eq!(id_of(hwnd(id)), id);
+        }
+    }
+
+    #[test]
+    fn this_process_has_a_name_and_takes_its_own_input() {
+        let me = std::process::id();
+        let (id, name) = app_of(me).unwrap();
+        assert!(!id.is_empty() && !name.is_empty());
+        assert!(reachable(me as i32).is_ok());
+        assert!(reachable(0).is_err(), "a process Windows does not open");
+        assert!(app_of(0).is_none());
+    }
+
+    #[test]
+    fn a_window_that_does_not_exist_gives_nothing() {
+        assert!(info(hwnd(0)).is_none() && supervised_frame(0).is_none() && window_title(0).is_empty());
+        assert!(stretched(hwnd(0)), "unknown is no");
+    }
+
+    #[test]
+    fn a_key_is_named_only_when_it_writes_the_character_alone() {
+        // SAFETY: names of layouts that come with Windows.
+        let (plain, dead) = unsafe { (LoadKeyboardLayoutW(w!("00000409"), KLF_NOTELLSHELL).unwrap(), LoadKeyboardLayoutW(w!("00020409"), KLF_NOTELLSHELL).unwrap()) };
+        assert_eq!(key_in(plain, 'a'), Some(0x41));
+        assert_eq!(key_in(plain, 'A'), None, "it needs Shift");
+        assert_eq!(key_in(plain, '\u{4e2d}'), None, "no key at all");
+        assert_eq!(key_in(plain, '\''), Some(0xDE));
+        assert_eq!(key_in(dead, '\''), None, "it waits for the next letter there");
+    }
 }
