@@ -6308,6 +6308,7 @@ pub fn run() {
         .manage(api.browser.clone())
         .manage(api.computer.clone())
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
@@ -6354,6 +6355,9 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_ask,
+            site_read::site_read_claim,
+            site_read::site_read_decide,
             site_read::site_read_document,
             site_read::site_read_page,
             site_read::site_read_revoke,

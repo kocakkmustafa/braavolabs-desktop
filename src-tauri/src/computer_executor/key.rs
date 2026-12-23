@@ -51,6 +51,13 @@ impl Identity {
         let signature = self.pair.sign(&ring::rand::SystemRandom::new(), self.text(op, fields).as_bytes()).ok()?;
         Some(URL_SAFE_NO_PAD.encode(signature))
     }
+    /// The proof that the person approved `approval` on this computer (platform `decision-client.ts`).
+    /// Its own domain: it can stand for no executor request, and no executor request for it.
+    pub fn decision_client(&self, approval: &str, action_hash: &str, at_ms: u64) -> Option<Value> {
+        let text = json!(["braavo.decision-client", 1, "ES256", "decide", self.owner.tenant_id, self.owner.user_id, approval, action_hash, "APPROVED", "desktop", self.computer_id, self.key_id, at_ms]).to_string();
+        let signature = self.pair.sign(&ring::rand::SystemRandom::new(), text.as_bytes()).ok()?;
+        Some(json!({ "channel": "desktop", "computerId": self.computer_id, "keyId": self.key_id, "issuedAtMs": at_ms, "signature": URL_SAFE_NO_PAD.encode(signature) }))
+    }
     /// Whether [`Identity::sign`] of this key made `signature`.
     pub fn signed(&self, op: &str, fields: &[Value], signature: &str) -> bool {
         let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else { return false };
