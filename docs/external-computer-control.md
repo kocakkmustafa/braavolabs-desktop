@@ -74,8 +74,8 @@ computer effect flag is on too. An external action that is not such a step canno
 - Fresh (60 s, at most 5 s in the future) and one-shot request id. A refused request still burns its id;
   a full id set refuses instead of evicting.
 - The user's live session (same id) and an app on the user's allow list.
-- One request at a time and 30 a minute for a program, 120 s for the answer. After a refusal, a timeout or a
-  blocked app that program waits 10 s. A wrong key costs 1 s. At most four connections (one more is closed
+- One request at a time and 30 a minute for a program, 120 s for the answer. After a refusal, a timeout, a
+  hang-up or a blocked app that program waits 10 s. A wrong key costs 1 s. At most four connections (one more is closed
   without an answer) and 16 programs.
 - An external screenshot never opens the session's read grant, and an external input needs that program's own
   latest screenshot. The host takes the picture again right before the input; it must be the same. For keys and

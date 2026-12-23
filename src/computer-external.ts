@@ -221,7 +221,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
       });
       const out = await Promise.race([governedComputer(act, app, session, gate, driver), over]).finally(() => clearTimeout(timer));
       if (!out.ok) {
-        if (!gone.aborted) pauseUntil.set(who, deps.now() + COOLDOWN_MS);
+        pauseUntil.set(who, deps.now() + COOLDOWN_MS);
         const blocked = /cannot be controlled|Braavo browser|finance or identity|never sent|needs the target app/.test(out.reason);
         return refuse(req.requestId, blocked ? "blocked" : "denied", out.reason, who);
       }

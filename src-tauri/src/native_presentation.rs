@@ -28,6 +28,8 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
         "external_request" => Some(["Request from outside this app, not from your own computer-control pane.", "İstek bu uygulamanın dışından geliyor, kendi bilgisayar kontrolü panelinizden değil.", "La solicitud viene de fuera de esta app, no de tu propio panel de control del equipo.", "O pedido vem de fora deste app, não do seu próprio painel de controle do computador.", "Die Anfrage kommt von außerhalb dieser App, nicht aus Ihrem eigenen Bereich für die Computersteuerung.", "La demande vient de l’extérieur de cette app, pas de votre propre panneau de contrôle de l’ordinateur.", "このリクエストはアプリの外部からのもので、ご自身のコンピューター操作パネルからではありません。", "هذا الطلب من خارج التطبيق، وليس من لوحة التحكم في الحاسوب الخاصة بك.", "La richiesta arriva dall’esterno di questa app, non dal tuo pannello di controllo del computer.", "이 요청은 앱 외부에서 온 것이며, 사용자의 컴퓨터 제어 패널에서 온 것이 아닙니다.", "Permintaan ini berasal dari luar aplikasi, bukan dari panel kontrol komputer Anda sendiri.", "Żądanie pochodzi spoza tej aplikacji, a nie z Twojego panelu sterowania komputerem.", "यह अनुरोध इस ऐप के बाहर से आया है, आपके अपने कंप्यूटर नियंत्रण पैनल से नहीं।", "此请求来自应用外部，而不是来自您自己的电脑控制面板。"]),
         "external_read_once" => Some(["This approval covers one screenshot only.", "Bu onay yalnızca tek bir ekran görüntüsü içindir.", "Esta aprobación cubre solo una captura de pantalla.", "Esta aprovação vale para apenas uma captura de tela.", "Diese Zustimmung gilt nur für einen einzigen Screenshot.", "Cette approbation couvre une seule capture d’écran.", "この承認は 1 回のスクリーンショットのみに有効です。", "تسري هذه الموافقة على لقطة شاشة واحدة فقط.", "Questa approvazione vale per una sola schermata.", "이 승인은 스크린샷 한 장에만 적용됩니다.", "Persetujuan ini hanya berlaku untuk satu tangkapan layar.", "Ta zgoda obejmuje tylko jeden zrzut ekranu.", "यह अनुमोदन केवल एक स्क्रीनशॉट के लिए है।", "此批准仅适用于一张截图。"]),
         "Claimed source" => Some(["Claimed source", "Beyan edilen kaynak", "Origen declarado", "Origem declarada", "Angegebene Quelle", "Source déclarée", "申告された送信元", "المصدر المُعلن", "Origine dichiarata", "주장된 출처", "Sumber yang diklaim", "Deklarowane źródło", "बताया गया स्रोत", "声称的来源"]),
+        "window_unnamed" => Some(["The app gives this window no name.", "Uygulama bu pencereye bir ad vermiyor.", "La app no da nombre a esta ventana.", "O app não dá nome a esta janela.", "Die App gibt diesem Fenster keinen Namen.", "L’app ne donne pas de nom à cette fenêtre.", "アプリはこのウインドウの名前を示していません。", "لا يعطي التطبيق اسمًا لهذه النافذة.", "L’app non dà un nome a questa finestra.", "앱이 이 창의 이름을 알려 주지 않습니다.", "Aplikasi tidak memberi nama jendela ini.", "Aplikacja nie podaje nazwy tego okna.", "ऐप इस विंडो का नाम नहीं बताता।", "应用没有给出此窗口的名称。"]),
+        "field_unnamed" => Some(["The app gives this field no name.", "Uygulama bu alana bir ad vermiyor.", "La app no da nombre a este campo.", "O app não dá nome a este campo.", "Die App gibt diesem Feld keinen Namen.", "L’app ne donne pas de nom à ce champ.", "アプリはこの入力欄の名前を示していません。", "لا يعطي التطبيق اسمًا لهذا الحقل.", "L’app non dà un nome a questo campo.", "앱이 이 입력란의 이름을 알려 주지 않습니다.", "Aplikasi tidak memberi nama kolom ini.", "Aplikacja nie podaje nazwy tego pola.", "ऐप इस फ़ील्ड का नाम नहीं बताता।", "应用没有给出此输入框的名称。"]),
         "Window" => Some(["Window", "Pencere", "Ventana", "Janela", "Fenster", "Fenêtre", "ウインドウ", "النافذة", "Finestra", "창", "Jendela", "Okno", "विंडो", "窗口"]),
         "Field" => Some(["Field", "Alan", "Campo", "Campo", "Feld", "Champ", "入力欄", "الحقل", "Campo", "입력란", "Kolom", "Pole", "फ़ील्ड", "输入框"]),
         _ => None,
@@ -36,7 +38,7 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
 }
 pub fn body(locale: &str, enforced: &str) -> String {
     enforced.lines().map(|line| {
-        if let Some(key) = ["mcp_scope", "external_request", "external_read_once"].into_iter().find(|key| line == message("en", key)) {
+        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "window_unnamed", "field_unnamed"].into_iter().find(|key| line == message("en", key)) {
             return message(locale, key).to_string();
         }
         if let Some((label, value)) = line.split_once(": ") {
@@ -66,6 +68,13 @@ pub fn body(locale: &str, enforced: &str) -> String {
             assert_eq!(out.lines().count(), 3);
             assert!(out.lines().nth(1).unwrap().ends_with(": SDK / Allow: x"), "{out}");
             assert!(out.lines().all(|line| seen.insert(line.to_string())), "{locale} repeats another locale: {out}");
+        }
+    }
+    #[test] fn a_place_without_a_name_is_said_in_every_locale() {
+        for key in ["window_unnamed", "field_unnamed"] {
+            let all: std::collections::HashSet<_> = LOCALES.iter().map(|locale| body(locale, message("en", key))).collect();
+            assert_eq!(all.len(), LOCALES.len());
+            assert!(!all.contains(key));
         }
     }
     #[test] fn the_question_before_forgetting_is_asked_in_every_locale() {

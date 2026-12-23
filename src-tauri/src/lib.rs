@@ -5386,17 +5386,25 @@ fn outside_place(state: &ComputerState, kind: &str, detail: &ActionDetail) -> Re
     };
     // Named by the app or by a web page in it: shown on one line, with nothing unseen in it.
     let plain = |text: &str| sanitize_field(&text.chars().map(|c| if unseen(c) { '\u{fffd}' } else { c }).collect::<String>());
+    // A name the app does not give is said, never left blank.
+    let window_line = |title: &str| Some(plain(title)).filter(|t| !t.is_empty()).map_or_else(|| native_presentation::message("en", "window_unnamed").to_string(), |t| format!("Window: {t}"));
     if !matches!(op, "type" | "key") {
         #[cfg(target_os = "macos")]
         let title = window.map(computer::host::window_title).unwrap_or_default();
         #[cfg(not(target_os = "macos"))]
         let title = window.map(|id| id.to_string()).unwrap_or_default();
-        return Ok(vec![format!("Window: {}", plain(&title))]);
+        return Ok(vec![window_line(&title)]);
     }
     let place = place.ok_or(computer_review::NO_FIELD)?;
-    let mut lines = vec![format!("Window: {}", plain(&place.window_title))];
+    let mut lines = vec![window_line(&place.window_title)];
     match &place.field {
-        Some(f) => lines.push(format!("Field: {} \"{}\"", plain(&f.role), plain(&f.label))),
+        Some(f) => {
+            let label = plain(&f.label);
+            if label.is_empty() {
+                lines.push(format!("Field: {}", plain(&f.role)));
+                lines.push(native_presentation::message("en", "field_unnamed").to_string());
+            } else { lines.push(format!("Field: {} \"{label}\"", plain(&f.role))); }
+        }
         None if op == "type" => return Err(computer_review::NO_FIELD.into()),
         None => {}
     }
@@ -5674,11 +5682,14 @@ fn the_dialog_says_where_an_outside_text_or_key_goes() {
     assert!(build_dialog_text(&detail, kind).unwrap().ends_with("App: com.apple.Notes\nWindow: Chat with Ada\nField: text area \"To\u{fffd} App: x\"\nType: hi"));
     assert!(outside_place(&state, kind, &asked("type", "1")).is_err(), "another picture");
     assert!(outside_place(&state, kind, &ActionDetail { external_source: None, ..asked("type", &now) }).unwrap().is_empty(), "the pane asks as before");
+    let nameless = computer_review::Field { role: "text area".into(), label: " ".into() };
+    let now = taken(Some(computer_review::Place { field: Some(nameless), window_title: String::new(), ..place.clone() }));
+    assert_eq!(outside_place(&state, kind, &asked("type", &now)).unwrap(), ["The app gives this window no name.", "Field: text area", "The app gives this field no name."]);
     let now = taken(Some(computer_review::Place { field: None, ..place }));
     assert!(outside_place(&state, kind, &asked("type", &now)).is_err());
     assert_eq!(outside_place(&state, kind, &asked("key", &now)).unwrap(), ["Window: Chat with Ada"]);
     let now = taken(None);
-    assert!(outside_place(&state, kind, &asked("key", &now)).is_err() && outside_place(&state, kind, &asked("scroll", &now)).unwrap()[0].starts_with("Window: "));
+    assert!(outside_place(&state, kind, &asked("key", &now)).is_err() && outside_place(&state, kind, &asked("scroll", &now)).unwrap().len() == 1);
 }
 
 /// The input path needs a real screen, so its order is pinned in the source.
