@@ -225,12 +225,12 @@ mod mac {
                 Deliver::Hid => host::click(x, y, kind, current),
                 Deliver::Pid(bg) => bg.act(act, || {
                     current()?;
-                    // Still the same element under the point, asked after everything else.
+                    // Still the same element under the point.
                     match act {
                         Some(Act::Press { on, .. }) if Ax::app(bg.pid).and_then(|app| app.at(x, y)).as_ref() == Some(on) => Ok(()),
                         _ => Err("target moved".into()),
                     }
-                }),
+                }, &current),
             }
         }
 
@@ -255,14 +255,14 @@ mod mac {
         pub fn key(&self, press: crate::computer_keys::Press, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
                 Deliver::Hid => host::key(press),
-                Deliver::Pid(bg) => bg.act(act, current),
+                Deliver::Pid(bg) => bg.act(act, || Ok(()), current),
             }
         }
 
         pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
                 Deliver::Hid => host::scroll(x, y, dx, dy),
-                Deliver::Pid(bg) => bg.act(act, current),
+                Deliver::Pid(bg) => bg.act(act, || Ok(()), current),
             }
         }
 
@@ -319,14 +319,16 @@ mod mac {
             })
         }
 
-        /// One action of an element that is ready, and its result read back. `current` is the last check
-        /// before it. Whether the app took the focus is asked before the result counts.
-        fn act(&self, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        /// One action of an element that is ready, and its result read back. `last` is asked directly before
+        /// it, after all that waits for the app. Whether the app took the focus is asked before the result counts.
+        fn act(&self, act: Option<&Ready>, first: impl Fn() -> Result<(), String>, last: impl Fn() -> Result<(), String>) -> Result<(), String> {
             let act = act.ok_or(NOT_BEHIND)?;
-            current()?;
+            first()?;
             // The focus is watched during the whole reading: the person may take it back before the end.
             let watch = || { pause(); let _ = self.guarded(|| ()); };
-            self.guarded(|| computer_act::perform(act, &watch))?.map_err(String::from)
+            // Also when the person went to the app meanwhile, nothing is done there any more.
+            let last = || { self.guarded(|| ())?; last() };
+            self.guarded(|| computer_act::perform(act, &last, &watch))?
         }
 
         /// Nothing goes to an app that took the focus in this session, and one that takes it now ends it.

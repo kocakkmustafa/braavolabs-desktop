@@ -143,6 +143,10 @@ describe("governedComputer", () => {
     const rust = (name: string) => readFileSync(join(__dirname, `../../src-tauri/src/${name}.rs`), "utf8");
     expect(rust("computer_review")).toContain(`pub const NOT_BEHIND: &str = "${NOT_BEHIND}";`);
     expect(rust("computer_act")).toContain(`pub const UNSEEN: &str = "${UNSEEN}";`);
+    // The pane reads "not known" out of these words.
+    const taken = "took focus during a background action";
+    expect(rust("computer_focus").split(taken)).toHaveLength(3);
+    expect(readFileSync(join(__dirname, "../computer-pane.ts"), "utf8")).toContain(`why.includes("${taken}")`);
     expect(rust("computer_act")).toContain('pub const SELECT_ALL: &str = "cmd+a";');
     expect(rust("computer_focus")).toContain('"key" => value == Some(crate::computer_act::SELECT_ALL)');
     expect(rust("computer_focus")).toContain('matches!(op, "type" | "screenshot" | "look" | "click" | "scroll")');

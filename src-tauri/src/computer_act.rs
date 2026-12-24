@@ -31,8 +31,6 @@ pub trait Element: Clone {
     fn says(&self) -> Vec<Option<String>>;
     /// The app itself answers that this element does not exist any more. No answer is not that.
     fn gone(&self) -> bool;
-    /// How many windows its app has.
-    fn windows(&self) -> Option<usize>;
     /// The scroll bar of a scroll area: down (true) or across. Only one whose value can be set.
     fn bar(&self, down: bool) -> Option<Self>;
     fn value(&self) -> Option<f64>;
@@ -54,18 +52,18 @@ pub struct Reach {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
+    // Only the element itself. A window of the app can open or close, or leave with its Space, without the press.
     says: Vec<Option<String>>,
-    windows: Option<usize>,
 }
 
 impl Seen {
     fn of<E: Element>(e: &E) -> Self {
-        Seen { says: e.says(), windows: e.windows() }
+        Seen { says: e.says() }
     }
     /// Only two answers that differ are a change. An app that stops answering has not changed.
     fn differs(&self, now: &Seen) -> bool {
         let two = |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if a != b);
-        self.says.iter().zip(&now.says).any(|(a, b)| two(a, b)) || matches!((self.windows, now.windows), (Some(a), Some(b)) if a != b)
+        self.says.iter().zip(&now.says).any(|(a, b)| two(a, b))
     }
 }
 
@@ -81,7 +79,7 @@ pub enum Act<E> {
 const READS: u32 = 10;
 /// Rounding of the app, in points. A shorter scroll could not be told from none.
 const NEAR: f64 = 2.0;
-/// The end of the reading, however slowly the app answers.
+/// No new reading begins after this. One reading of an app that hangs can last some seconds more.
 const READ_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `at`: the element under the approved point. `focused`: the one with the keyboard in this app.
@@ -91,10 +89,12 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
         "click" => {
             let on = at().filter(Element::can_press).ok_or(NOT_BEHIND)?;
             // Watched as long as the result will be: when it changes by itself, no change proves anything.
+            let end = std::time::Instant::now() + READ_FOR;
             let before = Seen::of(&on);
             for _ in 0..READS {
                 pause();
-                if on.gone() || before.differs(&Seen::of(&on)) { return Err(NOT_BEHIND); }
+                // An app this slow could not be read back either.
+                if on.gone() || before.differs(&Seen::of(&on)) || std::time::Instant::now() >= end { return Err(NOT_BEHIND); }
             }
             Ok(Act::Press { on, before })
         }
@@ -130,8 +130,9 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
     }
 }
 
-/// Acts once, then reads back. Never acts a second time.
-pub fn perform<E: Element>(act: &Act<E>, pause: &dyn Fn()) -> Result<(), &'static str> {
+/// Acts once, then reads back. Never acts a second time. `last` (Stop, permission, time) is asked directly
+/// before the act, after everything that waits for the app.
+pub fn perform<E: Element, X: From<&'static str>>(act: &Act<E>, last: &dyn Fn() -> Result<(), X>, pause: &dyn Fn()) -> Result<(), X> {
     let seen = |look: &dyn Fn() -> bool| {
         let end = std::time::Instant::now() + READ_FOR;
         for _ in 0..READS {
@@ -139,21 +140,25 @@ pub fn perform<E: Element>(act: &Act<E>, pause: &dyn Fn()) -> Result<(), &'stati
             if look() { return Ok(()); }
             if std::time::Instant::now() >= end { break; }
         }
-        Err(UNSEEN)
+        Err(UNSEEN.into())
     };
     match act {
         Act::Press { on, before } => {
             // Gone or changed before the press: neither would be its doing.
-            if on.gone() || before.differs(&Seen::of(on)) || !on.press() { return Err(UNSEEN); }
+            if on.gone() || before.differs(&Seen::of(on)) { return Err(UNSEEN.into()); }
+            last()?;
+            if !on.press() { return Err(UNSEEN.into()); }
             seen(&|| on.gone() || before.differs(&Seen::of(on)))
         }
         Act::Scroll { area, bar, down, to, before, by } => {
+            last()?;
             bar.set_value(*to);
             // The bar can say anything; the content has to have moved, and as far as it was approved. A
             // header or a bar beside the content makes a small difference.
             seen(&|| area.reach(*down).is_some_and(|now| ((before.at - now.at) - by).abs() <= NEAR.max(by.abs() * 0.05)))
         }
         Act::SelectAll { field, length } => {
+            last()?;
             field.select(*length);
             seen(&|| field.selection().is_some_and(|(n, is)| n > 0 && is == (0, n)))
         }
@@ -301,9 +306,6 @@ pub mod mac {
             }).collect()
         }
         fn gone(&self) -> bool { matches!(self.read("AXRole"), Err(GONE)) }
-        fn windows(&self) -> Option<usize> {
-            Ax { el: self.app.clone(), app: self.app.clone() }.array("AXWindows").map(|w| w.len() as usize)
-        }
         fn bar(&self, down: bool) -> Option<Self> {
             self.element(if down { "AXVerticalScrollBar" } else { "AXHorizontalScrollBar" }).filter(|b| b.settable("AXValue"))
         }
@@ -343,12 +345,12 @@ mod tests {
     /// An app with one element in one scroll area. `works`: what is asked for really happens.
     #[derive(Debug)]
     struct App { works: bool, pressable: bool, says: Vec<Option<String>>, after: Vec<Option<String>>, gone: bool, vanishes: bool, rejects: bool, web: bool, silent: bool, ticks: bool,
-        windows: usize, opens: bool, bar: Option<f64>, moves: f64, content: f64, at: f64, text: isize, selected: (isize, isize), role: &'static str, acts: u32, reads: u32 }
+        bar: Option<f64>, moves: f64, content: f64, at: f64, text: isize, selected: (isize, isize), role: &'static str, acts: u32, reads: u32 }
 
     impl Default for App {
         fn default() -> Self {
             App { works: true, pressable: true, says: vec![Some("0".into()), Some("Wrap lines".into())], after: vec![Some("1".into()), Some("Wrap lines".into())], gone: false, vanishes: false, rejects: false, web: false,
-                silent: false, ticks: false, windows: 1, opens: false, bar: Some(0.0), moves: 1.0, content: 1200.0, at: 0.0, text: 12, selected: (3, 0), role: "AXTextArea", acts: 0, reads: 0 }
+                silent: false, ticks: false, bar: Some(0.0), moves: 1.0, content: 1200.0, at: 0.0, text: 12, selected: (3, 0), role: "AXTextArea", acts: 0, reads: 0 }
         }
     }
 
@@ -363,7 +365,7 @@ mod tests {
             let mut a = self.0.borrow_mut();
             a.acts += 1;
             if a.rejects { a.gone = true; return false; }
-            if a.works { a.says = a.after.clone(); a.gone = a.vanishes; if a.opens { a.windows += 1; } }
+            if a.works { a.says = a.after.clone(); a.gone = a.vanishes; }
             true
         }
         fn says(&self) -> Vec<Option<String>> {
@@ -374,7 +376,6 @@ mod tests {
             a.says.clone()
         }
         fn gone(&self) -> bool { self.0.borrow().gone }
-        fn windows(&self) -> Option<usize> { let a = self.0.borrow(); (!(a.silent && a.acts > 0)).then_some(a.windows) }
         fn bar(&self, down: bool) -> Option<Self> { (down && self.0.borrow().bar.is_some()).then(|| Fake(self.0.clone(), "bar")) }
         fn value(&self) -> Option<f64> { self.0.borrow().bar }
         fn set_value(&self, to: f64) -> bool {
@@ -393,7 +394,7 @@ mod tests {
         let e = Fake(Rc::new(RefCell::new(app)), "element");
         let act = ready(op, value, || Some(e.clone()), || Some(e.clone()), &|| {});
         assert_eq!(e.0.borrow().acts, 0, "nothing is done while looking");
-        let end = act.and_then(|a| perform(&a, &|| {}));
+        let end = act.and_then(|a| perform(&a, &|| Ok(()), &|| {}));
         let acts = e.0.borrow().acts;
         (end, acts, e)
     }
@@ -401,7 +402,7 @@ mod tests {
     #[test]
     fn a_change_that_was_seen_is_done_and_it_is_done_once() {
         let same = || App::default().says;
-        for app in [App::default(), App { after: same(), vanishes: true, ..App::default() }, App { after: same(), opens: true, ..App::default() }] {
+        for app in [App::default(), App { after: same(), vanishes: true, ..App::default() }] {
             let (end, acts, _) = go(app, "click", None);
             assert_eq!((end, acts), (Ok(()), 1));
         }
@@ -430,9 +431,20 @@ mod tests {
         let e = Fake(Rc::new(RefCell::new(App::default())), "element");
         let act = ready("click", None, || Some(e.clone()), || None, &|| {}).unwrap();
         e.0.borrow_mut().gone = true;
-        assert_eq!((perform(&act, &|| {}), e.0.borrow().acts), (Err(UNSEEN), 0));
+        assert_eq!((perform(&act, &|| Ok(()), &|| {}), e.0.borrow().acts), (Err(UNSEEN), 0));
         // Moved, but not as far as the person approved.
         assert_eq!(go(App { moves: 0.5, ..App::default() }, "scroll", Some("0,300")).0, Err(UNSEEN));
+    }
+
+    #[test]
+    fn a_stop_while_the_app_was_asked_comes_before_the_act() {
+        for (op, value) in [("click", None), ("scroll", Some("0,300")), ("key", Some(SELECT_ALL))] {
+            let e = Fake(Rc::new(RefCell::new(App::default())), "element");
+            let act = ready(op, value, || Some(e.clone()), || Some(e.clone()), &|| {}).unwrap();
+            let looked = e.0.borrow().reads;
+            let last = || { assert!(op != "click" || e.0.borrow().reads > looked, "the last question comes after the reading"); Err("stopped") };
+            assert_eq!((perform(&act, &last, &|| {}), e.0.borrow().acts), (Err("stopped"), 0), "{op}");
+        }
     }
 
     #[test]
