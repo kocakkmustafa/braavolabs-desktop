@@ -103,23 +103,32 @@ jobs:
           workspaces: src-tauri
       - name: cargo clippy (Linux cfg)
         id: clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        shell: bash
+        run: cargo clippy --color never --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/cargo-clippy.log"
         working-directory: src-tauri
       - name: Test Linux host code
         shell: bash
-        run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+        run: cargo test --color never --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
         working-directory: src-tauri
       - name: Rust test count floor (BRA-549)
         shell: bash
         run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 190
       # Names the failing tests on the summary of the run: the step above ends with the whole log.
-      - name: Name the failing Rust tests
+      # It looks for errors at the start of a line, so cargo writes without colour above.
+      - name: Name the failing Rust tests or compiler errors
         if: failure()
         shell: bash
         run: |
           log="$RUNNER_TEMP/cargo-test.log"
-          if [ ! -s "$log" ]; then echo '::error title=Linux job::failed before the Rust tests (packages, clippy or the build)'; exit 0; fi
-          grep -aE '^test .* FAILED$|^error(\[|:)|^test result:' "$log" | sort -u | head -n 20 | sed 's/^/::error title=Rust tests on Linux::/' || true
+          if [ ! -s "$log" ]; then
+            log="$RUNNER_TEMP/cargo-clippy.log"
+            if [ ! -s "$log" ]; then echo '::error title=Linux job::failed before clippy (packages, toolchain or cache)'; exit 0; fi
+            grep -aE -A 1 '^error' "$log" | grep -av '^--$' | head -n 9 | sed 's/^/::error title=clippy on Linux::/' || true
+            tail -n 80 "$log"
+            exit 0
+          fi
+          # GitHub shows about ten annotations of a step.
+          grep -aE '^test .* FAILED$|^error(\[|:)|^test result:' "$log" | sort -u | head -n 9 | sed 's/^/::error title=Rust tests on Linux::/' || true
           sed -n '/^failures:$/,$p' "$log" | tail -n 80
       - name: X11 driver on a real X server
         # Also after a red test above, when the crate compiles: one run then answers both.

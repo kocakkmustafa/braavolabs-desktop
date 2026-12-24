@@ -605,6 +605,11 @@ fn may_send(x: &X) -> Result<(), String> {
     x.nothing_held()
 }
 
+/// Why the second click of a double click was refused. The first one went out, so it never says that nothing did.
+fn second_refused(why: &str) -> String {
+    format!("the first click was sent, the second was not completed: {}", why.trim_end_matches("; nothing was sent"))
+}
+
 /// `current` says whether the approved window is still the one at the point. What is there is noted
 /// before that and must be the same when the server is held, so nothing can come between.
 pub fn click(app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
@@ -615,10 +620,7 @@ pub fn click(app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Result
     let button = physical(&server, if kind == "right_click" { 3 } else { 1 })?;
     may_send(&server)?;
     server.fake(MOTION, 0, px, py)?;
-    for again in [false, true].into_iter().take(if kind == "double_click" { 2 } else { 1 }) {
-        if again {
-            server.settled();
-        }
+    let once = || -> Result<(), String> {
         current()?;
         server.alone(|| {
             may_send(&server)?;
@@ -630,7 +632,12 @@ pub fn click(app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Result
             }
             let down = server.fake(BUTTON_PRESS, button, 0, 0);
             server.fake(BUTTON_RELEASE, button, 0, 0).and(down)
-        })?;
+        })
+    };
+    once()?;
+    if kind == "double_click" {
+        server.settled();
+        once().map_err(|why| second_refused(&why))?;
     }
     Ok(())
 }
@@ -750,7 +757,7 @@ mod live;
 
 #[cfg(test)]
 mod tests {
-    use super::notches;
+    use super::{notches, second_refused, COVERED, HELD};
 
     #[test]
     fn a_scroll_is_counted_in_notches() {
@@ -759,5 +766,11 @@ mod tests {
         assert_eq!(notches(0, -1), [(4, 1)]);
         assert_eq!(notches(-300, 250), [(5, 3), (6, 3)]);
         assert_eq!(notches(0, i32::MIN), [(4, 50)]);
+    }
+
+    #[test]
+    fn a_refused_second_click_never_says_that_nothing_was_sent() {
+        assert_eq!(second_refused(HELD), "the first click was sent, the second was not completed: a key or a mouse button is held down");
+        assert!(second_refused(COVERED).ends_with(COVERED));
     }
 }

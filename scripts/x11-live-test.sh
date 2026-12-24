@@ -34,7 +34,7 @@ xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'
 
 at='the driver test'
 cd "$(dirname "$0")/../src-tauri"
-cargo test --locked --lib -- --ignored --exact --nocapture computer::host::live::the_driver_works_on_a_real_x_server 2>&1 | tee "$logs/test.log"
+cargo test --color never --locked --lib -- --ignored --exact --nocapture computer::host::live::the_driver_works_on_a_real_x_server 2>&1 | tee "$logs/test.log"
 # A name that matches no test would pass with nothing run.
 at='exactly one test ran and passed'
 grep -aq '^test result: ok. 1 passed' "$logs/test.log"
