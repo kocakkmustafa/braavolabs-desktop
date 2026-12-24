@@ -1,4 +1,4 @@
-import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
+import { sessionUsage, sessionLines, shownSum, usageId, chatUsage } from "./sessionUsage";
 import { sessionReceiptExtras } from "./receiptCoverage";
 import { executorLines, showExecutor } from "./executorProof";
 import { mountBuilder } from "./company-builder-ui";
@@ -2276,8 +2276,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const result = await apiFetch("/runs/" + id, { cfg, save: deps.persist, signal: controller.signal, raw: true });
         if (clearLocation !== reset || !current() || result.status !== 200) return;
         const view = sessionUsage(id, result.body);
-        const lines = sessionLines(view, getLocale());
-        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t), ...executorLines(result.body).map(k => t(k)));
+        const lines = sessionLines(view, getLocale(), t);
+        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t, undefined, !!shownSum(view)), ...executorLines(result.body).map(k => t(k)));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
       } catch { if (clearLocation === reset) reset(); }
     });

@@ -1,3 +1,6 @@
+import { receiptUsageEnabled, usd } from "./receiptCoverage";
+import type { Translator } from "./i18n";
+
 const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 export const usageId = (v: unknown): v is string =>
@@ -6,6 +9,19 @@ const count = (v: unknown): v is number => typeof v === "number" && Number.isSaf
 
 type Receipt = { runId: string; postedMicroUsd: string | null; pending: number; cancelled: number };
 const unknown = { status: "unknown", totalMicroUsd: null, tokens: null, jobs: [] as Receipt[] } as const;
+
+/** The server's own total of a closed session (`work-session-totals.v1`), the only one there is. */
+export type SessionSum = { microUsd: string; calls: number; tokens: { input: number; output: number } | null; final: boolean };
+
+/** Only a matched total that does not contradict the postings beside it; anything else stays "unknown". */
+function sessionSum(v: unknown, closed: boolean, jobs: readonly Receipt[]): SessionSum | null {
+  if (!closed || !record(v) || v.version !== "work-session-totals.v1" || v.status !== "matched" || typeof v.final !== "boolean" ||
+      typeof v.totalMicroUsd !== "string" || !/^(0|[1-9]\d{0,38})$/.test(v.totalMicroUsd) || !count(v.calls) || jobs.some(j => j.pending)) return null;
+  if (jobs.reduce((all, j) => all + BigInt(j.postedMicroUsd ?? 0), 0n) > BigInt(v.totalMicroUsd)) return null;
+  const read = v.tokens;
+  if (read !== null && !(record(read) && count(read.inputTokens) && count(read.outputTokens))) return null;
+  return { microUsd: v.totalMicroUsd, calls: v.calls, final: v.final, tokens: read ? { input: read.inputTokens as number, output: read.outputTokens as number } : null };
+}
 
 // One fresh authorized detail per lookup. V1 proves membership and individual
 // postings only. Never merge revisions, nested model amounts or receiptUsage.
@@ -32,14 +48,24 @@ export function sessionUsage(id: string, detail: unknown) {
     }
     jobs.push({ runId: row.runId, postedMicroUsd, pending: row.pending, cancelled: row.cancelled });
   }
-  return seen.has(id) ? { ...unknown, sessionId: s.sessionId, revision: s.revision, jobs } : unknown;
+  return seen.has(id) ? { ...unknown, sessionId: s.sessionId, revision: s.revision, jobs, sum: sessionSum(s.totals, s.closed, jobs) } : unknown;
 }
 
-export function sessionLines(view: ReturnType<typeof sessionUsage>, locale: string) {
+/** The total as the server gives it, or null: the switch is off or there is none. */
+export const shownSum = (view: ReturnType<typeof sessionUsage>, enabled = receiptUsageEnabled()) => enabled && "sum" in view ? view.sum : null;
+
+/** `t`: with it the server's total is shown when there is one. */
+export function sessionLines(view: ReturnType<typeof sessionUsage>, locale: string, t?: Translator, enabled = receiptUsageEnabled()) {
   const tr = locale === "tr";
   const heading = tr ? "Oturum toplamı · Tutar ve token bilinmiyor" : "Session total · Cost and tokens unknown";
   if (!("sessionId" in view)) return [heading];
-  return [heading, view.sessionId + " · v" + view.revision, ...view.jobs.map(job => {
+  const sum = t && shownSum(view, enabled);
+  const head = !sum || !t ? [heading] : [
+    t("receipt.session.sum", { amount: usd(sum.microUsd), calls: String(sum.calls) }),
+    sum.tokens ? t("receipt.session.tokens", { input: String(sum.tokens.input), output: String(sum.tokens.output) }) : t("receipt.session.tokensUnknown"),
+    ...(sum.final ? [] : [t("receipt.session.notFinal")]),
+  ];
+  return [...head, view.sessionId + " · v" + view.revision, ...view.jobs.map(job => {
     const value = job.postedMicroUsd?.padStart(7, "0");
     const amount = value ? "$" + value.slice(0, -6) + "." + value.slice(-6) : "—";
     return [job.runId, (tr ? "İşlenen " : "Posted ") + amount, (tr ? "Bekleyen " : "Pending ") + job.pending,

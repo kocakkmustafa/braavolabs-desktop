@@ -134,10 +134,11 @@ export function coverageLines(c: RunCoverage | null, t: Translator): string[] {
   return [t("receipt.coverage.not"), ...counters(c, t, c.unpricedTokens).map(l => "  " + l)];
 }
 
-export function sessionCoverageLines(c: SessionCoverage | null, t: Translator): string[] {
+/** `total`: the session's total stands above, so the line that there is none is left out. */
+export function sessionCoverageLines(c: SessionCoverage | null, t: Translator, total = false): string[] {
   if (!c) return [t("receipt.coverage.unavailable")];
   return [
-    t("receipt.session.listed", { count: String(c.listedRuns) }),
+    ...(total ? [] : [t("receipt.session.listed", { count: String(c.listedRuns) })]),
     t("receipt.session.settled", { amount: usd(c.listedSettledMicroUsd) }),
     c.listedRunsCovered ? t("receipt.session.covered") : t("receipt.session.notCovered"),
     ...(c.listedRunsCovered ? [] : counters(c, t).map(l => "  " + l)),
@@ -180,8 +181,8 @@ export function runReceiptExtras(runId: string, detail: unknown, t: Translator, 
 }
 
 /** Session lookup: the listed-runs coverage block (never a session total). */
-export function sessionReceiptExtras(sessionId: string, detail: unknown, t: Translator, enabled = receiptUsageEnabled()): string[] {
+export function sessionReceiptExtras(sessionId: string, detail: unknown, t: Translator, enabled = receiptUsageEnabled(), total = false): string[] {
   if (!enabled || !id(sessionId) || !row(detail) || !row(detail.workSessionUsage) ||
       detail.workSessionUsage.sessionId !== sessionId) return [];
-  return sessionCoverageLines(parseSessionCoverage(detail.workSessionUsage.coverage), t);
+  return sessionCoverageLines(parseSessionCoverage(detail.workSessionUsage.coverage), t, total);
 }

@@ -18,7 +18,7 @@
  *  - a stale/required answer from the server is surfaced with its fresh quote
  *    for a new, separate approval; it is never re-approved automatically.
  *
- * Desktop flag `bv.flags.runCostConsent` (OFF). Nothing here calls a provider
+ * Desktop flag `bv.flags.runCostConsent` (OFF), or a build with VITE_BRAAVO_RUN_COST_CONSENT=1. Nothing here calls a provider
  * or spends anything; the only requests are the quote (read only) and the run
  * start the caller asked for.
  */
@@ -35,8 +35,9 @@ export const RUN_COST_QUOTE_VERSION = "run-cost-quote.v1";
 
 export interface FlagStorage { getItem(key: string): string | null }
 
-/** Only the literal "1" enables the surface. Missing or unreadable storage = off. */
+/** Only the literal "1" enables the surface, in the build or on this computer. Missing or unreadable storage = off. */
 export function isRunCostConsentEnabled(storage?: FlagStorage): boolean {
+  if (import.meta.env.VITE_BRAAVO_RUN_COST_CONSENT === "1") return true;
   try {
     const s = storage ?? (globalThis as { localStorage?: FlagStorage }).localStorage;
     return s?.getItem(RUN_COST_CONSENT_FLAG_KEY) === "1";
