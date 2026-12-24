@@ -1471,9 +1471,12 @@ fn no_copy_in_memory_signs_on_when_the_store_did_not_confirm_the_mark() {
         key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
         let before = lock(&d.server.book).changed;
         d.store.3.store(true, SeqCst);
-        assert!(key::forget(&d.store, &owner(), &*d.server).await.is_err(), "the store did not answer");
-        assert_eq!((lock(&d.server.book).changed, d.server.count("close")), (before + 1, 0));
-        assert!(key::enrolled(&d.store, &owner()).unwrap().is_none(), "the mark stands there");
+        // The mark stands there all the same: that is no failure, a session that signs with the key has to end.
+        d.server.fault("close", Dropped);
+        assert_eq!(key::forget(&d.store, &owner(), &*d.server).await.unwrap().0, key::Forgotten::Unconfirmed);
+        let changed = lock(&d.server.book).changed;
+        assert_eq!(changed, before + 1);
+        assert!(!d.store.3.load(SeqCst) && key::enrolled(&d.store, &owner()).unwrap().is_none());
         assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
     });
 }

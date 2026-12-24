@@ -95,7 +95,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     const connect = button(t("callerGrants.connect"), () => void code?.connect(), "set-btn primary");
     const forget = button(t("computer.work.forget"), () => void forgetHere());
     const mineRow = el("div", "scope-stop-row"); mineRow.append(here, connect, forget);
-    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); } });
+    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { unfinished = false; if (live()) void changed(); } });
     function drawHere() {
       here.textContent = t(`callerGrants.${me === "unknown" ? "hereUnknown" : me.id ? "hereConnected" : "hereNot"}`);
       connect.hidden = me !== "unknown" && !!me.id;

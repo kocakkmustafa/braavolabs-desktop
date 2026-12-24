@@ -198,7 +198,10 @@ pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port)
         let kept = save(backend, owner, &record);
         // Also when the store did not confirm the mark: it may stand there, so no copy in memory may sign on.
         port.key_changed();
-        kept?;
+        // Written, but the first look at it got no answer: the second one decides.
+        if kept.is_err() && !matches!(load(backend, owner), Ok(Some((r, _))) if !r.enrolled) {
+            return Err(NO_STORE);
+        }
     }
     // 409 also means that the server never had it, or closed it before.
     match call(port, "DELETE", format!("/computers/{}", record.computer_id), None, NORMAL).await {
