@@ -13,6 +13,6 @@ Limits, enforced in `src-tauri/src/computer_focus.rs`:
 5. Typing checks the target app's own focused element for a secure field (unknown or none = refused).
 6. No foreground fallback.
 
-macOS may ignore keyboard events sent to a process for apps that need to be key (some Electron and Cocoa apps). A text is not read back, so there it can be reported as typed although the field did not take it.
+macOS may ignore keyboard events sent to a process for apps that need to be key (some Electron and Cocoa apps). Typing is not confirmed by reading the field.
 
 A key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space) or of the backtick (next window). No key for the character: nothing is pressed.
