@@ -1140,7 +1140,7 @@
   "computer.work.forgetNote": "Dimenticarlo chiude e rimuove la chiave che questo Mac usa per le attività del tuo account. Avviare di nuovo un’attività qui crea una nuova chiave.",
   "computer.work.forgotten": "La chiave è stata rimossa da questo Mac. Qui non può essere eseguita nessuna attività finché non ne avvii un’altra.",
   "computer.work.noKey": "Questo Mac non ha una chiave per il tuo account. Non c’è nulla da dimenticare.",
-  "computer.work.forgetLater": "Questo Mac non usa più la sua chiave, ma il server non ha confermato che sia chiusa. Riprova quando sei online.",
+  "computer.work.forgetLater": "Questo Mac non usa più la sua chiave, ma non è ancora certo che sia chiusa sul server e rimossa qui. Riprova quando sei online.",
   "computer.work.forgetFailed": "Non è stato possibile rimuovere la chiave. Riprova.",
   "runCost.title": "Conferma il limite di costo di questa esecuzione",
   "runCost.verified": "Limite massimo verificato: USD {amount}. Questa esecuzione non può spendere di più con le tue chiavi del provider.",

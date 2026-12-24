@@ -1140,7 +1140,7 @@
   "computer.work.forgetNote": "지우면 이 Mac이 계정의 작업에 사용하는 키를 닫고 삭제합니다. 여기서 작업을 다시 시작하면 새 키가 만들어집니다.",
   "computer.work.forgotten": "이 Mac에서 키가 삭제되었습니다. 다시 시작하기 전에는 여기서 작업을 실행할 수 없습니다.",
   "computer.work.noKey": "이 Mac에는 계정의 키가 없습니다. 지울 것이 없습니다.",
-  "computer.work.forgetLater": "이 Mac은 더 이상 키를 사용하지 않지만, 서버가 키가 닫혔다고 확인하지 않았습니다. 온라인일 때 다시 시도하세요.",
+  "computer.work.forgetLater": "이 Mac은 더 이상 키를 사용하지 않지만, 키가 서버에서 닫히고 여기에서 삭제되었는지는 아직 확실하지 않습니다. 온라인일 때 다시 시도하세요.",
   "computer.work.forgetFailed": "키를 삭제할 수 없습니다. 다시 시도하세요.",
   "runCost.title": "이 실행의 비용 한도 확인",
   "runCost.verified": "검증된 상한: USD {amount}. 이 실행은 공급자 키로 이보다 더 쓸 수 없습니다.",

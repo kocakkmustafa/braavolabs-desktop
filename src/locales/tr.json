@@ -1115,7 +1115,7 @@
   "computer.work.forgetNote": "Unutmak, bu Mac’in hesabınızın görevleri için kullandığı anahtarı kapatır ve siler. Burada yeniden görev başlatmak yeni bir anahtar oluşturur.",
   "computer.work.forgotten": "Anahtar bu Mac’ten silindi. Siz yeniden başlatana kadar burada görev çalışamaz.",
   "computer.work.noKey": "Bu Mac’te hesabınız için bir anahtar yok. Unutulacak bir şey yok.",
-  "computer.work.forgetLater": "Bu Mac anahtarını artık kullanmıyor, ancak sunucu anahtarın kapandığını henüz doğrulamadı. Çevrimiçi olduğunuzda yeniden deneyin.",
+  "computer.work.forgetLater": "Bu Mac anahtarını artık kullanmıyor, ancak anahtarın sunucuda kapandığı ve buradan silindiği henüz kesin değil. Çevrimiçi olduğunuzda yeniden deneyin.",
   "computer.work.forgetFailed": "Anahtar silinemedi. Yeniden deneyin.",
   "runCost.title": "Bu çalıştırmanın maliyet sınırını onaylayın",
   "runCost.verified": "Doğrulanmış üst sınır: USD {amount}. Bu çalıştırma sağlayıcı anahtarlarınızda bundan fazlasını harcayamaz.",

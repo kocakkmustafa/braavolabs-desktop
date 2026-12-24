@@ -1115,7 +1115,7 @@
   "computer.work.forgetNote": "Esquecer fecha e remove a chave que este Mac usa para as tarefas da sua conta. Iniciar uma tarefa aqui de novo cria uma nova chave.",
   "computer.work.forgotten": "A chave foi removida deste Mac. Nenhuma tarefa pode ser executada aqui até você iniciar uma de novo.",
   "computer.work.noKey": "Este Mac não tem chave para a sua conta. Não há nada a esquecer.",
-  "computer.work.forgetLater": "Este Mac não usa mais a chave, mas o servidor não confirmou que ela foi fechada. Tente de novo quando estiver online.",
+  "computer.work.forgetLater": "Este Mac não usa mais a chave, mas ainda não é certo que ela foi fechada no servidor e removida daqui. Tente de novo quando estiver online.",
   "computer.work.forgetFailed": "Não foi possível remover a chave. Tente de novo.",
   "runCost.title": "Confirme o limite de custo desta execução",
   "runCost.verified": "Limite superior verificado: USD {amount}. Esta execução não pode gastar mais que isso nas suas chaves de provedor.",

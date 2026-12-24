@@ -1115,7 +1115,7 @@
   "computer.work.forgetNote": "Al olvidarlo se cierra y elimina la clave que este Mac usa para las tareas de tu cuenta. Si vuelves a iniciar una tarea aquí, se crea una clave nueva.",
   "computer.work.forgotten": "La clave se eliminó de este Mac. Ninguna tarea puede ejecutarse aquí hasta que vuelvas a iniciar una.",
   "computer.work.noKey": "Este Mac no tiene ninguna clave para tu cuenta. No hay nada que olvidar.",
-  "computer.work.forgetLater": "Este Mac ya no usa su clave, pero el servidor no ha confirmado que esté cerrada. Inténtalo de nuevo cuando tengas conexión.",
+  "computer.work.forgetLater": "Este Mac ya no usa su clave, pero aún no es seguro que esté cerrada en el servidor y eliminada aquí. Inténtalo de nuevo cuando tengas conexión.",
   "computer.work.forgetFailed": "No se pudo eliminar la clave. Inténtalo de nuevo.",
   "runCost.title": "Confirma el límite de costo de esta ejecución",
   "runCost.verified": "Límite superior verificado: USD {amount}. Esta ejecución no puede gastar más que esto con tus claves de proveedor.",

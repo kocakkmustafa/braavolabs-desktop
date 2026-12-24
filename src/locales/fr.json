@@ -1115,7 +1115,7 @@
   "computer.work.forgetNote": "L’oubli ferme et supprime la clé que ce Mac utilise pour les tâches de votre compte. Relancer une tâche ici crée une nouvelle clé.",
   "computer.work.forgotten": "La clé est supprimée de ce Mac. Aucune tâche ne peut s’exécuter ici tant que vous n’en relancez pas une.",
   "computer.work.noKey": "Ce Mac n’a pas de clé pour votre compte. Il n’y a rien à oublier.",
-  "computer.work.forgetLater": "Ce Mac n’utilise plus sa clé, mais le serveur n’a pas confirmé sa fermeture. Réessayez une fois en ligne.",
+  "computer.work.forgetLater": "Ce Mac n’utilise plus sa clé, mais il n’est pas encore certain qu’elle soit fermée sur le serveur et supprimée ici. Réessayez une fois en ligne.",
   "computer.work.forgetFailed": "La clé n’a pas pu être supprimée. Réessayez.",
   "runCost.title": "Confirmer la limite de coût de cette exécution",
   "runCost.verified": "Limite supérieure vérifiée : USD {amount}. Cette exécution ne peut pas dépenser plus que ce montant avec vos clés de fournisseur.",

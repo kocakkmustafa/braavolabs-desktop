@@ -1140,7 +1140,7 @@
   "computer.work.forgetNote": "忘记会关闭并删除此 Mac 用于您账户任务的密钥。再次在此启动任务会生成新密钥。",
   "computer.work.forgotten": "密钥已从此 Mac 删除。在您再次启动任务之前，此处无法运行任何任务。",
   "computer.work.noKey": "此 Mac 没有您账户的密钥，无需忘记。",
-  "computer.work.forgetLater": "此 Mac 不再使用其密钥，但服务器尚未确认密钥已关闭。请在联网后重试。",
+  "computer.work.forgetLater": "此 Mac 不再使用其密钥，但尚不能确定密钥已在服务器上关闭并从此处删除。请在联网后重试。",
   "computer.work.forgetFailed": "无法删除密钥。请重试。",
   "runCost.title": "确认此次运行的费用上限",
   "runCost.verified": "已验证上限：USD {amount}。此次运行用你的提供商密钥不会花费超过此数。",

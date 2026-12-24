@@ -1140,7 +1140,7 @@
   "computer.work.forgetNote": "Zapomnienie zamyka i usuwa klucz, którego ten Mac używa do zadań Twojego konta. Ponowne uruchomienie zadania tutaj tworzy nowy klucz.",
   "computer.work.forgotten": "Klucz usunięto z tego Maca. Żadne zadanie nie zostanie tu wykonane, dopóki nie uruchomisz kolejnego.",
   "computer.work.noKey": "Ten Mac nie ma klucza dla Twojego konta. Nie ma czego zapominać.",
-  "computer.work.forgetLater": "Ten Mac nie używa już swojego klucza, ale serwer nie potwierdził jego zamknięcia. Spróbuj ponownie, gdy będziesz online.",
+  "computer.work.forgetLater": "Ten Mac nie używa już swojego klucza, ale nie ma jeszcze pewności, że klucz został zamknięty na serwerze i usunięty tutaj. Spróbuj ponownie, gdy będziesz online.",
   "computer.work.forgetFailed": "Nie udało się usunąć klucza. Spróbuj ponownie.",
   "runCost.title": "Potwierdź limit kosztów tego uruchomienia",
   "runCost.verified": "Zweryfikowany górny limit: USD {amount}. To uruchomienie nie wyda z użyciem Twoich kluczy dostawcy więcej niż ta kwota.",

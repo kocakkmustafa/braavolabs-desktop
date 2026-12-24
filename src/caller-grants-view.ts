@@ -55,6 +55,8 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     const api = createCallerGrants({ cfg: d.cfg, fetchImpl: d.fetchImpl, signal });
     let me = first;
     let busy = false;
+    /** The key is no longer used, but not certainly gone: "try again" needs its button. */
+    let unfinished = false;
     let apps: Installation[] = [];
     let asked: Grant | undefined;
     /** Only the newest read may draw the list. */
@@ -97,7 +99,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     function drawHere() {
       here.textContent = t(`callerGrants.${me === "unknown" ? "hereUnknown" : me.id ? "hereConnected" : "hereNot"}`);
       connect.hidden = me !== "unknown" && !!me.id;
-      forget.hidden = me !== "unknown" && !me.id;
+      forget.hidden = me !== "unknown" && !me.id && !unfinished;
     }
     async function changed() {
       const got = await thisComputer();
@@ -229,6 +231,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
         try { left = await d.invoke("computer_executor_forget", { ts: now() }); }
         catch (e) { left = /in progress/.test(String(e)) ? "busy" : "failed"; }
         if (left === null) return ""; // the user said no
+        if (left !== "busy" && left !== "failed") unfinished = left === "unconfirmed";
         if (["removed", "nothing", "unconfirmed"].includes(String(left))) d.forgotten?.();
         return t(`computer.work.${{ removed: "forgotten", nothing: "noKey", unconfirmed: "forgetLater", busy: "busy" }[String(left)] ?? "forgetFailed"}`);
       }, again, changed);

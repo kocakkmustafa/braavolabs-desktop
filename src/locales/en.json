@@ -1115,7 +1115,7 @@
   "computer.work.forgetNote": "Forgetting closes and removes the key this Mac uses for tasks of your account. Starting a task here again makes a new key.",
   "computer.work.forgotten": "The key is removed from this Mac. No task can run here until you start one again.",
   "computer.work.noKey": "This Mac has no key for your account. There is nothing to forget.",
-  "computer.work.forgetLater": "This Mac no longer uses its key, but the server has not confirmed that the key is closed. Try again when you are online.",
+  "computer.work.forgetLater": "This Mac no longer uses its key, but it is not certain yet that the key is closed on the server and removed here. Try again when you are online.",
   "computer.work.forgetFailed": "The key could not be removed. Try again.",
   "runCost.title": "Confirm this run's cost limit",
   "runCost.verified": "Verified upper limit: USD {amount}. This run cannot spend more than this on your provider keys.",

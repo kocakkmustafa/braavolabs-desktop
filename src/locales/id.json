@@ -1140,7 +1140,7 @@
   "computer.work.forgetNote": "Melupakan akan menutup dan menghapus kunci yang dipakai Mac ini untuk tugas akun Anda. Memulai tugas di sini lagi akan membuat kunci baru.",
   "computer.work.forgotten": "Kunci sudah dihapus dari Mac ini. Tidak ada tugas yang dapat berjalan di sini sampai Anda memulainya lagi.",
   "computer.work.noKey": "Mac ini tidak memiliki kunci untuk akun Anda. Tidak ada yang perlu dilupakan.",
-  "computer.work.forgetLater": "Mac ini tidak lagi memakai kuncinya, tetapi server belum memastikan bahwa kunci itu ditutup. Coba lagi saat Anda online.",
+  "computer.work.forgetLater": "Mac ini tidak lagi memakai kuncinya, tetapi belum pasti bahwa kunci itu sudah ditutup di server dan dihapus di sini. Coba lagi saat Anda online.",
   "computer.work.forgetFailed": "Kunci tidak dapat dihapus. Coba lagi.",
   "runCost.title": "Konfirmasi batas biaya eksekusi ini",
   "runCost.verified": "Batas atas terverifikasi: USD {amount}. Eksekusi ini tidak dapat membelanjakan lebih dari ini dengan kunci penyedia Anda.",

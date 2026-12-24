@@ -1115,7 +1115,7 @@
   "computer.work.forgetNote": "Beim Vergessen wird der Schlüssel geschlossen und entfernt, den dieser Mac für Aufgaben deines Kontos nutzt. Startest du hier wieder eine Aufgabe, entsteht ein neuer Schlüssel.",
   "computer.work.forgotten": "Der Schlüssel ist von diesem Mac entfernt. Hier kann keine Aufgabe laufen, bis du wieder eine startest.",
   "computer.work.noKey": "Dieser Mac hat keinen Schlüssel für dein Konto. Es gibt nichts zu vergessen.",
-  "computer.work.forgetLater": "Dieser Mac nutzt seinen Schlüssel nicht mehr, aber der Server hat nicht bestätigt, dass er geschlossen ist. Versuche es erneut, wenn du online bist.",
+  "computer.work.forgetLater": "Dieser Mac nutzt seinen Schlüssel nicht mehr. Es ist aber noch nicht sicher, dass er auf dem Server geschlossen und hier entfernt ist. Versuche es erneut, wenn du online bist.",
   "computer.work.forgetFailed": "Der Schlüssel konnte nicht entfernt werden. Versuche es erneut.",
   "runCost.title": "Kostenlimit dieses Laufs bestätigen",
   "runCost.verified": "Geprüfte Obergrenze: USD {amount}. Dieser Lauf kann mit Ihren Anbieter-Schlüsseln nicht mehr als diesen Betrag ausgeben.",

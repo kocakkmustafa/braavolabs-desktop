@@ -13,9 +13,10 @@ use key::Owner;
 mod sleep;
 mod whole_path;
 
-/// The entries; true for a store that is not a safe one; true while it keeps what it should delete.
+/// The entries; true for a store that is not a safe one; true while it keeps what it should delete;
+/// true while the first read of a key marked as not enrolled will get no answer.
 #[derive(Default)]
-struct Store(Mutex<BTreeMap<String, String>>, bool, AtomicBool);
+struct Store(Mutex<BTreeMap<String, String>>, bool, AtomicBool, AtomicBool);
 #[cfg(test)]
 impl crate::SecretBackend for Store {
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
@@ -23,7 +24,11 @@ impl crate::SecretBackend for Store {
         Ok(())
     }
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        Ok(lock(&self.0).get(account).cloned())
+        let kept = lock(&self.0).get(account).cloned();
+        if kept.as_ref().is_some_and(|k| k.contains(r#""enrolled":false"#)) && self.3.swap(false, SeqCst) {
+            return Err("locked".into());
+        }
+        Ok(kept)
     }
     fn delete(&self, account: &str) -> Result<(), String> {
         if self.2.load(SeqCst) {
@@ -580,7 +585,7 @@ fn the_computer_id_is_the_contracts() {
 fn a_key_is_kept_only_in_a_safe_store_and_enrolled_once_per_account() {
     run(|| async {
         let d = Desk::new();
-        let plain = Store(Default::default(), true, Default::default());
+        let plain = Store(Default::default(), true, Default::default(), Default::default());
         assert!(key::enroll(&plain, &owner(), &*d.server).await.is_err());
         assert!(d.server.kinds().is_empty() && lock(&plain.0).is_empty());
 
@@ -1460,6 +1465,20 @@ fn a_dead_key_whose_copy_stays_here_is_told_as_dead() {
 }
 
 #[test]
+fn no_copy_in_memory_signs_on_when_the_store_did_not_confirm_the_mark() {
+    run(|| async {
+        let d = Desk::new();
+        key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        let before = lock(&d.server.book).changed;
+        d.store.3.store(true, SeqCst);
+        assert!(key::forget(&d.store, &owner(), &*d.server).await.is_err(), "the store did not answer");
+        assert_eq!((lock(&d.server.book).changed, d.server.count("close")), (before + 1, 0));
+        assert!(key::enrolled(&d.store, &owner()).unwrap().is_none(), "the mark stands there");
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+    });
+}
+
+#[test]
 fn a_crash_while_forgetting_leaves_no_usable_key() {
     run(|| async {
         let d = Desk::new();
@@ -1478,7 +1497,7 @@ fn a_crash_while_forgetting_leaves_no_usable_key() {
 fn a_store_that_does_not_answer_sends_nothing_and_a_damaged_key_can_go() {
     run(|| async {
         let d = Desk::new();
-        let plain = Store(Default::default(), true, Default::default());
+        let plain = Store(Default::default(), true, Default::default(), Default::default());
         assert!(d.state.forget(&[d.server.key.pin()], &plain, owner(), d.server.clone(), d.dir.path()).await.is_err());
         assert!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await.is_err(), "off without a pinned key");
         assert!(d.server.kinds().is_empty());
