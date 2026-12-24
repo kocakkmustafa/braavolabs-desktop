@@ -1229,6 +1229,8 @@ textarea {
 .win .shell {
   flex: 1;
   min-height: 0;
+  /* The three columns are as high as the window, never as high as what stands in them: each one scrolls by itself. */
+  grid-template-rows: minmax(0, 1fr);
 }
 
 /* Surface switch — Chat / Code. */
@@ -2055,6 +2057,7 @@ pre, code, .mcp-args, .changes-path { direction: ltr; unicode-bidi: isolate; tex
 button, select, input { min-block-size: 32px; }
 @media (max-width: 850px) {
   .shell { grid-template-columns: minmax(140px, 180px) minmax(0, 1fr); height: auto; flex: 1; }
+  .win .shell { grid-template-rows: none; }
   .inspector { display: flex; grid-column: 1 / -1; min-height: 220px; border: 0; margin-top: var(--space-2); background: var(--surface-1); }
   .rail { max-width: none; width: auto; }
   .win { height: auto; min-height: 100vh; }
@@ -2231,7 +2234,8 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .ce-card .ce-t { font-size: var(--fs-body); font-weight: 500; }
 .ce-card .ce-d { font-size: var(--fs-small); color: var(--text-3); }
 .chat-scroll.is-empty { flex: 0 0 0; padding: 0; overflow: hidden; }
-.chat-empty.show { flex: 1; }
+.chat-empty.show { flex: 1; min-height: 0; overflow-y: auto; justify-content: safe center; }
+.chat-empty.show > * { flex-shrink: 0; }
 
 /* ── UI-02b şirket (Ilık Grafit): çerçevesiz kartlar, departman grupları, alt çizgili sekmeler ── */
 .cp-root { gap: var(--space-5); font-size: var(--fs-body); }

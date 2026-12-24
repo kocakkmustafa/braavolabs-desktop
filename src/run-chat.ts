@@ -1,3 +1,5 @@
+import { makeT, normalizeLocale } from "./i18n";
+
 type Message = { id: string; content: string; revision: number };
 type Request = (path: string, edit?: { content: string; revision: number }) => Promise<unknown>;
 const identifier = /^[a-zA-Z0-9_-]+$/;
@@ -74,16 +76,21 @@ export function runChat(runId: string, request: Request) {
 export type OwnMessage = Awaited<ReturnType<ReturnType<typeof runChat>["page"]>>["messages"][number];
 
 export function chatLabels(locale: string) {
-  return locale === "tr" ? {
-    open: "Sohbet · Mesajlarım", note: "Yalnızca kayıt değişir. İş yeniden çalışmaz. Gizli bilgi yazmayın.",
-    empty: "Bu sayfada mesajınız yok.", next: "Sonraki", save: "Kaydet", close: "Kapat", cancel: "Vazgeç",
-    conflict: "Mesaj değişti. Taslağınızı güncel metinle karşılaştırın.", replace: "Güncel metni taslağımla değiştir",
-    reload: "Günceli getir", failed: "İşlem tamamlanamadı.", saved: "Kaydedildi", draft: "Taslak", invalid: "Gizli bilgi içermeyen 1–4000 karakter girin."
-  } : {
-    open: "Chat · My messages", note: "Transcript only. No rerun. Do not include secrets.",
-    empty: "No messages of yours on this page.", next: "Next", save: "Save", close: "Close", cancel: "Cancel",
-    conflict: "Message changed. Compare your draft with the latest text.", replace: "Replace latest with my draft",
-    reload: "Reload latest", failed: "Could not complete request.", saved: "Saved", draft: "Draft", invalid: "Enter 1–4000 characters without secrets."
+  const t = makeT(normalizeLocale(locale) ?? "en");
+  return {
+    note: t("chat.own.note"),
+    empty: t("chat.own.empty"),
+    next: t("chat.own.next"),
+    save: t("chat.own.save"),
+    close: t("chat.own.close"),
+    cancel: t("chat.own.cancel"),
+    conflict: t("chat.own.conflict"),
+    replace: t("chat.own.replace"),
+    reload: t("chat.own.reload"),
+    failed: t("chat.own.failed"),
+    saved: t("chat.own.saved"),
+    draft: t("chat.own.draft"),
+    invalid: t("chat.own.invalid"),
   };
 }
 

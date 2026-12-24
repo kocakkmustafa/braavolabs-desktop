@@ -37,7 +37,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   disposeActiveInbox(); // single instance: a re-render must not leave the old poller running
   const owner = captureSession(cfg);
   const labels = chatLabels(getLocale());
-  const heading = chatOnly ? labels.open : t("inbox.title");
+  const heading = chatOnly ? t("chat.myMessages") : t("inbox.title");
   let picker: AbortController | undefined;
   const decider = chatOnly ? null : createDecider({ cfg, save });
   let timer: ReturnType<typeof setInterval> | undefined;
