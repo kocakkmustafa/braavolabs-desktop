@@ -240,6 +240,16 @@ fn profile(app: &Path, home: &Path, private: &[PathBuf], network: bool) -> Strin
         "(deny lsopen)".into(),
         "(deny appleevent-send)".into(),
         "(deny job-creation)".into(),
+        // Every other process of the user is out of its reach, Braavolabs too: no signal, no priority, no
+        // look at arguments, environment or open files. The kernel answers for the app itself all the same.
+        "(deny signal)".into(),
+        "(allow signal (target self))".into(),
+        "(deny system-sched)".into(),
+        "(deny process-info*)".into(),
+        "(allow process-info* (target self))".into(),
+        "(deny mach-task* mach-priv-task-port)".into(),
+        "(allow mach-task* (target self))".into(),
+        "(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))".into(),
         // Clipboard, keychain, and the user's own settings, which a system service would write to the real home.
         "(deny mach-lookup (global-name \"com.apple.pasteboard.1\") (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\") (global-name \"com.apple.secd\") (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.cfprefsd.agent\"))".into(),
         // Helpers that macOS starts for an app do not inherit this profile: a web view or a background
@@ -256,7 +266,16 @@ fn profile(app: &Path, home: &Path, private: &[PathBuf], network: bool) -> Strin
         format!("(allow file-read* file-read-data {})", subs(&mut std::iter::once(app))),
         format!("(allow file-read* file-read-data file-write* {})", subs(&mut private.iter().map(PathBuf::as_path))),
     ];
-    if !network { lines.push("(deny network*)".into()); }
+    // A local socket is no network: behind one can be a service that acts for the user (Docker, an ssh
+    // agent). Open are its own, and with the network the one through which macOS looks up names. One rule
+    // for each: two paths in one rule would both have to match.
+    lines.push("(deny network* (remote unix-socket))".into());
+    if network {
+        lines.push("(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))".into());
+        for dir in private { lines.push(format!("(allow network* (remote unix-socket {}))", subs(&mut std::iter::once(dir.as_path())))); }
+    } else {
+        lines.push("(deny network*)".into());
+    }
     lines.join("\n")
 }
 

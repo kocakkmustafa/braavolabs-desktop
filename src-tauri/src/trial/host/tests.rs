@@ -216,6 +216,87 @@ fn it_starts_no_other_program() {
     assert_eq!(run.ends(), End::Closed);
 }
 
+/// A process of the user beside the trial, with a word in its arguments and one in its environment.
+struct Neighbour(std::process::Child, String);
+
+fn neighbour() -> Neighbour {
+    let mark = random_name().unwrap();
+    // No other program inside, so the shell itself stays and keeps both words.
+    let child = Command::new("/bin/bash").args(["-c", "while read -r _; do :; done", &format!("arg-{mark}")]).env("NEIGHBOUR", format!("env-{mark}"))
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    Neighbour(child, mark)
+}
+
+impl Drop for Neighbour {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn it_sends_no_signal_to_another_process() {
+    let p = place();
+    let mut other = neighbour();
+    let pid = other.0.id();
+    // To itself it may: a program that ends itself, or one of its threads, does that with a signal.
+    let run = start(&p, &format!("trap 'echo own-signal' USR1\nkill -USR1 $$\nif kill -0 {pid}; then echo seen; else echo no-look; fi\nif kill -KILL {pid}; then echo killed; else echo no-kill; fi"), true, MINUTE, || true);
+    let text = p.wrote("done");
+    run.stopped();
+    assert!(text.contains("own-signal") && text.contains("no-look") && text.contains("no-kill"), "{text}");
+    assert!(other.0.try_wait().unwrap().is_none(), "the other process lives");
+}
+
+/// What a program that ships with macOS finds out when it takes the place of the app. perl can ask the
+/// kernel by number: 202 is sysctl, 336 is proc_info, 96 is setpriority.
+fn asks(p: &Place, network: bool, perl: &str) -> String {
+    let run = start(p, &format!("exec /usr/bin/perl -e '$| = 1; {perl} print \"\\nasked\\n\"; sleep 60;'"), network, MINUTE, || true);
+    let text = p.wrote("asked");
+    run.stopped();
+    text
+}
+
+#[test]
+fn it_learns_nothing_about_another_process() {
+    let p = place();
+    let other = neighbour();
+    let pid = other.0.id();
+    let look = |of: &str| format!(r#"my $of = {of}; for my $what (49, 38) {{ my $mib = pack("i3", 1, $what, $of); my $buf = "\0" x 1048576; my $len = pack("Q", length $buf);
+        my $r = syscall(202, $mib, 3, $buf, $len, 0, 0); print "args-$what:", $r == 0 ? "yes " : "no ", $buf =~ /(\w+-[0-9a-f]{{32}})/g, "\n"; }}"#);
+    let text = asks(&p, true, &look(&pid.to_string()));
+    assert!(!text.contains(&other.1) && text.contains("args-49:no") && text.contains("args-38:no"), "{text}");
+    // The same question about itself is answered, so the one above was a real one.
+    assert!(asks(&p, true, &look("$$")).contains("args-49:yes"));
+    // kern.proc.pid, the path and the folder of the process, all processes, and its priority.
+    let more = |of: &str| format!(r#"my $of = {of}; my $mib = pack("i4", 1, 14, 1, $of); my $buf = "\0" x 4096; my $len = pack("Q", 4096);
+        my $r = syscall(202, $mib, 4, $buf, $len, 0, 0); print "entry:", $r == 0 && unpack("Q", $len) > 0 ? "yes" : "no", "\n";
+        print "path:", syscall(336, 2, $of, 11, 0, $buf, 4096) == 0 ? "yes" : "no", "\n";
+        print "folder:", syscall(336, 2, $of, 9, 0, $buf, 4096) > 0 ? "yes" : "no", "\n";
+        print "priority:", syscall(96, 0, $of, 5) == 0 ? "yes" : "no", "\n";"#);
+    let text = asks(&p, true, &more(&pid.to_string()));
+    for what in ["entry", "path", "folder", "priority"] { assert!(text.contains(&format!("{what}:no")), "{what}: {text}"); }
+    let text = asks(&p, true, &more("$$"));
+    for what in ["entry", "path", "folder"] { assert!(text.contains(&format!("{what}:yes")), "{what} of itself: {text}"); }
+}
+
+#[test]
+fn a_local_socket_of_another_program_stays_closed() {
+    // Also with the network on: behind such a socket can be Docker or an ssh agent.
+    for network in [false, true] {
+        let p = place();
+        let at = p.home.join("s");
+        let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let text = asks(&p, network, &format!(r#"use Socket; socket(my $s, PF_UNIX, SOCK_STREAM, 0) or die; print connect($s, sockaddr_un("{}")) ? "reached" : "refused $!", "\n";
+            chdir $ENV{{TMPDIR}}; socket(my $l, PF_UNIX, SOCK_STREAM, 0) or die; socket(my $c, PF_UNIX, SOCK_STREAM, 0) or die;
+            print bind($l, sockaddr_un("own")) && listen($l, 1) && connect($c, sockaddr_un("own")) ? "own-yes" : "own-no $!", "\n";
+            socket(my $n, PF_UNIX, SOCK_STREAM, 0) or die; print connect($n, sockaddr_un("/private/var/run/mDNSResponder")) ? "name-yes" : "name-no", "\n";"#, at.display()));
+        assert!(text.contains("refused Operation not permitted") && !text.contains("reached"), "{text}");
+        assert_eq!((text.contains("own-yes"), text.contains("name-yes")), (network, network), "{text}");
+        assert!(server.accept().is_err(), "nobody came");
+    }
+}
+
 #[test]
 fn it_ends_with_the_time_and_with_the_session() {
     let p = place();
