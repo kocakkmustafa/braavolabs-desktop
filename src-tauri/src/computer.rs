@@ -1001,6 +1001,26 @@ pub mod host {
         false
     }
 
+    /// The same for one process: never opens or starts anything.
+    pub fn bring_forward_pid(pid: i32) -> bool {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+        let front = || NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
+        if front() {
+            return true;
+        }
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return false };
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+            if front() {
+                std::thread::sleep(Duration::from_millis(150));
+                return true;
+            }
+        }
+        false
+    }
+
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {
         let mut v: CFTypeRef = std::ptr::null();
         let attr = CFString::new(name);
