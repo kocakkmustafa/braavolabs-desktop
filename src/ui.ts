@@ -75,6 +75,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
+import { daemonConversationsFor, labelDaemonConversations } from "./daemon-owners";
 import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
@@ -2702,9 +2703,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const refreshDaemonConversations = async (current = () => !workspaceDisposed && daemonOnline) => {
     if (!daemon || !current()) return;
     try {
-      const list = await daemon.listConversations({ limit: 50 });
+      // Another account's conversations are taken out here, so ask for more than the sidebar shows.
+      const list = await daemon.listConversations({ limit: 200 });
       if (!current()) return;
-      daemonConversations = list;
+      daemonConversations = daemonConversationsFor(list, draftOwner, c => c.id).slice(0, 50);
     } catch { /* keep the last list; the next turn or probe retries */ }
     if (current()) refreshSessionList();
   };
@@ -2751,7 +2753,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       if (!current() || !status.running) return;
       // One-time move of the localStorage transcript into the daemon. Each
       // session is cleared only after the daemon confirmed it; re-runs skip.
-      const report = await migrateLocalSessions(daemon, sessionStore, {
+      const report = await migrateLocalSessions({
+        getConversation: id => daemon.getConversation(id),
+        importConversations: async (source, batch) => {
+          const result = await daemon.importConversations(source, batch);
+          labelDaemonConversations(result?.ids, draftOwner);
+          return result;
+        },
+      }, sessionStore, {
         exclude: activeSession ? [activeSession.id] : [],
         eligible: id => current() && activeSession?.id !== id,
       }).catch(() => null);
@@ -2789,9 +2798,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!q || !daemon) { searchResults = null; refreshSessionList(); return; }
     searchTimer = setTimeout(async () => {
       try {
-        const results = await daemon.search(q, 20);
+        const results = await daemon.search(q, 100);
         if (workspaceDisposed || version !== searchVersion) return;
-        searchResults = results;
+        searchResults = daemonConversationsFor(results, draftOwner, r => r.conversationId).slice(0, 20);
       } catch {
         if (version !== searchVersion) return;
         searchResults = [];
@@ -2801,7 +2810,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   let daemonLoadVersion = 0;
   const loadDaemonConversation = async (id: string) => {
-    if (!daemon) return;
+    if (!daemon || !daemonConversationsFor([id], draftOwner, own => own).length) return;
     const version = ++daemonLoadVersion;
     let loaded: Awaited<ReturnType<DaemonClient["getConversation"]>>;
     try { loaded = await daemon.getConversation(id); }
@@ -3010,6 +3019,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       let conversation = activeDaemonConv;
       if (!conversation) {
         conversation = await daemon.createConversation({ title: deriveTitle(text) || undefined, provider: choice.provider, model: choice.model });
+        labelDaemonConversations([conversation.id], draftOwner);
       } else if (conversation.provider !== choice.provider || conversation.model !== choice.model) {
         conversation = await daemon.updateConversation(conversation.id, { provider: choice.provider, model: choice.model });
       }
