@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { createServer } from "node:http";
@@ -6,13 +7,14 @@ import { expect, it } from "vitest";
 import { listScheduledPipelines } from "../client";
 import { toJobViews } from "../company";
 import { scheduleDisclosure } from "../scheduleDisclosure";
-import pageText from "../ui.ts?raw";
 
-const modules = import.meta.glob<Record<string, unknown>>("../*.ts");
+// Read as a file, not imported as text: an import would take the page out of the coverage count.
+const pageText = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+const modules = import.meta.glob<Record<string, unknown>>(["../*.ts", "../company-panel/*.ts", "../../package.json"]);
 
-/** The page's own code for `name`: found by the parser, not by cutting text, together with every top level helper it
- *  uses and the real modules it imports. A new helper, a moved one or Windows line ends change nothing here.
- *  `given` stands in for what the page keeps in its own scope. */
+/** The page's own code for `name`: found by the parser, not by cutting text, together with every top level function
+ *  and constant it uses and the real modules it imports. A new one, a moved one or Windows line ends change nothing
+ *  here. `given` stands in for what the page keeps in its own scope. */
 async function pageCode(name: string, given: Record<string, unknown>, text = pageText) {
   // Without types first: what is left is what runs.
   const js = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
@@ -54,8 +56,11 @@ async function pageCode(name: string, given: Record<string, unknown>, text = pag
       if (Object.hasOwn(scope, id)) continue;
       const imported = imports.get(id);
       const helper = helpers.get(id);
-      if (imported) scope[id] = (await modules[`.${imported.from}.ts`]())[imported.name];
-      else if (helper) await take(helper);
+      if (imported) {
+        const load = modules[`.${imported.from}.ts`] ?? modules[`../${imported.from}`]; // "./x" is "../x.ts" from here
+        if (!load) throw new Error(`Add ${imported.from} to the modules of this test: the page takes ${id} from it`);
+        scope[id] = (await load())[imported.name];
+      } else if (helper) await take(helper);
     }
   };
   await take(start);
