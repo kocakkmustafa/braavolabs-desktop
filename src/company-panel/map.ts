@@ -179,19 +179,19 @@ export interface SkillView { name: string; description: string; source: "user" |
 
 const VERDICTS = ["verified", "changed", "revoked", "unchecked"] as const;
 export function toSkills(raw: unknown): SkillView[] {
-  // An older daemon sends no `community`: then nothing is said about any skill.
-  const verdicts = new Map(list(obj(raw).community).map(obj).filter(c => str(c.name)).map(c => {
+  // The daemon puts the verdict on the skill whose folder it checked. An older one sends none: then nothing is said.
+  const toVerdict = (c: Record<string, unknown>): SkillVerdict => {
     const verdict = VERDICTS.find(v => v === c.verdict) ?? "unchecked";
-    return [str(c.name), { verdict, version: verdict === "verified" ? str(c.version) : "", publisher: verdict === "verified" ? str(c.publisher) : "" }];
-  }));
+    return { verdict, version: verdict === "verified" ? str(c.version) : "", publisher: verdict === "verified" ? str(c.publisher) : "" };
+  };
   const skills: SkillView[] = list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
     name: str(s.name), description: str(s.description), source: s.source === "project" ? "project" : "user",
-    // A project may hold a skill of the same name; the verdict is about the installed one.
-    ...(s.source !== "project" && verdicts.has(str(s.name)) ? { community: verdicts.get(str(s.name)) } : {}),
+    ...(s.community ? { community: toVerdict(obj(s.community)) } : {}),
   }));
   // The daemon no longer offers a revoked skill; it is still named, so that it does not vanish without a word.
-  for (const [name, community] of verdicts) {
-    if (community.verdict === "revoked" && !skills.some(s => s.name === name)) skills.push({ name, description: "", source: "user", community });
+  for (const c of list(obj(raw).community).map(obj)) {
+    const name = str(c.name);
+    if (name && c.verdict === "revoked" && !skills.some(s => s.name === name)) skills.push({ name, description: "", source: "user", community: toVerdict(c) });
   }
   return skills;
 }

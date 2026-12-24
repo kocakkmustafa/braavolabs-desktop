@@ -552,6 +552,7 @@
   "panel.noSkills": "No skills yet. Add a folder with SKILL.md:",
   "panel.skillProject": "project",
   "panel.skillUser": "yours",
+  "panel.skillCommunity": "community",
   "panel.skillMissing": "folder not found; untick to remove",
   "panel.skillVerdict.verified": "Signed by the registry and unchanged",
   "panel.skillVerdict.changed": "Not what the registry signed: files were changed or added after the installation, or the signature does not verify",

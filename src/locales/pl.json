@@ -577,6 +577,7 @@
   "panel.noSkills": "Brak umiejętności. Dodaj folder z SKILL.md:",
   "panel.skillProject": "projekt",
   "panel.skillUser": "Twoja",
+  "panel.skillCommunity": "społeczność",
   "panel.skillMissing": "nie znaleziono folderu; odznacz, aby usunąć",
   "panel.skillVerdict.verified": "Podpisana przez rejestr i niezmieniona",
   "panel.skillVerdict.changed": "Różni się od tego, co podpisał rejestr: po instalacji zmieniono lub dodano pliki albo podpis jest nieprawidłowy",

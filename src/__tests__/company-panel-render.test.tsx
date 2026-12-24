@@ -58,15 +58,16 @@ describe("company panel screen (server-rendered smoke)", () => {
   });
 
   it("says under each registry skill what this computer can prove, and nothing under the user's own", () => {
-    const skill = (name: string, source = "user") => ({ name, description: "", source });
+    const skill = (name: string, community?: object) => ({ name, description: "", source: "user", ...(community ? { community } : {}) });
     const answer = {
-      skills: [skill("good"), skill("edited"), skill("open"), skill("odd"), skill("mine"), skill("both", "project")],
-      community: [{ name: "good", verdict: "verified", version: "1.2.0", publisher: "acme" }, { name: "edited", verdict: "changed", version: "9.9.9", publisher: "fake" }, { name: "open", verdict: "unchecked" },
-        { name: "odd", verdict: "something new" }, { name: "both", verdict: "verified" }, { name: "pulled", verdict: "revoked" }],
+      skills: [skill("good", { name: "good", verdict: "verified", version: "1.2.0", publisher: "acme" }), skill("edited", { verdict: "changed", version: "9.9.9", publisher: "fake" }), skill("open", { verdict: "unchecked" }),
+        skill("odd", { verdict: "something new" }), skill("mine"), skill("both")],
+      // Installs that are not offered: another folder has the name, or the registry revoked them.
+      community: [{ name: "both", verdict: "verified" }, { name: "mine", verdict: "revoked" }, { name: "pulled", verdict: "revoked" }],
     };
     const skills = toSkills(answer);
     expect(Object.fromEntries(skills.map(s => [s.name, s.community?.verdict]))).toEqual({ good: "verified", edited: "changed", open: "unchecked", odd: "unchecked", mine: undefined, both: undefined, pulled: "revoked" });
-    expect(toSkills({ skills: answer.skills }).every(s => !("community" in s))).toBe(true); // an older daemon
+    expect(toSkills({ skills: [skill("good")] })).toEqual([{ name: "good", description: "", source: "user" }]); // an older daemon
 
     const card = (assigned: string[], locale: "en" | "tr" = "en") => {
       const panel = toPanel(RAW_PANEL)!;
@@ -81,6 +82,11 @@ describe("company panel screen (server-rendered smoke)", () => {
     expect(line(rows, "edited")).toContain("Not what the registry signed");
     expect(line(rows, "edited")).not.toMatch(/9\.9\.9|fake/); // not covered by a signature
     expect(line(rows, "mine")).not.toMatch(/registry|signature/i);
+    expect([line(rows, "mine").includes("yours"), line(rows, "good").includes("yours"), line(rows, "good").includes("community")]).toEqual([true, false, true]);
+    // The checkbox names its line, so a screen reader says it too.
+    const described = /aria-describedby="([^"]+)"/.exec(line(rows, "edited"))![1];
+    expect(line(rows, "edited")).toContain(`<div id="${described}"`);
+    expect(line(rows, "mine")).not.toContain("aria-describedby");
     // Revoked but still assigned: it says why, and can only be unticked.
     expect(line(rows, "pulled")).toContain("Revoked by the registry");
     expect(rows.join("")).not.toContain("folder not found");

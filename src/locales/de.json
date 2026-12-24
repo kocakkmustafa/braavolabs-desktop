@@ -552,6 +552,7 @@
   "panel.noSkills": "Noch keine Skills. Lege einen Ordner mit SKILL.md an:",
   "panel.skillProject": "Projekt",
   "panel.skillUser": "deine",
+  "panel.skillCommunity": "Community",
   "panel.skillMissing": "Ordner nicht gefunden; zum Entfernen abwählen",
   "panel.skillVerdict.verified": "Von der Registry signiert und unverändert",
   "panel.skillVerdict.changed": "Nicht das, was die Registry signiert hat: Nach der Installation wurden Dateien geändert oder hinzugefügt, oder die Signatur ist ungültig",

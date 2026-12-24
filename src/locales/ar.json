@@ -552,6 +552,7 @@
   "panel.noSkills": "لا توجد مهارات بعد. أضف مجلدًا يحتوي على SKILL.md:",
   "panel.skillProject": "المشروع",
   "panel.skillUser": "خاصتك",
+  "panel.skillCommunity": "المجتمع",
   "panel.skillMissing": "المجلد غير موجود؛ ألغِ التحديد لإزالتها",
   "panel.skillVerdict.verified": "موقّعة من السجل ولم تتغيّر",
   "panel.skillVerdict.changed": "ليست كما وقّعها السجل: تغيّرت ملفات أو أُضيفت بعد التثبيت، أو أن التوقيع غير صالح",

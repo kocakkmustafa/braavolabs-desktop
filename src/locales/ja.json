@@ -552,6 +552,7 @@
   "panel.noSkills": "まだスキルはありません。SKILL.md を含むフォルダーを追加してください:",
   "panel.skillProject": "プロジェクト",
   "panel.skillUser": "自分",
+  "panel.skillCommunity": "コミュニティ",
   "panel.skillMissing": "フォルダーが見つかりません。外すにはチェックを外してください",
   "panel.skillVerdict.verified": "レジストリの署名があり、変更されていません",
   "panel.skillVerdict.changed": "レジストリが署名した内容と異なります。インストール後にファイルが変更または追加されたか、署名を検証できません",
