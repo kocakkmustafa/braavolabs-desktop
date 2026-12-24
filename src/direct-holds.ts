@@ -9,6 +9,7 @@
 import { apiFetch, type RequestOpts } from "./client";
 import type { Config } from "./config";
 import { DirectApiError, type DirectChatResult, type DirectProvider } from "./direct";
+import { modelQuestion } from "./model-text";
 import { withinRequestBudget } from "./request-budget";
 
 /** Build-time opt-in; the shipped default is OFF: nothing is asked, sent or changed. */
@@ -55,10 +56,10 @@ export async function withSpendHold(c: HeldCall, send: (maxOutputTokens: number)
   const wait = c.wait ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
   const callId = `desktop.${crypto.randomUUID()}`;
   const provider = c.provider.toUpperCase();
-  const messages = [{ role: "user", content: c.question }];
+  const { messages } = modelQuestion(c.question); // what directChat sends
   const hold = {
     version: "session-hold.v1", callId, sessionId: callId, ...(c.companyId ? { companyId: c.companyId } : {}), provider, model: c.model,
-    inputBytes: new TextEncoder().encode(JSON.stringify(messages)).length, messageCount: 1, maxOutputTokens: HELD_OUTPUT_TOKENS,
+    inputBytes: new TextEncoder().encode(JSON.stringify(messages)).length, messageCount: messages.length, maxOutputTokens: HELD_OUTPUT_TOKENS,
   };
   const post = (path: string, body: unknown, timeoutMs: number, signal?: AbortSignal) => withinRequestBudget(
     s => apiFetch(path, { cfg: c.cfg, fetchImpl: c.fetchImpl, method: "POST", raw: true, body, signal: s }), { signal, timeoutMs },

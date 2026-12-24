@@ -1,5 +1,6 @@
 import { withinRequestBudget, boundedJson } from "./request-budget";
 import { redactSummary } from "./governance";
+import { modelQuestion, type ModelQuestion } from "./model-text";
 /**
  * Lane-A direct — single-shot BYOK completions straight to a provider's API,
  * bypassing the Braavolabs server entirely. A VERBATIM port of the CLI's
@@ -62,7 +63,7 @@ export interface DirectChatResult {
 interface ProviderSpec {
   url: string;
   headers: (apiKey: string) => Record<string, string>;
-  body: (model: string, question: string, maxOutputTokens?: number) => unknown;
+  body: (model: string, sent: ModelQuestion, maxOutputTokens?: number) => unknown;
   parse: (json: any) => string;
 }
 
@@ -75,9 +76,10 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
     }),
-    body: (model, question, maxOutputTokens) => ({
+    body: (model, { system, question }, maxOutputTokens) => ({
       model,
       max_tokens: maxOutputTokens ?? 4096, // thinking is on by default on current models; 1024 could end before any text
+      ...(system ? { system } : {}),
       messages: [{ role: "user", content: question }],
     }),
     parse: (json) => {
@@ -92,10 +94,10 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, question, maxOutputTokens) => ({
+    body: (model, { messages }, maxOutputTokens) => ({
       model,
       ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
-      messages: [{ role: "user", content: question }],
+      messages,
     }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
   },
@@ -106,10 +108,10 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, question, maxOutputTokens) => ({
+    body: (model, { messages }, maxOutputTokens) => ({
       model,
       ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
-      messages: [{ role: "user", content: question }],
+      messages,
     }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
   },
@@ -142,13 +144,14 @@ export async function directChat(
 ): Promise<DirectChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   const spec = SPECS[provider];
+  const sent = modelQuestion(question);
   const maskExactKey = (text: unknown) => apiKey ? String(text).split(apiKey).join("[redacted]") : String(text);
   const safe = (text: unknown) => redactSummary(maskExactKey(text));
   try {
     return await withinRequestBudget(async signal => {
       const res = await fetchImpl(spec.url, {
         method: "POST", redirect: "error", headers: spec.headers(apiKey),
-        body: JSON.stringify(spec.body(model, question, o.maxOutputTokens)), signal,
+        body: JSON.stringify(spec.body(model, sent,o.maxOutputTokens)), signal,
       });
       // With a reservation the status of a refusal counts even when its body is no JSON (a proxy's page).
       // Not a 400: its text may say that tokens were made.
@@ -161,7 +164,7 @@ export async function directChat(
         throw new DirectApiError(provider, res.status, safe(json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`));
       }
       const usage = o.maxOutputTokens ? usageOf(json) : undefined;
-      return { content: maskExactKey(spec.parse(json)), model, provider, ...(usage ? { usage } : {}),
+      return { content: sent.restore(maskExactKey(spec.parse(json))), model, provider, ...(usage ? { usage } : {}),
         ...(o.maxOutputTokens && typeof json?.model === "string" && json.model ? { servedModel: json.model } : {}) };
     }, o);
   } catch (error) {
