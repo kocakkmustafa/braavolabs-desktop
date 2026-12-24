@@ -706,7 +706,12 @@ pub(crate) mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_owned();
         let native = part("\nfn native_action(", "\nasync fn computer_dispatch(");
-        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 3);
+        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 4);
+        // Off macOS the last question before every key, scroll and click ends with the time.
+        let current = native.split_once("let current = ||").unwrap().1.split_once("\n            };\n").unwrap().0;
+        assert!(current.ends_with("if !cfg!(target_os = \"macos\") && op_owned != \"type\" { computer_dispatch::in_time(until)?; }\n                Ok(())"));
+        assert!(native.contains("let still = || if cfg!(target_os = \"macos\") { Ok(()) } else { current() };"));
+        assert!(native.contains("|| { in_front()?; exact_place()?; still() }") && native.contains("|| { in_front()?; still()?; if locate()? == (px, py)"));
         assert_eq!(native.matches("begun.store(true").count(), 4);
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         let (gate, act) = (apply.find("state.begin_effect(").unwrap(), apply.find("native_action(").unwrap());

@@ -310,8 +310,10 @@ impl X {
     /// `work` with the server to itself: nothing of the person or of another program comes between the
     /// last look and the input. It ends with this call, also when the connection breaks.
     fn alone<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let asked = Instant::now();
         self.c.grab_server().map_err(|_| REFUSED)?.check().map_err(|_| REFUSED)?;
-        let done = work();
+        // Another program had the server for itself: what was looked at before that is old.
+        let done = if asked.elapsed() < Duration::from_secs(1) { work() } else { Err(BUSY.into()) };
         let _ = self.c.ungrab_server().map(|u| u.check());
         done
     }
@@ -325,7 +327,7 @@ impl X {
         let map = xkb::get_map(&self.c, core, want, 0u16.into(), 0, 0, 0, 0, 0, 0, 0, 0, 0u16.into(), 0, 0, 0, 0, 0, 0).ok()?.reply().ok()?;
         let first = map.first_key_sym;
         let kinds = map.map.types_rtrn?.iter().map(|t| Kind { mods: bits(t.mods_mask), map: t.map.iter().map(|e| (e.active, bits(e.mods_mask), e.level)).collect() }).collect();
-        let rows = map.map.syms_rtrn?.into_iter().zip(first..).map(|(r, code)| Row { code, group_info: r.group_info, width: r.width, kinds: r.kt_index, syms: r.syms }).collect();
+        let rows = map.map.syms_rtrn?.into_iter().zip(first..=u8::MAX).map(|(r, code)| Row { code, group_info: r.group_info, width: r.width, kinds: r.kt_index, syms: r.syms }).collect();
         let sets = map.map.modmap_rtrn?.iter().map(|m| (m.keycode, bits(m.mods))).collect();
         Some(Board { kinds, rows, sets, group: u8::from(state.group), locked: bits(state.locked_mods) })
     }

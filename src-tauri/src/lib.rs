@@ -5918,9 +5918,15 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
                     return Err("preview changed".into());
                 }
+                // Off macOS no permission stands behind an input: the screen can be locked, or show another session.
+                if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err("the screen is locked or in use by another session".into()); }
                 if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && begun.load(SeqCst)))) { return Err("preview changed".into()); }
+                // There the questions above can take seconds, so the time is read once more behind them.
+                if !cfg!(target_os = "macos") && op_owned != "type" { computer_dispatch::in_time(until)?; }
                 Ok(())
             };
+            // What the drivers for Windows and Linux ask last before a key or a scroll; macOS has asked it already.
+            let still = || if cfg!(target_os = "macos") { Ok(()) } else { current() };
             current()?;
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
@@ -6091,7 +6097,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     in_front()?;
                     may_begin()?; begun.store(true, SeqCst);
                     // On Windows and Linux the driver asks this again, bound to the window it sends to.
-                    deliver.key(press, || { in_front()?; exact_place() })?;
+                    deliver.key(press, || { in_front()?; exact_place()?; still() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
@@ -6110,7 +6116,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), || { in_front()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), || { in_front()?; still()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }

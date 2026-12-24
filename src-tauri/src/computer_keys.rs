@@ -144,7 +144,8 @@ pub type Press = Wanted;
 /// it means another thing than on the keyboard of the words: cmd (the Super key), "delete" (backspace on a
 /// Mac), ctrl with alt (a terminal, another desktop, the end of the session), alt with Tab, Escape or
 /// Space, alt with ` (another window) or forward delete (removes a workspace), alt with an F key but F4
-/// (alt+F2 starts programs), ctrl+Escape, and ctrl with an F key (workspaces, overviews).
+/// (alt+F2 starts programs), ctrl+Escape, ctrl with an F key (workspaces, overviews), and what opens an
+/// emoji or character input in a field, which would change the text after it: ctrl+. ctrl+; ctrl+shift+u.
 #[cfg(any(test, target_os = "linux"))]
 pub fn wanted(combo: &str) -> Result<Wanted, &'static str> {
     if !is_signed_combo(combo) {
@@ -158,7 +159,7 @@ pub fn wanted(combo: &str) -> Result<Wanted, &'static str> {
         || name == "delete"
         || ctrl && alt
         || alt && (matches!(name, "tab" | "escape" | "space" | "`" | "forwarddelete") || f.is_some_and(|n| n != 4))
-        || ctrl && (name == "escape" || f.is_some())
+        || ctrl && (matches!(name, "escape" | "." | ";") || shift && name == "u" || f.is_some())
     {
         return Err(NO_KEY);
     }
@@ -323,10 +324,11 @@ mod tests {
         assert_eq!(wanted("ctrl+shift+left"), want(true, false, true, Name::Sym(0xff51)));
         assert_eq!(wanted("alt+f4"), want(false, true, false, Name::Sym(0xffc1)));
         assert_eq!(wanted("f"), want(false, false, false, Name::Char('f')));
-        assert_eq!(wanted("ctrl+."), want(true, false, false, Name::Char('.')), "whether there is such a key, the active keyboard says later");
+        assert_eq!(wanted("."), want(false, false, false, Name::Char('.')));
+        assert_eq!(wanted("ctrl+u"), want(true, false, false, Name::Char('u')));
         assert_eq!(wanted("return"), want(false, false, false, Name::Sym(0xff0d)));
         for combo in ["cmd+s", "delete", "ctrl+delete", "ctrl+alt+e", "ctrl+alt+left", "alt+tab", "alt+shift+tab", "alt+escape", "alt+space", "alt+`", "alt+forwarddelete", "alt+f2", "ctrl+escape", "ctrl+f1", "ctrl+f8", "ctrl+space",
-            "shift+ctrl+a", "", "ctrl"] {
+            "ctrl+.", "ctrl+;", "ctrl+shift+u", "shift+ctrl+a", "", "ctrl"] {
             assert_eq!(wanted(combo), Err(NO_KEY), "{combo}");
         }
     }
@@ -416,7 +418,7 @@ mod tests {
     fn the_place_is_read_after_the_look_up_and_right_before_the_press() {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let native = lib.split_once("\nfn native_action(").unwrap().1.split_once("\nasync fn computer_dispatch(").unwrap().0;
-        let key = native.split_once("deliver.key(press, || { in_front()?; exact_place() })?;").unwrap().0;
+        let key = native.split_once("deliver.key(press, || { in_front()?; exact_place()?; still() })?;").unwrap().0;
         let order = ["host::bring_forward(", "computer_keys::look_up(worker_app, &combo, background)?", "exact_place()?;", "current()?;", "in_front()?;", "begun.store(true"].map(|s| key.rfind(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         // One way for every approval: no place of a key comes from anywhere else.
