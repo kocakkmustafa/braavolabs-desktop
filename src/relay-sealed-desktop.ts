@@ -8,6 +8,7 @@
  */
 import { apiFetch, ApiError } from "./client";
 import type { Config } from "./config";
+import { createEnrollCode, notConnected } from "./enroll-code";
 import type { RelayTransport, SessionGone } from "./relay-bridge";
 import type { SessionEventInput, SessionRegistration } from "./relay-protocol";
 import { fingerprint, isPublicKey, isSealedPayload, type SealedPeer } from "./relay-sealed-core";
@@ -186,7 +187,7 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
 }
 
 /** Settings part: this computer's letters and the phones that ask. `open` is called when the owner starts a session. */
-export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: Store, alive: () => boolean) {
+export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: Store, alive: () => boolean, t: Parameters<typeof createEnrollCode>[0]["t"]) {
   const element = document.createElement("div");
   element.className = "sealed-relay";
   const line = (text: string) => {
@@ -197,11 +198,16 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     return p;
   };
   let shown: { computer: SealedComputer; phones: DesktopPhones } | undefined;
+  /** Connecting this computer: there while a start needs it, and gone with the next start. */
+  let code: ReturnType<typeof createEnrollCode> | undefined;
+  let connected = true;
   const draw = () => {
     if (!alive()) return;
     const text = sealedTexts(locale());
     element.replaceChildren();
     line(text.on);
+    if (!connected) line(t("callerGrants.hereNot"));
+    if (code) element.append(code.element);
     if (!shown) return;
     line(`${text.computer}: ${markOf(shown.computer)}`);
     const { phones } = shown;
@@ -222,11 +228,38 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     if (phones.list().some(r => r.state === "asking")) line(text.compare);
   };
   draw();
+  /** This computer's key, or null while it is not connected. */
+  const identity = async () => {
+    try { return { got: await invoke("relay_sealed_identity") as SealedComputer | null }; }
+    catch (e) { if (notConnected(e)) return null; throw e; }
+  };
+  /** Connects only by a yes to the native question. False: nothing was connected, or the server wants the code first. */
+  const connect = async () => {
+    let yes = false;
+    shown = undefined; // the key of before no longer counts
+    connected = false;
+    code = createEnrollCode({ t, invoke, now: Date.now, connected: () => { yes = connected = true; draw(); } });
+    draw();
+    await code.connect();
+    return yes;
+  };
   return {
     element,
-    /** Seals `plain`. Enrolls this computer's key once when it has none. */
-    async seal(plain: RelayTransport, cfg: Config): Promise<RelayTransport> {
-      const got = await invoke("relay_sealed_identity") as SealedComputer | null;
+    /**
+     * Seals `plain`. A computer that is not connected is never connected silently: the native question comes first,
+     * and null means that nothing was started. `current` ends with the window or the account that asked.
+     */
+    async seal(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
+      code?.dispose();
+      code = undefined;
+      let found = await identity();
+      if (!found) {
+        if (!current() || !await connect() || !current()) return null;
+        found = await identity();
+        if (!found) return null;
+      }
+      connected = true;
+      const { got } = found;
       if (!got || !isPublicKey(got.publicKey)) throw new Error("this computer has no key");
       const phones = new DesktopPhones(store, got.computerId, draw);
       shown = { computer: got, phones };

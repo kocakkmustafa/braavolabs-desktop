@@ -1723,7 +1723,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     : undefined;
   // ONY-15, OFF: with the switch of the build a session is sealed or it is not started.
   const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
-    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed) : undefined;
+    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed, t) : undefined;
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -1756,8 +1756,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     compToggle.disabled = true;
     try {
       const plain = createRelayTransport(sealedCompanion ? { cfg, sealed: true } : { cfg });
-      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg) : plain;
+      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg, current) : plain;
       if (!current()) return;
+      if (transport === null) { compStatus.textContent = t("settings.companionOff"); return; } // not connected: its own lines say so
       let gap = false;
       const b = new RelayBridge(transport, {
         /**

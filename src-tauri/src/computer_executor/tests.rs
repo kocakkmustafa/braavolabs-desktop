@@ -111,6 +111,8 @@ struct Book {
 struct Server {
     /// The switch of EK1-06 in this build.
     caller: AtomicBool,
+    /// The switch of ONY-15 in this build.
+    sealed: AtomicBool,
     key: TestKey,
     started: tokio::time::Instant,
     live: AtomicBool,
@@ -389,6 +391,9 @@ impl Port for Server {
     fn caller(&self) -> bool {
         self.caller.load(SeqCst)
     }
+    fn uses_key(&self) -> bool {
+        self.caller() || self.sealed.load(SeqCst)
+    }
     fn key_changed(&self) {
         lock(&self.book).changed += 1;
     }
@@ -448,7 +453,7 @@ impl Desk {
             op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0, code: None, changed: 0,
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
-        let server = Server { caller: AtomicBool::new(false), key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
+        let server = Server { caller: AtomicBool::new(false), sealed: AtomicBool::new(false), key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
         Desk { server: Arc::new(server), state: Default::default(), store: Default::default(), dir: tempfile::tempdir().unwrap() }
     }
     async fn start(&self, chosen: Chosen) -> Result<Released, &'static str> {
@@ -1142,9 +1147,9 @@ fn the_commands_keep_their_order() {
     }
     // EK1-06: the switch opens only the way to this computer's own key, never a step. While it is off the
     // settings learn that before a key is read, and a code never gets into the log.
-    assert_eq!(lib.matches("PINNED.is_empty() && !proves_caller(&app)").count(), 3);
+    assert_eq!(lib.matches("PINNED.is_empty() && !uses_key(&app)").count(), 3);
     for (from, to) in [("\nfn executor_start(", "\n}\n"), ("\nasync fn computer_executor_offers(", "\n}\n"), ("\nasync fn computer_executor_recover(", "\n}\n")] {
-        assert!(!part(from, to).contains("proves_caller"), "{from}");
+        assert!(!part(from, to).contains("proves_caller") && !part(from, to).contains("uses_key"), "{from}");
     }
     let view = part("\nasync fn computer_executor_caller(", "\n}\n");
     assert!(view.find("if !proves_caller(&app) { return Ok(None); }").unwrap() < view.find("make_backend(").unwrap());
@@ -1152,6 +1157,9 @@ fn the_commands_keep_their_order() {
     assert_eq!((connect.matches("code").count(), connect.matches("code.as_deref()").count()), (2, 1));
     // Nothing is sent or removed before the native answer.
     assert!(connect.find("native_confirm(").unwrap() < connect.find("executor.connect(").unwrap() && connect.contains(".await { return Ok(false); }"));
+    // Companion reads the key and never makes one: its page has to go through that question.
+    let sealed = include_str!("../relay_sealed.rs");
+    assert!(!sealed.contains(concat!("key::", "enroll(")) && !sealed.contains("enroll_with") && !sealed.contains(".identity("));
     let forget = part("\nasync fn computer_executor_forget(", "\nstruct CallerView ");
     assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
@@ -1266,6 +1274,36 @@ fn a_lost_reply_to_the_code_closes_the_key_and_the_code_goes_with_it() {
         assert!(d.connect(Some(&digits(7))).await.is_err());
         assert!(stored(&d).is_none());
     });
+}
+
+/// ONY-15: turning Companion on never connects this computer; only the user's yes to the native question does.
+#[test]
+fn a_sealed_session_connects_nothing_by_itself() {
+    use crate::relay_sealed::computer;
+    for caller in [false, true] {
+        run(|| async {
+            let d = Desk::new();
+            d.server.caller.store(caller, SeqCst);
+            d.server.sealed.store(true, SeqCst);
+            assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+            assert!(d.server.kinds().is_empty() && stored(&d).is_none(), "nothing is made or sent");
+            // A key that still waits for the code from the e-mail does not count either.
+            lock(&d.server.book).code = Some(String::new());
+            assert_eq!(d.connect(None).await, Err(key::CODE_REQUIRED));
+            assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+            assert_eq!(d.server.count("enroll"), 1);
+            assert_eq!(d.send_code().await, Ok(()));
+            assert_eq!(d.connect(Some(&digits(7))).await, Ok(()));
+            let me = key::enrolled(&d.store, &owner()).unwrap().unwrap();
+            let seen = serde_json::to_value(computer(&d.store, &owner()).unwrap()).unwrap();
+            assert_eq!(seen, json!({ "computerId": me.computer_id, "keyId": me.key_id, "publicKey": me.public_hex() }));
+            assert_eq!(d.last("enroll").get("app").is_some(), caller, "only the switch of EK1-06 names the app");
+            // The user can take it back, and the switch opens no step.
+            assert_eq!(waiting(&[], &*d.server).await, Err(dispatch::NO_PIN));
+            assert_eq!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Ok(key::Forgotten::Removed));
+            assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+        });
+    }
 }
 
 /// With the switch the key also proves the app's calls: only the question about that makes one.

@@ -124,6 +124,10 @@ pub trait Port: Send + Sync {
     fn caller(&self) -> bool {
         false
     }
+    /// Something other than a step uses the key in this build.
+    fn uses_key(&self) -> bool {
+        self.caller()
+    }
     /// The key counts from now on, or signs nothing any more: whoever holds a copy reads it again.
     fn key_changed(&self) {}
     fn wall_ms(&self) -> u64 {
@@ -876,7 +880,7 @@ impl ExecutorState {
 
     /// One change of the key at a time, only for the signed-in account and only when something uses it.
     fn ready(&self, pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
-        if pins.is_empty() && !port.caller() {
+        if pins.is_empty() && !port.uses_key() {
             return Err(dispatch::NO_PIN);
         }
         let busy = self.busy.try_lock().map_err(|_| BUSY)?;
