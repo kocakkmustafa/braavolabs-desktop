@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { makeT } from "../i18n";
 import { createPanelApi, type PanelTransport } from "../company-panel/api";
 import { CompanyPanel, EnvContext, TaskEvents, errorText } from "../company-panel/CompanyPanel";
-import { toPanel, toTaskEvents, toTasks } from "../company-panel/map";
+import { toPanel, toSkills, toTaskEvents, toTasks } from "../company-panel/map";
 import { createPanelStore, type PanelData } from "../company-panel/store";
 import { RAW_PANEL } from "./company-panel-fixture";
 
@@ -55,6 +55,44 @@ describe("company panel screen (server-rendered smoke)", () => {
     expect(html).toContain("Change model");
     expect(html).toContain("unknown provider");
     expect(html).toContain("Pause");
+  });
+
+  it("says under each registry skill what this computer can prove, and nothing under the user's own", () => {
+    const skill = (name: string, community?: object) => ({ name, description: "", source: "user", ...(community ? { community } : {}) });
+    const answer = {
+      skills: [skill("good", { name: "good", verdict: "verified", version: "1.2.0", publisher: "acme" }), skill("edited", { verdict: "changed", version: "9.9.9", publisher: "fake" }), skill("open", { verdict: "unchecked" }),
+        skill("odd", { verdict: "something new" }), skill("mine"), skill("both")],
+      // Installs that are not offered: another folder has the name, or the registry revoked them.
+      community: [{ name: "both", verdict: "verified" }, { name: "mine", verdict: "revoked" }, { name: "pulled", verdict: "revoked" }],
+    };
+    const skills = toSkills(answer);
+    expect(Object.fromEntries(skills.map(s => [s.name, s.community?.verdict]))).toEqual({ good: "verified", edited: "changed", open: "unchecked", odd: "unchecked", mine: undefined, both: undefined, pulled: "revoked" });
+    expect(toSkills({ skills: [skill("good")] })).toEqual([{ name: "good", description: "", source: "user" }]); // an older daemon
+
+    const card = (assigned: string[], locale: "en" | "tr" = "en") => {
+      const panel = toPanel(RAW_PANEL)!;
+      const agents = panel.agents.map(a => a.id === "ag_1" ? { ...a, skills: assigned } : a);
+      const html = render(locale, { phase: "ready", companyId: "co_1", panel: { ...panel, agents }, selectedAgentId: "ag_1", skills });
+      const at = html.indexOf("cp-skills");
+      return html.slice(at, html.indexOf("</ul>", at)).split("<li>").slice(1);
+    };
+    const line = (rows: string[], name: string) => rows.find(r => r.includes(`<span class="mono">${name}</span>`))!;
+    const rows = card(["pulled"]);
+    expect(line(rows, "good")).toMatch(/Signed by the registry and unchanged.*1\.2\.0.*acme/);
+    expect(line(rows, "edited")).toContain("Not what the registry signed");
+    expect(line(rows, "edited")).not.toMatch(/9\.9\.9|fake/); // not covered by a signature
+    expect(line(rows, "mine")).not.toMatch(/registry|signature/i);
+    expect([line(rows, "mine").includes("yours"), line(rows, "good").includes("yours"), line(rows, "good").includes("community")]).toEqual([true, false, true]);
+    // The checkbox names its line, so a screen reader says it too.
+    const described = /aria-describedby="([^"]+)"/.exec(line(rows, "edited"))![1];
+    expect(line(rows, "edited")).toContain(`<div id="${described}"`);
+    expect(line(rows, "mine")).not.toContain("aria-describedby");
+    // Revoked but still assigned: it says why, and can only be unticked.
+    expect(line(rows, "pulled")).toContain("Revoked by the registry");
+    expect(rows.join("")).not.toContain("folder not found");
+    expect(line(rows, "pulled")).not.toContain("disabled");
+    expect(line(card([]), "pulled")).toContain("disabled");
+    expect(line(card([], "tr"), "pulled")).toContain("Kayıt deposu geri çekti");
   });
 
   it("renders the create form and hire wizard in Turkish when there is no company", () => {

@@ -3,14 +3,14 @@
  * state and daemon calls live in the zustand store; these components only read
  * it and forward intent. Daemon/web-derived text is always rendered as text.
  */
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { useStore } from "zustand";
 import type { Translator } from "../i18n";
 import { modelOptions, parseModelRef, providersNeedingModel } from "../daemon-client";
 import {
   budgetLevel, EFFORT_CHOICES, FINDINGS_ROLES, keysAddCommand, parseBudget, parseUrls, PULL_MODEL_COMMAND, SETUP_COMMAND, TEMPLATE_IDS, URL_KEYS, urlKeyTemplate,
   APPROVAL_POLICIES, HIRE_ENGINES,
-  type AgentView, type HireForm, type RoutineView, type TaskEventView, type TaskView,
+  type AgentView, type HireForm, type RoutineView, type SkillVerdict, type TaskEventView, type TaskView,
 } from "./map";
 import { groupByDepartment } from "./departments";
 import { parseMarkdown, type Inline } from "./markdown";
@@ -422,6 +422,13 @@ function AgentSkills({ agent, busy }: { agent: AgentView; busy: boolean }) {
     const next = on ? [...agent.skills.filter(s => s !== name), name] : agent.skills.filter(s => s !== name);
     void store.getState().setAgentSkills(agent.id, next);
   };
+  // The folders change outside the app: look again when the window comes back.
+  useEffect(() => {
+    const again = () => void store.getState().loadSkills();
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [store]);
+  const ids = useId();
   // A skill folder that was removed stays assigned until changed; show it so it can be unticked.
   const missing = agent.skills.filter(n => skills && !skills.some(s => s.name === n));
   return (
@@ -433,10 +440,11 @@ function AgentSkills({ agent, busy }: { agent: AgentView; busy: boolean }) {
           {skills.map(s => (
             <li key={s.name}>
               <label className="cp-check" title={s.description}>
-                <input type="checkbox" checked={agent.skills.includes(s.name)} disabled={busy} onChange={e => toggle(s.name, e.target.checked)} />
+                <input type="checkbox" aria-describedby={s.community ? `${ids}-${s.name}` : undefined} checked={agent.skills.includes(s.name)} disabled={busy || (s.community?.verdict === "revoked" && !agent.skills.includes(s.name))} onChange={e => toggle(s.name, e.target.checked)} />
                 <span className="mono">{s.name}</span>
-                <span className="cp-dim"> · {s.source === "project" ? t("panel.skillProject") : t("panel.skillUser")}{s.description ? ` · ${s.description}` : ""}</span>
+                <span className="cp-dim"> · {t(s.source === "project" ? "panel.skillProject" : s.community ? "panel.skillCommunity" : "panel.skillUser")}{s.description ? ` · ${s.description}` : ""}</span>
               </label>
+              {s.community && <SkillVerdictLine id={`${ids}-${s.name}`} community={s.community} />}
             </li>
           ))}
           {missing.map(n => (
@@ -450,6 +458,17 @@ function AgentSkills({ agent, busy }: { agent: AgentView; busy: boolean }) {
         </ul>
       )}
       <ErrorLine error={error} />
+    </div>
+  );
+}
+
+/** Under a skill from the registry: is it still what the registry signed? */
+function SkillVerdictLine({ id, community: { verdict, version, publisher } }: { id: string; community: SkillVerdict }) {
+  const { t } = useEnv();
+  const bad = verdict === "changed" || verdict === "revoked";
+  return (
+    <div id={id} className={bad ? "cp-error" : "cp-hint"}>
+      {t(`panel.skillVerdict.${verdict}`)}{version && <> · <bdi className="mono">{version}</bdi></>}{publisher && <> · <bdi>{publisher}</bdi></>}
     </div>
   );
 }

@@ -187,6 +187,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
   const consumed = new Set<string>();
   const uncertain = new Set<string>();
   let loadSeq = 0;
+  let skillsSeq = 0;
   let subscription: EventSubscription | null = null;
   let refreshTimer: unknown = null;
   let reconnectTimer: unknown = null;
@@ -204,6 +205,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       reconnectDelay = reconnectBase;
       const e = toPanelEvent(event, data);
       if (e.kind === "other") return;
+      if (e.kind === "company" && get().skills) void get().loadSkills(); // e.g. a skill was revoked
       if (e.kind === "agent") {
         // Show the new state at once; the refresh brings the rest (usage, model).
         const panel = get().panel;
@@ -597,8 +599,11 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       },
 
       async loadSkills() {
-        try { set({ skills: toSkills(await api.skills()), skillsError: null }); }
-        catch (error) { set({ skillsError: toPanelError(error) }); }
+        const seq = ++skillsSeq;
+        try {
+          const skills = toSkills(await api.skills());
+          if (seq === skillsSeq) set({ skills, skillsError: null });
+        } catch (error) { if (seq === skillsSeq) set({ skillsError: toPanelError(error) }); }
       },
 
       async setAgentSkills(agentId, skills) {
@@ -610,6 +615,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           return true;
         } catch (error) {
           set(s => ({ agentBusy: without(s.agentBusy, agentId), agentError: { ...s.agentError, [agentId]: toPanelError(error) } }));
+          void get().loadSkills(); // the list may be older than the folders
           return false;
         }
       },

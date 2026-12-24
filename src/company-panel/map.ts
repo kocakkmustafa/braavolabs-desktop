@@ -173,12 +173,27 @@ export function toTaskEvents(raw: unknown): TaskEventView[] {
   return out;
 }
 
-export interface SkillView { name: string; description: string; source: "user" | "project" }
+/** What the computer can prove about a skill from the registry (ENT-03); absent for the user's own skills. */
+export interface SkillVerdict { verdict: "verified" | "changed" | "revoked" | "unchecked"; version: string; publisher: string }
+export interface SkillView { name: string; description: string; source: "user" | "project"; community?: SkillVerdict }
 
+const VERDICTS = ["verified", "changed", "revoked", "unchecked"] as const;
 export function toSkills(raw: unknown): SkillView[] {
-  return list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
+  // The daemon puts the verdict on the skill whose folder it checked. An older one sends none: then nothing is said.
+  const toVerdict = (c: Record<string, unknown>): SkillVerdict => {
+    const verdict = VERDICTS.find(v => v === c.verdict) ?? "unchecked";
+    return { verdict, version: verdict === "verified" ? str(c.version) : "", publisher: verdict === "verified" ? str(c.publisher) : "" };
+  };
+  const skills: SkillView[] = list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
     name: str(s.name), description: str(s.description), source: s.source === "project" ? "project" : "user",
+    ...(s.community ? { community: toVerdict(obj(s.community)) } : {}),
   }));
+  // The daemon no longer offers a revoked skill; it is still named, so that it does not vanish without a word.
+  for (const c of list(obj(raw).community).map(obj)) {
+    const name = str(c.name);
+    if (name && c.verdict === "revoked" && !skills.some(s => s.name === name)) skills.push({ name, description: "", source: "user", community: toVerdict(c) });
+  }
+  return skills;
 }
 
 export interface ConversationRef { id: string; title: string; updatedAt: string | null; messageCount: number }
