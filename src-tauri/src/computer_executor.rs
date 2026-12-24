@@ -526,7 +526,7 @@ impl Chosen {
     /// BIL-07: a step that does not work in the background is refused before it is claimed and before
     /// the phone is asked. So it still waits, and the person can start it in front.
     fn can_run(&self) -> Result<(), &'static str> {
-        if self.background && !crate::computer_focus::works_behind(&self.op) { Err(NOT_BEHIND) } else { Ok(()) }
+        if self.background && !crate::computer_focus::works_behind(&self.op, None) { Err(NOT_BEHIND) } else { Ok(()) }
     }
 }
 

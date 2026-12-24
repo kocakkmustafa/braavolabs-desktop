@@ -1109,7 +1109,7 @@
   "computer.work.inputMethod": "Auf diesem Mac ist eine Eingabemethode aktiv, zum Beispiel für Japanisch oder Chinesisch, oder macOS hat die aktive Tastatur nicht genannt. Wechsle zu einer normalen Tastatur und frage erneut an. Auf diesem Mac wurde nichts getan.",
   "computer.work.inputMethodSystem": "Auf diesem Mac ist eine Eingabemethode aktiv, zum Beispiel für Japanisch oder Chinesisch, oder das System hat die aktive Tastatur nicht genannt. Wechsle zu einer normalen Tastatur und frage erneut an. Auf diesem Mac wurde nichts getan.",
   "computer.background": "Im Hintergrund arbeiten",
-  "computer.backgroundNote": "Die App, die du benutzt, bleibt vorn. So gehen nur das Tippen von Text und der Blick auf das Fenster. Klicks, Scrollen und Tastendrücke werden abgelehnt und nicht anders ausgeführt. Dir und dem Telefon wird gesagt, wie ein Schritt läuft.",
+  "computer.backgroundNote": "Die App, die du benutzt, bleibt vorn. So gehen das Tippen von Text und der Blick auf das Fenster, und ein Klick oder Scrollen, wo die App es zulässt. Ein Klick oder Scrollen gilt nur als erledigt, wenn die Änderung zu sehen war. Tastendrücke und alles andere werden abgelehnt und nicht anders ausgeführt. Dir und dem Telefon wird gesagt, wie ein Schritt läuft.",
   "computer.work.pictureWaiting": "Das Telefon hat das Bild noch nicht: Öffne dort die Frage.",
   "computer.work.pictureShown": "Das Telefon hat das Bild dieses Fensters.",
   "computer.work.phonePicture": "Das Telefon hatte das Bild dieses Fensters nicht, daher wurde nichts angeklickt. Frage erneut an und öffne die Frage auf dem Telefon.",

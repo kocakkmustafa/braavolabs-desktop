@@ -85,6 +85,7 @@ mod daemon;
 // Plan 5.8: governed computer control (screen + mouse + keyboard in allowed apps, macOS).
 // Policy, session limits and the CGEvent/screencapture host; the commands are below.
 mod computer;
+mod computer_act; // BIL-07: a click, a scroll and "select all" in the background, read back
 mod computer_dispatch;
 mod computer_executor;
 mod relay_sealed; // ONY-15: this computer's key for sealed companion sessions; only the switch of the build opens it
@@ -1747,7 +1748,7 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
         match computer::deny_reason(detail.app.as_deref(), detail.interact_kind.as_deref(), detail.value.as_deref()) {
             Some(reason) => ("deny", reason),
             // BIL-07: nobody is asked for what does not work in the background.
-            None if detail.background == Some(true) && kind == "computer.interact" && !computer_focus::works_behind(detail.interact_kind.as_deref().unwrap_or("")) => ("deny", computer_review::NOT_BEHIND),
+            None if detail.background == Some(true) && kind == "computer.interact" && !computer_focus::works_behind(detail.interact_kind.as_deref().unwrap_or(""), detail.value.as_deref()) => ("deny", computer_review::NOT_BEHIND),
             None => classify(&kind, &[], None),
         }
     } else if kind == "browser.navigate" {
@@ -5980,7 +5981,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             current()?;
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
-            let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned)?;
+            let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
             // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
             #[cfg(target_os = "macos")]
             let forward = || Ok::<_, String>(match trial::tried_process(worker_app, &target)? {
@@ -6109,10 +6110,11 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let (local_x, local_y) = point()?;
                     let locate = || deliver.window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
                     let (px, py) = locate()?;
+                    let act = deliver.ready(&op_owned, Some((px, py)), None)?;
                     // Hover can move the target or open an overlay. Repeat the
                     // full window, coverage and display check before each down.
                     let looks = std::cell::Cell::new(0);
-                    deliver.click(px, py, &op_owned, || {
+                    deliver.click(px, py, &op_owned, act.as_ref(), || {
                         current()?;
                         // Asked before the pointer moves and before every press. Only the first half
                         // of a double click may change the picture itself.
@@ -6148,6 +6150,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let combo = computer_keys::spelling(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
                     // After the window came to the front: macOS can change the layout together with it.
                     let press = computer_keys::look_up(worker_app, &combo, background)?;
+                    let act = deliver.ready("key", None, Some(combo.as_str()))?;
                     // The look-up may have waited for the main thread, so the place is read after it.
                     same_picture()?;
                     exact_place()?;
@@ -6155,7 +6158,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     in_front()?;
                     may_begin()?; begun.store(true, SeqCst);
                     // On Windows and Linux the driver asks this again, bound to the window it sends to.
-                    deliver.key(press, || { in_front()?; exact_place()?; still() })?;
+                    deliver.key(press, act.as_ref(), || { in_front()?; exact_place()?; still() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
@@ -6167,6 +6170,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                         .and_then(|v| v.split_once(','))
                         .and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)))
                         .ok_or("scroll needs dx,dy")?;
+                    // Nothing would move, so nothing could be called done.
+                    if (dx, dy) == (0, 0) { return Err("scroll needs a distance".into()); }
+                    let act = deliver.ready("scroll", Some((px, py)), value.as_deref())?;
                     same_picture()?;
                     exact_place()?;
                     same_title()?;
@@ -6174,7 +6180,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), || { in_front()?; still()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), act.as_ref(), || { in_front()?; still()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }
@@ -6260,7 +6266,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         return Err(reason.into());
     }
     // BIL-07: what does not work in the background is refused, never tried and never called done.
-    if input.background && !computer_focus::works_behind(op) {
+    if input.background && !computer_focus::works_behind(op, input.value.as_deref()) {
         audit("denied", computer_review::NOT_BEHIND);
         return Err(computer_review::NOT_BEHIND.into());
     }

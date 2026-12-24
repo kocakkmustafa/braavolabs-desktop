@@ -8,7 +8,7 @@ import { createHandoff, type Supervisor, type Ticket, type Target } from "./comp
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp, worksBehind } from "./computer";
+import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { stopAfterSleep } from "./sleep-signal";
@@ -596,8 +596,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const x = Math.floor((event.clientX - rect.left) * selected.width / rect.width);
       const y = Math.floor((event.clientY - rect.top) * selected.height / rect.height);
       if (!(rect.width > 0 && rect.height > 0 && x >= 0 && x < selected.width && y >= 0 && y < selected.height)) return;
-      // Said before anybody is asked. The way out, the box above, is named in the text.
-      if (background && !worksBehind("click")) { say(t("computer.work.notBehind"), true); return; }
       const until = deadline;
       const behind = background;
       if (!until || now() >= until) { expirePreview(); return; }
@@ -633,7 +631,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           pendingClick?.(out.result.ok ? "clicked" : "unconfirmed");
           say(t(out.result.ok ? "computer.clicked" : "computer.failed"), !out.result.ok);
         }
-      } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
+      } catch (e) {
+        const why = message(e);
+        // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
+        if (current()) say(why === "preview changed" ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
+          : why === UNSEEN ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId }) : why, true);
+      }
       finally {
         if (request === preview) {
           if (current()) pendingClick?.("unconfirmed");

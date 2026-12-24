@@ -1109,7 +1109,7 @@
   "computer.work.inputMethod": "Une méthode de saisie, par exemple pour le japonais ou le chinois, est active sur ce Mac, ou macOS n’a pas indiqué le clavier actif. Passez à un clavier simple et refaites la demande. Rien n’a été fait sur ce Mac.",
   "computer.work.inputMethodSystem": "Une méthode de saisie, par exemple pour le japonais ou le chinois, est active sur ce Mac, ou le système n’a pas indiqué le clavier actif. Passez à un clavier simple et refaites la demande. Rien n’a été fait sur ce Mac.",
   "computer.background": "Travailler en arrière-plan",
-  "computer.backgroundNote": "L’app que vous utilisez reste au premier plan. Seules la saisie de texte et la lecture de la fenêtre fonctionnent ainsi. Les clics, le défilement et les touches sont refusés, pas faits autrement. Vous et le téléphone savez comment une étape s’exécute.",
+  "computer.backgroundNote": "L’app que vous utilisez reste au premier plan. La saisie de texte et la lecture de la fenêtre fonctionnent ainsi, de même qu’un clic ou un défilement là où l’app le permet. Un clic ou un défilement ne compte comme fait que si le changement a été vu. Les touches et tout le reste sont refusés, pas faits autrement. Vous et le téléphone savez comment une étape s’exécute.",
   "computer.work.pictureWaiting": "Le téléphone n’a pas encore l’image : ouvrez-y la question.",
   "computer.work.pictureShown": "Le téléphone a l’image de cette fenêtre.",
   "computer.work.phonePicture": "Le téléphone n’avait pas l’image de cette fenêtre : aucun clic n’a été fait. Refaites la demande et ouvrez la question sur le téléphone.",

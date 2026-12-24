@@ -1134,7 +1134,7 @@
   "computer.work.inputMethod": "Metode input, misalnya untuk bahasa Jepang atau Tionghoa, sedang aktif di Mac ini, atau macOS tidak menyebutkan papan ketik yang aktif. Beralihlah ke papan ketik biasa lalu minta lagi. Tidak ada yang dilakukan di Mac ini.",
   "computer.work.inputMethodSystem": "Metode input, misalnya untuk bahasa Jepang atau Tionghoa, sedang aktif di Mac ini, atau sistem tidak menyebutkan papan ketik yang aktif. Beralihlah ke papan ketik biasa lalu minta lagi. Tidak ada yang dilakukan di Mac ini.",
   "computer.background": "Bekerja di latar belakang",
-  "computer.backgroundNote": "Aplikasi yang Anda pakai tetap di depan. Dengan cara ini hanya mengetik teks dan melihat jendela yang bisa dilakukan. Klik, gulir, dan penekanan tombol ditolak, bukan dilakukan dengan cara lain. Anda dan ponsel diberi tahu bagaimana suatu langkah dijalankan.",
+  "computer.backgroundNote": "Aplikasi yang Anda pakai tetap di depan. Dengan cara ini teks bisa diketik dan jendela bisa dilihat, juga klik atau gulir jika aplikasinya mengizinkan. Klik atau gulir baru dianggap selesai jika perubahannya terlihat. Penekanan tombol dan yang lainnya ditolak, bukan dilakukan dengan cara lain. Anda dan ponsel diberi tahu bagaimana suatu langkah dijalankan.",
   "computer.work.pictureWaiting": "Ponsel belum memiliki gambarnya: buka pertanyaannya di sana.",
   "computer.work.pictureShown": "Ponsel memiliki gambar jendela ini.",
   "computer.work.phonePicture": "Ponsel tidak memiliki gambar jendela ini, jadi tidak ada yang diklik. Minta lagi dan buka pertanyaannya di ponsel.",

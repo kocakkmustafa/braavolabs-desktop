@@ -306,11 +306,17 @@ pub(crate) mod tests {
         assert_eq!(apply.matches("native_action(").count(), 1);
         let token = part("\nasync fn computer_dispatch(", "\n#[derive(Deserialize, Clone)]");
         // What does not work there is refused before the yes is spent, and no yes is asked for.
-        let refused = "if input.background && !computer_focus::works_behind(op) {";
+        let refused = "if input.background && !computer_focus::works_behind(op, input.value.as_deref()) {";
         assert!(token.find(refused).unwrap() < token.find("try_consume_token(").unwrap());
         assert!(lib.contains("detail.background == Some(true) && kind == \"computer.interact\" && !computer_focus::works_behind("));
         assert!(token.find("try_consume_token(").unwrap() < token.find("background_line(&app").unwrap());
         assert!(token.find("background_line(&app").unwrap() < token.find("native_action(").unwrap());
+        // In the background the element is looked at before the input begins: a refusal is then no "not known".
+        for (arm, input) in [("\"click\" | \"double_click\"", "deliver.click("), ("\"key\" => {", "deliver.key("), ("                _ => {", "deliver.scroll(")] {
+            let (before, act) = native.split_once(arm).unwrap().1.split_once(input).unwrap();
+            assert!(before.find("deliver.ready(").expect(arm) < before.find("begun.store(true").unwrap_or(before.len()), "{arm}");
+            assert!(act.split_once(';').unwrap().0.contains("act.as_ref()"), "{arm}");
+        }
         // The title belongs to the picture, and a new capture ends the question about the one before.
         assert!(native.contains("if (permit.is_some() || outside.is_some()) && preview.as_ref().is_some_and(|(_, frame)| shot_window.map(host::window_title).as_ref() != Some(&frame.title)) {"));
         assert_eq!(native.matches("same_title()?;").count(), 2, "a click and a scroll");

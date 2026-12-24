@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NOT_BEHIND, UNSEEN } from "../computer";
 import { createComputerPane, type ComputerStatus } from "../computer-pane";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
@@ -788,7 +789,11 @@ describe("supervised preview step", () => {
     expect(f.dispatch).toHaveBeenCalledTimes(sent);
   });
   // BIL-07
-  it("a click on the picture in the background is refused before the approval, one in front is not", async () => {
+  it.each([
+    [undefined, "Click sent"],
+    [NOT_BEHIND, "This step cannot be done in the background."],
+    [UNSEEN, "It is not known whether the step happened."],
+  ])("a click on the picture in the background asks once and tells how it ended: %s", async (error, text) => {
     const f = await preview(1, true);
     const look = async (behind: boolean) => {
       // The pane draws the box anew after each picture.
@@ -799,13 +804,12 @@ describe("supervised preview step", () => {
     };
     await look(true);
     const [asked, sent] = [f.gate.mock.calls.length, f.dispatch.mock.calls.length];
+    if (error) f.dispatch.mockRejectedValueOnce(error);
     await f.click();
-    expect([f.gate.mock.calls.length, f.dispatch.mock.calls.length]).toEqual([asked, sent]);
-    expect(f.root.all().some(n => n.textContent.includes("This step cannot be done in the background."))).toBe(true);
-    await look(false);
-    const before = f.gate.mock.calls.length;
-    await f.click();
-    expect(f.gate).toHaveBeenCalledTimes(before + 1);
+    expect([f.gate.mock.calls.length, f.dispatch.mock.calls.length]).toEqual([asked + 1, sent + 1]);
+    expect(f.gate.mock.calls[asked][1]).toMatchObject({ interactKind: "click", background: true });
+    expect(f.root.all().some(n => n.textContent.includes(text))).toBe(true);
+    if (error) expect(f.root.all().some(n => n.textContent.includes("Click sent"))).toBe(false);
     f.pane.dispose();
   });
   it("reviews ordered outcomes across verified handoffs without replay or sensitive payloads", async () => {
@@ -1207,12 +1211,12 @@ describe("one supervised computer turn (synthetic only)", () => {
     return w;
   }
   // BIL-07: front or background is said to the gate, to native with the picture, and to the phone with each step.
-  it("a click in front says nothing of the background, to nobody", async () => {
-    const w = await clickPane(undefined, w => expect(w.box()!.checked).toBe(false));
+  it.each([true, false])("says in every request whether the click runs in the background: %s", async (on) => {
+    const w = await clickPane(undefined, w => { expect(w.box()!.checked).toBe(false); if (on) w.behind(true); });
     await w.shows("Done. The step was carried out once.");
     expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual(
-      ["computer_dispatch", "computer_executor_look", "computer_executor_next"].map(cmd => [cmd, undefined]));
-    expect(w.gate.mock.calls.map(c => (c[1] as { background?: boolean }).background)).toEqual([undefined]);
+      ["computer_dispatch", "computer_executor_look", "computer_executor_next"].map(cmd => [cmd, on || undefined]));
+    expect(w.gate.mock.calls.map(c => (c[1] as { background?: boolean }).background)).toEqual([on || undefined]);
     w.end();
   });
   it.each([true, false])("says to native and the phone whether a text is typed in the background: %s", async (on) => {
@@ -1226,9 +1230,9 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.end();
   });
   // What does not work in the background is asked of nobody, and the same step can be done in front.
-  it.each(["look", "scroll", "key"])("refuses a %s in the background before anybody is asked, and offers to do it in front", async (op) => {
-    const row = { runId: "r", stepId: "s", task: "Send the note", step: "Do it", app: "com.example.mail", op };
-    const w = await workPane([], cmd => (cmd === "computer_executor_offers" ? [row] : cmd === "computer_dispatch" ? { ok: false } : undefined));
+  it("refuses a shortcut in the background before anybody is asked, and offers to do it in front", async () => {
+    const row = { runId: "r", stepId: "s", task: "Send the note", step: "Do it", app: "com.example.mail", op: "key" };
+    const w = await workPane([], cmd => (cmd === "computer_executor_offers" ? [row] : undefined));
     const offered = () => w.button("Bring the app to the front and start")!;
     w.behind(true);
     w.press("Check for tasks");
@@ -1241,7 +1245,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     offered().handlers.get("click")!();
     offered().handlers.get("click")!(); // a double press is one start
     await wait(() => expect(w.sent.length).toBe(1));
-    expect(w.sent[0][0]).toBe(op === "look" ? "computer_dispatch" : "computer_executor_next");
+    expect(w.sent[0][0]).toBe("computer_executor_next");
     expect(w.sent[0][1]).not.toHaveProperty("background");
     expect([offered().hidden, w.box()!.checked]).toEqual([true, false]);
     w.end();

@@ -1134,7 +1134,7 @@
   "computer.work.inputMethod": "此 Mac 上正在使用输入法（例如日语或中文），或者 macOS 未说明当前使用的键盘。请切换到普通键盘后重新请求。此 Mac 上未执行任何操作。",
   "computer.work.inputMethodSystem": "此 Mac 上正在使用输入法（例如日语或中文），或者系统未说明当前使用的键盘。请切换到普通键盘后重新请求。此 Mac 上未执行任何操作。",
   "computer.background": "在后台工作",
-  "computer.backgroundNote": "你正在使用的 App 保持在最前面。这种方式只能输入文字和查看窗口。点按、滚动和按键会被拒绝，不会改用其他方式执行。你和手机都会看到步骤以哪种方式运行。",
+  "computer.backgroundNote": "你正在使用的 App 保持在最前面。这种方式可以输入文字和查看窗口；在 App 允许的地方，也可以点按和滚动。只有看到变化，点按或滚动才算完成。按键和其他操作会被拒绝，不会改用其他方式执行。你和手机都会看到步骤以哪种方式运行。",
   "computer.work.pictureWaiting": "手机上还没有图片：请在手机上打开该问题。",
   "computer.work.pictureShown": "手机上已有此窗口的图片。",
   "computer.work.phonePicture": "手机上没有此窗口的图片，因此没有点击任何内容。请重新请求，并在手机上打开该问题。",

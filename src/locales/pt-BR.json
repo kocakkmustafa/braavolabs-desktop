@@ -1109,7 +1109,7 @@
   "computer.work.inputMethod": "Um método de entrada, por exemplo para japonês ou chinês, está ativo neste Mac, ou o macOS não informou qual teclado está ativo. Mude para um teclado simples e peça de novo. Nada foi feito neste Mac.",
   "computer.work.inputMethodSystem": "Um método de entrada, por exemplo para japonês ou chinês, está ativo neste Mac, ou o sistema não informou qual teclado está ativo. Mude para um teclado simples e peça de novo. Nada foi feito neste Mac.",
   "computer.background": "Trabalhar em segundo plano",
-  "computer.backgroundNote": "O app que você está usando continua na frente. Assim só é possível digitar texto e olhar a janela. Cliques, rolagem e teclas são recusados, não feitos de outra forma. Você e o celular ficam sabendo como cada passo é executado.",
+  "computer.backgroundNote": "O app que você está usando continua na frente. Assim é possível digitar texto e olhar a janela, e também clicar ou rolar onde o app permite. Um clique ou uma rolagem só conta como feito quando a mudança foi vista. Teclas e todo o resto são recusados, não feitos de outra forma. Você e o celular ficam sabendo como cada passo é executado.",
   "computer.work.pictureWaiting": "O celular ainda não tem a imagem: abra a pergunta nele.",
   "computer.work.pictureShown": "O celular tem a imagem desta janela.",
   "computer.work.phonePicture": "O celular não tinha a imagem desta janela, então nada foi clicado. Peça de novo e abra a pergunta no celular.",

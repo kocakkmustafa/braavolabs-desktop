@@ -1725,8 +1725,9 @@ fn a_click_is_not_even_claimed_without_the_picture_on_the_phone() {
     }
 }
 
-/// BIL-07: a click, a scroll and a key press do not work in the background. The server and the phone
-/// hear nothing of it and no key is made, so the step still waits and can be started in front.
+/// BIL-07: nobody knows the keys of a shortcut before the claim, and nearly none works in the background.
+/// So the server and the phone hear nothing of it and no key is made: the step still waits and can be
+/// started in front. What can work there goes on.
 #[test]
 fn what_does_not_work_in_the_background_is_refused_before_anything_is_claimed_or_asked() {
     for (op, value, point) in [("click", "", None), ("scroll", "0,300", Some(4)), ("key", "cmd+a", None), (LOOK, "", None)] {
@@ -1737,6 +1738,10 @@ fn what_does_not_work_in_the_background_is_refused_before_anything_is_claimed_or
             let pins = [d.server.key.pin()];
             let look = |background| d.state.look(&pins, &d.store, owner(), d.server.clone(), Wanted { chosen: step(background), since: 0 });
             let refused = if op == LOOK { look(true).await.map(drop) } else { d.start(step(true)).await.map(drop) };
+            if op != "key" {
+                assert_ne!(refused, Err(review::NOT_BEHIND), "{op}");
+                return;
+            }
             assert_eq!(refused, Err(review::NOT_BEHIND), "{op}");
             assert!(d.server.kinds().is_empty() && lock(&d.store.0).is_empty() && d.state.held().is_none(), "{op}");
             {
@@ -1753,12 +1758,12 @@ fn what_does_not_work_in_the_background_is_refused_before_anything_is_claimed_or
 /// is told that it failed: never that it was done, and never nothing.
 #[test]
 fn a_refusal_in_the_background_is_settled_as_failed() {
-    for op in ["click", "scroll", "key"] {
+    for op in ["double_click", "right_click", "key"] {
         run(|| async move {
             let d = Desk::new();
             d.next().await.unwrap();
             d.begin().unwrap();
-            let native = crate::computer_focus::Deliver::begin("com.example.none", "s", true, op).err();
+            let native = crate::computer_focus::Deliver::begin("com.example.none", "s", true, op, Some("cmd+s")).err();
             assert_eq!(native.as_deref(), Some(review::NOT_BEHIND), "{op}");
             assert_eq!(native.as_deref().and_then(review::why), Some(review::NOT_BEHIND), "{op}");
             assert_eq!(d.finish(dispatch::outcome(false, native.as_deref(), false)).await, Some(Settled::Confirmed));
