@@ -1092,6 +1092,19 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(w.pane.session.id).toBe("");
     w.end();
   });
+  // MOB-05: the computer slept while the phone was asked; the frozen timers are the only sign.
+  it.each([[[], true], [["bv.flags.sleepSignal"], false]])("a step does not go on after a sleep, with the flag (off: %j)", async (off, stops) => {
+    const answer = deferred<unknown>();
+    const w = await workPane(off, cmd => (cmd === "computer_executor_next" ? answer.promise : undefined));
+    w.press("Check for tasks");
+    await w.shows("Type a text in Mail.");
+    w.press("Start on this Mac");
+    await w.shows("Waiting for your approval on the phone.");
+    vi.setSystemTime(Date.now() + 40_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(w.calls.includes("computer_executor_stop")).toBe(stops);
+    w.end();
+  });
   it("no step can be started once the session ended", async () => {
     const w = await workPane();
     w.press("Check for tasks");

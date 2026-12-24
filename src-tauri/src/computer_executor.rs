@@ -13,6 +13,8 @@
 //! OFF: no dispatch key is pinned, so the commands refuse before they read a key or send anything.
 
 pub mod key;
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only macOS says that it goes to sleep
+pub mod sleep;
 
 use std::fs;
 use std::future::Future;
