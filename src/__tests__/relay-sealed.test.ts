@@ -34,6 +34,7 @@ function identity(kid: string) {
 type Identity = ReturnType<typeof identity>;
 
 const COMPUTER = randomUUID();
+const phoneKid = () => `phone.${randomUUID()}.${randomUUID()}`;
 const wait = async (ok: () => boolean) => { await vi.waitFor(() => { if (!ok()) throw new Error("not yet"); }, { timeout: 3000, interval: 5 }); };
 
 /** The relay: stores and forwards. `events` is what a curious operator can read. */
@@ -46,6 +47,10 @@ class Relay {
   sealing = true;
   peersStatus = 200;
   failEvents = 0;
+  /** A server from before the lasting key answers without `you`. */
+  old = false;
+  /** How many of the next posts are refused because a reader is gone. */
+  readersChanged = 0;
   onEvent: ((e: any) => void) | undefined;
   private readers = new Set<(chunk: string) => void>();
   constructor(readonly hostKid: string) {}
@@ -57,7 +62,8 @@ class Relay {
       this.registered.push(JSON.parse(init.body));
       return json(201, { sessionId: this.sessionId, ...(this.sealing ? { sealed: true } : {}) });
     }
-    if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones });
+    if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones, ...(this.old ? {} : { you: null }) });
+    if (at.pathname.endsWith("/events") && this.readersChanged > 0) { this.readersChanged--; return json(409, { error: "refused", code: "SEALED_READERS_CHANGED" }); }
     if (at.pathname.endsWith("/events") && this.failEvents > 0) { this.failEvents--; return json(503, { error: "busy" }); }
     if (at.pathname.endsWith("/events")) { this.push(JSON.parse(init.body)); return json(202, { success: true }); }
     if (at.pathname.endsWith("/commands") && !init.method?.match(/POST/)) {
@@ -140,19 +146,21 @@ describe("fixed vectors of the platform contract", () => {
 describe("a sealed session of the desktop", () => {
   let host: Identity, phone: Identity, relay: Relay, phones: DesktopPhones, bridge: RelayBridge;
   const changed = vi.fn();
+  const oldServer = vi.fn();
   let handlers: { onSteer: ReturnType<typeof vi.fn>; onApprove: ReturnType<typeof vi.fn>; onReject: ReturnType<typeof vi.fn>; onKill: ReturnType<typeof vi.fn> };
   beforeEach(() => {
     host = identity(`executor.${COMPUTER}.hk1`);
-    phone = identity("device.dev-a.pk1");
+    phone = identity(phoneKid());
     relay = new Relay(host.kid);
     relay.phones = [{ kid: phone.kid, publicKey: phone.publicKey }];
     const stored = new Map<string, string>();
     changed.mockClear();
+    oldServer.mockClear();
     phones = new DesktopPhones({ getItem: k => stored.get(k) ?? null, setItem: (k, v) => { stored.set(k, v); } }, COMPUTER, changed);
     handlers = { onSteer: vi.fn(), onApprove: vi.fn(async () => {}), onReject: vi.fn(async () => {}), onKill: vi.fn(async () => {}) };
     const cfg: Config = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
     bridge = new RelayBridge(sealTransport(createRelayTransport({ cfg, fetchImpl: relay.fetch, sealed: true }), {
-      cfg, fetchImpl: relay.fetch, phones, computer: { computerId: COMPUTER, keyId: "hk1", publicKey: host.publicKey },
+      cfg, fetchImpl: relay.fetch, phones, onOldServer: oldServer, computer: { computerId: COMPUTER, keyId: "hk1", publicKey: host.publicKey },
       // The native host builds the text from these three parts and its own key id (relay_sealed.rs).
       sign: ({ sessionId, agreementPub, epoch }) => host.sign(["braavo.relay.agreement.v1", host.kid, agreementPub, sessionId, epoch].join("\n")),
     }), handlers as unknown as BridgeHandlers);
@@ -198,6 +206,57 @@ describe("a sealed session of the desktop", () => {
     expect(relay.events.filter(e => e.type === "sealed-key").every(e => e.wraps.length === 0)).toBe(true);
   });
 
+  it("a phone removed on the server: the event goes again in a new epoch, without it", async () => {
+    phones.ask(phone);
+    phones.allow(phone);
+    await bridge.start({ surface: "desktop" });
+    await wait(() => relay.events.length > 0);
+    const p = phoneOn(relay, phone, host);
+    await p.read();
+    await wait(() => relay.events.some(e => e.type === "sealed-key" && e.wraps.length === 1));
+    await p.read();
+    expect(p.phone.getState()).toBe("open");
+    const { epoch } = relay.events[0];
+    relay.phones = [];
+    relay.readersChanged = 1;
+    await bridge.emitAgentTurn("after the removal");
+    expect(relay.events.at(-1).epoch).toBeGreaterThan(epoch);
+    await p.read();
+    expect(p.texts()).toEqual([]);
+  });
+
+  it("a message whose phone was removed a moment ago is not carried out", async () => {
+    phones.ask(phone);
+    phones.allow(phone);
+    await bridge.start({ surface: "desktop" });
+    await wait(() => relay.events.length > 0);
+    const p = phoneOn(relay, phone, host);
+    await p.read();
+    await wait(() => relay.events.some(e => e.type === "sealed-key" && e.wraps.length === 1));
+    await p.read();
+    relay.phones = [];
+    await p.phone.steer({ message: "from the lost phone" });
+    await new Promise(r => setTimeout(r, 40));
+    expect(handlers.onSteer).not.toHaveBeenCalled();
+  });
+
+  it("a paired key is no phone here, and a server from before the lasting key is said once and lets nobody in", async () => {
+    const paired = identity(`device.${randomUUID()}.k`);
+    phones.ask(paired);
+    expect(phones.list()).toEqual([]);
+    phones.ask(phone);
+    phones.allow(phone);
+    relay.old = true;
+    await bridge.start({ surface: "desktop" });
+    await wait(() => relay.events.length > 0);
+    await phoneOn(relay, phone, host).read();
+    await new Promise(r => setTimeout(r, 40));
+    expect(oldServer).toHaveBeenCalledOnce();
+    expect(relay.events.every(e => !e.wraps?.length)).toBe(true);
+    relay.command({ type: "kill" });
+    await wait(() => handlers.onKill.mock.calls.length === 1);
+  });
+
   it("Stop arrives while the first key frame cannot be posted", async () => {
     relay.failEvents = 1;
     await bridge.start({ surface: "desktop" });
@@ -221,7 +280,8 @@ describe("the phones allowed on this computer", () => {
     const map = new Map<string, string>();
     const store = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v); } };
     const list = new DesktopPhones(store, "one");
-    const real = identity("device.p.k"), other = identity("device.p.k");
+    const kid = phoneKid();
+    const real = identity(kid), other = identity(kid);
     list.ask(real);
     list.allow(real);
     list.ask(other);
@@ -235,8 +295,31 @@ describe("the phones allowed on this computer", () => {
     expect(list.list()).toEqual([]);
   });
 
+  it("a list full of allowed phones makes room for a new one, which still has to be allowed; a question goes before a phone", () => {
+    const map = new Map<string, string>();
+    const list = new DesktopPhones({ getItem: k => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } }, "full");
+    const phones = Array.from({ length: 64 }, () => identity(phoneKid()));
+    for (const p of phones) { list.ask(p); list.allow(p); }
+    const next = identity(phoneKid()), later = identity(phoneKid());
+    list.ask(next);
+    expect(list.list()).toHaveLength(64);
+    expect(list.allowed(phones[0]!.kid)).toBeUndefined();
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.list().at(-1)).toMatchObject({ kid: next.kid, state: "asking" });
+    list.ask(later);
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.list().filter(r => r.state === "asking").map(r => r.kid)).toEqual([later.kid]);
+    // One that is in use stays, however old it is, and so does a question of a phone that is there.
+    const last = identity(phoneKid());
+    list.ask(last, new Set([phones[1]!.kid, later.kid, last.kid]));
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.allowed(phones[2]!.kid)).toBeUndefined();
+    expect(list.list().filter(r => r.state === "asking").map(r => r.kid)).toEqual([later.kid, last.kid]);
+  });
+
   it("has every text in every language", () => {
     for (const locale of LOCALES) expect(Object.values(sealedTexts(locale)).every(text => text.length > 0)).toBe(true);
     expect(new Set(LOCALES.map(l => sealedTexts(l).on)).size).toBe(LOCALES.length);
+    expect(new Set(LOCALES.map(l => sealedTexts(l).old)).size).toBe(LOCALES.length);
   });
 });
