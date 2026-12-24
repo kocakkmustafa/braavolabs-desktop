@@ -10,7 +10,7 @@ fn access(user: &str, tenant: &str, tag: &str) -> String {
 
 async fn send(state: &ApiState, dir: &Path, be: &MemBackend, s: &NativeSession, method: &str, path: &str) -> Option<(u16, Value)> {
     let body = (method == "POST").then(|| value!({ "a": 1 }));
-    executor_call(state, dir, be, &gov(), s, method, path, body.as_ref(), Duration::from_secs(5)).await
+    executor_call(state, dir, be, &gov(), s, method, path, body.as_ref(), Duration::from_secs(5), &|| true).await
 }
 
 #[test]
@@ -82,6 +82,31 @@ fn a_call_refreshes_once_and_answers_only_for_its_own_session() {
         assert!(send(&state, &dir, &be, &ended, "GET", "/offers").await.is_none());
         assert_eq!(server.hits().len(), 3);
     });
+}
+
+/// The key store and a new sign-in take time: a Stop that comes meanwhile keeps the request here.
+#[test]
+fn nothing_is_sent_once_nobody_wants_it() {
+    for (asked, sent) in [(0, 0), (1, 2), (2, 3)] {
+        let server = Fake::start(|req| {
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                json(r#"{"token":"access-value-0002","refreshToken":"refresh-value-0002"}"#)
+            } else if req.contains("access-value-0002") {
+                json("{}")
+            } else {
+                (401, String::new(), "{}".into())
+            }
+        });
+        let (state, dir, be) = (ApiState::default(), tmpdir(), signed_in_backend(&access("user_1", "tenant_1", "s"), "refresh-value-0001"));
+        lock(&dir, &server.api());
+        let (_, s) = native_session(&state, &dir, &be).unwrap();
+        let left = AtomicUsize::new(asked);
+        let wanted = || left.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok();
+        let out = run(executor_call(&state, &dir, &be, &gov(), &s, "POST", "/x", Some(&value!({})), Duration::from_secs(5), &wanted));
+        assert_eq!((out.is_some(), server.hits().len()), (asked == 2, sent), "{asked}");
+        // The new sign-in is kept, whatever became of the request.
+        assert!(state.holds(&s));
+    }
 }
 
 // EK1-06: the caller proof ------------------------------------------------------
@@ -229,7 +254,7 @@ fn a_native_decision_carries_a_proof_and_an_executor_request_none() {
         run(async {
             let body = value!({ "n": 1, "a": "x" });
             assert_eq!(native_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/approvals/ap_1/decide", Some(&body), limit).await.unwrap().0, 200);
-            assert_eq!(executor_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/claim", Some(&body), limit).await.unwrap().0, 200);
+            assert_eq!(executor_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/claim", Some(&body), limit, &|| true).await.unwrap().0, 200);
         });
         let hits = app.server.hits();
         assert!(hits.len() == 2 && proof(&hits[1]).is_none());

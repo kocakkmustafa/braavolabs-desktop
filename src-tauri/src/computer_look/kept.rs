@@ -29,6 +29,32 @@ fn of_account(config: &Path, owner: &Owner) -> PathBuf {
     config.join(FOLDER).join(crate::computer_dispatch::hex(&Sha256::digest(who.as_bytes())))
 }
 
+/// `20251222000000000` as a time again: `2025-12-22T00:00:00.000Z`. Another length stays as it is.
+fn time_of(at: &str) -> String {
+    if at.len() != 17 || !at.is_ascii() {
+        return at.into();
+    }
+    format!("{}-{}-{}T{}:{}:{}.{}Z", &at[..4], &at[4..6], &at[6..8], &at[8..10], &at[10..12], &at[12..14], &at[14..])
+}
+
+/// No backup keeps the pictures longer than this computer does.
+#[cfg(target_os = "macos")]
+fn no_backup(dir: &Path) -> std::io::Result<()> {
+    use core_foundation::base::{CFTypeRef, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::string::CFStringRef;
+    use core_foundation::url::{CFURLRef, CFURL};
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFURLIsExcludedFromBackupKey: CFStringRef;
+        fn CFURLSetResourcePropertyForKey(url: CFURLRef, key: CFStringRef, value: CFTypeRef, error: *mut CFTypeRef) -> u8;
+    }
+    let url = CFURL::from_path(dir, true).ok_or_else(|| std::io::Error::other("no such folder"))?;
+    // SAFETY: both objects live through the call, and nobody asks for the error.
+    let done = unsafe { CFURLSetResourcePropertyForKey(url.as_concrete_TypeRef(), kCFURLIsExcludedFromBackupKey, CFBoolean::true_value().as_CFTypeRef(), std::ptr::null_mut()) };
+    if done == 0 { Err(std::io::Error::other("the folder could not be kept out of backups")) } else { Ok(()) }
+}
+
 /// A run id becomes the name of a folder.
 fn of_run(config: &Path, owner: &Owner, run_id: &str) -> Option<PathBuf> {
     crate::computer_executor::row_id(run_id).then(|| of_account(config, owner).join(run_id))
@@ -55,6 +81,8 @@ pub fn save(config: &Path, owner: &Owner, run_id: &str, attempt: &str, number: u
     let bad = || std::io::Error::other("no such run");
     let (dir, id) = (of_run(config, owner, run_id).ok_or_else(bad)?, id_of(attempt, number).ok_or_else(bad)?);
     private(&config.join(FOLDER))?;
+    #[cfg(target_os = "macos")]
+    no_backup(&config.join(FOLDER))?;
     private(&of_account(config, owner))?;
     private(&dir)?;
     // Made for this user alone (0600), whole or not at all, and never over another one.
@@ -69,7 +97,7 @@ pub fn list(config: &Path, owner: &Owner, run_id: &str) -> Vec<Entry> {
     let mut all: Vec<Entry> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
         let id = e.file_name().to_str()?.strip_suffix(".png").filter(|id| is_id(id))?.to_owned();
         let (attempt, number) = id.split_once('-').map(|(a, n)| (a.to_owned(), n.parse().ok()))?;
-        Some(Entry { number: number?, attempt, id })
+        Some(Entry { number: number?, attempt: time_of(&attempt), id })
     }).collect();
     all.sort_by(|a, b| (&a.attempt, a.number).cmp(&(&b.attempt, b.number)));
     all
@@ -97,6 +125,14 @@ pub fn delete(config: &Path, owner: &Owner, run_id: &str) -> bool {
 /// This computer is forgotten.
 pub fn forget(config: &Path, owner: &Owner) -> bool {
     gone(&of_account(config, owner))
+}
+
+/// Sweep at once and then again and again, for as long as the app runs.
+pub fn keep_sweeping(config: PathBuf) {
+    std::thread::spawn(move || loop {
+        sweep(&config, SystemTime::now());
+        std::thread::sleep(Duration::from_secs(6 * 3600));
+    });
 }
 
 /// Everything older than [`DAYS`], of every account. A file from the future is of no known age and goes too.

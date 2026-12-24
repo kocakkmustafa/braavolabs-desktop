@@ -97,6 +97,10 @@ pub struct Point {
 pub trait Port: Send + Sync {
     /// One request below `/executor/v1`. `None` = no answer.
     fn call<'a>(&'a self, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Later<'a, Option<(u16, Value)>>;
+    /// The same, but nothing leaves once `wanted` is false, also when the request has to be sent again.
+    fn call_while<'a>(&'a self, method: &'static str, path: String, body: Option<Value>, limit: Duration, wanted: &'a (dyn Fn() -> bool + Send + Sync)) -> Later<'a, Option<(u16, Value)>> {
+        Box::pin(async move { if wanted() { self.call(method, path, body, limit).await } else { None } })
+    }
     /// Ask the owner's phone for the execution grant of this assignment's effect. `place`: where a
     /// text, keys or a scroll would go; none for a click.
     fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a Place>) -> Later<'a, Ask>;
@@ -144,8 +148,9 @@ pub trait Port: Send + Sync {
     fn still(&self, _ask: &LookAsk) -> bool {
         false
     }
-    /// The server has the picture: keep the same bytes for the report on this computer.
-    fn keep(&self, _ask: &LookAsk, _look: &Look) {}
+    /// The server has the picture, or without `sure` it may have it: keep the same bytes for the report
+    /// on this computer.
+    fn keep(&self, _ask: &LookAsk, _look: &Look, _sure: bool) {}
     /// The key counts from now on, or signs nothing any more: whoever holds a copy reads it again.
     fn key_changed(&self) {}
     fn wall_ms(&self) -> u64 {
@@ -174,7 +179,11 @@ pub const NO_PICTURE: &str = "the phone did not have the picture of this window"
 
 /// An answer, or `None` when there was none or it proves nothing.
 async fn call(port: &dyn Port, method: &'static str, path: String, body: Option<Value>, limit: Duration) -> Option<(u16, Value)> {
-    port.call(method, path, body, limit).await.filter(|(s, _)| *s < 500 && *s != 408 && *s != 429)
+    port.call(method, path, body, limit).await.filter(answered)
+}
+
+fn answered((status, _): &(u16, Value)) -> bool {
+    *status < 500 && *status != 408 && *status != 429
 }
 
 fn uuid_text(b: &[u8]) -> String {
@@ -254,7 +263,7 @@ impl Offer {
         };
         let same = effect.op == want.op && effect.app == want.app && dispatch::short(&self.about.step) == want.step;
         let attempt = (20..=40).contains(&look.attempt.len()) && look.attempt.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'.'));
-        let fits = same && attempt && row_id(&look.run_id) && shown(&effect.app, 200) && look.window.as_ref().map_or(true, |w| shown(w, 400));
+        let fits = same && attempt && row_id(&look.run_id) && shown(&effect.app, 200) && look.window.as_ref().map_or(true, |w| shown(w, 500));
         fits.then(|| LookAsk { run_id: look.run_id.clone(), attempt: look.attempt.clone(), step: want.step.clone(), app: effect.app.clone(), picture, window: look.window.clone() })
     }
 }
@@ -392,7 +401,7 @@ impl Turn {
     }
 
     /// Say how a look ended. The signature covers the hash, and the hash the picture.
-    async fn seen(&self, sight: &Sight) -> Option<(u16, Value)> {
+    async fn seen(&self, ask: &LookAsk, sight: &Sight) -> Option<(u16, Value)> {
         use base64::Engine;
         let assignment = self.assignment();
         let look = if let Sight::Picture(look) = sight { Some(look) } else { None };
@@ -404,7 +413,8 @@ impl Turn {
         }
         let fields = [json!(assignment), json!(sight.word()), json!(w), json!(h), json!(pw), json!(ph), json!(hidden), json!(sha)];
         let body = self.signed(&self.connection, "seen", &fields, body)?;
-        call(&*self.port, "POST", format!("/assignments/{assignment}/seen"), Some(body), NORMAL).await
+        let wanted = || !self.over() && (look.is_none() || self.port.still(ask));
+        self.port.call_while("POST", format!("/assignments/{assignment}/seen"), Some(body), NORMAL, &wanted).await.filter(answered)
     }
 
     /// One accepted report, or `false` when the lease is in doubt or lost.
@@ -757,17 +767,23 @@ impl ExecutorState {
             if matches!(sight, Sight::Picture(_)) && !turn.port.still(&ask) {
                 sight = Sight::NoPicture;
             }
-            match turn.seen(&sight).await {
+            match turn.seen(&ask, &sight).await {
                 Some((201, _)) => {
                     if let Sight::Picture(look) = &sight {
-                        turn.port.keep(&ask, look);
+                        turn.port.keep(&ask, look, true);
                     }
                     return Ok(sight.word());
                 }
                 // Nothing was taken: it may only have met a report in the server's database.
                 Some((409, _)) if tries < 2 => tokio::time::sleep(RETRY).await,
                 Some(_) => return Err("the server refused the answer"),
-                None => return Err("the server did not answer"), // it may have it: never sent again
+                // It may have it: never sent again.
+                None => {
+                    if let Sight::Picture(look) = &sight {
+                        turn.port.keep(&ask, look, false);
+                    }
+                    return Err("the server did not answer");
+                }
             }
         }
         Err("the server refused the answer")

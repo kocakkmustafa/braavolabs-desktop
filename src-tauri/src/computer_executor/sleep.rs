@@ -89,10 +89,11 @@ impl Power {
     }
 }
 
-/// Listen to the system's sleep and wake for as long as the app runs. `false`: it cannot be done here.
+/// Listen to the system's sleep and wake for as long as the app runs. `sleeps`: done first, right
+/// before the computer sleeps. `false`: it cannot be done here.
 #[cfg(target_os = "macos")]
-pub fn listen(executor: ExecutorState) -> bool {
-    std::thread::Builder::new().name("power".into()).spawn(move || host::run(executor, Power::default())).is_ok()
+pub fn listen(executor: ExecutorState, sleeps: impl Fn() + Send + 'static) -> bool {
+    std::thread::Builder::new().name("power".into()).spawn(move || host::run(executor, Power::default(), Box::new(sleeps))).is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -120,6 +121,7 @@ mod host {
     struct Listener {
         executor: ExecutorState,
         power: Power,
+        sleeps: Box<dyn Fn() + Send>,
         root: u32,
     }
 
@@ -129,6 +131,7 @@ mod host {
         let me = unsafe { &*(refcon as *const Listener) };
         match kind {
             WILL_SLEEP => {
+                (me.sleeps)();
                 tauri::async_runtime::block_on(me.executor.sleeping(&me.power));
                 allow(me.root, argument);
             }
@@ -147,8 +150,8 @@ mod host {
         unsafe { IOAllowPowerChange(root, argument as isize) };
     }
 
-    pub fn run(executor: ExecutorState, power: Power) {
-        let me = Box::into_raw(Box::new(Listener { executor, power, root: 0 }));
+    pub fn run(executor: ExecutorState, power: Power, sleeps: Box<dyn Fn() + Send>) {
+        let me = Box::into_raw(Box::new(Listener { executor, power, sleeps, root: 0 }));
         let (mut port, mut notifier) = (std::ptr::null_mut(), 0u32);
         // SAFETY: the out pointers live through the call, and the listener is never freed. Messages
         // come only from the run loop below, so `root` is written before anybody reads it.

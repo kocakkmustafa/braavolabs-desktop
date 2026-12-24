@@ -257,8 +257,9 @@ pub(super) fn permit(state: &ComputerState, control_id: &str, app: &TrialApp, ne
     Ok(())
 }
 
-/// `wanted`: only this app may be chosen, because an agent asked for it by its id.
-pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, wanted: Option<&str>, ts: u64) -> Result<Option<RunView>, String> {
+/// `asked`: an agent asked for this app by its id, so only it may be chosen, and it runs only until the
+/// switch beside it is on.
+pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, asked: Option<(&str, Arc<AtomicBool>)>, ts: u64) -> Result<Option<RunView>, String> {
     let (computer, trial) = (app.state::<ComputerState>().inner().clone(), app.state::<TrialState>().inner().clone());
     let session = session_of(&computer, control_id).ok_or("start a computer-control session first")?;
     if trial.slot().run.is_some() { return Err(BUSY.into()); }
@@ -272,24 +273,37 @@ pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, wa
         if !computer::host::pids_of(target.bundle_id()).is_empty() { return Err("this app is already open; close it first".to_string()); }
         Ok(target)
     }).await.map_err(|e| e.to_string())??;
-    if wanted.is_some_and(|id| id != target.bundle_id()) { return Err("this is not the app the agent asked for".into()); }
+    if asked.as_ref().is_some_and(|(id, _)| *id != target.bundle_id()) { return Err("this is not the app the agent asked for".into()); }
     let network = network_on(&dir);
-    if !crate::native_confirm(app, Some(window), &question(&locale(app), &target, network)).await {
+    let question = question(&locale(app), &target, network);
+    // The question of an agent's step leaves the screen with that step.
+    let yes = match &asked {
+        Some(_) => crate::native_confirm_while(app, window, &question).await,
+        None => crate::native_confirm(app, Some(window), &question).await,
+    };
+    if !yes {
         audit(app, "denied", target.bundle_id(), ts);
         return Ok(None);
     }
     let (logger, id, control) = (app.clone(), target.bundle_id().to_string(), control_id.to_string());
-    let started = tauri::async_runtime::spawn_blocking(move || {
-        permit(&computer, &control, &target, network, Instant::now())?;
-        remember(&dir, target.bundle_id())?;
-        let how = Launch { home, base: dir.join("app-trials"), network, limit: TRIAL_MAX };
-        trial.launch(&target, how, move || runs(&computer, &session), move |end| audit(&logger, "ended", &format!("{id} · {}", end.word()), computer_dispatch::wall_ms()))
-    }).await.map_err(|e| e.to_string())?;
-    match &started {
-        Ok(r) => audit(app, "started", &format!("{} · network {}", r.bundle_id, if r.network { "on" } else { "off" }), ts),
-        Err(e) => audit(app, "error", e, ts),
-    }
-    started.map(Some)
+    let off = asked.map(|(_, off)| off);
+    let over = move || off.as_ref().is_some_and(|off| off.load(SeqCst));
+    // The line in the log is written there too: nobody may wait for this any more.
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger.clone();
+        let started = (move || {
+            if over() { return Err("nobody waits for this app any more".to_string()); }
+            permit(&computer, &control, &target, network, Instant::now())?;
+            remember(&dir, target.bundle_id())?;
+            let how = Launch { home, base: dir.join("app-trials"), network, limit: TRIAL_MAX };
+            trial.launch(&target, how, move || runs(&computer, &session) && !over(), move |end| audit(&logger, "ended", &format!("{id} · {}", end.word()), computer_dispatch::wall_ms()))
+        })();
+        match &started {
+            Ok(r) => audit(&log, "started", &format!("{} · network {}", r.bundle_id, if r.network { "on" } else { "off" }), ts),
+            Err(e) => audit(&log, "error", e, ts),
+        }
+        started.map(Some)
+    }).await.map_err(|e| e.to_string())?
 }
 
 async fn choose(app: &AppHandle, window: &WebviewWindow, folder: &Path) -> Option<PathBuf> {

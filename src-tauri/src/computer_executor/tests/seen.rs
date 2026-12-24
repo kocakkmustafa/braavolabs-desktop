@@ -40,7 +40,7 @@ fn a_picture_is_signed_sent_once_and_kept_only_then() {
             let b = lock(&d.server.book);
             let ask = LookAsk { run_id: "run_0".into(), attempt: ATTEMPT.into(), step: "Write".into(), app: "com.apple.Notes".into(), picture: Some((3, "Anthropic".into())), window: Some("Shopping list".into()) };
             assert_eq!(b.looked, [(ask.clone(), false)]);
-            assert_eq!(b.kept, [(ask, picture())]);
+            assert_eq!(b.kept, [(ask, picture(), true)]);
             assert_eq!(b.asks, 0);
         }
         let beats = d.server.count("report");
@@ -140,7 +140,9 @@ fn a_refusal_is_tried_again_and_a_lost_answer_never() {
             faults.iter().for_each(|f| d.server.fault("seen", *f));
             assert_eq!(d.see(PICTURE, false).await, Err(why));
             assert_eq!(d.sent().len(), sent);
-            assert!(lock(&d.server.book).kept.is_empty());
+            // Without an answer the server may have it: then the owner finds it in the report.
+            let kept: Vec<bool> = lock(&d.server.book).kept.iter().map(|k| k.2).collect();
+            assert_eq!(kept, if why.ends_with("answer") && !why.contains("refused") { vec![false] } else { vec![] });
         }
     });
 }

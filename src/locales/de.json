@@ -704,7 +704,7 @@
   "computer.look.ended": "Der Agent sieht nicht mehr hin: Die Sitzung oder der App-Test ist beendet.",
   "computer.look.unknown": "Es ist nicht bekannt, ob der Agent ein Bild von {app} bekommen hat.",
   "computer.look.reportTitle": "Bilder, die der Agent gesehen hat",
-  "computer.look.reportNote": "Sie werden nur auf diesem Computer aufbewahrt, höchstens 30 Tage.",
+  "computer.look.reportNote": "Braavolabs bewahrt diese Kopien nur auf diesem Computer auf, höchstens 30 Tage. Was die KI-Firma erhalten hat, bewahrt sie nach ihren eigenen Bedingungen auf. Auch ein Bild, dessen Ankunft nicht sicher ist, steht hier.",
   "computer.look.picture": "Bild {n}",
   "computer.look.alt": "Bild {n}, wie der Agent es gesehen hat",
   "computer.look.delete": "Bilder löschen",

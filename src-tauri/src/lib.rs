@@ -6466,7 +6466,14 @@ impl computer_executor::Port for ExecutorPort {
         Box::pin(async move {
             let dir = config_dir(&self.app).ok()?;
             let backend = make_backend(&dir);
-            api_proxy::executor_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, method, &path, body.as_ref(), limit).await
+            api_proxy::executor_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, method, &path, body.as_ref(), limit, &|| true).await
+        })
+    }
+    fn call_while<'a>(&'a self, method: &'static str, path: String, body: Option<serde_json::Value>, limit: std::time::Duration, wanted: &'a (dyn Fn() -> bool + Send + Sync)) -> computer_executor::Later<'a, Option<(u16, serde_json::Value)>> {
+        Box::pin(async move {
+            let dir = config_dir(&self.app).ok()?;
+            let backend = make_backend(&dir);
+            api_proxy::executor_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, method, &path, body.as_ref(), limit, wanted).await
         })
     }
     fn ask<'a>(&'a self, assignment: &'a str, request: &'a str, place: Option<&'a computer_review::Place>) -> computer_executor::Later<'a, computer_executor::Ask> {
@@ -6552,8 +6559,8 @@ impl computer_executor::Port for ExecutorPort {
     fn still(&self, ask: &computer_executor::LookAsk) -> bool {
         computer_look::app::still(self, ask)
     }
-    fn keep(&self, ask: &computer_executor::LookAsk, look: &computer_look::Look) {
-        computer_look::app::keep(self, ask, look);
+    fn keep(&self, ask: &computer_executor::LookAsk, look: &computer_look::Look, sure: bool) {
+        computer_look::app::keep(self, ask, look, sure);
     }
     fn key_changed(&self) {
         self.app.state::<api_proxy::ApiState>().caller.clear();
@@ -6786,10 +6793,11 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
 }
 
 #[tauri::command]
-fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>, looks: State<'_, computer_look::app::LookState>) -> Result<(), String> {
+fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>, looks: State<'_, computer_look::app::LookState>, only_step: Option<bool>) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     executor.stop();
-    looks.end(); // the next picture needs a new yes
+    // The next picture needs a new yes. Not when the page only drops a step that ended by itself.
+    if only_step != Some(true) { looks.end(); }
     Ok(())
 }
 
@@ -6893,10 +6901,13 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
-            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); std::thread::spawn(move || computer_look::kept::sweep(&dir, std::time::SystemTime::now())); }
+            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); computer_look::kept::keep_sweeping(dir); }
             // MOB-05: a step never outlives the computer's sleep. Off without a pinned key, like every step.
             #[cfg(target_os = "macos")]
-            if !computer_dispatch::PINNED.is_empty() { computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone()); }
+            if !computer_dispatch::PINNED.is_empty() {
+                let looks = app.state::<computer_look::app::LookState>().inner().clone(); // no yes to a look outlives it either
+                computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone(), move || looks.end());
+            }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog

@@ -67,10 +67,11 @@ impl TrialState {
 }
 
 /// BIL-04: an agent asks its owner to start this very app. `None`: the owner chose none or said no.
+/// `off`: once it is true nobody wants the app any more, before its start or after it.
 #[cfg(target_os = "macos")]
-pub async fn start_for(app: &AppHandle, window: &WebviewWindow, control_id: &str, bundle_id: &str) -> Result<Option<RunView>, String> {
+pub async fn start_for(app: &AppHandle, window: &WebviewWindow, control_id: &str, bundle_id: &str, off: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Option<RunView>, String> {
     if !run::on() { return Err(SWITCHED_OFF.into()); }
-    run::start(app, window, control_id, Some(bundle_id), crate::computer_dispatch::wall_ms()).await
+    run::start(app, window, control_id, Some((bundle_id, off)), crate::computer_dispatch::wall_ms()).await
 }
 
 /// At app start: private folders that a killed Braavolabs left behind.

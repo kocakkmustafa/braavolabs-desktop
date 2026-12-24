@@ -704,7 +704,7 @@
   "computer.look.ended": "O agente não olha mais: a sessão ou o teste do app terminou.",
   "computer.look.unknown": "Não se sabe se o agente recebeu uma imagem de {app}.",
   "computer.look.reportTitle": "Imagens que o agente viu",
-  "computer.look.reportNote": "Elas ficam somente neste computador, por no máximo 30 dias.",
+  "computer.look.reportNote": "A Braavolabs guarda estas cópias somente neste computador, por no máximo 30 dias. O que a empresa de IA recebeu é guardado conforme os termos dela. Uma imagem cuja chegada não é certa também fica aqui.",
   "computer.look.picture": "Imagem {n}",
   "computer.look.alt": "Imagem {n}, como o agente a viu",
   "computer.look.delete": "Excluir imagens",

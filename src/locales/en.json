@@ -704,7 +704,7 @@
   "computer.look.ended": "The agent no longer looks: the session or the app trial is over.",
   "computer.look.unknown": "It is not known whether the agent got a picture of {app}.",
   "computer.look.reportTitle": "Pictures the agent saw",
-  "computer.look.reportNote": "They are kept only on this computer, for at most 30 days.",
+  "computer.look.reportNote": "Braavolabs keeps these copies only on this computer, for at most 30 days. What the AI company received is kept under its own terms. A picture is also here when it is not certain that it arrived.",
   "computer.look.picture": "Picture {n}",
   "computer.look.alt": "Picture {n}, as the agent saw it",
   "computer.look.delete": "Delete pictures",

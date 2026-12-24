@@ -10,7 +10,7 @@ fn random() -> String {
 }
 
 fn node(role: &str, text: &str, at: Option<Rect>) -> Node {
-    Node { role: role.into(), subrole: String::new(), texts: vec![text.into()], at }
+    Node { role: role.into(), subrole: String::new(), texts: vec![text.into()], at, ..Default::default() }
 }
 const FRAME: Rect = (100.0, 50.0, 400.0, 300.0);
 const SECURE: &str = "AXSecureTextField";
@@ -51,9 +51,12 @@ fn a_password_field_is_covered_with_a_margin_and_inside_the_window() {
     // Partly outside: cut at the edge. Wholly outside: not in the picture.
     let at = |rect| reading("Login", FRAME, &[nodes[0].clone(), nodes[1].clone(), node(SECURE, "", Some(rect))]).unwrap().hidden;
     assert_eq!(at((90.0, 40.0, 30.0, 30.0)), [(0.0, 0.0, 26.0, 26.0)]);
-    assert!(at((900.0, 900.0, 30.0, 30.0)).is_empty());
+    let outside = node(SECURE, "", Some((900.0, 900.0, 30.0, 30.0)));
+    let read = |field: Node| reading("Login", FRAME, &[nodes[0].clone(), nodes[1].clone(), field]);
+    assert!(read(Node { scrolls: true, ..outside.clone() }).unwrap().hidden.is_empty());
+    assert_eq!(read(outside), None, "nothing scrolls, so the place is wrong");
     // A field that only its subrole marks, and a text that holds a secret.
-    let marked = Node { role: "AXTextField".into(), subrole: SECURE.into(), texts: vec![], at: Some((150.0, 100.0, 80.0, 20.0)) };
+    let marked = Node { role: "AXTextField".into(), subrole: SECURE.into(), at: Some((150.0, 100.0, 80.0, 20.0)), ..Default::default() };
     assert_eq!(reading("Login", FRAME, &[nodes[0].clone(), marked]).unwrap().hidden.len(), 1);
     assert_eq!(reading("Login", FRAME, &[nodes[0].clone(), node("AXStaticText", &random(), Some((150.0, 100.0, 80.0, 20.0)))]).unwrap().hidden.len(), 1);
 }
@@ -64,7 +67,7 @@ fn a_window_nobody_can_be_certain_about_gives_no_reading() {
     let ok = node("AXButton", "OK", None);
     let none = |nodes: &[Node]| assert_eq!(reading("Login", FRAME, nodes), None);
     none(&[]);
-    none(&[window.clone()]);
+    none(std::slice::from_ref(&window));
     none(&[window.clone(), node("AXGroup", "", None), node("AXStaticText", "Login", None)]);
     none(&[window.clone(), ok.clone(), node(SECURE, "", None)]);
     for rect in [(150.0, 100.0, 0.0, 20.0), (150.0, 100.0, f64::NAN, 20.0), (f64::INFINITY, 1.0, 1.0, 1.0), FRAME] {
@@ -73,6 +76,48 @@ fn a_window_nobody_can_be_certain_about_gives_no_reading() {
     let mut many = vec![window];
     many.resize(MAX_NODES + 1, ok);
     none(&many);
+}
+
+#[test]
+fn one_button_does_not_make_an_unknown_surface_known() {
+    let (window, ok) = (node("AXWindow", "Game", Some(FRAME)), node("AXButton", "OK", None));
+    let with = |n: Node| reading("Game", FRAME, &[window.clone(), ok.clone(), n]).is_some();
+    let empty = |role: &str, text: &str, at| Node { empty: true, ..node(role, text, at) };
+    let (all, small, away) = (Some(FRAME), Some((110.0, 60.0, 20.0, 20.0)), Some((900.0, 900.0, 200.0, 200.0)));
+    for role in ["AXWebArea", "AXCanvas", "AXUnknown", ""] {
+        assert!(!with(empty(role, "", all)) && !with(empty(role, "", small)) && !with(empty(role, "a name", all)) && !with(empty(role, "", None)), "{role}");
+        assert!(with(node(role, "", all)) && with(empty(role, "", away)), "{role}: it has something in it, or is not in the window");
+    }
+    for role in ["AXGroup", "AXScrollArea", "AXLayoutArea", "AXSplitGroup"] {
+        assert!(!with(empty(role, " ", all)) && !with(empty(role, "", None)), "{role}");
+        assert!(with(empty(role, "", small)) && with(node(role, "", all)), "{role}: space between two things, or something in it");
+    }
+    // A button in the toolbar tells nothing about the window below it.
+    assert_eq!(reading("Game", FRAME, &[window.clone(), Node { bar: true, ..ok.clone() }]), None);
+}
+
+#[test]
+fn numbers_are_found_however_they_are_written() {
+    let card = "4242424242424242";
+    let from = |zero: u32| card.chars().map(|c| char::from_u32(zero + c.to_digit(10).unwrap()).unwrap()).collect::<String>();
+    for zero in [0xFF10, 0x0660, 0x06F0, 0x0966, 0x1D7CE] {
+        assert!(holds_secret(&from(zero)), "{zero:x}");
+    }
+    for gap in ["  ", "\n        ", "\u{2010}", "\u{2011}", "/", " - ", "\u{a0}", "\t"] {
+        assert!(holds_secret(&["4242"; 4].join(gap)), "{gap:?}");
+        assert!(holds_secret(&["DE89", "3704", "0044", "0532", "0130", "00"].join(gap)), "{gap:?}");
+    }
+    assert!(holds_secret("IBANNO9386011117947") && holds_secret("ibanNO93 8601 1117 947") && !holds_secret("IBANNO9386011117948"));
+    assert!(!holds_secret(&["4242"; 4].join(" , ")) && !holds_secret(&["4242"; 4].join(&" ".repeat(GAP + 1))));
+}
+
+#[test]
+fn a_long_text_is_read_in_the_time_there_is() {
+    let began = Instant::now();
+    for text in ["-".repeat(MAX_TEXT), "a-".repeat(MAX_TEXT / 2), "eyJ-".repeat(MAX_TEXT / 4), "0".repeat(MAX_TEXT)] {
+        assert!(!holds_secret(&text));
+    }
+    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed()); // a debug build on a busy machine
 }
 
 /// A picture of `w` x `h` where every pixel is the colour `of` gives.
@@ -124,6 +169,9 @@ fn what_is_covered_is_black_before_the_picture_is_made_smaller() {
 fn a_capture_that_is_not_surely_this_window_is_no_picture() {
     let source = png_of(200, 100, |_, _| [9, 9, 9, 255]);
     assert!(cover(&source, (100.0, 50.0), &[]).is_some());
+    // One pixel is rounding, a strip that is missing is not.
+    assert!(cover(&png_of(199, 100, |_, _| [9, 9, 9, 255]), (100.0, 50.0), &[]).is_some());
+    assert!(cover(&png_of(1985, 1000, |_, _| [9, 9, 9, 255]), (1000.0, 500.0), &[]).is_none());
     for points in [(100.0, 60.0), (0.0, 0.0), (1000.0, 500.0), (10.0, 5.0)] {
         assert!(cover(&source, points, &[]).is_none(), "{points:?}");
     }
@@ -148,7 +196,7 @@ fn a_picture_with_too_many_bytes_becomes_smaller_and_stays_covered() {
 }
 
 fn who(pid: i32) -> Who<u8> {
-    Who { run_id: "r".into(), attempt: "a".into(), app: "com.example.trial".into(), window: None, provider: "Anthropic".into(), pid, control_id: "1".into(), session: 1 }
+    Who { run_id: "r".into(), attempt: "a".into(), step: "s".into(), app: "com.example.trial".into(), window: None, provider: "Anthropic".into(), pid, control_id: "1".into(), session: 1 }
 }
 
 #[test]
@@ -158,7 +206,7 @@ fn one_yes_is_for_twelve_pictures_of_exactly_this() {
     m.allow(who(7), 60_000, now, wall);
     let x = || String::from("x");
     let others = [
-        who(8), Who { run_id: x(), ..who(7) }, Who { attempt: x(), ..who(7) }, Who { app: x(), ..who(7) }, Who { window: Some(x()), ..who(7) },
+        who(8), Who { run_id: x(), ..who(7) }, Who { attempt: x(), ..who(7) }, Who { step: x(), ..who(7) }, Who { app: x(), ..who(7) }, Who { window: Some(x()), ..who(7) },
         Who { provider: x(), ..who(7) }, Who { control_id: x(), ..who(7) }, Who { session: 2, ..who(7) },
     ];
     for other in &others {
@@ -186,10 +234,12 @@ fn a_yes_ends_with_either_clock_and_never_holds_longer_than_the_limit() {
 fn a_no_stays_for_the_attempt_and_ends_its_yes() {
     let (mut m, now, wall) = (Memory::default(), Instant::now(), 1_000_000);
     m.allow(who(7), 60_000, now, wall);
-    m.refuse("r", "a");
-    assert!(m.refused("r", "a") && !m.refused("r", "b") && !m.holds(&who(7), now, wall));
+    m.refuse(&Who { step: "other".into(), ..who(7) });
+    assert!(m.holds(&who(7), now, wall), "the no of another step");
+    m.refuse(&who(7));
+    assert!(m.refused(&who(8)) && !m.refused(&Who { attempt: "b".into(), ..who(7) }) && !m.holds(&who(7), now, wall));
     m.end();
-    assert!(m.refused("r", "a"), "Stop does not forget a no");
+    assert!(m.refused(&who(7)), "Stop does not forget a no");
 }
 
 #[test]
@@ -201,6 +251,11 @@ fn the_question_names_everything_it_is_for_in_every_language() {
         assert!(text.lines().any(|l| l == line), "{line}");
     }
     assert_eq!(text.lines().count(), 8, "a step cannot add a line");
+    // Without a named window the question says that it may be any of them, in every language.
+    let any = app::question(&LookAsk { window: None, ..ask.clone() }, 9).unwrap();
+    for locale in crate::native_presentation::LOCALES {
+        assert!(body(locale, &any).lines().any(|l| l == message(locale, "look_any_window")), "{locale}");
+    }
     for locale in ["tr", "ar", "ja", "zh-Hans"] {
         let shown = body(locale, &text);
         assert!(shown.starts_with(message(locale, "look_start")) && shown.ends_with(message(locale, "look_limits")));
@@ -237,7 +292,7 @@ mod report {
         save(dir, &me, "run_2", ATTEMPT, 1, b"else").unwrap();
         assert!(save(dir, &me, "run_1", ATTEMPT, 1, b"again").is_err(), "never over another one");
         let all = list(dir, &me, "run_1");
-        assert_eq!(all.iter().map(|e| e.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(all.iter().map(|e| (e.number, e.attempt.as_str())).collect::<Vec<_>>(), [(1, ATTEMPT), (2, ATTEMPT)]);
         assert_eq!(read(dir, &me, "run_1", &all[0].id).unwrap(), b"one");
         assert!(list(dir, &other, "run_1").is_empty() && read(dir, &other, "run_1", &all[0].id).is_none());
         assert!(delete(dir, &me, "run_1") && list(dir, &me, "run_1").is_empty());
@@ -274,6 +329,15 @@ mod report {
         assert_eq!(std::fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o600);
         symlink("/etc/hosts", at.with_file_name("20251222000000000-2.png")).unwrap();
         assert!(read(dir.path(), &me, "run_1", "20251222000000000-2").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_backup_takes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &owner("u1"), "run_1", ATTEMPT, 1, b"x").unwrap();
+        let marks = std::process::Command::new("/usr/bin/xattr").arg(dir.path().join("computer-looks")).output().unwrap();
+        assert!(String::from_utf8_lossy(&marks.stdout).contains("com_apple_backup_excludeItem"), "{marks:?}");
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub(super) struct Eyes {
 
 fn who(ask: &LookAsk) -> Option<Who<u8>> {
     let provider = ask.picture.as_ref()?.1.clone();
-    Some(Who { run_id: ask.run_id.clone(), attempt: ask.attempt.clone(), app: ask.app.clone(), window: ask.window.clone(), provider, pid: 7, control_id: "1".into(), session: 1 })
+    Some(Who { run_id: ask.run_id.clone(), attempt: ask.attempt.clone(), step: ask.step.clone(), app: ask.app.clone(), window: ask.window.clone(), provider, pid: 7, control_id: "1".into(), session: 1 })
 }
 
 impl Eyes {
@@ -39,7 +39,7 @@ impl Eyes {
         if !self.opened {
             return Sight::NotShown;
         }
-        if self.yes.refused(&ask.run_id, &ask.attempt) {
+        if self.yes.refused(&who) {
             return Sight::Declined;
         }
         let (now, wall) = (Instant::now(), dispatch::wall_ms());
@@ -49,7 +49,7 @@ impl Eyes {
             }
             self.asked += 1;
             if self.no {
-                self.yes.refuse(&ask.run_id, &ask.attempt);
+                self.yes.refuse(&who);
                 return Sight::Declined;
             }
             self.yes.allow(who.clone(), TIME.as_millis() as u64, now, wall);
@@ -97,7 +97,7 @@ fn looks_with_the_real_platform() {
         tell("computer.json", json!({ "computerId": me.computer_id }));
         let (mut done, mut steps, mut stopped) = (Vec::<(String, String)>::new(), vec![], false);
         while !folder.join("over").exists() {
-            wait(100).await;
+            wait(250).await; // the server takes 600 requests a minute from one person
             let Some(step) = waiting(&pins, &*port, true).await.unwrap_or_default().pop().filter(|s| !steps.contains(&s.step_id)) else { continue };
             steps.push(step.step_id.clone());
             let mut row = serde_json::to_value(&step).unwrap();
@@ -115,7 +115,9 @@ fn looks_with_the_real_platform() {
                 let work = whole_path(&mut mac, &pins, (&executor, &store), owner.clone(), port.clone(), &folder, chosen);
                 let pressed = async {
                     if stop {
-                        wait(3_000).await; // the phone was asked and has not answered
+                        while !folder.join("asked").exists() {
+                            wait(50).await; // the phone holds the question and has not answered
+                        }
                         executor.stop();
                         lock(&port.eyes).yes.end();
                         tell("stopped", json!(true));

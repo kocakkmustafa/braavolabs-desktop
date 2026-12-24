@@ -125,7 +125,8 @@ struct Book {
     question_ms: u64,
     /// Every look that came to the person or the capture, with `follow`, and every picture that was kept.
     looked: Vec<(LookAsk, bool)>,
-    kept: Vec<(LookAsk, Look)>,
+    /// The last value: the server said that it has the picture.
+    kept: Vec<(LookAsk, Look, bool)>,
 }
 
 struct Server {
@@ -464,8 +465,8 @@ impl Port for Server {
     fn still(&self, _ask: &LookAsk) -> bool {
         lock(&self.book).still
     }
-    fn keep(&self, ask: &LookAsk, look: &Look) {
-        lock(&self.book).kept.push((ask.clone(), look.clone()));
+    fn keep(&self, ask: &LookAsk, look: &Look, sure: bool) {
+        lock(&self.book).kept.push((ask.clone(), look.clone(), sure));
     }
     fn key_changed(&self) {
         lock(&self.book).changed += 1;
@@ -1256,6 +1257,9 @@ fn the_commands_keep_their_order() {
     assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
     assert!(part("\nasync fn computer_executor_offers(", "\n}\n").contains("looks == Some(true) && computer_look::on()"));
     assert!(part("\nfn computer_session_stop(", "\n}\n").contains("LookState>().end();"));
+    // So does the computer's sleep, and the pane's Stop unless the page only drops a step that ended.
+    assert!(lib.contains("sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone(), move || looks.end());"));
+    assert!(part("\nfn computer_executor_stop(", "\n}\n").contains("executor.stop();") && part("\nfn computer_executor_stop(", "\n}\n").contains("if only_step != Some(true) { looks.end(); }"));
     // The pane's Stop and "Stop everything" reach that count also when no step runs.
     assert!(part("\nfn computer_session_stop(", "\n}\n").contains("app.state::<computer_executor::ExecutorState>().stop();"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");

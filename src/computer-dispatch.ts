@@ -113,8 +113,11 @@ export interface DispatchPort {
    * for the click step that follows a yes. `seen`: the phone has that picture; before that it cannot say
    * yes. Null = there is none, and nothing was done. */
   look(controlId: string, step: StepRef, signal: AbortSignal, refused?: (why: Refusal) => void, point?: (at: ClickPoint) => void, seen?: () => void): Promise<StepRef | null>;
-  /** Drop released work nobody will use. An attempt that has begun is still reported. */
+  /** The user's Stop: drop released work, and end a yes to an agent's looks. An attempt that has begun is
+   * still reported. */
   stop(): void;
+  /** Only drop released work nobody will use, because the step ended by itself. */
+  drop(): void;
 }
 
 /** Reads one run of the signed-in user (GET /runs/:id). */
@@ -123,12 +126,13 @@ const endedRun = z.object({ id: z.string(), status: z.enum(["COMPLETED", "FAILED
 
 export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen, readRun?: ReadRun): DispatchPort {
   const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); };
+  const drop = () => { void invoke("computer_executor_stop", { onlyStep: true }).catch(() => undefined); };
   const named = (step: StepRef) => ({ runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step, ...(step.background ? { background: true } : {}) });
   // BIL-11: with the source, native refuses the step unless this Mac asked about it first. Without it,
   // native refuses only while a program asks for a step of that run.
   const from = (step: StepRef) => (step.externalSource ? { externalSource: step.externalSource } : {});
   return {
-    stop,
+    stop, drop,
     async look(controlId, step, signal, refused, point, seen) {
       if (signal.aborted) return null;
       const until = Date.now() + PICTURE_MS;
@@ -164,11 +168,11 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen,
           });
           if (signal.aborted) return null;
         }
-        stop();
+        drop();
         refused?.("expired");
         return null;
       } catch (e) {
-        stop();
+        drop();
         refused?.(refusalOf(e));
         return null;
       } finally {
@@ -201,7 +205,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen,
       try {
         const released = (await invoke("computer_executor_next", { controlId, step: named(step), ...from(step) })) as Released;
         if (!read || shown) return released;
-        stop();
+        drop();
         refused?.("unshown");
         return null;
       } catch (e) {

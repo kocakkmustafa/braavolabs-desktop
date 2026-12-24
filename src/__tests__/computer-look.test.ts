@@ -77,6 +77,38 @@ function screen(opts: { look?: boolean } = {}) {
 }
 const deferred = <T>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 
+describe("a pane that is not on the screen", () => {
+  it("looks at nothing until it is there again", async () => {
+    const f = screen();
+    await f.following();
+    f.native.offers = [row("two")];
+    for (const hide of [(on: boolean) => { f.root.hidden = on; }, (on: boolean) => { (f.root.style as { display?: string }).display = on ? "none" : ""; }]) {
+      hide(true);
+      const before = f.calls.length;
+      await f.tick(); await f.tick();
+      expect(f.calls).toHaveLength(before);
+      hide(false);
+    }
+    await f.tick();
+    expect(f.seen().at(-1)).toMatchObject({ step: { stepId: "two" }, follow: true });
+  });
+});
+
+describe("an opening that is stopped", () => {
+  it("says so and reads again whether an app runs", async () => {
+    const f = screen(), answer = deferred<string>();
+    f.native.offers = [row("one", { op: "open" })];
+    f.native.see = () => answer.promise;
+    await f.work.refresh();
+    await f.press(f.starts()[0]);
+    await f.press(f.cancel);
+    answer.resolve("not_shown");
+    await settle();
+    expect(f.status()).toBe(t("computer.look.openStopped", { app: "Notes" }));
+    expect(f.opened).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the offers", () => {
   it("knows the two asks only when it asked for them", () => {
     expect(waitingSteps([row("one"), row("two", { op: "open" })])).toMatchObject([{ op: null, app: null }, { op: null, app: null }]);

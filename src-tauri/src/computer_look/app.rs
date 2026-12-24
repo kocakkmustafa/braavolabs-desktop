@@ -30,19 +30,35 @@ pub fn question(ask: &LookAsk, minutes: u64) -> Option<String> {
     let step: String = crate::sanitize_field(&ask.step).chars().filter(|c| !crate::unseen(*c)).collect();
     let text = |key| native_presentation::message("en", key).to_string();
     let mut lines = vec![text("look_start"), format!("App: {}", ask.app)];
-    lines.extend(ask.window.as_ref().map(|w| format!("Window: {w}")));
+    lines.push(ask.window.as_ref().map_or_else(|| text("look_any_window"), |w| format!("Window: {w}")));
     lines.extend([format!("Step: {step}"), format!("Provider: {provider}"), format!("Pictures: {}", super::MAX), format!("Minutes: {minutes}"), text("look_limits")]);
     let all = lines.join("\n");
     (all.chars().count() <= crate::DIALOG_MAX_CHARS).then_some(all)
 }
 
-/// The same bytes that were sent, for the report on this computer.
-pub fn keep(port: &ExecutorPort, ask: &LookAsk, look: &Look) {
-    let (Some((number, _)), Ok(dir)) = (&ask.picture, crate::config_dir(&port.app)) else { return };
-    let Some((owner, session)) = api_proxy::native_session(&port.app.state(), &dir, crate::make_backend(&dir).as_ref()) else { return };
-    if session == port.session {
-        let _ = kept::save(&dir, &owner, &ask.run_id, &ask.attempt, *number, &look.png);
+/// One line of this computer's log. Never a picture, its hash or a title.
+fn log(app: &AppHandle, outcome: &str, note: &str) {
+    if let Ok(mut gate) = app.state::<crate::Governance>().0.lock() {
+        crate::audit_append(app, &mut gate, "computer.look", "-", outcome, note, dispatch::wall_ms());
     }
+}
+
+fn about(ask: &LookAsk) -> String {
+    let what = ask.picture.as_ref().map_or_else(|| "open".into(), |(n, provider)| format!("picture {n} · {provider}"));
+    format!("{} · {} · {what}", ask.run_id, ask.app)
+}
+
+/// The same bytes that were sent, for the report on this computer. `sure`: the server said it has them.
+/// Without its answer the agent may have seen them, so they are kept too.
+pub fn keep(port: &ExecutorPort, ask: &LookAsk, look: &Look, sure: bool) {
+    let saved = || {
+        let ((number, _), dir) = (ask.picture.as_ref()?, crate::config_dir(&port.app).ok()?);
+        let (owner, session) = api_proxy::native_session(&port.app.state(), &dir, crate::make_backend(&dir).as_ref())?;
+        kept::sweep(&dir, SystemTime::now());
+        (session == port.session).then(|| kept::save(&dir, &owner, &ask.run_id, &ask.attempt, *number, &look.png))?.ok()
+    };
+    let note = if saved().is_some() { "kept for the report" } else { "not kept for the report" };
+    log(&port.app, if sure { "sent" } else { "maybe sent" }, &format!("{} · {note}", about(ask)));
 }
 
 #[cfg(target_os = "macos")]
@@ -55,6 +71,7 @@ mod mac {
     use crate::computer_external::while_wanted;
     use crate::computer_look::{host, on, Sight, Who, MAX, TIME};
     use crate::trial::{self, TrialState};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::{Duration, Instant};
     use tauri::Emitter;
 
@@ -65,7 +82,7 @@ mod mac {
     fn looker(port: &ExecutorPort, ask: &LookAsk) -> Option<(Who<NativeSession>, Duration)> {
         let (pid, left) = port.app.state::<TrialState>().seen_process(&ask.app)?;
         let who = Who {
-            run_id: ask.run_id.clone(), attempt: ask.attempt.clone(), app: ask.app.clone(), window: ask.window.clone(),
+            run_id: ask.run_id.clone(), attempt: ask.attempt.clone(), step: ask.step.clone(), app: ask.app.clone(), window: ask.window.clone(),
             provider: ask.picture.as_ref()?.1.clone(), pid, control_id: port.control.clone()?, session: port.session.clone(),
         };
         Some((who, left))
@@ -89,11 +106,10 @@ mod mac {
         } else {
             look(port, ask, follow, wanted).await
         };
-        // That a look happened and how it ended. Never the picture, its hash or a title.
-        if let Ok(mut gate) = port.app.state::<crate::Governance>().0.lock() {
-            let what = ask.picture.as_ref().map_or_else(|| "open".into(), |(n, provider)| format!("picture {n} · {provider}"));
-            let more = if let Sight::Picture(l) = &sight { format!(" · {} x {} · {} hidden", l.width, l.height, l.hidden) } else { String::new() };
-            crate::audit_append(&port.app, &mut gate, "computer.look", "-", sight.word(), &format!("{} · {} · {what}{more}", ask.run_id, ask.app), dispatch::wall_ms());
+        // How it ended here. A picture that then leaves gets a line of its own, see [`keep`].
+        match &sight {
+            Sight::Picture(l) => log(&port.app, "taken", &format!("{} · {} x {} · {} hidden", about(ask), l.width, l.height, l.hidden)),
+            other => log(&port.app, other.word(), &about(ask)),
         }
         sight
     }
@@ -101,7 +117,7 @@ mod mac {
     async fn look(port: &ExecutorPort, ask: &LookAsk, follow: bool, wanted: Wanted<'_>) -> Sight {
         let (state, now, wall) = (port.app.state::<LookState>(), Instant::now, dispatch::wall_ms);
         let Some((who, trial_left)) = looker(port, ask) else { return Sight::NotShown };
-        if state.with(|m| m.refused(&ask.run_id, &ask.attempt)) {
+        if state.with(|m| m.refused(&who)) {
             return Sight::Declined;
         }
         if !state.with(|m| m.open(&who, now(), wall())) {
@@ -115,10 +131,21 @@ mod mac {
             let Some(window) = port.app.get_webview_window(MAIN_WINDOW_LABEL).filter(|_| minutes > 0) else { return Sight::NoPicture };
             let Some(question) = question(ask, minutes) else { return Sight::NoPicture };
             let same = || wanted() && looker(port, ask).is_some_and(|(w, _)| w == who);
+            let asked = Instant::now();
             match while_wanted(crate::native_confirm_while(&port.app, &window, &question), same).await {
-                Some(true) => state.with(|m| m.allow(who.clone(), until.left_ms(now(), wall()), now(), wall())),
+                Some(true) => {
+                    state.with(|m| m.allow(who.clone(), until.left_ms(now(), wall()), now(), wall()));
+                    // A Stop that came between the answer and here has already ended the yes before this one.
+                    if !wanted() {
+                        state.end();
+                        return Sight::NoPicture;
+                    }
+                    log(&port.app, "allowed", &format!("{} · at most {MAX} · {minutes} min", about(ask)));
+                }
+                // Nobody answered. That is no yes, and it is no "no" either.
+                Some(false) if asked.elapsed() >= crate::APPROVAL_DIALOG_TIMEOUT => return Sight::NoPicture,
                 Some(false) => {
-                    state.with(|m| m.refuse(&ask.run_id, &ask.attempt));
+                    state.with(|m| m.refuse(&who));
                     return Sight::Declined;
                 }
                 None => return Sight::NoPicture,
@@ -137,15 +164,20 @@ mod mac {
         }
         let (Some(window), Some(control)) = (port.app.get_webview_window(MAIN_WINDOW_LABEL), &port.control) else { return Sight::NotShown };
         let mut out = Sight::NotShown;
+        // Once this is set the app does not start, and one that has started ends.
+        let off = Arc::new(AtomicBool::new(false));
         let start = async {
-            out = match trial::start_for(&port.app, &window, control, &ask.app).await {
+            out = match trial::start_for(&port.app, &window, control, &ask.app, off.clone()).await {
                 Ok(Some(_)) => Sight::Opened,
                 Ok(None) => Sight::Declined,
                 Err(_) => Sight::NotShown,
             };
             true
         };
-        while_wanted(start, wanted).await;
+        if while_wanted(start, wanted).await.is_none() {
+            off.store(true, SeqCst);
+            return Sight::NotShown;
+        }
         out
     }
 }
@@ -186,6 +218,7 @@ pub async fn computer_look_pictures(app: AppHandle, window: WebviewWindow, run_i
 pub async fn computer_look_picture(app: AppHandle, window: WebviewWindow, run_id: String, id: String) -> Result<Option<String>, String> {
     use base64::Engine;
     let (dir, owner) = account(&app, &window)?;
+    kept::sweep(&dir, SystemTime::now());
     Ok(kept::read(&dir, &owner, &run_id, &id).map(|png| base64::engine::general_purpose::STANDARD.encode(png)))
 }
 

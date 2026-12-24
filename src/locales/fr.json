@@ -704,7 +704,7 @@
   "computer.look.ended": "L’agent ne regarde plus : la session ou l’essai de l’app est terminé.",
   "computer.look.unknown": "On ne sait pas si l’agent a reçu une image de {app}.",
   "computer.look.reportTitle": "Images vues par l’agent",
-  "computer.look.reportNote": "Elles sont conservées uniquement sur cet ordinateur, 30 jours au maximum.",
+  "computer.look.reportNote": "Braavolabs conserve ces copies uniquement sur cet ordinateur, 30 jours au maximum. Ce que la société d’IA a reçu est conservé selon ses propres conditions. Une image dont l’arrivée n’est pas certaine figure aussi ici.",
   "computer.look.picture": "Image {n}",
   "computer.look.alt": "Image {n}, telle que l’agent l’a vue",
   "computer.look.delete": "Supprimer les images",

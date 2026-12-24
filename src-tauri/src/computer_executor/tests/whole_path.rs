@@ -332,7 +332,7 @@ impl Port for Platform {
     fn still(&self, ask: &LookAsk) -> bool {
         lock(&self.eyes).still(ask)
     }
-    fn keep(&self, _ask: &LookAsk, look: &Look) {
+    fn keep(&self, _ask: &LookAsk, look: &Look, _sure: bool) {
         lock(&self.eyes).kept.push(look.sha256.clone());
     }
     fn capture(&self, _app: &str) -> Result<Shown, &'static str> {

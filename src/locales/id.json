@@ -729,7 +729,7 @@
   "computer.look.ended": "Agen tidak lagi melihat: sesi atau uji coba aplikasi telah berakhir.",
   "computer.look.unknown": "Tidak diketahui apakah agen mendapat gambar {app}.",
   "computer.look.reportTitle": "Gambar yang dilihat agen",
-  "computer.look.reportNote": "Hanya disimpan di komputer ini, paling lama 30 hari.",
+  "computer.look.reportNote": "Braavolabs menyimpan salinan ini hanya di komputer ini, paling lama 30 hari. Yang diterima perusahaan AI disimpan menurut ketentuannya sendiri. Gambar yang belum pasti sampai juga ada di sini.",
   "computer.look.picture": "Gambar {n}",
   "computer.look.alt": "Gambar {n}, seperti yang dilihat agen",
   "computer.look.delete": "Hapus gambar",

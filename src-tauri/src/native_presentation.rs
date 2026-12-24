@@ -68,7 +68,7 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
 }
 pub fn body(locale: &str, enforced: &str) -> String {
     enforced.lines().map(|line| {
-        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "external_step", "window_unnamed", "field_unnamed", "site_permission", "site_once", "site_task", "site_always", "site_session", "site_signin", "look_start", "look_limits"].into_iter().find(|key| line == message("en", key)) {
+        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "external_step", "window_unnamed", "field_unnamed", "site_permission", "site_once", "site_task", "site_always", "site_session", "site_signin", "look_start", "look_any_window", "look_limits"].into_iter().find(|key| line == message("en", key)) {
             return message(locale, key).to_string();
         }
         if let Some((label, value)) = line.split_once(": ") {
@@ -101,7 +101,7 @@ pub fn body(locale: &str, enforced: &str) -> String {
         }
     }
     #[test] fn a_place_without_a_name_is_said_in_every_locale() {
-        for key in ["window_unnamed", "field_unnamed", "look_start", "look_limits"] {
+        for key in ["window_unnamed", "field_unnamed", "look_start", "look_any_window", "look_limits"] {
             let all: std::collections::HashSet<_> = LOCALES.iter().map(|locale| body(locale, message("en", key))).collect();
             assert_eq!(all.len(), LOCALES.len());
             assert!(!all.contains(key));

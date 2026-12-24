@@ -729,7 +729,7 @@
   "computer.look.ended": "Agent już nie patrzy: sesja lub próba aplikacji się zakończyła.",
   "computer.look.unknown": "Nie wiadomo, czy agent otrzymał obraz {app}.",
   "computer.look.reportTitle": "Obrazy, które widział agent",
-  "computer.look.reportNote": "Są przechowywane tylko na tym komputerze, najwyżej 30 dni.",
+  "computer.look.reportNote": "Braavolabs przechowuje te kopie tylko na tym komputerze, najwyżej 30 dni. To, co otrzymała firma AI, jest przechowywane na jej warunkach. Jest tu też obraz, co do którego nie ma pewności, że dotarł.",
   "computer.look.picture": "Obraz {n}",
   "computer.look.alt": "Obraz {n}, tak jak widział go agent",
   "computer.look.delete": "Usuń obrazy",

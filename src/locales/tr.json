@@ -704,7 +704,7 @@
   "computer.look.ended": "Ajan artık bakmıyor: oturum ya da uygulama denemesi sona erdi.",
   "computer.look.unknown": "Ajanın {app} uygulamasının bir resmini alıp almadığı bilinmiyor.",
   "computer.look.reportTitle": "Ajanın gördüğü resimler",
-  "computer.look.reportNote": "Yalnızca bu bilgisayarda, en çok 30 gün saklanırlar.",
+  "computer.look.reportNote": "Braavolabs bu kopyaları yalnızca bu bilgisayarda, en çok 30 gün saklar. Yapay zekâ şirketine ulaşanlar o şirketin koşullarına göre saklanır. Ulaştığı kesin olmayan bir resim de burada görünür.",
   "computer.look.picture": "Resim {n}",
   "computer.look.alt": "Ajanın gördüğü haliyle resim {n}",
   "computer.look.delete": "Resimleri sil",

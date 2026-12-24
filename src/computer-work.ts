@@ -278,8 +278,8 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     running = seeing = undefined;
     steps = steps?.filter(s => s !== step);
     if (disposed) return;
-    if (end === "opened") look.opened();
     const stopped = mine.signal.aborted;
+    if (end === "opened" || (open && stopped)) look.opened(); // after a Stop too: whether an app runs is read from native
     if (stopped && (end === "no_picture" || end === "not_shown" || end === "declined")) end = "stopped";
     if (end === "picture" && !stopped) { follow = { control, app: step.app }; later(follow); }
     const holds = document.activeElement === cancel;
@@ -290,6 +290,11 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     if (end === "code") code.ask();
   }
 
+  /** The part of the window with this list is not on the screen. */
+  function away(): boolean {
+    for (let at: HTMLElement | null = root; at; at = at.parentElement) if (at.hidden || at.style.display === "none") return true;
+    return false;
+  }
   function later(mine: Follow) {
     if (disposed || mine !== follow) return;
     clearTimeout(timer);
@@ -298,7 +303,8 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   /** Take the next picture of that app, if one is asked for. Native refuses it without a yes that holds. */
   async function next(mine: Follow): Promise<void> {
     if (disposed || mine !== follow) return;
-    if (working || running) return later(mine);
+    // Nothing is looked at while nobody can see that it is, or press Stop here.
+    if (working || running || away()) return later(mine);
     if (look?.control() !== mine.control || deps.appName(mine.app) === null) {
       // The pane reads the host again when the window comes back, so once is no end.
       if (mine.missed) return leave(t("computer.look.ended"));

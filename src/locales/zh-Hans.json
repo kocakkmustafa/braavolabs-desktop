@@ -729,7 +729,7 @@
   "computer.look.ended": "智能体已不再查看：会话或应用试用已结束。",
   "computer.look.unknown": "无法确定智能体是否收到了 {app} 的图片。",
   "computer.look.reportTitle": "智能体看到的图片",
-  "computer.look.reportNote": "图片仅保存在此电脑上，最多 30 天。",
+  "computer.look.reportNote": "Braavolabs 仅在此电脑上保存这些副本，最多 30 天。AI 公司收到的内容按该公司的条款保存。无法确定是否送达的图片也会显示在这里。",
   "computer.look.picture": "图片 {n}",
   "computer.look.alt": "图片 {n}（智能体所见）",
   "computer.look.delete": "删除图片",

@@ -166,6 +166,24 @@ describe("the native port", () => {
       expect(f.names.at(-1)).toBe("computer_executor_stop");
       expect(vi.getTimerCount()).toBe(0);
     });
+    it("only the user's Stop ends a yes to an agent's looks", async () => {
+      vi.useFakeTimers();
+      const calls: unknown[][] = [];
+      const invoke = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "computer_executor_stop") { calls.push(args ? [args] : []); return undefined; }
+        return cmd === "computer_executor_look" ? { app: STEP.app, x: 3, y: 4 } : [];
+      };
+      const over = nativeDispatchPort(invoke).look("ctl", look, signal().signal);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await over).toBeNull();
+      expect(calls).toEqual([[{ onlyStep: true }]]);
+      const active = new AbortController();
+      const stopped = nativeDispatchPort(invoke).look("ctl", look, active.signal);
+      await vi.advanceTimersByTimeAsync(1_500);
+      active.abort();
+      expect(await stopped).toBeNull();
+      expect(calls.slice(1)).toEqual([[]]);
+    });
     it("a no on the phone ends the wait at once", async () => {
       vi.useFakeTimers();
       const answers: unknown[] = [{ id: "r", status: "RUNNING" }, { id: "other", status: "CANCELLED" }, { id: "r", status: "CANCELLED" }];

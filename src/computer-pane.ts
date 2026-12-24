@@ -725,7 +725,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const result = go
       ? await supervise(bundle, createDispatchTurn({ released, invoke, controlId: control, bundleId: bundle, signal, now, nothingSent: progress.nothingSent }))
       : "denied" as const;
-    if (result !== "applied") effects.stop();
+    if (result !== "applied") { if (signal.aborted) effects.stop(); else effects.drop(); }
     return result;
   }
   // BIL-02 f: a click an agent asked for. Nobody can approve a point without the picture it is on, so
@@ -746,8 +746,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (!click) return "denied" as const;
     if (signal.aborted || !current()) {
       // The pane was left or read again meanwhile, and the preview went with that: say so and end the turn.
-      if (!signal.aborted) progress.refused?.("noPicture");
-      effects.stop();
+      if (signal.aborted) effects.stop();
+      else { progress.refused?.("noPicture"); effects.drop(); }
       return "denied" as const;
     }
     return applyDispatch(bundle, click, signal, progress);

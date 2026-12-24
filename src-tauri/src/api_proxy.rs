@@ -1376,14 +1376,24 @@ impl ApiState {
 /// One request below `/executor/v1` with the owner's bearer, refreshed once on a 401 like every
 /// other call. `None` = no answer. A 204 has a null body; so does an unreadable one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
-    native_call(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit).await
+pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration, wanted: Wanted<'_>) -> Option<(u16, Value)> {
+    native_call_while(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit, wanted).await
 }
+
+/// Asked right before every send.
+pub(crate) type Wanted<'a> = &'a (dyn Fn() -> bool + Send + Sync);
 
 /// One request of the native process itself to `route` below the API base, in the name of the
 /// signed-in person. The same rules as [`executor_call`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
+    native_call_while(state, dir, backend, gov, session, method, route, body, limit, &|| true).await
+}
+
+/// The same, but nothing is sent once `wanted` is false: reading the key store and renewing the sign-in
+/// take time, and a Stop may come meanwhile.
+#[allow(clippy::too_many_arguments)]
+async fn native_call_while(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: Wanted<'_>) -> Option<(u16, Value)> {
     let method = Method::from_bytes(method.as_bytes()).ok()?;
     let url = resolve_url(&session.base, route).ok()?;
     let norm = normalized_api_path(&session.base, &url);
@@ -1392,11 +1402,17 @@ pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn Secr
     let out = || Outgoing { pairing: None, caller: Some(backend), method: p.method.clone(), url: p.url.clone(), body, sse: false, timeout: limit };
     let before = Masker::snapshot(dir, backend).ok()?;
     let access = gate::credential_for_send(state, &p, backend, Which::Access).ok()??;
+    if !wanted() {
+        return None;
+    }
     let mut resp = gate::send(state, dir, out(), Some(&access), None).await.ok()?;
     if should_refresh(resp.status(), true, gate::has_refresh(dir, backend).ok()?, &p.norm) {
         // Never cut short by `limit`: a rotated token that is not stored would sign the user out.
         // A refresh that failed for now is no answer: this 401 says nothing about the request.
         if let Some(fresh) = refresh(state, &p, backend, Some(&access), gov).await.ok()? {
+            if !wanted() {
+                return None;
+            }
             resp = gate::send(state, dir, out(), Some(&fresh), None).await.ok()?;
         }
     }

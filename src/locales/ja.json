@@ -704,7 +704,7 @@
   "computer.look.ended": "エージェントはもう見ていません。セッションまたはアプリの試用が終了しました。",
   "computer.look.unknown": "エージェントが{app}の画像を受け取ったかどうかは不明です。",
   "computer.look.reportTitle": "エージェントが見た画像",
-  "computer.look.reportNote": "このコンピューターにのみ、最長30日間保存されます。",
+  "computer.look.reportNote": "Braavolabs はこのコピーをこのコンピューターにのみ、最長30日間保存します。AI 企業が受け取ったものは、その企業の規約に従って保存されます。届いたか確実でない画像もここに表示されます。",
   "computer.look.picture": "画像{n}",
   "computer.look.alt": "エージェントが見たままの画像{n}",
   "computer.look.delete": "画像を削除",

@@ -1,6 +1,6 @@
 //! The one native function that decides what of a trial's window is seen, on macOS.
 
-use super::{cover, reading, Look, Node, Reading, Rect, MAX_NODES};
+use super::{cover, reading, Look, Node, Reading, Rect, MAX_NODES, MAX_TEXT};
 use crate::computer::{self, WindowInfo};
 use core_foundation::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFType, CFTypeRef, TCFType};
@@ -26,6 +26,9 @@ extern "C" {
 
 /// For one reading of a whole window.
 const READ: Duration = Duration::from_secs(2);
+/// The window must say the same for so long before it is captured: what fades or slides out is still
+/// drawn when the app has already forgotten it.
+const STILL: Duration = Duration::from_millis(500);
 const UNSUPPORTED: i32 = -25205;
 const NO_VALUE: i32 = -25212;
 
@@ -102,7 +105,7 @@ fn node(el: &CFType) -> Clear<Node> {
     for name in ["AXValue", "AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"] {
         texts.extend(text(el, name)?);
     }
-    Ok(Node { role: text(el, "AXRole")?.unwrap_or_default(), subrole: text(el, "AXSubrole")?.unwrap_or_default(), texts, at: place(el)? })
+    Ok(Node { role: text(el, "AXRole")?.unwrap_or_default(), subrole: text(el, "AXSubrole")?.unwrap_or_default(), texts, at: place(el)?, ..Default::default() })
 }
 
 /// Everything in the one window of the process that is the captured one.
@@ -127,15 +130,24 @@ fn read(win: &WindowInfo, title: &str) -> Clear<Reading> {
     if ours.len() != 1 {
         return Err(Unclear);
     }
-    let (mut open, mut nodes) = (ours, vec![]);
-    while let Some(el) = open.pop() {
+    let mut open: Vec<_> = ours.into_iter().map(|w| (w, false, false)).collect();
+    let (mut nodes, mut length) = (vec![], 0);
+    while let Some((el, bar, scrolls)) = open.pop() {
         if nodes.len() >= MAX_NODES || Instant::now() > until {
             return Err(Unclear);
         }
-        nodes.push(node(&el)?);
-        open.extend(elements(&el, "AXChildren", pid)?);
+        let inside = elements(&el, "AXChildren", pid)?;
+        let node = Node { empty: inside.is_empty(), bar, scrolls, ..node(&el)? };
+        length += node.texts.iter().map(String::len).sum::<usize>();
+        if length > MAX_TEXT {
+            return Err(Unclear);
+        }
+        let (bar, scrolls) = (bar || node.role == "AXToolbar", scrolls || matches!(node.role.as_str(), "AXScrollArea" | "AXWebArea"));
+        open.extend(inside.into_iter().map(|el| (el, bar, scrolls)));
+        nodes.push(node);
     }
-    reading(title, frame, &nodes).ok_or(Unclear)
+    let out = reading(title, frame, &nodes).ok_or(Unclear);
+    if Instant::now() > until { Err(Unclear) } else { out }
 }
 
 fn secure_input() -> bool {
@@ -156,7 +168,8 @@ pub fn picture(pid: i32, named: Option<&str>, may: &dyn Fn() -> bool) -> Option<
         return None;
     }
     let before = read(&win, &title).ok()?;
-    if !may() || secure_input() {
+    std::thread::sleep(STILL);
+    if !may() || read(&win, &title).ok()? != before || !may() || secure_input() {
         return None;
     }
     let raw = computer::host::supervised_frame(win.id)?;

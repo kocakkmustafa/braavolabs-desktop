@@ -81,6 +81,7 @@ pub struct Who<S> {
     /// The run and attempt of the step that asks.
     pub run_id: String,
     pub attempt: String,
+    pub step: String,
     pub app: String,
     pub window: Option<String>,
     pub provider: String,
@@ -88,6 +89,14 @@ pub struct Who<S> {
     pub pid: i32,
     pub control_id: String,
     pub session: S,
+}
+
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+impl<S> Who<S> {
+    /// The attempt of the step that asks. Two steps of a run can begin in the same millisecond.
+    fn asker(&self) -> [String; 3] {
+        [self.run_id.clone(), self.attempt.clone(), self.step.clone()]
+    }
 }
 
 struct Yes<S> {
@@ -99,7 +108,7 @@ struct Yes<S> {
 /// The one yes that counts, and the attempts that were refused. In memory only.
 pub struct Memory<S> {
     yes: Option<Yes<S>>,
-    no: Vec<(String, String)>,
+    no: Vec<[String; 3]>,
 }
 
 impl<S> Default for Memory<S> {
@@ -110,18 +119,18 @@ impl<S> Default for Memory<S> {
 
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 impl<S: PartialEq> Memory<S> {
-    pub fn refused(&self, run_id: &str, attempt: &str) -> bool {
-        self.no.iter().any(|(r, a)| r == run_id && a == attempt)
+    pub fn refused(&self, who: &Who<S>) -> bool {
+        self.no.iter().any(|no| *no == who.asker())
     }
-    pub fn refuse(&mut self, run_id: &str, attempt: &str) {
-        if self.yes.as_ref().is_some_and(|y| y.who.run_id == run_id && y.who.attempt == attempt) {
+    pub fn refuse(&mut self, who: &Who<S>) {
+        if self.yes.as_ref().is_some_and(|y| y.who.asker() == who.asker()) {
             self.yes = None;
         }
-        if !self.refused(run_id, attempt) {
+        if !self.refused(who) {
             if self.no.len() >= 256 {
                 self.no.remove(0);
             }
-            self.no.push((run_id.into(), attempt.into()));
+            self.no.push(who.asker());
         }
     }
     pub fn allow(&mut self, who: Who<S>, for_ms: u64, now: Instant, wall_ms: u64) {
@@ -157,18 +166,32 @@ impl<S: PartialEq> Memory<S> {
 /// recognised, and the question says so.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn holds_secret(text: &str) -> bool {
-    let text: String = text.chars().filter(|c| !crate::unseen(*c)).collect();
+    let text: String = text.chars().filter(|c| !crate::unseen(*c)).map(plain).collect();
     if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
         return true;
     }
     let chars: Vec<char> = text.chars().collect();
     let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     let starts = |at: usize| at == 0 || !chars[at - 1].is_ascii_alphanumeric();
-    for at in (0..chars.len()).filter(|at| starts(*at)) {
-        let rest: String = chars[at..].iter().take(4096).take_while(|c| part(**c)).collect();
-        let long = |prefix: &str| rest.strip_prefix(prefix).is_some_and(|r| r.len() >= 8);
+    // An IBAN can stand right behind its own name.
+    let named = |at: usize| at >= 4 && chars[at - 4..at].iter().collect::<String>().eq_ignore_ascii_case("IBAN");
+    // The dots from each character to the end of its run, counted once from behind.
+    let mut dots = vec![0usize; chars.len() + 1];
+    for at in (0..chars.len()).rev() {
+        dots[at] = if part(chars[at]) { dots[at + 1] + usize::from(chars[at] == '.') } else { 0 };
+    }
+    for at in 0..chars.len() {
+        if !starts(at) {
+            if named(at) && is_iban(&chars[at..]) {
+                return true;
+            }
+            continue;
+        }
+        // Only as far as the longest prefix and what must follow it: a long text is read once.
+        let near: String = chars[at..].iter().take(24).take_while(|c| part(**c)).collect();
+        let long = |prefix: &str| near.strip_prefix(prefix).is_some_and(|r| r.len() >= 8);
         if ["sk-", "sk_", "rk_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "AKIA", "ASIA", "xox", "AIza", "glpat-"].iter().any(|p| long(p))
-            || (rest.starts_with("eyJ") && rest.matches('.').count() >= 2)
+            || (near.starts_with("eyJ") && dots[at] >= 2)
             || is_iban(&chars[at..])
         {
             return true;
@@ -181,7 +204,26 @@ pub fn holds_secret(text: &str) -> bool {
     }) || has_card(&chars)
 }
 
-/// 13 to 19 digits, with at most one space, dash or dot between two of them, whose check digit fits.
+/// The digits of every script and the wide letters of East Asian text as their plain forms.
+fn plain(c: char) -> char {
+    const ZEROS: [u32; 18] = [0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x17E0, 0x1810];
+    let n = c as u32;
+    let to = match n {
+        0xFF01..=0xFF5E => n - 0xFEE0,
+        0x1D7CE..=0x1D7FF => 0x30 + (n - 0x1D7CE) % 10,
+        _ => ZEROS.iter().find(|z| (**z..**z + 10).contains(&n)).map_or(n, |z| 0x30 + n - z),
+    };
+    char::from_u32(to).unwrap_or(c)
+}
+
+/// What people put between the groups of a number.
+fn between(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '-' | '.' | '/' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '·')
+}
+/// So many of them in a row, a line break with the space before the next line among them.
+const GAP: usize = 16;
+
+/// 13 to 19 digits, with at most [`GAP`] spaces, dashes, dots or slashes between two of them, whose check digit fits.
 /// Also inside a longer number: a card beside its security code counts, and so does a run that fits by chance.
 fn has_card(chars: &[char]) -> bool {
     let mut digits: Vec<u32> = vec![];
@@ -190,8 +232,8 @@ fn has_card(chars: &[char]) -> bool {
         if let Some(d) = c.to_digit(10) {
             digits.push(d);
             gap = 0;
-        } else if (c.is_whitespace() || matches!(c, '-' | '.' | '–')) && gap == 0 && !digits.is_empty() {
-            gap = 1;
+        } else if between(c) && gap < GAP && !digits.is_empty() {
+            gap += 1;
         } else {
             if (13..=19).any(|n| digits.windows(n).any(|w| luhn(w) && w.iter().any(|d| *d != 0))) {
                 return true;
@@ -209,14 +251,17 @@ fn luhn(digits: &[u32]) -> bool {
 }
 
 fn is_iban(chars: &[char]) -> bool {
+    if !chars.first().is_some_and(char::is_ascii_alphabetic) {
+        return false;
+    }
     let mut all: Vec<char> = vec![];
-    let mut gap = false;
+    let mut gap = 0;
     for c in chars.iter().copied() {
         if c.is_ascii_alphanumeric() && all.len() < 34 {
             all.push(c.to_ascii_uppercase());
-            gap = false;
-        } else if (c.is_whitespace() || c == '-') && !gap {
-            gap = true;
+            gap = 0;
+        } else if between(c) && gap < GAP {
+            gap += 1;
         } else {
             break;
         }
@@ -242,6 +287,12 @@ pub struct Node {
     pub texts: Vec<String>,
     /// On the screen. `None`: it names no place.
     pub at: Option<Rect>,
+    /// It has nothing in it.
+    pub empty: bool,
+    /// It is part of the window's toolbar.
+    pub bar: bool,
+    /// It is inside something that scrolls, so it can lie outside the window.
+    pub scrolls: bool,
 }
 
 /// What two readings must agree on.
@@ -253,8 +304,27 @@ pub struct Reading {
 }
 
 pub const MAX_NODES: usize = 3000;
+/// Characters of all texts of a window. More is not read in the time there is.
+pub const MAX_TEXT: usize = 200_000;
 /// Wider than the element on every side.
 const MARGIN: f64 = 6.0;
+
+/// A part of the window that draws something without saying what.
+fn unknown(n: &Node, frame: Rect) -> bool {
+    let surface = matches!(n.role.as_str(), "" | "AXUnknown" | "AXWebArea" | "AXCanvas");
+    let holder = matches!(n.role.as_str(), "AXGroup" | "AXLayoutArea" | "AXScrollArea" | "AXSplitGroup") && n.texts.iter().all(|t| t.trim().is_empty());
+    if !n.empty || !(surface || holder) {
+        return false;
+    }
+    let Some((x, y, w, h)) = n.at else { return true };
+    if ![x, y, w, h].iter().all(|v| v.is_finite()) {
+        return true;
+    }
+    let seen = |from: f64, long: f64, low: f64, all: f64| ((from + long).min(low + all) - from.max(low)).max(0.0);
+    let area = seen(x, w, frame.0, frame.2) * seen(y, h, frame.1, frame.3);
+    // An empty holder is often only space between two things. A large one is not taken for that.
+    area > if surface { 0.0 } else { frame.2 * frame.3 / 20.0 }
+}
 
 /// `None`: it is not certain what is in this window. `nodes`: the window first, then everything in it.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
@@ -265,8 +335,12 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
     // Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.
     const BARE: &[&str] = &["", "AXWindow", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSplitter", "AXScrollArea", "AXScrollBar", "AXWebArea", "AXToolbar", "AXCanvas"];
     const BAR: &[&str] = &["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton"];
-    let says = |n: &Node| !BARE.contains(&n.role.as_str()) && !BAR.contains(&n.subrole.as_str()) && !(n.role == "AXStaticText" && n.texts.iter().any(|t| t == title));
+    let says = |n: &Node| !n.bar && !BARE.contains(&n.role.as_str()) && !BAR.contains(&n.subrole.as_str()) && !(n.role == "AXStaticText" && n.texts.iter().any(|t| t == title));
     if !nodes[1..].iter().any(says) {
+        return None;
+    }
+    // One button beside a surface the app tells nothing about does not make that surface known.
+    if nodes[1..].iter().any(|n| unknown(n, frame)) {
         return None;
     }
     let mut hidden: Vec<Rect> = vec![];
@@ -282,7 +356,10 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
         let (left, top) = ((x - MARGIN - frame.0).max(0.0), (y - MARGIN - frame.1).max(0.0));
         let (right, bottom) = ((x + w + MARGIN - frame.0).min(frame.2), (y + h + MARGIN - frame.1).min(frame.3));
         if right <= left || bottom <= top {
-            continue; // scrolled out of the window
+            if n.scrolls {
+                continue; // scrolled out of the window
+            }
+            return None; // a wrong place: it may be drawn anywhere
         }
         if right - left >= frame.2 && bottom - top >= frame.3 {
             return None; // nothing would be left
@@ -328,7 +405,9 @@ mod pixels {
         }
         // The places are in points of the window: the capture must be that window and nothing around it.
         let (sx, sy) = (w as f64 / points.0, h as f64 / points.1);
-        if !(0.5..=8.0).contains(&sx) || (sx - sy).abs() > 0.02 * sx {
+        // Two pixels for rounding. A cut capture would move the black places.
+        let off = |have: usize, of: f64, scale: f64| (have as f64 - of * scale).abs() > 2.0;
+        if !(0.5..=8.0).contains(&sx) || !(0.5..=8.0).contains(&sy) || off(w, points.0, sy) || off(h, points.1, sx) {
             return None;
         }
         let boxes: Vec<[usize; 4]> = hidden.iter().map(|(x, y, bw, bh)| {
