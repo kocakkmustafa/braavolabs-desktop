@@ -724,7 +724,7 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
     let sent = std::cell::Cell::new(false);
     // Also between two parts: what is in the field by then is said.
     let current = || current().map_err(|why| rest_refused(sent.get(), &why));
-    super::type_chunks(text, &current, |part| {
+    super::type_chunks(text, current, |part| {
         let mut asked = Instant::now();
         // A tab or a line end may move the focus: the field after it is noted, and judged again.
         let here = match &mut field {
