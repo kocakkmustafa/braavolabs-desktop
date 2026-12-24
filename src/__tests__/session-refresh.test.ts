@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { onAccountClosed, apiFetch, logout } from "../client";
+import { onAccountClosed, onSessionEnded, apiFetch, logout } from "../client";
 import { DEFAULT_API, setPersist, type Config } from "../config";
 import { performSignOut } from "../session";
 import * as storeModule from "../store";
@@ -34,19 +34,20 @@ async function bootFixture(blockRotationWrite = false, verify = async (_cfg: Con
     clear: async () => { state = {}; },
   };
   let deps!: { cfg: Config; persist: (cfg: Config) => Promise<void>; onSignedOut: () => void };
-  const renderLogin = vi.fn(); const revoke = vi.fn(async () => {});
+  const renderLogin = vi.fn(); const revoke = vi.fn(async () => {}); const clearAllSessions = vi.fn(() => true);
   const boot = runInNewContext(`${compiled}\nboot;`, {
     ...storeModule, DEFAULT_API, setPersist,
     document: { getElementById: () => ({}), documentElement: {} },
     resolveTheme: vi.fn(), resolveStore: () => store, loadApiUrl: (fallback: string) => fallback,
     resolveKeyVault: () => ({}), resolveSpawnProbe: () => ({}), resolveGovernance: () => ({}),
     resolveMcpBridge: () => ({}), applyLocale: vi.fn(), detectLocale: () => "en", makeT: () => (key: string) => key,
-    onAccountClosed, performSignOut: (c: Parameters<typeof performSignOut>[0], d: Parameters<typeof performSignOut>[1]) => performSignOut(c, d, revoke),
+    onAccountClosed, onSessionEnded,
+    performSignOut: (c: Parameters<typeof performSignOut>[0], d: Parameters<typeof performSignOut>[1], logoutCall = revoke) => performSignOut(c, d, logoutCall),
     renderWorkspace: (value: typeof deps) => { deps = value; }, renderLogin,
-    clearAllSessions: vi.fn(() => true), verifyHistoryIdentity: vi.fn(verify),
+    clearAllSessions, verifyHistoryIdentity: vi.fn(verify),
   }) as () => Promise<void>;
   await boot();
-  return { deps, state: () => ({ ...state }), writeStarted, writeRelease, renderLogin, revoke };
+  return { deps, state: () => ({ ...state }), writeStarted, writeRelease, renderLogin, revoke, clearAllSessions };
 }
 
 afterEach(() => { setPersist(() => {}); });
@@ -115,6 +116,84 @@ describe("actual desktop sign-out with API refresh", () => {
     const signIn = await apiFetch("/auth/login", { cfg: f.deps.cfg, auth: false, fetchImpl: async () => resp(403, { error: "no", code: "ACCOUNT_CLOSED" }) }).catch(error => error);
     expect(signIn).toMatchObject({ name: "ApiError", code: "ACCOUNT_CLOSED" });
     expect(f.renderLogin).not.toHaveBeenCalled(); expect(f.deps.cfg.token).toBe("A-old");
+  });
+
+  it.each([400, 401])("a session ended elsewhere (refresh answers %s) signs out once, says so and sends nothing more", async (refused) => {
+    const f = await bootFixture();
+    const fetchImpl = vi.fn(async (url: string, _init?: { body?: string }) => resp(url.endsWith("/auth/refresh") ? refused : 401, {}));
+    const outcomes = await Promise.all(["/runs", "/billing/savings"].map(path =>
+      apiFetch(path, { cfg: f.deps.cfg, fetchImpl }).catch(error => error)));
+    for (const outcome of outcomes) expect(outcome).toMatchObject({ name: "SessionChangedError" });
+    expect(f.renderLogin).toHaveBeenCalledOnce();
+    expect(f.renderLogin.mock.calls[0][1]).toBe("ended");
+    // Neither the logout nor a later request carries the refused pair again.
+    expect(f.revoke).not.toHaveBeenCalled();
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith("/auth/refresh"))).toHaveLength(1);
+    await apiFetch("/runs", { cfg: f.deps.cfg, fetchImpl }).catch(() => {});
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith("/auth/refresh"))).toHaveLength(1);
+    expect(f.renderLogin).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(f.state()).toEqual({}));
+    // The conversations stay under this account's own label; an ordinary sign-out clears them.
+    expect(f.clearAllSessions).not.toHaveBeenCalled();
+    f.deps.onSignedOut();
+    expect(f.clearAllSessions).toHaveBeenCalledOnce();
+  });
+
+  it.each([408, 429, 500, 503])("a renewal that fails for now (%s) signs nobody out", async (status) => {
+    const f = await bootFixture();
+    const fetchImpl = vi.fn(async (url: string) => resp(url.endsWith("/auth/refresh") ? status : 401, {}));
+    expect(await apiFetch("/runs", { cfg: f.deps.cfg, fetchImpl }).catch(error => error)).toMatchObject({ status });
+    expect(f.renderLogin).not.toHaveBeenCalled(); expect(f.deps.cfg.token).toBe("A-old");
+  });
+
+  it("a session that ended while the app was shut shows the reason once at the start", async () => {
+    const fetchImpl = vi.fn(async () => resp(401, {}));
+    const f = await bootFixture(false, async cfg => { await apiFetch("/users/me", { cfg, fetchImpl }).catch(() => {}); return false; });
+    expect(f.deps).toBeUndefined();
+    expect(f.renderLogin).toHaveBeenCalledOnce();
+    expect(f.renderLogin.mock.calls[0][1]).toBe("ended");
+  });
+
+  describe("with the pair in the host", () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+    const host = (session: () => Promise<unknown>) => {
+      const invoke = vi.fn(async (command: string) => command === "auth_session" ? session()
+        : { status: 401, statusText: "401", headers: {}, body: "{}" });
+      vi.stubGlobal("__TAURI__", { core: { invoke } });
+      return invoke;
+    };
+
+    it("signs out once when the host has dropped the pair", async () => {
+      const f = await bootFixture(); delete f.deps.cfg.refreshToken;
+      host(async () => ({ signedIn: false }));
+      const outcomes = await Promise.all(["/runs", "/billing/savings"].map(path => apiFetch(path, { cfg: f.deps.cfg }).catch(error => error)));
+      for (const outcome of outcomes) expect(outcome).toMatchObject({ name: "SessionChangedError" });
+      expect(f.renderLogin).toHaveBeenCalledOnce();
+      expect(f.renderLogin.mock.calls[0][1]).toBe("ended");
+      expect(f.revoke).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the host still has it", async () => ({ signedIn: true })],
+      ["the store cannot be read", async () => { throw new Error("locked"); }],
+    ])("stays signed in when %s", async (_what, session) => {
+      const f = await bootFixture(); delete f.deps.cfg.refreshToken;
+      host(session);
+      expect(await apiFetch("/runs", { cfg: f.deps.cfg }).catch(error => error)).toMatchObject({ name: "ApiError", status: 401 });
+      expect(f.renderLogin).not.toHaveBeenCalled(); expect(f.deps.cfg.token).toBe("A-old");
+    });
+
+    it("does not end the session of an account that signed in meanwhile", async () => {
+      const f = await bootFixture(); delete f.deps.cfg.refreshToken;
+      const asked = deferred<unknown>();
+      const invoke = host(() => asked.promise);
+      const result = apiFetch("/runs", { cfg: f.deps.cfg }).catch(error => error);
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("auth_session"));
+      f.deps.cfg.token = "B-new";
+      asked.resolve({ signedIn: false });
+      expect(await result).toMatchObject({ name: "SessionChangedError" });
+      expect(f.renderLogin).not.toHaveBeenCalled(); expect(f.deps.cfg.token).toBe("B-new");
+    });
   });
 
   it("invalidates old requests even when the same token pair is restored after sign-out", async () => {

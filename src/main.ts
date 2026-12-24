@@ -15,7 +15,7 @@ import { resolveGovernance } from "./governance";
 import { resolveMcpBridge } from "./mcp";
 import { detectLocale, makeT, applyLocale } from "./i18n";
 import { renderLogin, renderWorkspace, type UiDeps } from "./ui";
-import { onAccountClosed, verifyHistoryIdentity } from "./client";
+import { onAccountClosed, onSessionEnded, verifyHistoryIdentity } from "./client";
 import { performSignOut, retrySignOutClear } from "./session";
 import { clearAllSessions } from "./sessions";
 
@@ -71,7 +71,9 @@ async function boot(): Promise<void> {
       // are THIS user's content — the next account on this machine must not
       // find them in the sidebar. renderLogin() also tears the workspace down
       // (companion bridge + governance decorator), see runWorkspaceTeardown.
-      const historyCleared = clearAllSessions();
+      // A session that ended elsewhere is different: the person did not leave, so what they wrote stays under
+      // their own account's label, which no other account opens.
+      const historyCleared = reason === "ended" || clearAllSessions();
       renderLogin(deps, reason);
       if (!historyCleared) {
         const warning = document.createElement("p"); warning.setAttribute("role", "alert");
@@ -79,10 +81,15 @@ async function boot(): Promise<void> {
       }
     },
   };
-  let closed = false;
+  let left = false; // shown the sign-in already, with the reason
   onAccountClosed(cfg, () => {
-    closed = true;
+    left = true;
     performSignOut(cfg, { ...deps, onSignedOut: () => deps.onSignedOut("closed") });
+  });
+  onSessionEnded(cfg, () => {
+    left = true;
+    // The server refused this session, so there is nothing to revoke.
+    performSignOut(cfg, { ...deps, onSignedOut: () => deps.onSignedOut("ended") }, async () => {});
   });
 
   const invoke = (globalThis as any).__TAURI__?.core?.invoke;
@@ -93,7 +100,7 @@ async function boot(): Promise<void> {
   if (cfg.token) {
     root.textContent = t("sessions.verifying");
     await verifyHistoryIdentity(cfg, { save: persist });
-    if (cfg.token) await renderWorkspace(deps); else if (!closed) renderLogin(deps); // closed: shown already, with the reason
+    if (cfg.token) await renderWorkspace(deps); else if (!left) renderLogin(deps);
   } else renderLogin(deps);
   if (nativeLocaleFailed) {
     const warning = document.createElement("p"); warning.setAttribute("role", "status");

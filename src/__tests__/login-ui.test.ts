@@ -1,4 +1,5 @@
 import { rememberHistoryIdentity } from "../sessions";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -11,7 +12,7 @@ import { toLoginError } from "../render";
 import { makeT, LOCALES, type Locale } from "../i18n";
 
 const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const functions = ["renderLogin", "mapLoginErrorText"].map(name => {
+const functions = ["renderLogin", "plainDigits", "renderSecondStep", "mapLoginErrorText"].map(name => {
   const node = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!node) throw Error(`Missing real UI function ${name}`);
   return node.getText(source).replace(/^export\s+/, "");
@@ -35,6 +36,9 @@ class Element {
   });
   constructor(readonly tagName: string, readonly className = "") {}
   append(...children: Element[]) { this.children.push(...children); }
+  replaceChildren(...children: Element[]) { this.children = children; }
+  focus() { Element.focused = this; }
+  static focused: Element | undefined;
   setAttribute(name: string, value: string) { this.attributes[name] = value; }
   addEventListener(name: string, handler: (event: { preventDefault(): void }) => void) { this.handlers.set(name, handler); }
   fire(name: string) {
@@ -53,10 +57,11 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
   };
   const login = vi.fn().mockRejectedValue(new TypeError("PRIVATE_RAW_NETWORK_DETAIL"));
   const saveApiUrl = vi.fn(); const persist = vi.fn(); const renderWorkspace = vi.fn();
+  const secondStep = vi.fn(); const dropSecondStep = vi.fn(async () => {});
   const accountStore = vi.fn(); const cfg: Config = { apiUrl: "https://api.braavolabs.com/api/v1" };
-  const ui = runInNewContext(`${compiled}\n({renderLogin,mapLoginErrorText});`, {
+  const ui = runInNewContext(`let readDraft=null, keptDraft=null;\n${compiled}\n({renderLogin,mapLoginErrorText});`, {
     ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
-    rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, saveApiUrl,
+    rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, secondStep, dropSecondStep, saveApiUrl,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
   }) as { renderLogin(deps: unknown, reason?: string): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
   const deps = { root: el("div"), cfg, t: makeT(locale), persist };
@@ -72,7 +77,7 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
     expect(handler, "actual form owns the submit handler").toBeDefined();
     handler!(event); expect(event.preventDefault).toHaveBeenCalledOnce();
   };
-  return { ...ui, deps, nodes, form, button, error, field, submit, login, saveApiUrl, persist, renderWorkspace, cfg, accountStore };
+  return { ...ui, deps, nodes, form, button, error, field, submit, login, secondStep, dropSecondStep, saveApiUrl, persist, renderWorkspace, cfg, accountStore };
 }
 
 function delayed<T>() {
@@ -387,4 +392,203 @@ it("another refusal of a sign-in keeps the general message", async () => {
   f.submit();
   await vi.waitFor(() => expect(f.button.disabled).toBe(false));
   expect(f.error.textContent).toBe(makeT("en")("login.errUnknown"));
+});
+
+describe("the code at sign-in", () => {
+  /** The form after a right password on a server that asks for a code. */
+  async function asked(locale: Locale = "en") {
+    const f = fixture(locale); const t = makeT(locale);
+    f.login.mockRejectedValue(new ApiError(403, "server sentence", "SECOND_STEP_REQUIRED"));
+    f.field("login-email").value = "a@example.invalid";
+    f.field("login-password").value = randomUUID();
+    f.submit();
+    await vi.waitFor(() => expect(f.nodes.some(node => node.id === "login-code")).toBe(true));
+    await vi.waitFor(() => expect(f.button.disabled).toBe(false));
+    const wrap = f.nodes.find(node => node.className === "login-wrap")!;
+    const input = f.field("login-code"), error = f.field("login-code-error");
+    const form = wrap.children[0];
+    const part = (cls: string) => form.children.find(node => node.className === cls)!;
+    const send = part("login-btn"), [other, back] = part("login-more").children;
+    const label = part("field").children[0];
+    const enter = async (value: string) => {
+      input.value = value; form.fire("submit");
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+    };
+    return { ...f, t, wrap, input, stepError: error, step: form, send, other, back, label, enter };
+  }
+  const refused = (status: number, code?: string) => new ApiError(status, "PRIVATE_RAW_SERVER_DETAIL", code);
+
+  it("asks in one field that the keyboard and a password manager understand, with the focus in it", async () => {
+    const f = await asked();
+    expect(f.wrap.children).toEqual([f.step]);
+    expect(f.input).toMatchObject({ type: "text", inputMode: "numeric", autocomplete: "one-time-code", dir: "ltr" });
+    expect(f.label).toMatchObject({ htmlFor: "login-code", textContent: "6-digit code" });
+    expect(f.input.attributes["aria-describedby"]).toContain("login-code-error");
+    expect(f.stepError.attributes.role).toBe("alert");
+    expect(Element.focused).toBe(f.input);
+    expect(f.field("login-password").value).toBe("");
+    expect(f.cfg.token).toBeUndefined(); expect(f.persist).not.toHaveBeenCalled(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("sends the six digits once and signs in only with the session of the server", async () => {
+    const f = await asked(), response = delayed<{ token: string; refreshToken: string }>();
+    f.secondStep.mockReturnValue(response.promise);
+    f.input.value = "123 456"; f.step.fire("submit"); f.step.fire("submit");
+    expect(f.secondStep).toHaveBeenCalledExactlyOnceWith(f.cfg, "123456");
+    expect(f.send.disabled && f.other.disabled && f.back.disabled).toBe(true);
+    expect(f.cfg.token).toBeUndefined();
+    const session = { token: randomUUID(), refreshToken: randomUUID() };
+    response.resolve(session);
+    await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+    expect(f.cfg).toMatchObject(session);
+    expect(f.persist).toHaveBeenCalledExactlyOnceWith(f.cfg);
+    expect(f.input.value).toBe(""); expect(f.accountStore).not.toHaveBeenCalled();
+  });
+
+  it.each(["١٢٣٤٥٦", "۱۲۳۴۵۶", "१२३४५६", "１２３４５６", "123-456"])("reads %s as six digits", async typed => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(400, "SECOND_STEP_WRONG"));
+    await f.enter(typed);
+    expect(f.secondStep.mock.calls[0][1]).toBe("123456");
+  });
+
+  it("does not send fewer digits or nothing", async () => {
+    const f = await asked();
+    for (const typed of ["", "12345", "1234567", "abcdef"]) {
+      await f.enter(typed);
+      expect(f.stepError.textContent).toBe(f.t("login.needCode")); expect(f.input.attributes["aria-invalid"]).toBe("true");
+    }
+    f.input.fire("input");
+    expect(f.stepError.style.display).toBe("none"); expect(f.input.attributes["aria-invalid"]).toBe("false");
+    f.other.fire("click"); await f.enter("  ");
+    expect(f.stepError.textContent).toBe(f.t("login.needRecovery"));
+    expect(f.secondStep).not.toHaveBeenCalled();
+  });
+
+  it("takes a recovery code as text, and goes back to six digits", async () => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(400, "SECOND_STEP_WRONG"));
+    f.input.value = "12"; f.other.fire("click");
+    expect(f.input).toMatchObject({ inputMode: "text", autocomplete: "off", value: "" });
+    expect([f.label.textContent, f.other.textContent]).toEqual(["Recovery code", "Use the 6-digit code"]);
+    expect(Element.focused).toBe(f.input);
+    const code = randomUUID(); await f.enter(` ${code} `);
+    expect(f.secondStep.mock.calls[0][1]).toBe(code);
+    f.other.fire("click");
+    expect(f.input).toMatchObject({ inputMode: "numeric", autocomplete: "one-time-code" });
+  });
+
+  it("a wrong code is said, cleared and asked again", async () => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(400, "SECOND_STEP_WRONG"));
+    Element.focused = undefined; await f.enter("123456");
+    expect(f.stepError).toMatchObject({ textContent: f.t("login.codeWrong"), style: { display: "block" } });
+    expect(f.input.value).toBe(""); expect(f.input.attributes["aria-invalid"]).toBe("true"); expect(Element.focused).toBe(f.input);
+    expect(f.dropSecondStep).not.toHaveBeenCalled();
+  });
+
+  it.each([["SECOND_STEP_EXPIRED", 400, "login.codeExpired"], ["ACCOUNT_CLOSED", 403, "login.errClosed"]] as const)("%s goes back to the start with a sentence", async (code, status, key) => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(status, code));
+    await f.enter("123456");
+    expect(f.wrap.children).toEqual([f.form]);
+    expect(f.error).toMatchObject({ textContent: f.t(key), style: { display: "block" } });
+    expect(f.field("login-email").value).toBe("a@example.invalid");
+    expect(f.dropSecondStep).toHaveBeenCalledOnce();
+    expect(f.cfg.token).toBeUndefined();
+  });
+
+  it.each([["SECOND_STEP_TOO_MANY"], [undefined]])("too many tries (%s) offers the recovery code", async code => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(429, code));
+    await f.enter("123456");
+    expect(f.stepError.textContent).toBe(f.t("login.codeTooMany")); expect(Element.focused).toBe(f.other);
+    f.other.fire("click"); await f.enter(randomUUID());
+    expect(f.stepError.textContent).toBe(f.t("login.errRateLimited"));
+    expect(f.wrap.children).toEqual([f.step]);
+  });
+
+  it.each([
+    [new TypeError("PRIVATE_RAW_NETWORK_DETAIL"), "login.errNetwork"], [refused(503), "login.errUnavailable"],
+    [refused(400), "login.errUnknown"], [refused(401), "login.errUnknown"],
+  ])("without an answer about the code (%s) the question and the typed code stay", async (failure, key) => {
+    const f = await asked(); f.secondStep.mockRejectedValue(failure);
+    await f.enter("123456");
+    expect(f.stepError.textContent).toBe(f.t(key)); expect(f.stepError.textContent).not.toContain("PRIVATE_RAW");
+    expect(f.input.value).toBe("123456"); expect(f.wrap.children).toEqual([f.step]);
+    expect(f.input.attributes["aria-invalid"]).toBe("false");
+  });
+
+  it("back returns to the start, ends the question and lets the person sign in again", async () => {
+    const f = await asked(); f.back.fire("click");
+    expect(f.wrap.children).toEqual([f.form]); expect(f.dropSecondStep).toHaveBeenCalledOnce();
+    expect(f.error.style.display).toBe("none"); expect(Element.focused).toBe(f.field("login-password"));
+    f.login.mockResolvedValue({ token: randomUUID() }); f.submit();
+    await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+  });
+
+  it("an answer without a session, or one that cannot be stored, is no sign-in", async () => {
+    for (const broken of [true, false]) {
+      const f = await asked();
+      f.secondStep.mockResolvedValue(broken ? {} : { token: randomUUID() });
+      if (!broken) f.persist.mockRejectedValue(new Error("private detail"));
+      await f.enter("123456");
+      expect(f.wrap.children).toEqual([f.form]); expect(f.error.textContent).toBe(f.t("login.errUnavailable"));
+      expect(f.cfg.token).toBeUndefined(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a late answer after another sign-in changes nothing", async () => {
+    const f = await asked(), response = delayed<{ token: string }>();
+    f.secondStep.mockReturnValue(response.promise);
+    f.input.value = "123456"; f.step.fire("submit");
+    const other = randomUUID(); f.cfg.token = other;
+    response.resolve({ token: randomUUID() });
+    await vi.waitFor(() => expect(f.send.disabled).toBe(false));
+    expect(f.cfg.token).toBe(other); expect(f.persist).not.toHaveBeenCalled(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a server without the second step never shows it", async () => {
+    const f = fixture(); f.login.mockResolvedValue({ token: randomUUID() }); f.submit();
+    await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+    expect(f.nodes.some(node => node.id === "login-code")).toBe(false);
+    expect(f.secondStep).not.toHaveBeenCalled(); expect(f.dropSecondStep).not.toHaveBeenCalled();
+  });
+
+  it.each(LOCALES)("%s has its own words for every sentence", locale => {
+    const t = makeT(locale), en = makeT("en");
+    for (const key of ["codeHint", "codeLabel", "recoveryLabel", "useRecovery", "useCode", "needCode", "needRecovery", "codeWrong", "codeTooMany", "codeExpired", "errEnded"]) {
+      expect(t(`login.${key}`)).not.toBe(`login.${key}`);
+      if (locale !== "en") expect(t(`login.${key}`), key).not.toBe(en(`login.${key}`));
+    }
+  });
+});
+
+describe("a session that ended elsewhere", () => {
+  it("says so on the sign-in view", () => {
+    const f = fixture(); const before = f.nodes.length;
+    f.renderLogin(f.deps, "ended");
+    const shown = f.nodes.slice(before).find(node => node.className === "login-error")!;
+    expect(shown).toMatchObject({ textContent: makeT("en")("login.errEnded"), style: { display: "block" } });
+  });
+
+  /** The two real pieces of ui.ts that keep the text and give it back, around one shared variable. */
+  function drafts() {
+    const workspace = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "mountWorkspace") as ts.FunctionDeclaration;
+    const giveBack = workspace.body!.statements.filter(node => node.getText(source).includes("keptDraft")).map(node => node.getText(source)).join("\n");
+    const keep = functions.split("\n").find(line => line.includes("keptDraft ="))!;
+    const code = ts.transpileModule(`let keptDraft = null;
+      ({ leave: (reason, readDraft) => { ${keep} }, open: (draftOwner) => { const ta = { value: "", dispatchEvent() {} }; ${giveBack}; return ta.value; } });`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    return runInNewContext(code, { Event }) as { leave(reason: string | undefined, read: () => unknown): void; open(owner: string | null): string };
+  }
+
+  it("gives the written text back to the same account once, and never to another", () => {
+    const written = () => ({ owner: "A", text: "half a sentence" });
+    const same = drafts(); same.leave("ended", written);
+    expect(same.open("A")).toBe("half a sentence"); expect(same.open("A")).toBe("");
+    const other = drafts(); other.leave("ended", written);
+    expect(other.open("B")).toBe(""); expect(other.open("A")).toBe("");
+    const unknown = drafts(); unknown.leave("ended", () => null);
+    expect(unknown.open(null)).toBe("");
+    for (const reason of [undefined, "closed"]) {
+      const left = drafts(); left.leave(reason, written);
+      expect(left.open("A")).toBe("");
+    }
+  });
 });
