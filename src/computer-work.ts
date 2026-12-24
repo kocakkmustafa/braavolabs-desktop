@@ -71,14 +71,20 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   const forget = button(t("computer.work.forget"), () => void forgetKey(), "set-btn cc-delete");
   cancel.hidden = true;
   // BIL-07: a step that does not work in the background was not claimed, so the same one can start in front.
-  let front: (() => void) | undefined;
-  const inFront = button(t("computer.work.inFront"), () => front?.());
-  inFront.hidden = true;
-  const offerFront = (start?: () => void) => { front = start; inFront.hidden = !start; };
+  let front: WaitingStep | undefined;
+  const startable = (step: WaitingStep) => !disposed && !working && !running && !!step.app && deps.appName(step.app) !== null;
+  const inFront = button(t("computer.work.inFront"), () => {
+    if (!front || !startable(front)) return; // nothing is changed for a step that cannot start
+    deps.inFront?.();
+    void run(front);
+  });
+  const offerFront = (step?: WaitingStep) => { front = step; inFront.hidden = !step; inFront.disabled = !step || !startable(step); };
+  offerFront();
   const code = createEnrollCode({ t, invoke, now: deps.now, connected: () => undefined }); // the user starts the step again
 
   function render() {
     check.disabled = forget.disabled = working || !!running;
+    offerFront(front);
     list.replaceChildren(...(steps ?? []).map(step => {
       const row = el("div", "cc-perm");
       row.append(el("div", "company-name", step.step), el("p", "cp-hint", step.task));
@@ -171,7 +177,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
     else say(t("computer.work.unknown", { app }), true);
     if (none && why === "code") code.ask();
-    if (result === "denied" && why === "notBehind" && !mine.signal.aborted && deps.inFront) offerFront(() => { deps.inFront?.(); void run(step); });
+    if (result === "denied" && why === "notBehind" && !mine.signal.aborted && deps.inFront) offerFront(step);
     return ended;
   }
 

@@ -305,6 +305,10 @@ pub(crate) mod tests {
         assert!(apply.find("background_line(&app").unwrap() < apply.find("Ok(()) => tauri::async_runtime::spawn_blocking").unwrap());
         assert_eq!(apply.matches("native_action(").count(), 1);
         let token = part("\nasync fn computer_dispatch(", "\n#[derive(Deserialize, Clone)]");
+        // What does not work there is refused before the yes is spent, and no yes is asked for.
+        let refused = "if input.background && !computer_focus::works_behind(op) {";
+        assert!(token.find(refused).unwrap() < token.find("try_consume_token(").unwrap());
+        assert!(lib.contains("detail.background == Some(true) && kind == \"computer.interact\" && !computer_focus::works_behind("));
         assert!(token.find("try_consume_token(").unwrap() < token.find("background_line(&app").unwrap());
         assert!(token.find("background_line(&app").unwrap() < token.find("native_action(").unwrap());
         // The title belongs to the picture, and a new capture ends the question about the one before.

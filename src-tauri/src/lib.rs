@@ -1746,6 +1746,8 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
         // and launcher keys are denied here, before anything is surfaced for approval.
         match computer::deny_reason(detail.app.as_deref(), detail.interact_kind.as_deref(), detail.value.as_deref()) {
             Some(reason) => ("deny", reason),
+            // BIL-07: nobody is asked for what does not work in the background.
+            None if detail.background == Some(true) && kind == "computer.interact" && !computer_focus::works_behind(detail.interact_kind.as_deref().unwrap_or("")) => ("deny", computer_review::NOT_BEHIND),
             None => classify(&kind, &[], None),
         }
     } else if kind == "browser.navigate" {

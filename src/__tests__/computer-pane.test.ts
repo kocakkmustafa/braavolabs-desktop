@@ -1239,6 +1239,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect([w.calls, w.sent, w.gate.mock.calls]).toEqual([["computer_executor_offers"], [], []]);
     expect([offered().hidden, w.box()!.checked]).toEqual([false, true]);
     offered().handlers.get("click")!();
+    offered().handlers.get("click")!(); // a double press is one start
     await wait(() => expect(w.sent.length).toBe(1));
     expect(w.sent[0][0]).toBe(op === "look" ? "computer_dispatch" : "computer_executor_next");
     expect(w.sent[0][1]).not.toHaveProperty("background");
