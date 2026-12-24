@@ -1416,7 +1416,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           if (!current()) return;
           idle();
           if (!error || error.kind === "no-speech") return;
-          hint.textContent = error.kind === "denied" ? t("chat.voiceDenied") : t("chat.voiceFailed", { detail: error.detail });
+          hint.textContent = error.kind === "denied" ? t("chat.voiceDenied") : t("chat.voiceFailed", { detail: isolated(error.detail) });
           hint.style.display = "block";
         },
       });
@@ -2371,7 +2371,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       renderCompany(toCompanyViews(rawCompanies), toJobViews(rawJobs));
     } catch (e) {
       const msg = redactSummary(e instanceof ApiError ? `${e.status} · ${e.message}` : String(e));
-      renderCompany([], [], t("company.loadFailed", { reason: msg }));
+      renderCompany([], [], t("company.loadFailed", { reason: isolated(msg) }));
     }
   };
 
