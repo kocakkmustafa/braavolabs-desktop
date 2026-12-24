@@ -1941,7 +1941,17 @@ fn from_outside(enforced_body: &str) -> bool {
     enforced_body.lines().next() == Some(native_presentation::message("en", "external_request"))
 }
 
-/// The same question with Deny as the default, for a request from outside this app.
+/// A question that leaves the screen when its future is dropped, for `while_wanted`. The sheet of the
+/// dialog plugin would stay, with an Allow that does nothing. Windows and Linux cannot close theirs.
+async fn native_confirm_while(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    { confirm_outside(app, window, enforced_body).await }
+    #[cfg(not(target_os = "macos"))]
+    { native_confirm(app, Some(window), enforced_body).await }
+}
+
+/// The same question with Deny as the default, for a request from outside this app and for a question
+/// that can be taken back.
 #[cfg(target_os = "macos")]
 async fn confirm_outside(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
@@ -5532,7 +5542,7 @@ fn computer_handoff_fences_workers_and_preserves_limits() {
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
     let ended = state.retire();
-    // The pane's Stop and "Stop everything" come here, also when no step runs: whatever waits for a yes ends with it.
+    // The pane's Stop and "Stop everything" come here, also when no step runs: a waiting step and the question of a give-up end with it.
     app.state::<computer_executor::ExecutorState>().stop();
     #[cfg(target_os = "macos")]
     app.state::<computer_external::ExternalState>().close();
@@ -6732,7 +6742,7 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
     let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { native_presentation::STUCK_HERE } else { native_presentation::STUCK_ELSEWHERE };
     let question = format!("{}\n\n{}\n{}", native_presentation::message(&locale, "give_up_effect"), native_presentation::message(&locale, place), stuck.since);
     // A Stop takes the question away. That is no answer of the user, so the page may not say so either.
-    match computer_external::while_wanted(native_confirm(&app, Some(&window), &question), || executor.now() == since).await {
+    match computer_external::while_wanted(native_confirm_while(&app, &window, &question), || executor.now() == since).await {
         Some(true) => {}
         Some(false) => return Ok(None),
         None => {

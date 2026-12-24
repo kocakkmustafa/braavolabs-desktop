@@ -1184,9 +1184,12 @@ fn the_commands_keep_their_order() {
     assert!(up.find("PINNED.is_empty()").unwrap() < up.find("make_backend(").unwrap());
     // A Stop takes the open question away and also ends a yes that came with it.
     assert!(up.find("executor.now();").unwrap() < up.find("make_backend(").unwrap());
-    let asked = up.find("while_wanted(native_confirm(&app, Some(&window), &question), || executor.now() == since).await").unwrap();
+    let asked = up.find("while_wanted(native_confirm_while(&app, &window, &question), || executor.now() == since).await").unwrap();
     assert!(up.find("computer_executor::stuck(").unwrap() < asked && asked < up.find("computer_executor::give_up(").unwrap());
-    assert_eq!((up.matches("native_confirm(").count(), up.matches("Some(true) => {}").count()), (1, 1));
+    assert_eq!((up.matches("native_confirm").count(), up.matches("Some(true) => {}").count()), (1, 1));
+    // The plugin's sheet would stay on the screen; this one closes with its future.
+    assert!(part("\nasync fn native_confirm_while(", "\n}\n").contains("#[cfg(target_os = \"macos\")]\n    { confirm_outside("));
+    assert!(part("\nasync fn confirm_outside(", "\n}\n").contains("let _question = computer_external::question::show("));
     // The pane's Stop and "Stop everything" reach that count also when no step runs.
     assert!(part("\nfn computer_session_stop(", "\n}\n").contains("app.state::<computer_executor::ExecutorState>().stop();"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
