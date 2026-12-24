@@ -173,6 +173,7 @@ import {
   type MirroringGovernance,
 } from "./relay-bridge";
 import { createRelayTransport } from "./relay-transport";
+import { mountSealedRelay } from "./relay-sealed-desktop";
 import {
   answerMotion, compareMotion, createBrandMotion, notifyBrandMotionPreference,
   watchBrandMotionPreference,
@@ -1701,6 +1702,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const pairing = tauriInvoke && ownerPairingEnabled
     ? mountOwnerEnrollment(t, tauriInvoke, () => compBridge?.getSessionId() ?? null)
     : undefined;
+  // ONY-15, OFF: with the switch of the build a session is sealed or it is not started.
+  const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
+    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed) : undefined;
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -1732,7 +1736,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     };
     compToggle.disabled = true;
     try {
-      const transport = createRelayTransport({ cfg });
+      const plain = createRelayTransport(sealedCompanion ? { cfg, sealed: true } : { cfg });
+      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg) : plain;
+      if (!current()) return;
       let gap = false;
       const b = new RelayBridge(transport, {
         /**
@@ -1841,6 +1847,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   );
 
   if (pairing) secComp.append(pairing.element);
+  if (sealedCompanion) secComp.append(sealedCompanion.element);
 
   // GOVERNANCE — the real per-action policy table (gov.policy(), pure) + kill.
   const policyList = el("div", "policy-list");
