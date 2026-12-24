@@ -57,7 +57,7 @@ it("reads through the host with the pinned document and reports without content"
   const s = await start(invoke);
   expect(await s.reader.read(dom)).toBe("page");
   expect(calls(invoke, "site_read_page")).toEqual([
-    { target: { ...s.own, documentId: "TOP:L1" } },
+    { target: { ...s.own, documentId: "TOP:L1", grant: null } },
   ]);
   const reports = calls(invoke, "site_read_report");
   expect(reports.map((r) => (r?.entry as { outcome: string }).outcome)).toEqual(

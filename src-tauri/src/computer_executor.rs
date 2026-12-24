@@ -15,6 +15,8 @@
 
 pub mod caller;
 pub mod key;
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only macOS says that it goes to sleep
+pub mod sleep;
 
 use std::fs;
 use std::future::Future;
@@ -723,6 +725,13 @@ impl ExecutorState {
         let turn = Arc::new(Turn { me, port, connection: random_uuid()?, assignment: Default::default(), phase: Mutex::new(phase), lost: AtomicBool::new(false), generation: self.generation.clone(), mine: want.since });
         *lock(&self.turn) = Some(turn.clone());
         Ok((busy, turn))
+    }
+
+    /// This computer's identity, for a decision the person made here. Enrolls a key when there is none,
+    /// never beside a turn or a forget: two enrollments at once would close each other's key.
+    pub async fn identity(&self, backend: &dyn crate::SecretBackend, owner: &key::Owner, port: &dyn Port) -> Result<key::Identity, &'static str> {
+        let _one = self.busy.try_lock().map_err(|_| BUSY)?;
+        key::enroll(backend, owner, port).await
     }
 
     async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen, question: Option<Question>) -> Result<Released, &'static str> {

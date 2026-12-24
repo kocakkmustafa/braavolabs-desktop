@@ -21,7 +21,7 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
     settleAllApprovals: () => { order.push("approvals"); return 2; },
-    activeProfileAbort: vi.fn(), activeWebhookAbort: vi.fn(), activeBudgetAbort: vi.fn(), activeRoomAbort: vi.fn(), activeReceiptAbort: vi.fn(), activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
+    activeProfileAbort: vi.fn(), activeWebhookAbort: vi.fn(), activeBudgetAbort: vi.fn(), activeUsageAbort: vi.fn(), activeRoomAbort: vi.fn(), activeReceiptAbort: vi.fn(), activeLibraryAbort: vi.fn(), activeBrowserReset: vi.fn(), activeComputerStop: opts.computer ?? null,
     ...opts.aborts,
     activeDispatchStopper: opts.dispatch ?? (() => { order.push("fence"); }),
     activeRelayStopper: opts.relay ?? (async () => { order.push("relay"); }),
@@ -45,6 +45,7 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     expect(ctx.activeWebhookAbort).toHaveBeenCalledOnce();
     expect(ctx.activeProfileAbort).toHaveBeenCalledOnce();
     expect(ctx.activeBudgetAbort).toHaveBeenCalledOnce();
+    expect(ctx.activeUsageAbort).toHaveBeenCalledOnce();
     expect(ctx.activeLibraryAbort).toHaveBeenCalledOnce();
     expect(ctx.activeRoomAbort).toHaveBeenCalledOnce();
     expect(ctx.activeReceiptAbort).toHaveBeenCalledOnce();
@@ -477,7 +478,7 @@ describe("Stop and the monthly limits block", () => {
     }
   });
 
-  const ABORTS = ["activeReceiptAbort", "activeRoomAbort", "activeProfileAbort", "activeWebhookAbort", "activeBudgetAbort", "activeLibraryAbort"];
+  const ABORTS = ["activeReceiptAbort", "activeRoomAbort", "activeProfileAbort", "activeWebhookAbort", "activeBudgetAbort", "activeUsageAbort", "activeLibraryAbort"];
   it.each(ABORTS)("everything else still runs when %s throws", async name => {
     const failing = vi.fn(() => { throw new Error("view gone"); });
     const { order, ctx, settle, result } = run(async () => ({ kind: "stopped", runs: 1, approvals: 0 }), { aborts: { [name]: failing } });

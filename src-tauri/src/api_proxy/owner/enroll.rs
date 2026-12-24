@@ -425,6 +425,25 @@ pub(in crate::api_proxy) async fn ask_click(
     let a: Answer = answer(r).await.ok_or(false)?;
     Ok(crate::computer_executor::Asked { approval_id: a.approval_id, point: a.click })
 }
+/// BIL-03: ask the same phone whether an agent may read a site (contract `site-permission-api.md`,
+/// `POST /request`). Only native can name the phone and carry the pairing handle.
+pub(in crate::api_proxy) async fn ask_site(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    mut question: Value,
+) -> Result<Value, bool> {
+    let (id, mut phone) = bound_phone(state, session).ok_or(true)?;
+    phone["host"] = json!("desktop");
+    question["phone"] = phone;
+    let route = "/site-permissions/v1/request".to_owned();
+    let r = as_owner(state, dir, backend, session, (id, route), question).await?;
+    if !r.status().is_success() {
+        return Err(true);
+    }
+    answer(r).await.ok_or(false)
+}
 const FRAMES: &str = "/approval-frames/v1";
 /// BIL-05: give the phone of this owner session the picture its question is about (contract
 /// `approval-frame.md`). The server takes it only for a question that this phone has opened and whose

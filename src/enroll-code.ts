@@ -20,6 +20,9 @@ const problemOf = (e: unknown): ConnectProblem => {
   return CONNECT_PROBLEMS.find(([native]) => native === words)?.[1] ?? "failed";
 };
 
+/** Native refused because the server wants the code first. */
+export const wantsCode = (e: unknown) => problemOf(e) === "code";
+
 /** Hidden until the server wants a code. `connected`: the computer key counts from now on. */
 export function createEnrollCode(d: { t: T; invoke: Invoke; now: () => number; connected: () => void }) {
   const { t } = d;

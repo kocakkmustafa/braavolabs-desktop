@@ -71,8 +71,8 @@ mod pty;
 // (`is_safe_http_url`) the host mirrors from governance.ts. The `#[tauri::command]`
 // wiring (token spend + connection registry + audit) lives below. See browser.rs.
 mod browser;
-// BIL-09: unwired until the server consent route lands; see site_session.rs
-#[allow(dead_code)]
+// BIL-09: a browser for one consented site: its grant and its only way out. Switched off with site_read
+mod site_proxy;
 mod site_session;
 // BIL-03 b: permitted site reads (pinned document, durable revocations); switched off, see site_read.rs
 mod site_read;
@@ -87,6 +87,7 @@ mod daemon;
 mod computer;
 mod computer_dispatch;
 mod computer_executor;
+mod relay_sealed; // ONY-15: this computer's key for sealed companion sessions; only the switch of the build opens it
 mod computer_external; // BIL-11: programs outside this app; nothing listens without the switch of the build
 mod computer_focus;
 #[cfg(any(test, target_os = "macos"))]
@@ -94,8 +95,7 @@ mod computer_keys; // BIL-02 f: the key that gives the approved character on thi
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
 mod computer_platform;
-// BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
-mod trial;
+mod trial; // BIL-04: the app the agent builds, started isolated by the user; nothing starts without the switch of the build
 mod session_menu;
 mod service;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
@@ -2689,6 +2689,10 @@ struct BrowserSession {
     conn: Option<browser::CdpConnection>,
     /// A dispatch currently holds `conn` OUT (so `conn` is None but a session lives).
     in_flight: Option<tokio::sync::watch::Sender<()>>,
+    /// BIL-09: `process` and `profile` are the site session's own browser; the ordinary one waits in it.
+    site: Option<site_read::session::Site>,
+    /// Rises when site permissions end here. A site browser that was being opened then stays closed.
+    site_ends: u64,
 }
 
 impl BrowserSession {
@@ -2787,17 +2791,21 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
-        Ok(Self::disconnect(&mut s))
+        let outcome = Self::disconnect(&mut s);
+        let gone = site_read::session::close(&mut s);
+        drop(s);
+        Ok(if gone.is_some() && outcome == DisconnectOutcome::Nothing { DisconnectOutcome::Dropped } else { outcome })
     }
 
     // Retire the socket, queued opens and process ownership atomically. Stop
     // alone keeps the same login's browser profile available for reconnect.
     fn retire_owner(&self) {
-        let (child, profile) = {
+        let (site, child, profile) = {
             let mut s = self.0.lock().unwrap_or_else(|err| err.into_inner());
             Self::disconnect(&mut s);
-            (s.process.take(), s.profile.take())
+            (site_read::session::close(&mut s), s.process.take(), s.profile.take())
         };
+        drop(site);
         drop(child);
         drop(profile);
     }
@@ -2959,7 +2967,7 @@ impl BrowserHostState {
 
     fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
         self.with_live_browser(|s| {
-            if epoch == s.stop_epoch && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
+            if epoch == s.stop_epoch && s.site.is_none() && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
                 return Ok(());
             }
             Err("invalid browser launch".into())
@@ -2968,7 +2976,7 @@ impl BrowserHostState {
 
     fn current_target(&self, port: u16) -> Result<String, String> {
         self.with_live_browser(|s| {
-            s.target.as_ref().filter(|(issued, _)| *issued == port)
+            s.target.as_ref().filter(|(issued, _)| *issued == port && s.site.is_none())
                 .map(|(_, url)| url.clone()).ok_or_else(|| "no managed page for this port".into())
         })
     }
@@ -2983,23 +2991,13 @@ impl BrowserHostState {
         if epoch != s.stop_epoch {
             return Err("browser launch cancelled".into());
         }
+        if s.site.is_some() {
+            return Err("a site session is open".into());
+        }
         if s.profile.is_none() {
             // Never adopt the old unscoped config profile or reuse a directory
             // after restart. The host owns selection, independent of JWT claims.
-            let parent = root.join("browser-profile");
-            std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
-            let mut builder = tempfile::Builder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(std::fs::Permissions::from_mode(0o700));
-            }
-            let profile = builder.prefix("session-").tempdir_in(parent)
-                .map_err(|_| "cannot create private browser profile")?;
-            if profile.path().to_str().is_none() {
-                return Err("unsupported browser profile path".into());
-            }
-            s.profile = Some(profile);
+            s.profile = Some(private_profile(root, "session-")?);
         }
         let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
         let running = match &mut s.process {
@@ -3020,6 +3018,23 @@ impl BrowserHostState {
         }
         Ok((profile, running, s.stop_epoch))
     }
+}
+
+fn private_profile(root: &std::path::Path, prefix: &str) -> Result<tempfile::TempDir, String> {
+    let parent = root.join("browser-profile");
+    std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let profile = builder.prefix(prefix).tempdir_in(parent)
+        .map_err(|_| "cannot create private browser profile")?;
+    if profile.path().to_str().is_none() {
+        return Err("unsupported browser profile path".into());
+    }
+    Ok(profile)
 }
 
 #[derive(serde::Serialize)]
@@ -3096,6 +3111,14 @@ fn startup_discovery_closes_unresponsive_loopback_on_logout() {
     });
 }
 
+fn spawn_browser(profile: &std::path::Path, more: &[String]) -> Result<std::process::Child, String> {
+    let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
+        .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
+    std::process::Command::new(exe).args(more).args(browser::launch_args(profile))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().map_err(|e| format!("could not start the browser: {e}"))
+}
+
 /// Start or reuse a Chromium-family browser for the current login only.
 /// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
@@ -3109,13 +3132,7 @@ async fn browser_launch(
     let epoch = state.stop_epoch()?;
     let ts = ts.unwrap_or(0);
     let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| {
-        let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
-            .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
-        std::process::Command::new(exe).args(browser::launch_args(profile))
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .spawn().map_err(|e| format!("could not start the browser: {e}"))
-    })?;
+    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| spawn_browser(profile, &[]))?;
     let ws = discover_launch_target(&state, epoch, &profile).await?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
@@ -5275,6 +5292,9 @@ struct ComputerStatus {
     screen_recording: bool,
     apps: Vec<ComputerApp>,
     allow_apps: Vec<String>,
+    /// BIL-04: in the list only while its trial runs. The page must not send it back as the user's choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trial_app: Option<String>,
     session: Option<computer::SessionView>,
     /// BRA-459: what the driver can do on this OS, judged per OS.
     platform: computer_platform::Report,
@@ -5287,7 +5307,18 @@ fn computer_policy_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn computer_allow(app: &AppHandle) -> Vec<String> {
+    with_trial(computer_allow_stored(app), app.state::<trial::TrialState>().driven())
+}
+
+/// The user's own list.
+fn computer_allow_stored(app: &AppHandle) -> Vec<String> {
     computer::parse_allow(computer_policy_path(app).and_then(|p| fs::read_to_string(p).ok()).as_deref())
+}
+
+/// BIL-04: the user started this app for a trial, so it may be driven, only while it runs.
+fn with_trial(mut allowed: Vec<String>, trial: Option<String>) -> Vec<String> {
+    allowed.extend(trial.filter(|t| !allowed.contains(t)));
+    allowed
 }
 
 /// Permissions, running apps (with why some can never be controlled), the allow list and the session.
@@ -5296,7 +5327,9 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
     let (generation, session) = state.0.lock().map(|slot| {
         (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
     }).unwrap_or_default();
-    let allow_apps = computer_allow(&app);
+    let (stored, driven) = (computer_allow_stored(&app), app.state::<trial::TrialState>().driven());
+    let trial_app = driven.filter(|t| !stored.contains(t));
+    let allow_apps = with_trial(stored, trial_app.clone());
     #[cfg(target_os = "macos")]
     {
         let apps = computer::host::running_apps()
@@ -5306,11 +5339,11 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session, platform: computer_platform::report(), external_source: true }
+        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, trial_app, session, platform: computer_platform::report(), external_source: true }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session, platform: computer_platform::report(), external_source: false }
+        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, trial_app, session, platform: computer_platform::report(), external_source: false }
     }
 }
 
@@ -5351,10 +5384,13 @@ fn computer_open_settings(pane: String) -> Result<(), String> {
 /// Replace the allow list. Never-controllable apps and malformed ids are dropped.
 #[tauri::command]
 fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, String> {
+    // The page sends back the list it was shown. A trial app is in it for as long as it runs, not for good.
+    let (stored, trial) = (computer_allow_stored(&app), app.state::<trial::TrialState>().bundle_id());
+    let only_trial = |a: &String| trial.as_ref().is_some_and(|t| t.eq_ignore_ascii_case(a)) && !stored.contains(a);
     let clean: Vec<String> = apps
         .into_iter()
         .map(|a| a.trim().to_string())
-        .filter(|a| computer::is_bundle_id(a) && computer::blocked_reason(Some(a), None).is_none())
+        .filter(|a| computer::is_bundle_id(a) && computer::blocked_reason(Some(a), None).is_none() && !only_trial(a))
         .take(100)
         .collect();
     let path = computer_policy_path(&app).ok_or("no home folder")?;
@@ -5367,7 +5403,7 @@ fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, 
     }
     existing["allowApps"] = serde_json::json!(clean);
     write_owner_only(&path, &serde_json::to_string_pretty(&existing).map_err(|e| e.to_string())?)?;
-    Ok(clean)
+    Ok(with_trial(clean, trial))
 }
 
 fn write_owner_only(path: &Path, text: &str) -> Result<(), String> {
@@ -5916,7 +5952,12 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
             let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
-            if !background && !host::bring_forward(&target) {
+            // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
+            let forward = || Ok::<_, String>(match trial::tried_process(worker_app, &target)? {
+                Some(open) => open.is_some_and(host::bring_forward_pid),
+                None => host::bring_forward(&target),
+            });
+            if !background && !forward()? {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
             // Keys go to whatever has the focus, so the approved app must still have it: before the first
@@ -6601,7 +6642,7 @@ async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow,
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
-    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "connect_computer")).await { return Ok(false); }
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, native_presentation::CONNECT)).await { return Ok(false); }
     let out = executor.connect(computer_dispatch::PINNED, backend.as_ref(), owner, port, code.as_deref()).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match out { Ok(()) => ("success", "connected"), Err(e) => ("error", e) };
@@ -6728,7 +6769,10 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
-            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); }
+            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); }
+            // MOB-05: a step never outlives the computer's sleep. Off without a pinned key, like every step.
+            #[cfg(target_os = "macos")]
+            if !computer_dispatch::PINNED.is_empty() { computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone()); }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
@@ -6741,8 +6785,11 @@ pub fn run() {
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
+        .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
+        .manage(relay_sealed::SealedState::default())
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
@@ -6789,11 +6836,17 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_ask,
+            site_read::site_read_claim,
+            site_read::site_read_decide,
             site_read::site_read_document,
             site_read::site_read_page,
             site_read::site_read_revoke,
             site_read::site_read_revocations,
             site_read::site_read_report,
+            site_read::session::site_session_start,
+            site_read::session::site_session_state,
+            site_read::session::site_session_end,
             computer_status,
             computer_request_access,
             computer_open_settings,
@@ -6814,12 +6867,18 @@ pub fn run() {
             computer_executor_code,
             computer_executor_stop,
             computer_executor_recover,
+            relay_sealed::relay_sealed_identity,
+            relay_sealed::relay_sealed_sign,
             computer_external::computer_external_sources,
             computer_external::computer_external_add,
             computer_external::computer_external_remove,
             computer_external::computer_external_listen,
             computer_external::computer_external_reply,
             computer_external_step,
+            trial::app_trial_status,
+            trial::app_trial_network,
+            trial::app_trial_start,
+            trial::app_trial_stop,
             git_changed_files,
             hunks::git_hunks,
             hunks::git_stage_hunk,
@@ -6855,10 +6914,17 @@ pub fn run() {
             if let tauri::RunEvent::MenuEvent(ref menu) = event {
                 session_menu::dispatch(app_handle, &menu.id().0);
             }
+            // The quit command of macOS ends the app without an exit request.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    site_read::session::end_all(&state);
+                }
+            }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
-            // ExitRequested fires when the last window closes / quit is requested.
-            if let tauri::RunEvent::ExitRequested { .. } = event {
+            // Runs once for each of the two events; all of it can run twice.
+            if app_ends(&event) {
+                if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.close(); }
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();
                 }
@@ -6874,6 +6940,35 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// The app is about to end. ExitRequested comes when the last window closes or the app itself asks to
+/// quit. Quit in the menu of macOS, Cmd+Q, Quit in the Dock and logging out send only Exit.
+fn app_ends(event: &tauri::RunEvent) -> bool {
+    matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit)
+}
+
+#[cfg(test)]
+mod app_end_tests {
+    #[test]
+    fn quit_from_the_menu_cleans_up_too() {
+        assert!(super::app_ends(&tauri::RunEvent::Exit));
+        assert!(!super::app_ends(&tauri::RunEvent::Ready));
+        assert!(!super::app_ends(&tauri::RunEvent::MainEventsCleared));
+    }
+
+    #[test]
+    fn the_clean_up_can_run_twice() {
+        let browser = super::BrowserHostState::default();
+        browser.retire_owner();
+        browser.retire_owner();
+        let terminals = super::pty::PtyHostState::default();
+        terminals.kill_all();
+        terminals.kill_all();
+        let streams = super::daemon::DaemonStreams::default();
+        let _open = streams.register("one").unwrap();
+        assert_eq!((streams.cancel_all(), streams.cancel_all()), (1, 0));
+    }
 }
 
 #[cfg(test)]

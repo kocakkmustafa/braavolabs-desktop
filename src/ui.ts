@@ -1,5 +1,6 @@
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
 import { sessionReceiptExtras } from "./receiptCoverage";
+import { executorLines, showExecutor } from "./executorProof";
 import { mountBuilder } from "./company-builder-ui";
 import { mountProfiles } from "./connector-profiles";
 import { permissionPreview } from "./permission-preview";
@@ -29,6 +30,9 @@ import { mountMemberProviderKeys } from "./member-provider-keys-view";
 import { mountCallerGrants } from "./caller-grants-view";
 import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
+import { usageReportsEnabled } from "./usage-reports";
+import { mountUsageReports } from "./usage-reports-view";
+import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { scopeStopEnabled } from "./scope-stop";
 import { mountScopeStop } from "./scope-stop-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
@@ -173,6 +177,7 @@ import {
   type MirroringGovernance,
 } from "./relay-bridge";
 import { createRelayTransport } from "./relay-transport";
+import { mountSealedRelay } from "./relay-sealed-desktop";
 import {
   answerMotion, compareMotion, createBrandMotion, notifyBrandMotionPreference,
   watchBrandMotionPreference,
@@ -193,6 +198,7 @@ import { mountSetup, pairingSteps } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
 import { createBrowserPane } from "./browser-pane";
+import { openSitePermissionsPane } from "./site-permissions-pane";
 import { createComputerPane } from "./computer-pane";
 import { ltr } from "./bidi";
 
@@ -241,6 +247,7 @@ let activeRoomAbort: (() => void) | undefined;
 let activeProfileAbort: (() => void) | undefined;
 let activeWebhookAbort: (() => void) | undefined;
 let activeBudgetAbort: (() => void) | undefined;
+let activeUsageAbort: (() => void) | undefined;
 let activeLibraryAbort: (() => void) | undefined;
 let activeDaemonStopper: (() => Promise<DaemonStopOutcome>) | null = null;
 let activeAuditSender: ((text: string) => Promise<void>) | null = null;
@@ -302,7 +309,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     // Each callback belongs to one workspace or companion registration.
     // Never borrow its replacement while waiting for native or phone replies.
     const stopRelay = activeRelayStopper;
-    for (const abort of [activeReceiptAbort, activeRoomAbort, activeProfileAbort, activeWebhookAbort, activeBudgetAbort, activeLibraryAbort]) {
+    for (const abort of [activeReceiptAbort, activeRoomAbort, activeProfileAbort, activeWebhookAbort, activeBudgetAbort, activeUsageAbort, activeLibraryAbort]) {
       try {
         abort?.();
       } catch {
@@ -1102,6 +1109,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
   let browserPane: ReturnType<typeof createBrowserPane> | undefined;
   let computerPane: ReturnType<typeof createComputerPane> | undefined;
+  let sitesPane: ReturnType<typeof openSitePermissionsPane> = null;
+  let browserReset: (() => void) | undefined;
   if (tauriInvoke) {
     browserPane = createBrowserPane({
       stopping: () => stopsRunning > 0,
@@ -1109,8 +1118,17 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
     });
-    activeBrowserReset = browserPane.reset;
+    const resetBrowser = browserPane.reset;
+    browserReset = () => { resetBrowser(); sitesPane?.reset(); };
+    activeBrowserReset = browserReset;
     companyPane.append(browserPane.element);
+    // BIL-03: what an agent may read on which site. Off without its flag.
+    sitesPane = openSitePermissionsPane({
+      cfg, save: deps.persist, t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
+      addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
+    });
+    if (sitesPane) companyPane.append(sitesPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
       t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
@@ -1201,6 +1219,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   companyInput.placeholder = t("chat.companyId");
   companyInput.setAttribute("aria-label", t("chat.companyId"));
   companyInput.style.display = "none"; // only for compare mode
+  const budgetCompany = spendHoldsEnabled() && !!cfg.token;
   const compareControls = createCompareControls(cfg, t, () => companyInput.value.trim(), () => !workspaceDisposed);
   compareControls.element.style.display = "none";
   const knowledgeControls = createKnowledgeControls({ cfg, t, company: () => companyInput.value.trim(), mounted: () => !workspaceDisposed });
@@ -1263,7 +1282,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     localBtn.classList.toggle("active", m === "local");
     directBtn.classList.toggle("active", m === "direct");
     daemonBtn.classList.toggle("active", m === "daemon");
-    companyInput.style.display = m === "compare" ? "block" : "none";
+    // MAL-01 (flag OFF): a chat or direct call may name the company whose budget it counts against.
+    companyInput.style.display = m === "compare" || (budgetCompany && (m === "cascade" || m === "direct")) ? "block" : "none";
     compareControls.element.style.display = m === "compare" ? "" : "none";
     if (m !== "compare") compareControls.invalidate();
     knowledgeControls.show(m === "compare");
@@ -1701,6 +1721,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const pairing = tauriInvoke && ownerPairingEnabled
     ? mountOwnerEnrollment(t, tauriInvoke, () => compBridge?.getSessionId() ?? null)
     : undefined;
+  // ONY-15, OFF: with the switch of the build a session is sealed or it is not started.
+  const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
+    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed) : undefined;
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -1732,7 +1755,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     };
     compToggle.disabled = true;
     try {
-      const transport = createRelayTransport({ cfg });
+      const plain = createRelayTransport(sealedCompanion ? { cfg, sealed: true } : { cfg });
+      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg) : plain;
+      if (!current()) return;
       let gap = false;
       const b = new RelayBridge(transport, {
         /**
@@ -1841,6 +1866,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   );
 
   if (pairing) secComp.append(pairing.element);
+  if (sealedCompanion) secComp.append(sealedCompanion.element);
 
   // GOVERNANCE — the real per-action policy table (gov.policy(), pure) + kill.
   const policyList = el("div", "policy-list");
@@ -1866,6 +1892,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     ? mountScopeBudgets({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   activeBudgetAbort = scopeBudgets?.close;
+  // MAL-01: reported calls without a known cost; build flag OFF, nothing mounts and nothing is sent.
+  const usageReports = cfg.token && usageReportsEnabled()
+    ? mountUsageReports({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
+  activeUsageAbort = usageReports?.close;
   // ONY-05: the server's Stop; build flag OFF, nothing mounts and nothing is sent. The local Stop does not close it.
   const scopeStop = cfg.token && scopeStopEnabled()
     ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
@@ -1881,6 +1912,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     ...(scopeStop ? [scopeStop.root] : []),
     ...(scopeBudgets ? [scopeBudgets.root] : []),
     ...(callerGrants ? [callerGrants.root] : []),
+    ...(usageReports ? [usageReports.root] : []),
   );
 
   // APP & DATA — a WORKING reduced-motion toggle + the honest telemetry line.
@@ -1947,6 +1979,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!settingsOpen || currentPage !== "connectors") hooks.abort();
     if (!settingsOpen || currentPage !== "connectors") library?.abort();
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
+    if (settingsOpen && currentPage === "approvals") usageReports?.open(); else usageReports?.close();
     if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();
     if (settingsOpen && currentPage === "approvals") callerGrants?.open(); else callerGrants?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
@@ -2217,7 +2250,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         if (clearLocation !== reset || !current() || result.status !== 200) return;
         const view = sessionUsage(id, result.body);
         const lines = sessionLines(view, getLocale());
-        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t));
+        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t), ...executorLines(result.body).map(k => t(k)));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
       } catch { if (clearLocation === reset) reset(); }
     });
@@ -2262,6 +2295,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             if (value) timer = setTimeout(reset, Math.max(0, value.until - Date.now()));
           });
         }
+      }
+      if (j.computerRun) {
+        // OTO-06: this job uses the person's own computer. Finished is what the job is, proven is what the computer signed.
+        const proof = el("div", "company-sub");
+        proof.setAttribute("aria-live", "polite");
+        meta.append(proof);
+        const owner = captureSession(cfg);
+        void showExecutor(proof, j.computerRun, path => apiFetch(path, { cfg, save: deps.persist }),
+          () => isCurrentSession(cfg, owner) && proof.isConnected, t);
       }
       row.append(meta);
       // "unscheduled" is its own word on purpose: an enabled job whose cron
@@ -2945,8 +2987,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         if (!ownsRun()) return;
         let raw;
         try {
-          raw = await cascade(cfg, conversationId ? { prompt: wire, conversationId } : { prompt: wire }, { signal: controller.signal });
+          const request = conversationId ? { prompt: wire, conversationId } : { prompt: wire };
+          raw = await cascade(cfg, budgetCompany && runCompanyId ? { ...request, companyId: runCompanyId } : request, { signal: controller.signal });
         } catch (e) {
+          const refusal = budgetCompany && e instanceof ApiError ? spendRefusal(e.code) : null;
+          // The budget refused it before any call: the conversation is still good.
+          if (refusal) throw new Error(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
           if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) {
             chatConversation.forget();
@@ -3050,7 +3096,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               scroll.append(thinking);
               scrollToEnd();
               try {
-                const res = await directChat(provider, apiKey, model, wire, { signal: controller.signal });
+                const res = budgetCompany
+                  ? await withSpendHold({ cfg, companyId: runCompanyId || undefined, provider, model, question: wire, signal: controller.signal },
+                    maxOutputTokens => directChat(provider, apiKey, model, wire, { signal: controller.signal, maxOutputTokens }))
+                  : await directChat(provider, apiKey, model, wire, { signal: controller.signal });
                 if (!ownsRun()) return;
                 removeThinking(thinking);
                 showAnswerMotion(res.content);
@@ -3062,7 +3111,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               } catch (e) {
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                const msg = e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
+                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
                 setRunMotion("error", msg);
                 renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
                 recordRun("error", msg);
@@ -3308,8 +3357,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     releaseWriter?.();
     stopDispatch();
     if (activeDispatchStopper === stopDispatch) activeDispatchStopper = null;
-    if (activeBrowserReset === browserPane?.reset) activeBrowserReset = null;
+    if (activeBrowserReset === browserReset) activeBrowserReset = null;
     browserPane?.dispose();
+    sitesPane?.dispose();
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
@@ -3318,6 +3368,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     scopeStop?.close();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
+    usageReports?.close();
+    if (activeUsageAbort === usageReports?.close) activeUsageAbort = undefined;
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();

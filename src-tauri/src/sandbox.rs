@@ -382,7 +382,7 @@ fn path_str(p: &Path) -> String {
 /// don't double-escape), then the quote — the complete terminator set for an SBPL
 /// string. Control chars are already rejected in validation before generation.
 #[cfg(any(target_os = "macos", test))]
-fn sbpl_quote(path: &str) -> String {
+pub(crate) fn sbpl_quote(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
