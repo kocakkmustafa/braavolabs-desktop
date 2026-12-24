@@ -2440,6 +2440,12 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 }
 .sheet .scope-budgets-row select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .sheet .scope-budgets-row .key-input { width: 9rem; }
+.sheet .usage-reports[hidden], .sheet .usage-reports .set-btn[hidden] { display: none; }
+.sheet .usage-reports-list { display: flex; flex-direction: column; gap: var(--space-3); max-height: 24rem; overflow-y: auto; }
+.sheet .usage-reports-item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
+.sheet .usage-reports-item .key-input { width: 9rem; }
+.sheet .usage-reports-id { overflow-wrap: anywhere; user-select: text; }
+.sheet .scope-budgets-row .usage-reports-reason { width: 20rem; max-width: 100%; direction: inherit; unicode-bidi: plaintext; }
 /* ONY-05: the server's Stop */
 .sheet .scope-stop, .sheet .scope-stop-list, .sheet .scope-stop-ask { display: flex; flex-direction: column; gap: var(--space-2); }
 .sheet .scope-stop-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
