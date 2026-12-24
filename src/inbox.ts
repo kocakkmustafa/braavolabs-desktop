@@ -21,7 +21,7 @@
  *      that forbids the call, or one that cannot be read, sends no approval. Rejecting is always possible.
  */
 
-import { isWebhookTrigger, n8nReview } from "./external-automation";
+import { isWebhookTrigger, n8nReview, needsStopReason } from "./external-automation";
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
@@ -95,7 +95,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -108,11 +108,15 @@ export interface DecideDeps {
   maxPages?: number;
   /** Injectable clock (ms) for the expiry check. */
   now?: () => number;
-  /** Per-decision deadline (default 15 s). On expiry nothing is approved and the id is released. */
+  /** Per-decision deadline (default 15 s, an outside control 40 s). On expiry nothing is approved and the id is released. */
   timeoutMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+// The platform asks the outside service twice (is it still so? then the action), up to 12 seconds each, before it answers.
+const EXTERNAL_TIMEOUT_MS = 40_000;
+const deadlineOf = (d: DecideDeps, a: PlatformApproval) =>
+  d.timeoutMs ?? (a.type === "EXTERNAL_CONTROL" ? EXTERNAL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
 
 function isNetworkFailure(e: unknown): boolean {
   const name = (e as { name?: string } | null)?.name;
@@ -172,11 +176,13 @@ export function createDecider(d: DecideDeps) {
   async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
     const online = d.isOnline ?? defaultOnline;
     if (!online()) return { ok: false, reason: "offline" }; // (c) fail-closed, no request
-    const signal = AbortSignal.timeout(d.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(deadlineOf(d, seen));
     try {
       const external = decision === "APPROVED" && seen.type === "EXTERNAL_CONTROL";
       const controlReview = external ? n8nReview(seen) : null;
       if (external && !controlReview && !isWebhookTrigger(seen)) return { ok: false, reason: "changed" };
+      const words = note?.trim();
+      if (controlReview && needsStopReason(seen) && !words) return { ok: false, reason: "reasonNeeded" };
       const connectorTool = decision === "APPROVED" && isOrderedRulesEnabled() && seen.metadata?.toolName?.startsWith("mcp_")
         ? seen.metadata.toolName : null;
       const session = external || connectorTool ? captureSession(d.cfg) : null;
@@ -194,7 +200,8 @@ export function createDecider(d: DecideDeps) {
       await decideApproval(
         d.cfg,
         seen.id,
-        { decision, ...(controlReview ? { controlReview } : {}), ...(note ? { note } : {}) },
+        // The platform takes the words of a control decision as its reason, never as a note.
+        { decision, ...(controlReview ? { controlReview, ...(words ? { reason: words } : {}) } : note ? { note } : {}) },
         { fetchImpl: d.fetchImpl, save: d.save, signal },
       );
       settled.add(seen.id);
@@ -221,7 +228,7 @@ export function createDecider(d: DecideDeps) {
         const session = captureSession(d.cfg); // it waits, so it belongs to the sign-in it was given in
         return cur.outcome.then(() => isCurrentSession(d.cfg, session) ? decider.decide(seen, decision, note) : { ok: false, reason: "changed" });
       }
-      const ms = d.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const ms = deadlineOf(d, seen);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<DecideOutcome>(r => { timer = setTimeout(() => r({ ok: false, reason: "offline" }), ms + 250); });
       const now: Running = { decision, withdrawn: false, outcome: deadline };
