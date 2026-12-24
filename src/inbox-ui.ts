@@ -72,7 +72,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const notifier = chatOnly ? null : createNotifier(a => {
     try {
       const N = (globalThis as { Notification?: any }).Notification;
-      if (N?.permission === "granted") new N(t("inbox.pending"), { body: a.description ?? a.id });
+      if (N?.permission === "granted") new N(t("inbox.pending"), { body: (a.description ?? a.id).slice(0, 120) });
     } catch { /* notification is best-effort */ }
   });
 
@@ -143,22 +143,25 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   /** What the waiting questions are called on the screen. */
   let questions: HTMLElement[] = [];
   let questionCards: string[] = [];
-  function reasonField() {
+  function wordsField(key: "inbox.stopReason" | "inbox.answer", max: number) {
     const field = document.createElement("input");
     field.type = "text";
-    field.maxLength = 500;
-    field.placeholder = t("inbox.stopReason");
-    field.setAttribute("aria-label", t("inbox.stopReason"));
+    field.maxLength = max;
+    field.placeholder = t(key);
+    field.setAttribute("aria-label", t(key));
     return field;
   }
 
   // MOB-04: a list row says "server" or "computer" and nothing else; it never names the computer. The line goes with its age.
   let places: HTMLElement[] = [];
   let placeTimer: ReturnType<typeof setTimeout> | undefined;
+  let placesAsked = 0;
+  const dropPlaces = () => { for (const line of places) line.remove(); places = []; };
   function agePlaces(asked: number) {
     clearTimeout(placeTimer);
     places = [];
-    if (SCHEDULE_LOCATION) placeTimer = setTimeout(() => { for (const line of places) line.remove(); places = []; }, Math.max(0, asked + PLACE_MS - Date.now()));
+    placesAsked = asked;
+    if (SCHEDULE_LOCATION) placeTimer = setTimeout(dropPlaces, Math.max(0, asked + PLACE_MS - Date.now()));
   }
   function placeLine(run: { status: string; executionHost?: unknown }): HTMLElement[] {
     const host = run.executionHost;
@@ -182,6 +185,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     let pending: PlatformApproval[] = [];
     let buckets;
     const asked = Date.now();
+    if (asked - placesAsked >= PLACE_MS) dropPlaces(); // the timer can have slept with the computer
     try {
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
       pending = (await listApprovals(cfg, { limit: 50 }, { save, signal })).items;
@@ -275,7 +279,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             detail.textContent = line;
             row.append(detail);
           }
-          const reason = needsStopReason(a) && !cut ? reasonRows.get(a.id) ?? reasonField() : null;
+          const reason = cut ? null : needsStopReason(a) ? reasonRows.get(a.id) ?? wordsField("inbox.stopReason", 500)
+            : a.type === "INPUT" ? reasonRows.get(a.id) ?? wordsField("inbox.answer", 4000) : null;
           if (reason) { nextReasons.set(a.id, reason); row.append(reason); }
           if (isMakeReplay(a)) {
             const hint = document.createElement("small");
@@ -297,8 +302,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               if (o.ok) msg.textContent = "";
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(`inbox.${o.reason}`);
-              if (!o.ok && o.reason === "reasonNeeded") reason?.focus();
-              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
+              if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
+              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
               if (again) {
                 btn.disabled = false;
                 if (keyboard && !kept()) decisions.get(JSON.stringify([card, d]))?.focus(); // perhaps drawn again meanwhile

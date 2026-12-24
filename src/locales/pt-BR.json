@@ -734,6 +734,8 @@
   "inbox.valuesHidden": "Os valores destes campos não são exibidos aqui:",
   "inbox.valuesUnnamed": "Outros valores de entrada não exibidos aqui: {n}",
   "inbox.cut": "Este texto é maior do que o exibido aqui e, por isso, não pode ser aprovado aqui. Você ainda pode rejeitá-lo e pedir um texto mais curto.",
+  "inbox.answer": "Sua resposta ao agente (obrigatória)",
+  "inbox.answerNeeded": "Escreva uma resposta primeiro; nada foi enviado.",
   "inbox.place.label": "Executa em",
   "inbox.place.server": "Servidor na nuvem",
   "inbox.place.computer": "Seu computador",

@@ -18,6 +18,7 @@ const CUT: Array<[string, object]> = [
   ["content without a source", { artifact: own({ cut: true, source: undefined }) }],
   ["older content", { artifact: own({ shows: undefined, body: "x".repeat(8_000) + "…" }) }],
   ["question", { type: "INPUT", descriptionCut: true }],
+  ["escape target", { type: "SANDBOX_ESCAPE" }],
   ["agent's words", { additionalText: "x".repeat(2_000) + "…" }],
   ["older agent's words", { additionalText: "x".repeat(200) }],
 ];
@@ -47,7 +48,7 @@ async function inbox(approvals: unknown[], runs: unknown[] = []) {
   mountInbox(host as any, cfg(), t).open();
   await flush();
   const all = () => host.all();
-  return { posts, texts: () => all().map(e => e.textContent), button: (key: string) => all().find(e => e.tag === "button" && e.textContent === t(key)) };
+  return { posts, field: () => all().find(e => e.tag === "input"), texts: () => all().map(e => e.textContent), button: (key: string) => all().find(e => e.tag === "button" && e.textContent === t(key)) };
 }
 afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -87,6 +88,31 @@ describe("the inbox", () => {
     await flush();
     expect(ui.posts).toEqual([{ decision: "REJECTED" }]);
   });
+  it("a question needs an answer, and the answer is sent", async () => {
+    const ui = await inbox([row({ type: "INPUT", description: "Which one?" })]);
+    const field = ui.field()!;
+    Object.assign(field, { value: " ", focus() {} });
+    ui.button("inbox.approve")!.handlers.get("click")!();
+    await flush();
+    expect(ui.posts).toEqual([]);
+    expect(ui.texts()).toContain(t("inbox.answerNeeded"));
+    Object.assign(field, { value: "The first" });
+    ui.button("inbox.approve")!.handlers.get("click")!();
+    await flush();
+    expect(ui.posts).toEqual([{ decision: "APPROVED", note: "The first" }]);
+  });
+  it("a refused yes leaves the no possible", async () => {
+    const posts: string[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init: any) => {
+      if (init.method !== "POST") return res(200, [row()]);
+      posts.push(JSON.parse(init.body).decision);
+      return posts.length === 1 ? res(409, { error: "not ready" }) : res(200, {});
+    });
+    const d = createDecider({ cfg: cfg(), fetchImpl, isOnline: () => true });
+    expect(await d.decide(row(), "APPROVED")).toMatchObject({ ok: false, reason: "already" });
+    expect(await d.decide(row(), "REJECTED")).toEqual({ ok: true, decision: "REJECTED" });
+    expect(posts).toEqual(["APPROVED", "REJECTED"]);
+  });
   it("the decider refuses a yes for cut content without a request; a changed text is another card", async () => {
     const fetchImpl = vi.fn();
     const d = createDecider({ cfg: cfg(), fetchImpl, isOnline: () => true });
@@ -114,7 +140,7 @@ describe("MOB-04: place of work on the rows (build switch on)", () => {
 
 describe("words", () => {
   it.each(LOCALES)("%s has its own", locale => {
-    for (const key of ["amount", "target", "agentText", "valuesHidden", "valuesUnnamed", "cut", "place.label", "place.server", "place.computer"]) expect(MESSAGES[locale]["inbox." + key]).toMatch(/\S/);
+    for (const key of ["amount", "target", "agentText", "valuesHidden", "valuesUnnamed", "cut", "answer", "answerNeeded", "place.label", "place.server", "place.computer"]) expect(MESSAGES[locale]["inbox." + key]).toMatch(/\S/);
     if (locale !== "en") {
       expect(MESSAGES[locale]["inbox.cut"]).not.toBe(MESSAGES.en["inbox.cut"]);
       expect(checkLocationLabel(locale)).not.toBe(checkLocationLabel("en"));

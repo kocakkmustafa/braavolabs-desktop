@@ -734,6 +734,8 @@
   "inbox.valuesHidden": "قيم هذه الحقول غير معروضة هنا:",
   "inbox.valuesUnnamed": "قيم إدخال أخرى غير معروضة هنا: {n}",
   "inbox.cut": "هذا النص أطول مما يظهر هنا، لذلك لا يمكن الموافقة عليه من هنا. لا يزال بإمكانك رفضه وطلب نص أقصر.",
+  "inbox.answer": "ردك على الوكيل (مطلوب)",
+  "inbox.answerNeeded": "اكتب إجابة أولًا؛ لم يُرسل شيء.",
   "inbox.place.label": "يعمل على",
   "inbox.place.server": "خادم سحابي",
   "inbox.place.computer": "حاسوبك",

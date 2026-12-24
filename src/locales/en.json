@@ -734,6 +734,8 @@
   "inbox.valuesHidden": "Not shown here are the values of these fields:",
   "inbox.valuesUnnamed": "Further input values that are not shown here: {n}",
   "inbox.cut": "This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text.",
+  "inbox.answer": "Your answer to the agent (required)",
+  "inbox.answerNeeded": "Write an answer first; nothing was sent.",
   "inbox.place.label": "Runs on",
   "inbox.place.server": "Cloud server",
   "inbox.place.computer": "Your computer",

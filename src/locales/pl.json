@@ -759,6 +759,8 @@
   "inbox.valuesHidden": "Wartości tych pól nie są tu pokazane:",
   "inbox.valuesUnnamed": "Inne wartości wejściowe, których tu nie pokazano: {n}",
   "inbox.cut": "Ten tekst jest dłuższy niż to, co tu widać, więc nie można go tu zatwierdzić. Nadal możesz go odrzucić i poprosić o krótszy tekst.",
+  "inbox.answer": "Twoja odpowiedź dla agenta (wymagana)",
+  "inbox.answerNeeded": "Najpierw napisz odpowiedź; nic nie wysłano.",
   "inbox.place.label": "Działa na",
   "inbox.place.server": "Serwer w chmurze",
   "inbox.place.computer": "Twój komputer",

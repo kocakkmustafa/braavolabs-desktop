@@ -102,7 +102,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "cut" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -190,6 +190,7 @@ export function createDecider(d: DecideDeps) {
       const controlReview = external ? n8nReview(seen) : null;
       if (external && !controlReview && !isWebhookTrigger(seen)) return { ok: false, reason: "changed" };
       const words = note?.trim();
+      if (decision === "APPROVED" && seen.type === "INPUT" && !words) return { ok: false, reason: "answerNeeded" }; // the agent waits for words
       if (controlReview && needsStopReason(seen) && !words) return { ok: false, reason: "reasonNeeded" };
       const connectorTool = decision === "APPROVED" && isOrderedRulesEnabled() && seen.metadata?.toolName?.startsWith("mcp_")
         ? seen.metadata.toolName : null;
@@ -216,7 +217,8 @@ export function createDecider(d: DecideDeps) {
       return { ok: true, decision };
     } catch (e) {
       if (e instanceof ApiError) {
-        if (e.status === 409) { settled.add(seen.id); return { ok: false, reason: "already", message: e.message }; }
+        // A refused yes can leave the question open (a changed target, a job that is not ready): the no stays possible.
+        if (e.status === 409) { if (decision === "REJECTED") settled.add(seen.id); return { ok: false, reason: "already", message: e.message }; }
         if (e.status === 404) return { ok: false, reason: "gone", message: e.message };
         return { ok: false, reason: RULES.get(e.code) ?? "error", message: e.message };
       }

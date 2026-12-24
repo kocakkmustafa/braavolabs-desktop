@@ -38,6 +38,8 @@ const cutBehind = (value: unknown, length: number) => typeof value === "string" 
 /** Something of what would be approved is not here: no yes is offered. An older server only ends a text with a sign, behind a fixed length. */
 export function contentCut(a: PlatformApproval): boolean {
   if (a.descriptionCut) return true;
+  // What an escape would reach is not here at all: a stored target that the server could not read.
+  if (a.type === "SANDBOX_ESCAPE" && !escapeTexts(a).target) return true;
   if (cutBehind(a.additionalText, 2_000) || (typeof a.additionalText === "string" && a.additionalText.length === 200)) return true;
   const own = ownContent(a);
   return !!own && (!!own.raw.cut || (!own.raw.shows && (cutBehind(own.body, 8_000) || cutBehind(own.title, 300))));

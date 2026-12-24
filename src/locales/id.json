@@ -759,6 +759,8 @@
   "inbox.valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
   "inbox.valuesUnnamed": "Nilai input lain yang tidak ditampilkan di sini: {n}",
   "inbox.cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek.",
+  "inbox.answer": "Jawaban Anda untuk agen (wajib)",
+  "inbox.answerNeeded": "Tulis jawaban terlebih dahulu; tidak ada yang dikirim.",
   "inbox.place.label": "Berjalan di",
   "inbox.place.server": "Server cloud",
   "inbox.place.computer": "Komputer Anda",

@@ -759,6 +759,8 @@
   "inbox.valuesHidden": "此处未显示以下字段的值：",
   "inbox.valuesUnnamed": "此处未显示的其他输入值：{n}",
   "inbox.cut": "此文本比这里显示的更长，因此无法在此处批准。你仍然可以拒绝，并要求提供更短的文本。",
+  "inbox.answer": "你对智能体的回答（必填）",
+  "inbox.answerNeeded": "请先填写回答；没有发送任何内容。",
   "inbox.place.label": "运行位置",
   "inbox.place.server": "云服务器",
   "inbox.place.computer": "你的电脑",

@@ -734,6 +734,8 @@
   "inbox.valuesHidden": "次の項目の値はここに表示されていません:",
   "inbox.valuesUnnamed": "ここに表示されていないその他の入力値: {n}",
   "inbox.cut": "このテキストはここに表示されている部分より長いため、ここでは承認できません。却下して、短いテキストを依頼することはできます。",
+  "inbox.answer": "エージェントへの回答（必須）",
+  "inbox.answerNeeded": "先に回答を入力してください。何も送信されていません。",
   "inbox.place.label": "実行場所",
   "inbox.place.server": "クラウドサーバー",
   "inbox.place.computer": "お使いのコンピューター",
