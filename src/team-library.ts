@@ -1,5 +1,6 @@
 import { inspectTeamFile } from "./team-file";
 import { z } from "zod";
+import { capNeedsManual, portableJobConfig } from "./playbook-cap";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import { createLibraryFetch } from "./host-api";
@@ -67,6 +68,7 @@ const input = z.discriminatedUnion("op", [
 ]);
 // Match only the portable projection, never an executable definition,
 // credential, memory seed, live trigger or opaque provider configuration.
+// The one setting that travels is the limit of a playbook.
 const tool = z.union([
   text(128),
   z
@@ -127,9 +129,10 @@ const snapshot = z
             managerAgentHandle: text(256).optional(),
             maxDelegationDepth: z.number().int().min(0).max(10),
             steps: z.array(step).max(256),
-            config: z.object({}).strict(),
+            config: portableJobConfig,
           })
-          .strict(),
+          .strict()
+          .refine(capNeedsManual),
       )
       .max(100),
     memorySeeds: z.array(z.never()).max(0),

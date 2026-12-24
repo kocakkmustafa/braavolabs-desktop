@@ -234,7 +234,7 @@ describe("locales", () => {
   it("renders every reason code and an unknown code in every locale", () => {
     for (const l of LOCALES) {
       const t = makeT(l);
-      for (const c of ["spend-cap-off", "provider-google-thinking-tokens-uncounted", "provider-deepseek-output-may-exceed-max-tokens",
+      for (const c of ["spend-cap-off", "provider-google-price-unconfirmed", "provider-deepseek-output-may-exceed-max-tokens",
         "provider-custom-endpoint-unmetered", "provider-local-remote-base-url", "provider-unknown", "provider-proxy-base-url", "new-code"]) {
         expect(reasonText(c, t)).not.toMatch(/^runCost\./);
       }
@@ -246,19 +246,21 @@ describe("validUntil", () => {
   const at = "2026-12-23T10:00:00.000Z";
   const raw = (validUntil: unknown) => ({ ...verified(), validUntil });
   it("is optional, strict, and refuses the quote when malformed", () => {
-    expect(parseRunCostQuote(verified())).not.toHaveProperty("validUntilMs");
-    expect(parseRunCostQuote(raw(at))?.validUntilMs).toBe(Date.parse(at));
+    expect(parseRunCostQuote(verified())).not.toBeNull();
+    expect(parseRunCostQuote(raw(at))).not.toBeNull();
     for (const bad of [null, "", 5, "tomorrow", "2026-12-23", "2026-12-23T10:00:00+02:00", "2026-02-30T10:00:00Z"]) {
       expect(parseRunCostQuote(raw(bad)), String(bad)).toBeNull();
     }
   });
-  it("ends the offer at the earlier of the server time and five minutes", () => {
+  it("ends the offer five minutes after it arrived, whatever the server's time says", () => {
     const ok = { approved: true, quoteId: ID, upperBoundUsd: "5.000000" };
-    const early = offer(verified({ validUntilMs: 61_000 }));
-    expect(offerExpiresAt(early)).toBe(61_000);
-    expect(buildConsent(early, ok, 60_999).ok).toBe(true);
-    expect(buildConsent(early, ok, 61_000)).toEqual({ ok: false, reason: "expired" });
-    expect(offerExpiresAt(offer(verified({ validUntilMs: 9_000_000 })))).toBe(1_000 + QUOTE_TTL_MS);
+    for (const until of ["1970-01-01T00:00:01.000Z", "2099-01-01T00:00:00.000Z"]) {
+      const o = offer(parseRunCostQuote(raw(until))!);
+      const end = 1_000 + QUOTE_TTL_MS;
+      expect(offerExpiresAt(o)).toBe(end);
+      expect(buildConsent(o, ok, end - 1).ok).toBe(true);
+      expect(buildConsent(o, ok, end)).toEqual({ ok: false, reason: "expired" });
+    }
   });
 });
 

@@ -9,10 +9,12 @@ import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
-import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type StepRef } from "./computer-dispatch";
+import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { createComputerReview } from "./computer-review";
-import { createFrameKeeper, type FramePort } from "./approval-frame";
+import { externalComputerDriver } from "./computer-external";
+import { createExternalBridge } from "./computer-external-bridge";
+import { createSourcesPanel } from "./computer-sources";
 import type { Translator } from "./i18n";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -24,17 +26,19 @@ export interface ComputerStatus {
   screenRecording: boolean;
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
-  session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean } | null;
+  session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean; readBehind?: boolean } | null;
+  /** BIL-11: this host names an outside program in its dialog. */
+  externalSource?: boolean;
 }
 
 /** The host command for an already-gated action: the same fields the gate bound. */
 export function tauriComputerDriver(invoke: Invoke, supervised = false): ComputerDriver {
   return {
-    async dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> {
-      const { detail } = computerActionToGate(action, app, sessionId);
-      const input = { ...(supervised && action.op === "screenshot" ? { supervised: true } : {}), op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value };
+    async dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null, background = false): Promise<ComputerResult> {
+      const { detail } = computerActionToGate(action, app, sessionId, background);
+      const input = { ...(supervised && action.op === "screenshot" ? { supervised: true } : {}), ...(background ? { background: true } : {}), op: action.op, app: app.bundleId, sessionId, x: detail.x, y: detail.y, value: detail.value };
       const out = (await invoke("computer_dispatch", { token, input, ts: Date.now() })) as ComputerResult;
-      return { ok: out.ok, pointsWidth: out.pointsWidth, pointsHeight: out.pointsHeight, revision: out.revision, png: out.png, picture: out.picture, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
+      return { ok: out.ok, pointsWidth: out.pointsWidth, pointsHeight: out.pointsHeight, revision: out.revision, png: out.png, width: out.width, height: out.height, scale: out.width && out.pointsWidth ? out.width / out.pointsWidth : undefined };
     },
   };
 }
@@ -44,7 +48,7 @@ export const HANDOFF_STALL_MS = 10000;
 /** How long a preview can be used. Native enforces the same limit itself. */
 const PREVIEW_MS = 60_000;
 export type StallKind = "take" | "return" | "agent" | "driver";
-export interface ComputerPaneDeps { framePort?: FramePort; dispatchPort?: DispatchPort; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
+export interface ComputerPaneDeps { dispatchPort?: DispatchPort; readRun?: ReadRun; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { t, invoke } = deps;
@@ -53,12 +57,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     catch { return false; }
   })();
   const driver = tauriComputerDriver(invoke, stepEnabled);
-  // BIL-05: redacted approval frame. OFF by default; uploads only through an installed port.
-  const frames = (() => {
-    try { if (!stepEnabled || !deps.framePort || globalThis.localStorage?.getItem("bv.flags.approvalFrame") !== "1") return undefined; }
-    catch { return undefined; }
-    return createFrameKeeper({ port: deps.framePort, now: () => now() });
+  // BIL-07: steps that do not bring the app to the front. OFF by default; then nothing says "background".
+  const backgroundEnabled = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerBackground") === "1"; }
+    catch { return false; }
   })();
+  let background = false; // the person's choice, for this pane only
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -95,10 +99,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   if (review) root.append(review.element);
 
   let state: ComputerStatus | null = null;
-  const session = { id: "", readGranted: false };
+  const session: { id: string; readGranted: boolean; readBehind?: boolean } = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
   let work: ReturnType<typeof createWorkScreen> | undefined;
+  let outside: { bridge: ReturnType<typeof createExternalBridge>; panel: ReturnType<typeof createSourcesPanel> } | undefined;
+  // The user's own session runs and is not in their hands: only then may an outside program ask.
+  const live = () => !!state && !disposed && !stopping && !stopFailed && !statusFailed && !handoffPending
+    && !state.session?.manual && active(state.session) && now() < sessionUntil;
+  /** The session, the apps or the permissions may have changed. */
+  const changed = () => { work?.update(); void outside?.bridge.update(live()); };
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -113,6 +123,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     try { return globalThis.localStorage?.getItem("bv.flags.computerHandoff") === "1"; }
     catch { return false; }
   })();
+  const FOCUS_BACK_MS = 300;
   const authority = (s: ComputerStatus["session"]) => s?.controlId ?? s?.id;
   let takeOver: (() => void) | undefined;
   let preview = 0;
@@ -134,9 +145,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let target: { sessionId: string; id: string } | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
-  // The click handler keeps the frame while the phone decides; everything else withdraws it.
-  const clearPreview = (keepFrame = false) => {
-    if (!keepFrame) frames?.withdraw();
+  const clearPreview = () => {
     preview++;
     clearTimeout(previewExpiry);
     deadline = 0;
@@ -179,7 +188,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     session.readGranted = false;
     clearPreview();
     raise(null);
-    work?.update();
+    changed();
   };
   const revisionOf = (s: ComputerStatus["session"]) => s?.revision ?? s?.actions;
   const active = (s: ComputerStatus["session"]) =>
@@ -301,6 +310,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       session.id = s.session.controlId ?? s.session.id;
       review?.setActive(ready);
       session.readGranted = s.session.readGranted;
+      session.readBehind = s.session.readBehind || undefined;
       sessionUntil = now() + s.session.remainingSecs * 1000;
       expiry = setTimeout(() => {
         handoffPending = undefined;
@@ -338,7 +348,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           session.id = "";
           session.readGranted = false;
           review?.suspend();
-          work?.update();
+          changed();
           let error: string | undefined;
           const stuck = setTimeout(() => { if (!disposed && handoffPending === transfer) raise(manual ? "return" : "take"); }, HANDOFF_STALL_MS);
           try {
@@ -348,7 +358,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           if (disposed || handoffPending !== transfer) return;
           raise(null);
           handoffPending = undefined;
-          if (await readStatus({ controlId, manual, failed: error !== undefined }) && error && !disposed && !stopping) say(error, true);
+          if (await track(readStatus({ controlId, manual, failed: error !== undefined })) && error && !disposed && !stopping) say(error, true);
         };
         if (!manual) takeOver = () => void change();
         button.addEventListener("click", change);
@@ -395,6 +405,19 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       });
       const row = el("div", "cp-inline"); row.append(pick, test, stopButton);
       sessionBox.append(banner, row);
+      if (backgroundEnabled) {
+        const label = el("label", "cc-app");
+        const box = el("input") as HTMLInputElement;
+        box.type = "checkbox"; box.checked = background;
+        box.addEventListener("change", () => {
+          if (!current()) return;
+          // A question that is open now was about the other way of doing it.
+          clearPreview();
+          background = box.checked;
+        });
+        label.append(box, el("span", "", t("computer.background")));
+        sessionBox.append(label, el("p", "cp-hint", t("computer.backgroundNote")));
+      }
     } else {
       session.id = ""; session.readGranted = false;
       const start = el("button", "set-btn", t("computer.start"));
@@ -415,7 +438,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   };
 
-  const refresh = () => readStatus();
+  let reading: Promise<boolean> | undefined;
+  const track = (read: Promise<boolean>) => {
+    reading = read;
+    void read.finally(() => { if (reading === read) reading = undefined; });
+    return read;
+  };
+  const refresh = () => track(readStatus());
+  const allowedIn = (s: ComputerStatus) => s.allowApps.filter(id => canRead(s, id)); // as the pane: a name can block an app too
+  /** For outside programs: joins a reading that is on its way, so the pane's own is not thrown away. */
+  const join = () => reading ?? refresh();
   async function readStatus(transfer?: { controlId: string; manual: boolean; failed: boolean }): Promise<boolean> {
     if (disposed || stopping || stopFailed || handoffPending) return false;
     statusFailed = false;
@@ -456,7 +488,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
       renderApps(state);
       renderSession(state);
-      work?.update();
+      changed();
       if (transfer && sameTransfer) review?.begin()?.(transfer.failed ? "unchanged" : transfer.manual ? "returned" : "taken");
       return true;
     } catch (e) {
@@ -470,7 +502,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   }
 
-  async function screenshot(app: TargetApp): Promise<void> {
+  async function screenshot(app: TargetApp, behind = background): Promise<void> {
     if (disposed || stopping || stopFailed || deps.stopping?.() || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
     clearPreview();
     previewApp = app.bundleId;
@@ -491,7 +523,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
           if (stepEnabled) armExpiry(now() + PREVIEW_MS);
           return driver.dispatch(...args);
         },
-      });
+      }, behind);
       if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
       // A stalled host refresh must not keep a deleted PNG in this async frame.
@@ -505,8 +537,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (stepEnabled && (!width || !height || width <= 0 || height <= 0 || !Number.isFinite(width + height)
         || !deadline || now() >= deadline || !Number.isSafeInteger(revision)
         || !revision || revision !== revisionOf(state.session))) { expirePreview(); return; }
-      // The redacted copy native made of this capture. Its age counts from before the capture.
-      frames?.capture(out.result.picture, deadline - PREVIEW_MS);
       shot.src = `data:image/png;base64,${pendingPng}`;
       pendingPng = undefined;
       shot.hidden = false;
@@ -550,8 +580,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const y = Math.floor((event.clientY - rect.top) * selected.height / rect.height);
       if (!(rect.width > 0 && rect.height > 0 && x >= 0 && x < selected.width && y >= 0 && y < selected.height)) return;
       const until = deadline;
+      const behind = background;
       if (!until || now() >= until) { expirePreview(); return; }
-      clearPreview(true);
+      clearPreview();
       armExpiry(until);
       pendingRevision = selected.revision;
       pendingClick = review?.begin();
@@ -575,7 +606,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
             clearTimeout(previewExpiry);
             return driver.dispatch(...args);
           },
-        });
+        }, behind);
         if (!current()) return;
         if (!out.ok) { say(out.reason, true); return; }
         const applied = await refresh();
@@ -586,7 +617,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
       finally {
         if (request === preview) {
-          frames?.withdraw();
           if (current()) pendingClick?.("unconfirmed");
           pendingClick = undefined;
           clearTimeout(previewExpiry);
@@ -612,7 +642,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       session.readGranted = false;
       clearPreview();
       review.suspend();
-      work?.update();
+      changed();
     } else {
       if (shot.hidden && !statusFailed) return;
       resetSession();
@@ -629,6 +659,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     raise(null);
     if (waiting) effects.stop();
     work?.dispose();
+    void outside?.bridge.dispose();
+    outside?.panel.dispose();
   }
   const currentFor = (control: string, bundle: string) =>
     () => !!control && handoffEnabled && stepEnabled && !disposed && !stopping &&
@@ -653,7 +685,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     try { return globalThis.localStorage?.getItem("bv.flags.computerEffect") === "1"; }
     catch { return false; }
   };
-  const effects = deps.dispatchPort ?? nativeDispatchPort(invoke);
+  const effects = deps.dispatchPort ?? nativeDispatchPort(invoke, undefined, deps.readRun);
   let waiting = false;
   // Outcomes that could not be delivered earlier. Never an input.
   const recover = () => { void invoke("computer_executor_recover").catch(() => undefined); };
@@ -686,10 +718,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     waiting = true;
     let click: StepRef | null = null;
     try {
-      await screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name });
+      await screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name }, !!look.background);
       if (signal.aborted || !current()) return "denied" as const;
       if (clickTarget?.app.bundleId !== bundle) { progress.refused?.("noPicture"); return "denied" as const; }
-      click = await effects.look(control, look, signal, progress.refused, progress.point);
+      click = await effects.look(control, look, signal, progress.refused, progress.point, progress.picture);
     } finally { waiting = false; }
     if (!click) return "denied" as const;
     if (signal.aborted || !current()) {
@@ -704,9 +736,27 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // that app must be the selected one; choosing it here is the same choice as in the list above.
   const appName = (id: string) => (state && !state.session?.manual && !!session.id && canRead(state, id)
     ? state.apps.find(a => a.bundleId === id)?.name || id : null);
+  // BIL-11, OFF by default.
+  const outsideOn = (() => {
+    try { return globalThis.localStorage?.getItem("bv.flags.computerExternal") === "1"; }
+    catch { return false; }
+  })();
   work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
+    outside: outsideOn,
+    askHere: async (step, externalSource, signal) => {
+      const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); }; // takes the question away
+      signal.addEventListener("abort", stop, { once: true });
+      try { await invoke("computer_external_step", { controlId: session.id, step, externalSource }); }
+      finally { signal.removeEventListener("abort", stop); }
+      // The focus that comes back from the native dialog makes this pane read the host again.
+      await new Promise(r => setTimeout(r, FOCUS_BACK_MS));
+      await join();
+    },
     t, invoke, now, appName,
-    start: async (bundle, step, signal, progress) => {
+    start: async (bundle, offered, signal, progress) => {
+      // As chosen when the step was started: a change of mind later is for the next one.
+      // A step an outside program named is asked on this Mac without that mode, so it is done in front.
+      const step: StepRef = background && !offered.externalSource ? { ...offered, background: true } : offered;
       if (state && target?.id !== bundle && appName(bundle) !== null) {
         clearPreview();
         target = { sessionId: session.id, id: bundle };
@@ -719,7 +769,24 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     },
   }) : undefined;
   if (work) root.append(work.element);
-  /** Phone claimed the approval: deposit the redacted frame if the signed hash matches. */
-  const frame = { sha256: () => frames?.sha256(), claimed: (approvalId: string, signedSha256: string) => frames?.claimed(approvalId, signedSha256) ?? Promise.resolve(false) };
-  return { element: root, supervise, applyDispatch, refresh, screenshot, discardPreview, session, stop, dispose, frame };
+  // BIL-11: programs outside this app. The flag only shows it; the native build switch is the barrier.
+  if (outsideOn) {
+    const panel = createSourcesPanel({ t, invoke, steps: !!work });
+    outside = {
+      panel,
+      bridge: createExternalBridge({
+        invoke, fresh: join, state: panel.listening, after: () => void join(),
+        intake: {
+          now, gate: (kind, detail, signal) => deps.gate(kind, detail, signal), driver: externalComputerDriver(invoke),
+          session: () => (state?.session && live() ? { id: authority(state.session)!, active: true, allowApps: allowedIn(state) } : null),
+          hostNamesSource: () => state?.externalSource === true,
+          audit: () => undefined, // native writes these lines itself, also for a refused request
+          signedStep: work?.startFor,
+        },
+      }),
+    };
+    root.append(panel.element);
+    void panel.refresh();
+  }
+  return { element: root, supervise, applyDispatch, refresh, screenshot, discardPreview, session, stop, dispose };
 }

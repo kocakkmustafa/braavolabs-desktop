@@ -10,7 +10,7 @@ import { offerExpiresAt, localizeDecimal, offerView, type Approval, type CostOff
 
 const REASON_KEYS: Readonly<Record<string, string>> = {
   "spend-cap-off": "runCost.reason.capOff",
-  "provider-google-thinking-tokens-uncounted": "runCost.reason.google",
+  "provider-google-price-unconfirmed": "runCost.reason.google",
   "provider-deepseek-output-may-exceed-max-tokens": "runCost.reason.deepseek",
   "provider-custom-endpoint-unmetered": "runCost.reason.custom",
   "provider-local-remote-base-url": "runCost.reason.localRemote",

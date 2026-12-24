@@ -24,6 +24,7 @@ class NodeStub {
   all(): NodeStub[] { return [this, ...this.children.flatMap(n => n.all())]; }
 }
 const app = { bundleId: "com.example.notes", name: "Notes" };
+const OUTSIDE = "bv.flags.computerExternal";
 const image = { ok: true, png: "synthetic", width: 1, height: 1 };
 const approved = { ok: true, token: "synthetic" } as const;
 const STEP = { runId: "r", stepId: "s", app: app.bundleId, op: "click", step: "Write" };
@@ -624,7 +625,7 @@ describe("stuck-state alert", () => {
 
 describe("local computer control", () => {
   it.each(["stop", "allowlist"])("refreshes when %s completes before a delayed return", async operation => {
-    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE ? null : "1") });
     const { state, pane, root, handoff } = await setup();
     Object.assign(state.session!, { controlId: "paused", manual: true });
     await pane.refresh();
@@ -955,7 +956,7 @@ describe("supervised preview step", () => {
 describe("one supervised computer turn (synthetic only)", () => {
   async function fixture() {
     vi.useFakeTimers();
-    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE ? null : "1") });
     const f = await setup();
     Object.assign(f.state.session!, { controlId: "one", manual: false, remainingSecs: 120 });
     await f.pane.refresh();
@@ -997,7 +998,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   it.each([["1", "released", "applied"], [null, "released", "denied"], ["1", "refused", "denied"], ["1", "stopped", "denied"]])("applies a signed dispatch only with its flag (%s) and work native has %s", async (flag, native, want) => {
     const f = await fixture();
     vi.setSystemTime(vector.work.proof.issuedAtMs);
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.computerEffect" ? flag : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "bv.flags.computerEffect" ? flag : k === OUTSIDE ? null : "1") });
     const work = structuredClone(vector.work);
     work.step.input.app = app.bundleId;
     const calls: string[] = [];
@@ -1052,7 +1053,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   async function workPane(off: string[] = [], over: (cmd: string) => unknown = () => undefined) {
     const f = await fixture();
     vi.setSystemTime(vector.work.proof.issuedAtMs);
-    vi.stubGlobal("localStorage", { getItem: (k: string) => (off.includes(k) ? null : "1") });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (off.includes(k) || k === OUTSIDE ? null : "1") });
     const other = { bundleId: "com.example.mail", name: "Mail", blocked: null };
     f.state.apps.push(other);
     f.state.allowApps = [app.bundleId, other.bundleId];
@@ -1062,8 +1063,13 @@ describe("one supervised computer turn (synthetic only)", () => {
     // Native tells the main window what the phone was asked, before it hands anything over.
     let tell: (e: { payload: unknown }) => void = () => undefined;
     vi.stubGlobal("__TAURI__", { event: { listen: async (_name: string, on: typeof tell) => { tell = on; return () => { tell = () => undefined; }; } } });
-    const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(async () => approved), invoke: async (cmd) => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const gate = vi.fn(async (..._args: unknown[]) => approved);
+    const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
       if (cmd === "computer_status") return over(cmd) ?? structuredClone(f.state);
+      const part = args?.input ?? args?.step;
+      // Arm and apply carry no choice of their own: native uses the one the phone approved.
+      if (part && !cmd.startsWith("computer_effect_")) sent.push([cmd, part as Record<string, unknown>]);
       if (cmd !== "computer_executor_recover") calls.push(cmd);
       if (cmd === "computer_executor_next") tell({ payload: { kind: "computer.input.v1", app: other.bundleId, op: "type", value: "Milk\nBread", x: null, y: null, target: { appName: "Mail", windowId: 3, windowTitle: "New message", field: { role: "text area", label: "Body" } } } });
       const special = over(cmd);
@@ -1077,7 +1083,12 @@ describe("one supervised computer turn (synthetic only)", () => {
     const button = (text: string) => root.all().find(n => n.tag === "button" && n.textContent === text);
     const press = (text: string) => button(text)!.handlers.get("click")!();
     const shows = (text: string) => wait(() => expect(root.all().some(n => n.textContent.includes(text))).toBe(true));
-    return { f, pane, calls, button, press, shows, end: () => { pane.dispose(); f.pane.dispose(); } };
+    const box = () => {
+      const label = root.all().find(n => n.tag === "label" && n.children.some(c => c.textContent === "Work in the background"));
+      return label?.children.find(n => n.tag === "input");
+    };
+    const behind = (on: boolean) => { box()!.checked = on; box()!.handlers.get("change")!(); };
+    return { f, pane, calls, sent, gate, box, behind, button, press, shows, end: () => { pane.dispose(); f.pane.dispose(); } };
   }
   it("starts a waiting step from the start screen in the app the step names", async () => {
     const w = await workPane();
@@ -1090,11 +1101,11 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.end();
   });
   // BIL-02 f: a click an agent asked for.
-  async function clickPane(over: (cmd: string) => unknown = () => undefined) {
+  async function clickPane(over: (cmd: string) => unknown = () => undefined, before: (w: Awaited<ReturnType<typeof workPane>>) => void = () => undefined, off: string[] = []) {
     const mail = "com.example.mail";
     const row = { runId: "r", stepId: "look", task: "Send the note", step: "Press send", app: mail, op: "look" };
     let asked = false;
-    const w = await workPane([], cmd => {
+    const w = await workPane(off, cmd => {
       const special = over(cmd);
       if (special !== undefined) return special;
       if (cmd === "computer_dispatch") return { ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 };
@@ -1105,9 +1116,43 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.f.state.session!.actions = 1;
     w.press("Check for tasks");
     await w.shows("One click in Mail.");
+    before(w);
     w.press("Start on this Mac");
     return w;
   }
+  // BIL-07: front or background is said to the gate, to native with the picture, and to the phone with each step.
+  it.each([true, false])("says in every request whether the step runs in the background: %s", async (on) => {
+    const w = await clickPane(undefined, w => { expect(w.box()!.checked).toBe(false); if (on) w.behind(true); });
+    await w.shows("Done. The step was carried out once.");
+    expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual(
+      ["computer_dispatch", "computer_executor_look", "computer_executor_next"].map(cmd => [cmd, on || undefined]));
+    expect(w.gate.mock.calls.map(c => (c[1] as { background?: boolean }).background)).toEqual([on || undefined]);
+    w.end();
+  });
+  it("a change of mind while a step runs is for the next step", async () => {
+    let lists = 0;
+    const second = deferred<unknown>();
+    const w = await clickPane(cmd => (cmd === "computer_executor_offers" && lists++ ? second.promise : undefined), w => w.behind(true));
+    await wait(() => expect(lists).toBe(2));
+    w.behind(false);
+    second.resolve([{ runId: "r", stepId: "click", task: "Send the note", step: "Press send", app: "com.example.mail", op: "click" }]);
+    await wait(() => expect(w.calls).toContain("computer_executor_next"));
+    for (const [cmd, part] of w.sent) expect([cmd, part.background]).toEqual([cmd, true]);
+    w.end();
+  });
+  it("without its flag there is no choice and nothing says background", async () => {
+    const w = await clickPane(undefined, w => expect(w.box()).toBeUndefined(), ["bv.flags.computerBackground"]);
+    await w.shows("Done. The step was carried out once.");
+    expect(JSON.stringify([w.sent, w.gate.mock.calls])).not.toContain("background");
+    w.end();
+  });
+  it("keeps the choice when the pane is drawn again", async () => {
+    const w = await workPane();
+    w.behind(true);
+    await w.pane.refresh();
+    expect(w.box()!.checked).toBe(true);
+    w.end();
+  });
   it("takes its picture first for a click an agent asked for, then runs the click like any other", async () => {
     const w = await clickPane();
     await w.shows("Done. The step was carried out once.");
@@ -1181,7 +1226,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   });
   it("stops waiting for a dispatch when the pane goes away, and waits for one at a time", async () => {
     const f = await fixture();
-    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (k === OUTSIDE ? null : "1") });
     const calls: string[] = [];
     const answer = deferred<unknown>();
     const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), invoke: async (cmd) => {
@@ -1276,5 +1321,142 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(f.apply).not.toHaveBeenCalled();
     expect(f.dispatch).not.toHaveBeenCalled();
     f.pane.dispose();
+  });
+});
+
+describe("programs outside this app (BIL-11)", () => {
+  const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+  const CALL = "b".repeat(32);
+  const request = (over: Record<string, unknown> = {}) => ({
+    version: "external-computer.v1", requestId: `r${Math.random()}`.replace(".", ""), issuedAtMs: Date.now(), source: { kind: "sdk", label: "Agent SDK" },
+    sessionId: "two", app: { bundleId: app.bundleId }, action: { op: "screenshot" }, ...over,
+  });
+  async function outside(flags: string[] = [OUTSIDE], host: Partial<ComputerStatus> = { externalSource: true }, answers: Record<string, () => unknown> = {}) {
+    const focus = new EventTarget();
+    vi.stubGlobal("addEventListener", focus.addEventListener.bind(focus));
+    vi.stubGlobal("removeEventListener", focus.removeEventListener.bind(focus));
+    vi.stubGlobal("document", { createElement: (tag: string) => new NodeStub(tag) });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => (flags.includes(k) ? "1" : null) });
+    const on = new Map<string, (e: { payload: unknown }) => void>();
+    vi.stubGlobal("__TAURI__", { event: { listen: async (name: string, act: (e: { payload: unknown }) => void) => { on.set(name, act); return () => { on.delete(name); }; } } });
+    const state: ComputerStatus = {
+      generation: "7", supported: true, accessibility: true, screenRecording: true, apps: [{ ...app, blocked: null }], allowApps: [app.bundleId],
+      session: { id: "one", controlId: "two", manual: false, actions: 0, maxActions: 50, remainingSecs: 30, readGranted: true }, ...host,
+    };
+    const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+    const gate = vi.fn(async () => approved);
+    const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
+      if (cmd === "computer_status") return structuredClone(state);
+      calls.push([cmd, args]);
+      if (cmd === "computer_external_sources") return [];
+      if (answers[cmd]) return answers[cmd]();
+      return cmd === "computer_dispatch" ? image : undefined;
+    } });
+    await pane.refresh();
+    await flush();
+    const ask = async (over: Record<string, unknown> = {}) => {
+      on.get("computer-external-request")?.({ payload: { callId: CALL, request: request(over) } });
+      await flush();
+      return calls.filter(c => c[0] === "computer_external_reply").at(-1)?.[1]?.outcome as Record<string, unknown> | undefined;
+    };
+    const listens = () => calls.filter(c => c[0] === "computer_external_listen").map(c => c[1]?.on);
+    const root = pane.element as unknown as NodeStub;
+    return { pane, state, calls, gate, on, ask, listens, focus: () => focus.dispatchEvent(new Event("focus")), shows: (text: string) => root.all().some(n => n.textContent.includes(text)) };
+  }
+
+  it("OFF: nothing is shown, asked of native or listened to", async () => {
+    const w = await outside([]);
+    expect(w.calls).toEqual([]);
+    expect(w.on.size).toBe(0);
+    expect(w.shows("Programs outside this app")).toBe(false);
+    w.pane.dispose();
+    await flush();
+    expect(w.calls).toEqual([]);
+  });
+
+  it("ON: listens with the session, asks for a screenshot although the session may read, and stops with it", async () => {
+    const w = await outside();
+    expect(w.shows("Programs outside this app") && w.shows("Programs on this list can ask now.")).toBe(true);
+    expect(await w.ask()).toMatchObject({ ok: true, result: { png: "synthetic" } });
+    expect(w.gate).toHaveBeenCalledOnce();
+    expect((w.gate.mock.calls[0] as unknown[]).slice(0, 2)).toMatchObject(["computer.read", { app: app.bundleId, selector: "two", externalSource: { kind: "sdk", label: "Agent SDK" } }]);
+    w.state.session = null;
+    await w.pane.stop();
+    await flush();
+    expect(w.listens()).toEqual([true, false]);
+    expect(w.on.size).toBe(0);
+    w.pane.dispose();
+  });
+
+  it("asks nobody when the host does not name the source, the user has control or the session is over", async () => {
+    const old = await outside([OUTSIDE], {});
+    expect(await old.ask()).toMatchObject({ code: "host-unready" });
+    expect(old.gate).not.toHaveBeenCalled();
+    old.pane.dispose();
+    const w = await outside();
+    w.state.session!.manual = true;
+    await w.pane.refresh();
+    await flush();
+    expect(w.listens()).toEqual([true, false]);
+    w.pane.dispose();
+    const none = await outside([OUTSIDE], { externalSource: true, session: null });
+    expect(none.listens()).toEqual([]);
+    none.pane.dispose();
+  });
+
+  it("a step is asked about on this Mac first, and the phone only after a yes, also when the focus comes back shortly after it", async () => {
+    const step = { action: { op: "step", runId: "r", stepId: "s" } };
+    const flags = [OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff", "bv.flags.computerBackground"];
+    const offers = () => [{ runId: "r", stepId: "s", task: "Send", step: "Type it", app: app.bundleId, op: "type" }];
+    for (const yes of [true, false]) {
+      const w: Awaited<ReturnType<typeof outside>> = await outside(flags, { externalSource: true, session: { id: "two", controlId: "two", manual: false, actions: 0, maxActions: 50, remainingSecs: 30, readGranted: true } }, {
+        computer_executor_offers: offers,
+        computer_external_step: () => { if (!yes) throw "the user said no on this computer"; setTimeout(() => w.focus(), 20); },
+        computer_executor_next: () => { throw "no phone is connected to approve the step"; },
+      });
+      // The question on this Mac does not name the background mode, so a step from outside never uses it.
+      const box = (w.pane.element as unknown as NodeStub).all().find(n => n.tag === "label" && n.children.some(c => c.textContent === "Work in the background"))!.children.find(n => n.tag === "input")!;
+      box.checked = true;
+      box.handlers.get("change")!();
+      void w.ask(step);
+      await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_reply")).toBe(true), 3_000);
+      const names = w.calls.map(c => c[0]).filter(c => c === "computer_external_step" || c === "computer_executor_next");
+      expect(names).toEqual(yes ? ["computer_external_step", "computer_executor_next"] : ["computer_external_step"]);
+      const source = { kind: "sdk", label: "Agent SDK" };
+      for (const name of names) expect(w.calls.find(c => c[0] === name)?.[1]).toMatchObject({ controlId: "two", step: { runId: "r", stepId: "s" }, externalSource: source });
+      expect(JSON.stringify(w.calls)).not.toContain("background");
+      w.pane.dispose();
+    }
+  });
+
+  it("Cancel takes the question on this Mac back, and the phone is not asked", async () => {
+    let no: (why: string) => void = () => undefined;
+    const w = await outside([OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"], { externalSource: true, session: { id: "two", controlId: "two", manual: false, actions: 0, maxActions: 50, remainingSecs: 30, readGranted: true } }, {
+      computer_executor_offers: () => [{ runId: "r", stepId: "s", task: "Send", step: "Type it", app: app.bundleId, op: "type" }],
+      computer_external_step: () => new Promise((_, reject) => { no = reject; }),
+      computer_executor_stop: () => no("stopped"),
+    });
+    void w.ask({ action: { op: "step", runId: "r", stepId: "s" } });
+    await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_step")).toBe(true), 3_000);
+    expect(w.calls.some(c => c[0] === "computer_executor_stop")).toBe(false);
+    (w.pane.element as unknown as NodeStub).all().find(n => n.tag === "button" && n.textContent === "Stop waiting")!.handlers.get("click")!();
+    await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_reply")).toBe(true), 3_000);
+    expect(w.calls.some(c => c[0] === "computer_executor_stop")).toBe(true);
+    expect(w.calls.some(c => c[0] === "computer_executor_next")).toBe(false);
+    w.pane.dispose();
+  });
+
+  it("a step for the phone needs the other flags too, and goes away with the pane", async () => {
+    const step = { action: { op: "step", runId: "r", stepId: "s" } };
+    const off = await outside();
+    expect(await off.ask(step)).toMatchObject({ code: "off" });
+    off.pane.dispose();
+    const w = await outside([OUTSIDE, "bv.flags.computerEffect", "bv.flags.computerStep", "bv.flags.computerHandoff"]);
+    expect(await w.ask(step)).toMatchObject({ code: "denied" }); // nothing is offered by this fake host
+    expect(w.calls.some(c => c[0] === "computer_executor_offers")).toBe(true);
+    expect(w.gate).not.toHaveBeenCalled();
+    w.pane.dispose();
+    await flush();
+    expect(w.listens().at(-1)).toBe(false);
   });
 });

@@ -127,7 +127,6 @@ pub fn settings_anchor(pane: &str) -> &'static str {
 /// apart. `deny_unknown_fields` and `valid` keep it to one short printable line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(not(test), allow(dead_code))] // OFF: the dispatch command does not pass a source yet
 pub enum SourceKind {
     Sdk,
     Relay,
@@ -141,7 +140,6 @@ pub struct ExternalSource {
     pub label: String,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
 impl ExternalSource {
     /// Same rule as `label` in src/computer-external.ts: 1 to 48 ASCII characters, single spaces,
     /// and nothing the audit log would redact as a key.
@@ -150,9 +148,14 @@ impl ExternalSource {
             && self.label.split(' ').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b)))
             && self.label.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').all(|run| run.len() < 32 && !run.starts_with("sk-"))
     }
-    /// What an external request may ask for. The rest has no fresh-preview proof (same list as the intake).
+    /// What an external request may ask for (same list as the intake). Every input is checked against
+    /// the picture it was chosen on.
     pub fn may(op: &str) -> bool {
-        matches!(op, "screenshot" | "click")
+        matches!(op, "screenshot" | "click" | "double_click" | "right_click" | "type" | "key" | "scroll")
+    }
+    /// How the audit log names it, as the intake does.
+    pub fn tag(&self) -> String {
+        format!("[external {}:{}]", format!("{:?}", self.kind).to_lowercase(), self.label)
     }
     /// Part of the token binding: an approval for one source is not spendable by another or by the pane.
     pub fn binding(&self) -> String {
@@ -186,8 +189,12 @@ pub struct Preview {
     pub size: (f64, f64),
     pub captured: Instant,
     pub digest: [u8; 32],
-    /// SHA-256 of the redacted picture of this very capture (computer_frame.rs), the one a phone can approve.
-    pub picture: Option<String>,
+    /// The title of the window at the moment of the capture: the phone shows it with the picture.
+    pub title: String,
+    /// The redacted picture of this very capture (computer_frame.rs), the one a phone can approve.
+    pub picture: Option<crate::computer_frame::Picture>,
+    /// BIL-11: where keys would have gone during this capture. Only for a capture of an outside program.
+    pub place: Option<crate::computer_review::Place>,
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -216,7 +223,7 @@ impl Preview {
     /// Is this the capture whose picture the phone approved? `approved` comes from the signed step.
     pub fn is_picture(&self, approved: Option<&str>) -> Result<(), String> {
         match approved {
-            Some(hash) if self.picture.as_deref() == Some(hash) => Ok(()),
+            Some(hash) if self.picture.as_ref().is_some_and(|p| p.sha256 == hash) => Ok(()),
             _ => Err("preview changed".into()),
         }
     }
@@ -230,6 +237,8 @@ pub struct Session {
     pub started: Instant,
     pub actions: u32,
     pub read_granted: bool,
+    /// BIL-07: whether that read was approved as one in the background. Only such reads need no new yes.
+    pub read_behind: bool,
     /// Id of the window the last screenshot showed; click/scroll are bound to it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: read only by the macOS path
     pub shot_window: Option<u32>,
@@ -249,6 +258,7 @@ pub struct SessionView {
     pub max_actions: u32,
     pub remaining_secs: u64,
     pub read_granted: bool,
+    pub read_behind: bool,
     /// What the revision of a capture made now would be, see [`Session::revision`].
     pub revision: u64,
 }
@@ -262,11 +272,11 @@ impl Session {
         id.as_ref().iter().take(6).fold(0, |n, b| (n << 8) | u64::from(*b)) + u64::from(self.actions)
     }
     pub fn new(id: String) -> Self {
-        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, shot_window: None, preview: None, capture_source: None }
+        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, read_behind: false, shot_window: None, preview: None, capture_source: None }
     }
     // A supervised click consumes exactly one successful capture, including
     // on failure to focus or validate the window. No implicit retry.
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     pub fn take_preview(&mut self, app: &str, revision: Option<&str>) -> Result<Preview, String> {
         self.take_preview_for(app, revision, None)
     }
@@ -274,6 +284,11 @@ impl Session {
     /// external source needs its own latest capture, which was approved by itself.
     #[cfg(any(test, target_os = "macos"))]
     pub fn take_preview_for(&mut self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<Preview, String> {
+        self.preview_for(app, revision, source)?;
+        self.preview.take().ok_or_else(|| "preview changed".into())
+    }
+    /// The same capture, only looked at: the dialog says where an input from outside goes.
+    pub fn preview_for(&self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<&Preview, String> {
         let Some(frame) = self.preview.as_ref() else {
             return Err("capture a fresh preview".into());
         };
@@ -282,16 +297,17 @@ impl Session {
             || self.capture_source.as_ref() != source || (source.is_none() && !self.read_granted) {
             return Err("preview changed".into());
         }
-        self.preview.take().ok_or_else(|| "preview changed".into())
+        Ok(frame)
     }
     /// The pane's own capture of `app` that [`Session::take_preview`] would still take, as the platform
-    /// names it, without its window title. It stays where it is.
+    /// names it, with the picture for the phone. It stays where it is.
     pub fn shown(&self, app: &str) -> Option<crate::computer_executor::Shown> {
         let frame = self.preview.as_ref().filter(|f| f.app == app && self.read_granted && self.capture_source.is_none())?;
         let age = Some(frame.captured.elapsed()).filter(|age| *age < Duration::from_secs(60))?;
+        let picture = frame.picture.clone()?;
         Some(crate::computer_executor::Shown {
-            computer_session_id: self.control_id.clone(), window_id: self.shot_window?, window_title: String::new(), revision: self.revision(), png_sha256: frame.picture.clone()?,
-            points_width: frame.size.0.round() as u32, points_height: frame.size.1.round() as u32, age_ms: age.as_millis() as u64,
+            computer_session_id: self.control_id.clone(), window_id: self.shot_window?, window_title: frame.title.clone(), revision: self.revision(), png_sha256: picture.sha256.clone(),
+            points_width: frame.size.0.round() as u32, points_height: frame.size.1.round() as u32, age_ms: age.as_millis() as u64, background: false, picture: Some(picture),
         })
     }
     /// Remember the window of the last screenshot (None after a failed one).
@@ -302,7 +318,7 @@ impl Session {
     /// Book one finished action. After a screenshot attempt the binding always follows its
     /// outcome: the new window on success, none after a failure, so a click can never stay
     /// bound to an older image.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // YENI-18: used only by the macOS path
+    #[cfg(test)]
     pub fn record_action(&mut self, is_read: bool, ok: bool, window: Option<u32>) {
         self.record_action_for(is_read, ok, window, None);
     }
@@ -320,12 +336,11 @@ impl Session {
         }
     }
     /// May this screenshot run without its own token? Only the pane, after its own approved read.
-    #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
     pub fn read_open_for(&self, source: Option<&ExternalSource>) -> bool {
         source.is_none() && self.read_granted
     }
     /// The window a click or scroll of `source` is bound to: only one that source captured itself.
-    #[cfg_attr(not(test), allow(dead_code))] // OFF: see SourceKind
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     pub fn shot_window_for(&self, source: Option<&ExternalSource>) -> Option<u32> {
         if self.capture_source.as_ref() == source { self.shot_window } else { None }
     }
@@ -348,6 +363,7 @@ impl Session {
             max_actions: SESSION_MAX_ACTIONS,
             remaining_secs: SESSION_MAX_SECS.saturating_sub(self.started.elapsed().as_secs()),
             read_granted: self.read_granted,
+            read_behind: self.read_behind,
             revision: self.revision(),
         }
     }
@@ -379,6 +395,9 @@ pub struct EffectPermit {
     /// Where the person was shown that a text, keys or a scroll go. Set for those, and only there.
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // compared on the macOS input path
     pub place: Option<crate::computer_review::Place>,
+    /// BIL-07: the phone was asked for a step that does not take the focus. Never carried out the other way.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // read on the macOS input path
+    pub background: bool,
     pub expires: Instant,
     /// The same end on the wall clock, which also counts while the Mac sleeps.
     pub expires_wall_ms: u64,
@@ -1276,7 +1295,7 @@ mod tests {
     use super::*;
 
     fn permit(secs: u64) -> EffectPermit {
-        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, place: None, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
+        EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, place: None, background: false, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
     }
 
     #[test]
@@ -1300,12 +1319,12 @@ mod tests {
         let first = one.revision();
         one.record_action(true, true, Some(3));
         assert_eq!(one.revision(), first + 1);
-        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), picture: None });
+        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), title: "List".into(), picture: None, place: None });
         assert!(two.take_preview("notes", Some(&first.to_string())).is_err());
         let own = two.revision().to_string();
         // What the platform is told is the capture a click would take, and telling it does not spend it.
         assert_eq!(two.shown("notes"), None, "no picture, no question");
-        two.preview.as_mut().unwrap().picture = Some("c".repeat(64));
+        two.preview.as_mut().unwrap().picture = Some(crate::computer_frame::Picture { png_base64: String::new(), sha256: "c".repeat(64) });
         let shown = two.shown("notes").unwrap();
         assert_eq!((shown.revision.to_string(), shown.window_id, shown.points_width, shown.png_sha256), (own.clone(), 3, 1, "c".repeat(64)));
         assert_eq!(two.shown("mail"), None);
@@ -1740,7 +1759,7 @@ mod tests {
         ExternalSource { kind: SourceKind::Sdk, label: label.into() }
     }
     fn shot() -> Option<Preview> {
-        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), picture: None })
+        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), title: String::new(), picture: None, place: None })
     }
 
     #[test]
@@ -1813,8 +1832,9 @@ mod tests {
             assert_eq!(source, ExternalSource { kind, label: "Agent SDK".into() });
             assert_eq!(source.dialog_lines(false)[1], format!("Claimed source: {shown} \"Agent SDK\""));
         }
-        assert!(["screenshot", "click"].into_iter().all(ExternalSource::may));
-        assert!(!["type", "key", "scroll", "double_click", "right_click", ""].into_iter().any(ExternalSource::may));
+        assert!(["screenshot", "click", "type", "key", "scroll", "double_click", "right_click"].into_iter().all(ExternalSource::may));
+        assert!(!["", "step", "drag"].into_iter().any(ExternalSource::may));
+        assert_eq!(sdk("Agent SDK").tag(), "[external sdk:Agent SDK]");
         for bad in [r#"{"kind":"pane","label":"a"}"#, r#"{"kind":"SDK","label":"a"}"#, r#"{"label":"a"}"#, r#"{"kind":"sdk"}"#, r#"{"kind":"sdk","label":"a","trusted":true}"#, r#""sdk""#] {
             assert!(parse(bad).is_err(), "{bad}");
         }

@@ -168,6 +168,9 @@ export interface ActionDetail {
   app?: string;
   x?: number;
   y?: number;
+  /** computer.* (BIL-07): the step does not bring the app to the front. Bound into the token, so an
+   * approval for the front is none for the background and the other way round. */
+  background?: boolean;
   /** git.commit / git.push / github.pr: exact branch, PR base, repository slug, title, description, files, draft flag. Bound into the token. */
   branch?: string;
   base?: string;
@@ -177,9 +180,11 @@ export interface ActionDetail {
   files?: string[];
   draft?: boolean;
   /** computer.* from outside the user's own pane (BIL-11): the caller's claimed source. Bound into the token
-   * here, so an approval for an external request is not spendable as a pane action. The Rust host still drops this
-   * field (docs/external-computer-control.md); until it binds and shows it, the intake refuses that host. */
+   * here, so an approval for an external request is not spendable as a pane action. A Rust host that does not bind and
+   * show it is refused by the intake (docs/external-computer-control.md). */
   externalSource?: { kind: "sdk" | "relay" | "mcp"; label: string };
+  /** computer.interact from outside: the number of the picture the input was chosen on. A plain click carries it in `value`. */
+  revision?: string;
 }
 
 /** True when a path tries to escape its base via a `..` segment (defense-in-depth). */
@@ -515,7 +520,9 @@ function bindingKey(kind: string, detail: ActionDetail): string {
     d.body ?? null,
     d.files ?? null,
     d.draft ?? null,
+    d.background === true,
     d.externalSource ? [d.externalSource.kind, d.externalSource.label] : null,
+    d.revision ?? null,
   ]);
 }
 

@@ -182,9 +182,9 @@ it("a changed limit needs its own gate and its own approval, with the reason sho
   expect(p.settle.mock.calls.map(c => (c as unknown[])[0])).toEqual(["error", "success"]);
 });
 
-it("declined, lapsed at validUntil and a refused gate start nothing", async () => {
+it("declined, lapsed after five minutes and a refused gate start nothing", async () => {
   const s = server();
-  s.validForMs = 60_000;
+  s.validForMs = -60_000; // this computer's clock runs ahead of the server's
   const p = await mounted(s);
   await p.click();
   p.dialog()!.find("button")[1].fire("click", REAL);
@@ -192,7 +192,9 @@ it("declined, lapsed at validUntil and a refused gate start nothing", async () =
   expect(p.status().textContent).toBe(t("runStart.declined"));
   await vi.advanceTimersByTimeAsync(1000);
   await p.click();
-  await vi.advanceTimersByTimeAsync(60_001);
+  await vi.advanceTimersByTimeAsync(299_000);
+  expect(p.dialog()).toBeDefined();
+  await vi.advanceTimersByTimeAsync(1_001);
   expect(p.dialog()).toBeUndefined();
   expect(p.status().textContent).toBe(t("runCost.expired"));
   await vi.advanceTimersByTimeAsync(1000);

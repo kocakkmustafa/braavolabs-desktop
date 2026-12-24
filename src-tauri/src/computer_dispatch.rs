@@ -74,6 +74,10 @@ impl Work {
         let s = &self.step.input;
         s.app == review.app && s.op == review.op && s.value.as_ref() == Some(&review.value) && (s.x, s.y) == (review.x, review.y)
     }
+    /// Whether the click was approved with this approval of the phone.
+    pub fn is_approved_by(&self, approval: &str) -> bool {
+        self.step.input.approval_id.as_deref() == Some(approval)
+    }
     pub fn start_within_ms(&self) -> Option<u64> {
         self.grant.as_ref().map(|g| g.start_within_ms)
     }
@@ -422,7 +426,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn effect() -> EffectInput {
-        EffectInput { approval_id: "ap1".into(), action_hash: format!("v1:{}", "a".repeat(64)), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None, place: None }
+        EffectInput { approval_id: "ap1".into(), action_hash: format!("v1:{}", "a".repeat(64)), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(3), y: Some(4), value: Some("1".into()), ttl_ms: 60_000, dispatch: None, place: None, background: false }
     }
 
     fn check(key: &TestKey, input: &EffectInput, now: u64) -> Result<Accepted, &'static str> {
@@ -595,7 +599,7 @@ pub(crate) mod tests {
             let s = work.step.input.clone();
             let approval_id = s.approval_id.unwrap_or_else(|| raw["grant"]["approvalId"].as_str().unwrap().into());
             let action_hash = s.action_hash.unwrap_or_else(|| format!("v1:{}", raw["effectHash"].as_str().unwrap()));
-            let input = EffectInput { place: None, approval_id, action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
+            let input = EffectInput { background: false, place: None, approval_id, action_hash, control_id: "c1".into(), app: s.app, op: s.op, x: s.x, y: s.y, value: s.value, ttl_ms: 60_000, dispatch: Some(work) };
             verify(&[pin], Some(&me()), &input, v["nowMs"].as_u64().unwrap()).map_err(String::from)
         };
         let accepted = v["accepted"].as_array().unwrap();

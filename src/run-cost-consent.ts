@@ -12,8 +12,7 @@
  *  - the amount is a decimal string, never a float;
  *  - consent is built only from an explicit approval of exactly the offered
  *    quote id and amount, and is refused once the offer is older than
- *    QUOTE_TTL_MS or past the server's `validUntil`, whichever comes first,
- *    or when anything differs from the offer;
+ *    QUOTE_TTL_MS on this computer, or when anything differs from the offer;
  *  - a pipeline quote counts only for the asked pipeline, and a plan quote
  *    (POST /jobs/cost-quote, `pipelineId: null`) only for the asked plan hash;
  *  - a stale/required answer from the server is surfaced with its fresh quote
@@ -27,7 +26,10 @@ import { apiFetch, type RawResult } from "./client";
 import type { Config } from "./config";
 
 export const RUN_COST_CONSENT_FLAG_KEY = "bv.flags.runCostConsent";
-/** Longest time an offer stays open on this computer; the server's `validUntil` can only shorten it. */
+/**
+ * How long an offer stays open, counted from its arrival: the least the server gives a quote. A wrong computer clock
+ * cannot block an approval this way, and the server decides about its own `validUntil`.
+ */
 export const QUOTE_TTL_MS = 5 * 60_000;
 export const RUN_COST_QUOTE_VERSION = "run-cost-quote.v1";
 
@@ -58,8 +60,6 @@ export interface RunCostQuote {
   enforcedBy: "provider-spend-cap" | null;
   unverifiedReasons: string[];
   quoteId: string;
-  /** The server accepts the quote id until then (ms); absent when an older server names no expiry. */
-  validUntilMs?: number;
 }
 
 /** What the quote was asked for: one pipeline, or one previewed plan. */
@@ -90,8 +90,7 @@ export function parseRunCostQuote(raw: unknown, asked?: QuoteSubject): RunCostQu
   const q = raw as Record<string, unknown>;
   if (q.version !== RUN_COST_QUOTE_VERSION) return null;
   if (!subjectMatches(q, asked)) return null;
-  const validUntilMs = q.validUntil === undefined ? undefined : instantMs(q.validUntil);
-  if (Number.isNaN(validUntilMs)) return null;
+  if (q.validUntil !== undefined && Number.isNaN(instantMs(q.validUntil))) return null;
   if (q.status !== "verified" && q.status !== "unverified" && q.status !== "unbounded") return null;
   if (typeof q.quoteId !== "string" || !QUOTE_ID.test(q.quoteId)) return null;
   const upper = q.upperBoundUsd;
@@ -109,7 +108,6 @@ export function parseRunCostQuote(raw: unknown, asked?: QuoteSubject): RunCostQu
     taskBudgetUsd: budget, enforcedBy: q.enforcedBy as RunCostQuote["enforcedBy"],
     unverifiedReasons: [...(q.unverifiedReasons as string[])], quoteId: q.quoteId,
     ...(typeof q.planHash === "string" ? { planHash: q.planHash } : {}),
-    ...(validUntilMs === undefined ? {} : { validUntilMs }),
   };
 }
 
@@ -186,9 +184,8 @@ export function offerView(offer: CostOffer): OfferView {
   };
 }
 
-/** The earlier of the 5 minutes on this computer and the server's own `validUntil`. */
 export function offerExpiresAt(offer: CostOffer): number {
-  return Math.min(offer.fetchedAt + QUOTE_TTL_MS, offer.quote.validUntilMs ?? Number.POSITIVE_INFINITY);
+  return offer.fetchedAt + QUOTE_TTL_MS;
 }
 
 export function isOfferExpired(offer: CostOffer, now: number): boolean {
