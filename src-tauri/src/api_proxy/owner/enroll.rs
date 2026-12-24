@@ -266,14 +266,14 @@ impl Client<'_> {
         permit.current(self.state).then_some((status, bytes))
     }
     /// The server's cost offer for a run of this pipeline. `Some(None)`: no consent is asked for,
-    /// because the switch is off or the server is older than the route. `None`: no clear answer.
+    /// because the switch is off, the server is older than the route, or it cannot quote now: a
+    /// server that needs a consent then refuses the review by itself. `None`: no clear answer.
     async fn cost_offer(&self, pipeline: &str) -> Option<Option<CostOffer>> {
         let path = format!("/pipelines/{pipeline}/cost-quote");
         let (status, bytes) = self.reply(&path, json!({})).await?;
         match status {
-            StatusCode::NOT_FOUND => Some(None),
             StatusCode::OK => cost_offer(&serde_json::from_slice(&bytes).ok()?, pipeline),
-            _ => None,
+            _ => Some(None),
         }
     }
     async fn status(&self, hash: &str, r: &Review) -> Option<u64> {
@@ -695,6 +695,10 @@ impl CostOffer {
 
 /// Strict: an answer that is not exactly an offer for this pipeline is no answer (`None`).
 fn cost_offer(answer: &Value, pipeline: &str) -> Option<Option<CostOffer>> {
+    // With the server switch off nothing is asked, whatever else the answer holds.
+    if !answer.get("consentRequired")?.as_bool()? {
+        return Some(None);
+    }
     let q = answer.get("quote")?;
     if q.get("version")? != "run-cost-quote.v1"
         || q.get("pipelineId")? != pipeline
@@ -732,8 +736,7 @@ fn cost_offer(answer: &Value, pipeline: &str) -> Option<Option<CostOffer>> {
     if let Some(at) = q.get("validUntil") {
         utc_ms(at.as_str()?)?;
     }
-    let required = answer.get("consentRequired")?.as_bool()?;
-    Some(required.then(|| CostOffer {
+    Some(Some(CostOffer {
         quote_id: quote_id.into(),
         upper_bound_usd: upper.map(Into::into),
         ends_at: now().saturating_add(OFFER_MS),

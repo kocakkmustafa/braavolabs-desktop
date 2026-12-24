@@ -507,12 +507,20 @@ fn without_the_server_switch_the_review_is_asked_as_before() {
         json!({"quote":quote(json!("5.000000"), FAR),"consentRequired":false}),
     );
     assert!(done && !asked.unwrap().contains("Cost limit"));
+    // Off and unreadable, or no quote right now: the review does not depend on it.
+    for (status, answer) in [
+        (200, json!({"consentRequired":false})),
+        (429, json!({})),
+        (500, json!({})),
+    ] {
+        let (asked, done) = reviewed(status, answer);
+        assert!(done && !asked.unwrap().contains("Cost limit"), "{status}");
+    }
 }
 
 #[test]
 fn an_unclear_offer_sends_no_review_and_a_wrong_clock_blocks_none() {
     let good = json!({"quote":quote(json!("5.000000"), FAR),"consentRequired":true});
-    assert_eq!(reviewed(500, good.clone()), (None, false));
     assert_eq!(reviewed(200, json!({})), (None, false));
     let mut late = good;
     late["quote"]["validUntil"] = json!("2020-01-01T00:00:00Z");

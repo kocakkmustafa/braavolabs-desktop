@@ -72,7 +72,11 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
         const { workspaceId, planHash } = preview;
         let costConsent: RunCostConsent | undefined;
         if (askCost) {
-          const answer = parseQuoteAnswer(await request("/jobs/cost-quote", signal, { message, workspaceId, planHash }), { planHash }, Date.now());
+          const answer = parseQuoteAnswer(await request("/jobs/cost-quote", signal, { message, workspaceId, planHash }).catch(e => {
+            // The plan changed since the preview: the next click makes a new one.
+            if (e instanceof ApiError && e.status === 409 && live()) preview = undefined;
+            throw e;
+          }), { planHash }, Date.now());
           if (!live()) return;
           if (!answer) { notice = t("runStart.noQuote"); return; }
           if (answer.consentRequired) {

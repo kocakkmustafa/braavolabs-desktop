@@ -124,11 +124,12 @@ function costFixture(over: { quote?: object; consentRequired?: boolean; startErr
     enforcedBy: "provider-spend-cap", unverifiedReasons: [], quoteId: "c".repeat(64), validUntil: new Date(Date.now() + 300_000).toISOString(), ...over.quote };
   const required = over.consentRequired ?? true;
   const calls: { path: string; body?: any }[] = [];
-  const box = { startError: over.startError };
+  const box = { startError: over.startError, quoteError: undefined as unknown };
   const request = async (path: string, _signal: AbortSignal, body?: any): Promise<unknown> => {
     calls.push({ path, body });
     if (path === "/companies") return [company];
     if (path === "/jobs/plan") return { intent: "job", planHash, card };
+    if (path === "/jobs/cost-quote" && box.quoteError) throw box.quoteError;
     if (path === "/jobs/cost-quote") return { quote, consentRequired: required };
     if (path === "/jobs/start") {
       if (box.startError) throw box.startError;
@@ -188,6 +189,21 @@ it("cost flag on: a refused consent may be asked again by a new click, an unclea
   expect(f.ask).toHaveBeenCalledTimes(2);
   expect(f.starts()).toHaveLength(2);
   expect(f.job.view()).toMatchObject({ action: undefined, failed: true });
+});
+
+it("cost flag on: a plan that changed since the preview is made again, another failed quote keeps it", async () => {
+  const f = costFixture();
+  await f.advance();
+  f.box.quoteError = new ApiError(500, "x");
+  await f.advance();
+  expect(f.job.view()).toMatchObject({ action: "start", failed: true });
+  f.box.quoteError = new ApiError(409, "x");
+  await f.advance();
+  expect(f.job.view()).toMatchObject({ action: "plan", failed: true });
+  f.box.quoteError = undefined;
+  await f.advance();
+  await f.advance();
+  expect(f.starts()).toHaveLength(1);
 });
 
 it("cost flag on, server switch off: no question and the old start body", async () => {
