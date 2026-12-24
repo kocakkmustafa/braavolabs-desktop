@@ -284,6 +284,13 @@ unsafe extern "C" {
     fn posix_spawn_file_actions_addchdir_np(actions: *mut libc::posix_spawn_file_actions_t, path: *const libc::c_char) -> libc::c_int;
 }
 
+/// This macOS knows every rule of the profile. If not, `sandbox-exec` starts nothing, which would look
+/// like an app that closed by itself.
+fn accepted(profile: &str) -> Result<(), String> {
+    let tried = Command::new("/usr/bin/sandbox-exec").args(["-p", profile, "--", "/usr/bin/true"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if tried.is_ok_and(|s| s.success()) { Ok(()) } else { Err("this macOS does not accept the protection of the trial; the app was not started".into()) }
+}
+
 /// Start `argv` in its own process group with exactly `env`, no open files of ours, `/dev/null` for
 /// the three streams, and as its own responsible process for the macOS permissions.
 fn spawn(argv: &[CString], env: &[CString], cwd: &CStr) -> Result<i32, String> {
@@ -382,9 +389,11 @@ pub fn launch(app: &TrialApp, how: Launch, stop: Arc<AtomicBool>, wanted: impl F
         let start = || -> Result<(i32, Private), String> {
             if check_app(&app.path, &how.home).as_ref() != Ok(&app) { return Err("the trial app changed since it was checked".into()); }
             let private = Private::create(&how.base)?;
+            let rules = profile(&app.path, &how.home, &private.dirs, how.network);
+            accepted(&rules)?;
             let c = |bytes: &[u8]| CString::new(bytes).map_err(|_| "launch failed: bad path".to_string());
             let exe = app.path.join("Contents/MacOS").join(&app.executable);
-            let argv = [c(b"/usr/bin/sandbox-exec")?, c(b"-p")?, c(profile(&app.path, &how.home, &private.dirs, how.network).as_bytes())?, c(b"--")?, c(exe.as_os_str().as_bytes())?];
+            let argv = [c(b"/usr/bin/sandbox-exec")?, c(b"-p")?, c(rules.as_bytes())?, c(b"--")?, c(exe.as_os_str().as_bytes())?];
             let env = private.env(std::env::var("LANG").ok().as_deref()).into_iter().map(|(k, v)| c(format!("{k}={v}").as_bytes())).collect::<Result<Vec<_>, _>>()?;
             Ok((spawn(&argv, &env, &c(private.home().as_os_str().as_bytes())?)?, private))
         };

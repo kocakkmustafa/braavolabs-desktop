@@ -63,6 +63,14 @@ fn start(p: &Place, script: &str, network: bool, limit: Duration, wanted: impl F
     Started { stop, pid: pid_rx.recv().unwrap(), over }
 }
 
+impl Drop for Started {
+    /// Also when a test fails: the app would go on without end.
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        let _ = self.over.recv_timeout(Duration::from_secs(5));
+    }
+}
+
 const MINUTE: Duration = Duration::from_secs(60);
 
 impl Started {
@@ -267,12 +275,12 @@ fn it_learns_nothing_about_another_process() {
     assert!(!text.contains(&other.1) && text.contains("args-49:no") && text.contains("args-38:no"), "{text}");
     // The same question about itself is answered, so the one above was a real one.
     assert!(asks(&p, true, &look("$$")).contains("args-49:yes"));
-    // kern.proc.pid, the path and the folder of the process, all processes, and its priority.
+    // kern.proc.pid, the path and the folder of the process, and its priority.
     let more = |of: &str| format!(r#"my $of = {of}; my $mib = pack("i4", 1, 14, 1, $of); my $buf = "\0" x 4096; my $len = pack("Q", 4096);
         my $r = syscall(202, $mib, 4, $buf, $len, 0, 0); print "entry:", $r == 0 && unpack("Q", $len) > 0 ? "yes" : "no", "\n";
         print "path:", syscall(336, 2, $of, 11, 0, $buf, 4096) == 0 ? "yes" : "no", "\n";
         print "folder:", syscall(336, 2, $of, 9, 0, $buf, 4096) > 0 ? "yes" : "no", "\n";
-        print "priority:", syscall(96, 0, $of, 5) == 0 ? "yes" : "no", "\n";"#);
+        print "priority:", syscall(96, 0, $of, 20) == 0 ? "yes" : "no", "\n";"#);
     let text = asks(&p, true, &more(&pid.to_string()));
     for what in ["entry", "path", "folder", "priority"] { assert!(text.contains(&format!("{what}:no")), "{what}: {text}"); }
     let text = asks(&p, true, &more("$$"));
@@ -295,6 +303,12 @@ fn a_local_socket_of_another_program_stays_closed() {
         assert_eq!((text.contains("own-yes"), text.contains("name-yes")), (network, network), "{text}");
         assert!(server.accept().is_err(), "nobody came");
     }
+}
+
+#[test]
+fn a_profile_this_macos_does_not_know_is_an_error_and_not_an_end() {
+    assert_eq!(accepted("(version 1)(allow default)"), Ok(()));
+    assert!(accepted("(version 1)(allow default)(deny no-such-operation)").is_err());
 }
 
 #[test]

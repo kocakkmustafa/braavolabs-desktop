@@ -37,12 +37,13 @@ that the platform signs. Driving the app (screenshots, clicks, typing) stays on 
 - Local sockets (Docker, an ssh agent): closed, also with the network open. While it is open, only the
   sockets the app makes itself work, and the one through which macOS looks up names.
 - Other processes, Braavolabs too: it can send them no signal, change no priority and learn nothing about their
-  arguments, environment, open files or folders from the kernel. launchd refuses a caller in a sandbox as well.
+  arguments, environment, open files or folders from the kernel.
 - Programs: it starts no second program. It can replace itself with another one, which stays in the same sandbox.
 - macOS permissions: it answers for itself, so it does not use the Screen Recording and Accessibility
   permission of Braavolabs. Where macOS cannot do that, the app is not started.
 
 ## Set in the profile, not covered by a test in this repository
+launchd refuses a caller in a sandbox, so it sends no signals for the app either (tried by hand).
 Helpers that macOS runs outside the profile: XPC services, also one inside the bundle, and the system's
 background downloads. So a web view stays empty in a trial, also with the network on. (Looked at once by hand
 with a small AppKit program: without these two rules a background download got out with the network closed.)
@@ -54,6 +55,7 @@ settings (`cfprefsd`).
 - Files outside the folders above can be read: the system, `/Applications`, `/Library`, `/opt`.
 - With the network open it also reaches programs on this Mac that listen on a network port (`localhost`).
 - Which apps are open can be seen through the window system and Launch Services.
+- The app cannot change its own priority.
 - Other system services can still be reached, and there is no limit on memory or processor time.
 - An app that needs a helper process, its own keychain entry or stored settings may not work in a trial.
 - Quitting Braavolabs ends the trial. If Braavolabs is killed or crashes, the app keeps running until the user closes it: the watching thread died with it.
