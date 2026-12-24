@@ -73,7 +73,6 @@ import { beginSignIn, performSignOut } from "./session";
 import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
-import { chatLabels } from "./run-chat";
 import { resolvePanelTransport } from "./company-panel/api";
 import type { CompanyPanelHandle } from "./company-panel/mount";
 import {
@@ -1235,10 +1234,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   companyInput.dir = "ltr";
   companyInput.placeholder = t("chat.companyId");
   companyInput.setAttribute("aria-label", t("chat.companyId"));
-  companyInput.style.display = "none"; // only for compare mode
   const budgetCompany = spendHoldsEnabled() && !!cfg.token;
   const compareControls = createCompareControls(cfg, t, () => companyInput.value.trim(), () => !workspaceDisposed);
-  compareControls.element.style.display = "none";
   const knowledgeControls = createKnowledgeControls({ cfg, t, company: () => companyInput.value.trim(), mounted: () => !workspaceDisposed });
   companyInput.addEventListener("input", compareControls.invalidate);
   companyInput.addEventListener("change", compareControls.invalidate);
@@ -1250,7 +1247,6 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   localModelInput.dir = "ltr";
   localModelInput.placeholder = t("chat.localModel");
   localModelInput.setAttribute("aria-label", t("chat.localModel"));
-  localModelInput.style.display = "none";
   const localAwake = mountLocalAwake(t);
   const keepAwake = mountKeepAwake(t, tauriInvoke, tauriListen, () => globalThis.localStorage, () => workspaceDisposed);
   if (keepAwake) titlebar.insertBefore(keepAwake.chip, nowWrap);
@@ -1266,23 +1262,19 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     directProviderSel.append(opt);
   }
   directProviderSel.setAttribute("aria-label", t("keys.provider")); directProviderSel.dir = "ltr";
-  directProviderSel.style.display = "none";
   const directModelInput = el("input", "company-input") as HTMLInputElement;
   directModelInput.dir = "ltr";
   directModelInput.placeholder = t("chat.directModel");
   directModelInput.setAttribute("aria-label", t("chat.directModel"));
-  directModelInput.style.display = "none";
 
   // Daemon: model from GET /v1/models (the user's own keys/local models, K3)
   // plus an optional typed PROVIDER/model for providers without a known model.
   const daemonModelSel = el("select", "company-input") as HTMLSelectElement;
   daemonModelSel.setAttribute("aria-label", t("chat.daemonModel")); daemonModelSel.dir = "ltr";
-  daemonModelSel.style.display = "none";
   const daemonModelInput = el("input", "company-input") as HTMLInputElement;
   daemonModelInput.dir = "ltr";
   daemonModelInput.placeholder = t("chat.daemonModelCustom");
   daemonModelInput.setAttribute("aria-label", t("chat.daemonModelCustom"));
-  daemonModelInput.style.display = "none";
 
   const modeToggle = el("div", "mode-toggle");
   const cascadeBtn = el("button", undefined, t("chat.modeCascade"));
@@ -1290,9 +1282,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const localBtn = el("button", undefined, t("chat.modeLocal"));
   const directBtn = el("button", undefined, t("chat.modeDirect"));
   const daemonBtn = el("button", undefined, t("chat.modeDaemon"));
-  cascadeBtn.classList.add("active");
-  for (const button of [cascadeBtn, compareBtn, localBtn, directBtn, daemonBtn]) button.setAttribute("aria-pressed", String(button === cascadeBtn));
   let modeChosenByUser = false;
+  /** The one place that says which fields a mode shows, also when the page opens. */
   const applyMode = (m: Mode) => {
     mode = m;
     for (const [button, value] of [[cascadeBtn, "cascade"], [compareBtn, "compare"], [localBtn, "local"], [directBtn, "direct"], [daemonBtn, "daemon"]] as const) button.setAttribute("aria-pressed", String(value === m));
@@ -1336,6 +1327,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
 
   const topRow = el("div", "composer-row");
   topRow.append(modeToggle, companyInput, localModelInput, directProviderSel, directModelInput, daemonModelSel, daemonModelInput);
+  applyMode(mode);
 
   const ta = el("textarea") as HTMLTextAreaElement;
   ta.placeholder = t("chat.placeholder");
@@ -2073,7 +2065,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const chatOnly = !isInboxEnabled();
   if (!chatOnly || cfg.token) {
     const inbox = mountInbox(root, cfg, t, deps.persist, chatOnly);
-    const inboxBtn = el("button", "tb-settings", chatOnly ? chatLabels(getLocale()).open : t("inbox.title"));
+    const inboxBtn = el("button", "tb-settings", chatOnly ? t("chat.myMessages") : t("inbox.title"));
     inboxBtn.addEventListener("click", () => inbox.open());
     titlebar.insertBefore(inboxBtn, nowWrap);
   }
@@ -2252,11 +2244,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     }
 
     cloudBox.append(el("div", "rail-section-label", t("company.jobs")));
-    const tr = getLocale() === "tr";
     const anchor = el("input", "company-input") as HTMLInputElement;
-    anchor.placeholder = tr ? "Çalıştırma kimliği" : "Run ID";
+    anchor.placeholder = t("usage.runId");
     anchor.setAttribute("aria-label", anchor.placeholder);
-    const lookup = el("button", "set-btn", tr ? "Oturum kullanımını kontrol et" : "Check session usage");
+    const lookup = el("button", "set-btn", t("usage.check"));
     const output = el("div", "company-sub");
     output.setAttribute("aria-live", "polite");
     cloudBox.append(anchor, lookup, output);

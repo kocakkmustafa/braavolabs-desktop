@@ -3,7 +3,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it } from "vitest";
 import { isolated, ltr, ltrText } from "../bidi";
-import { formatNumber, formatUsd, makeT } from "../i18n";
+import { formatNumber, formatUsd, LOCALES, makeT } from "../i18n";
 import { toCascadeView, toCompareView } from "../render";
 import { chatUsage } from "../sessionUsage";
 
@@ -70,4 +70,18 @@ it("a message put into a sentence is isolated in every sentence of the page", ()
   const said = files.flatMap(f => [...f.matchAll(/t\("(browser\.failed|chat\.(?:voice|daemon)Failed|company\.loadFailed|scopeStop\.(?:why|refused))", \{ (?:detail|reason): ([^\n]*)/g)]);
   expect(new Set(said.map(m => m[1])).size).toBe(6);
   for (const m of said) expect(m[2]).toMatch(/^isolated\(/);
+});
+
+it("a small window keeps the message box: the columns are as high as the window and the empty chat scrolls", () => {
+  const rule = (selector: string) => [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter(m => m[1].trim() === selector).map(m => m[2]).join(";");
+  expect(rule(".win .shell")).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\)/);
+  expect(rule(".chat-empty.show")).toMatch(/min-height:\s*0;\s*overflow-y:\s*auto/);
+});
+
+it("the way to one's own messages and the usage of a run are named in the person's language", () => {
+  const en = makeT("en");
+  for (const locale of LOCALES.filter(l => l !== "en")) for (const key of ["chat.myMessages", "usage.check", "usage.runId"]) {
+    expect(makeT(locale)(key), `${locale} ${key}`).not.toBe(en(key));
+  }
+  expect(text).not.toMatch(/"(Check session usage|Run ID|Chat · My messages)"/);
 });
