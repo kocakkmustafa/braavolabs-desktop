@@ -719,6 +719,13 @@ impl ExecutorState {
         Ok((busy, turn))
     }
 
+    /// This computer's identity, for a decision the person made here. Enrolls a key when there is none,
+    /// never beside a turn or a forget: two enrollments at once would close each other's key.
+    pub async fn identity(&self, backend: &dyn crate::SecretBackend, owner: &key::Owner, port: &dyn Port) -> Result<key::Identity, &'static str> {
+        let _one = self.busy.try_lock().map_err(|_| BUSY)?;
+        key::enroll(backend, owner, port).await
+    }
+
     async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen, question: Option<Question>) -> Result<Released, &'static str> {
         // Read before the claim: a step that has nowhere to go must not use the attempt up.
         let place = if want.op == "click" { None } else { Some(Place { background: want.background, ..turn.port.place(&want.app, &want.op)? }) };

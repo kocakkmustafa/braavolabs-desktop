@@ -197,6 +197,7 @@ import { mountSetup, pairingSteps } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
 import { createBrowserPane } from "./browser-pane";
+import { openSitePermissionsPane } from "./site-permissions-pane";
 import { createComputerPane } from "./computer-pane";
 import { ltr } from "./bidi";
 
@@ -1107,6 +1108,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
   let browserPane: ReturnType<typeof createBrowserPane> | undefined;
   let computerPane: ReturnType<typeof createComputerPane> | undefined;
+  let sitesPane: ReturnType<typeof openSitePermissionsPane> = null;
+  let browserReset: (() => void) | undefined;
   if (tauriInvoke) {
     browserPane = createBrowserPane({
       stopping: () => stopsRunning > 0,
@@ -1114,8 +1117,17 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
     });
-    activeBrowserReset = browserPane.reset;
+    const resetBrowser = browserPane.reset;
+    browserReset = () => { resetBrowser(); sitesPane?.reset(); };
+    activeBrowserReset = browserReset;
     companyPane.append(browserPane.element);
+    // BIL-03: what an agent may read on which site. Off without its flag.
+    sitesPane = openSitePermissionsPane({
+      cfg, save: deps.persist, t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
+      addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
+    });
+    if (sitesPane) companyPane.append(sitesPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
       t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
@@ -3338,8 +3350,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     releaseWriter?.();
     stopDispatch();
     if (activeDispatchStopper === stopDispatch) activeDispatchStopper = null;
-    if (activeBrowserReset === browserPane?.reset) activeBrowserReset = null;
+    if (activeBrowserReset === browserReset) activeBrowserReset = null;
     browserPane?.dispose();
+    sitesPane?.dispose();
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();

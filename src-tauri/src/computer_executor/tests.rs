@@ -1119,6 +1119,29 @@ impl Desk {
     }
 }
 
+/// BIL-03: the text is the platform's `decisionClientStatement`, byte for byte.
+#[test]
+fn a_decision_made_here_is_signed_with_the_enrolled_key_under_its_own_domain() {
+    run(|| async {
+        let d = Desk::new();
+        let me = d.state.identity(&d.store, &owner(), &*d.server).await.unwrap();
+        let hash = format!("v1:{}", "a".repeat(64));
+        let proof = me.decision_client("ap_1", &hash, 1_766_361_600_000).unwrap();
+        let text = format!(r#"["braavo.decision-client",1,"ES256","decide","{}","{}","ap_1","{hash}","APPROVED","desktop","{}","{}",1766361600000]"#, me.owner.tenant_id, me.owner.user_id, me.computer_id, me.key_id);
+        let public = lock(&d.server.book).enrolled.clone().unwrap().2;
+        let public: Vec<u8> = (0..public.len()).step_by(2).map(|i| u8::from_str_radix(&public[i..i + 2], 16).unwrap()).collect();
+        let signature = URL_SAFE_NO_PAD.decode(proof["signature"].as_str().unwrap()).unwrap();
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, &public).verify(text.as_bytes(), &signature).unwrap();
+        assert_eq!((&proof["channel"], &proof["computerId"], &proof["keyId"]), (&json!("desktop"), &json!(me.computer_id), &json!(me.key_id)));
+        assert_eq!(proof.as_object().unwrap().len(), 5);
+        // The same key the next time, and never beside a step that is in progress.
+        assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.unwrap().key_id, me.key_id);
+        assert_eq!(d.server.count("enroll"), 1);
+        let _turn = d.state.busy.try_lock().unwrap();
+        assert!(d.state.identity(&d.store, &owner(), &*d.server).await.is_err());
+    });
+}
+
 #[test]
 fn a_forgotten_key_is_closed_on_the_server_and_gone_here() {
     run(|| async {

@@ -71,8 +71,8 @@ mod pty;
 // (`is_safe_http_url`) the host mirrors from governance.ts. The `#[tauri::command]`
 // wiring (token spend + connection registry + audit) lives below. See browser.rs.
 mod browser;
-// BIL-09: unwired until the server consent route lands; see site_session.rs
-#[allow(dead_code)]
+// BIL-09: a browser for one consented site: its grant and its only way out. Switched off with site_read
+mod site_proxy;
 mod site_session;
 // BIL-03 b: permitted site reads (pinned document, durable revocations); switched off, see site_read.rs
 mod site_read;
@@ -2694,6 +2694,10 @@ struct BrowserSession {
     conn: Option<browser::CdpConnection>,
     /// A dispatch currently holds `conn` OUT (so `conn` is None but a session lives).
     in_flight: Option<tokio::sync::watch::Sender<()>>,
+    /// BIL-09: `process` and `profile` are the site session's own browser; the ordinary one waits in it.
+    site: Option<site_read::session::Site>,
+    /// Rises when site permissions end here. A site browser that was being opened then stays closed.
+    site_ends: u64,
 }
 
 impl BrowserSession {
@@ -2792,17 +2796,21 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
-        Ok(Self::disconnect(&mut s))
+        let outcome = Self::disconnect(&mut s);
+        let gone = site_read::session::close(&mut s);
+        drop(s);
+        Ok(if gone.is_some() && outcome == DisconnectOutcome::Nothing { DisconnectOutcome::Dropped } else { outcome })
     }
 
     // Retire the socket, queued opens and process ownership atomically. Stop
     // alone keeps the same login's browser profile available for reconnect.
     fn retire_owner(&self) {
-        let (child, profile) = {
+        let (site, child, profile) = {
             let mut s = self.0.lock().unwrap_or_else(|err| err.into_inner());
             Self::disconnect(&mut s);
-            (s.process.take(), s.profile.take())
+            (site_read::session::close(&mut s), s.process.take(), s.profile.take())
         };
+        drop(site);
         drop(child);
         drop(profile);
     }
@@ -2964,7 +2972,7 @@ impl BrowserHostState {
 
     fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
         self.with_live_browser(|s| {
-            if epoch == s.stop_epoch && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
+            if epoch == s.stop_epoch && s.site.is_none() && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
                 return Ok(());
             }
             Err("invalid browser launch".into())
@@ -2973,7 +2981,7 @@ impl BrowserHostState {
 
     fn current_target(&self, port: u16) -> Result<String, String> {
         self.with_live_browser(|s| {
-            s.target.as_ref().filter(|(issued, _)| *issued == port)
+            s.target.as_ref().filter(|(issued, _)| *issued == port && s.site.is_none())
                 .map(|(_, url)| url.clone()).ok_or_else(|| "no managed page for this port".into())
         })
     }
@@ -2988,23 +2996,13 @@ impl BrowserHostState {
         if epoch != s.stop_epoch {
             return Err("browser launch cancelled".into());
         }
+        if s.site.is_some() {
+            return Err("a site session is open".into());
+        }
         if s.profile.is_none() {
             // Never adopt the old unscoped config profile or reuse a directory
             // after restart. The host owns selection, independent of JWT claims.
-            let parent = root.join("browser-profile");
-            std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
-            let mut builder = tempfile::Builder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(std::fs::Permissions::from_mode(0o700));
-            }
-            let profile = builder.prefix("session-").tempdir_in(parent)
-                .map_err(|_| "cannot create private browser profile")?;
-            if profile.path().to_str().is_none() {
-                return Err("unsupported browser profile path".into());
-            }
-            s.profile = Some(profile);
+            s.profile = Some(private_profile(root, "session-")?);
         }
         let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
         let running = match &mut s.process {
@@ -3025,6 +3023,23 @@ impl BrowserHostState {
         }
         Ok((profile, running, s.stop_epoch))
     }
+}
+
+fn private_profile(root: &std::path::Path, prefix: &str) -> Result<tempfile::TempDir, String> {
+    let parent = root.join("browser-profile");
+    std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let profile = builder.prefix(prefix).tempdir_in(parent)
+        .map_err(|_| "cannot create private browser profile")?;
+    if profile.path().to_str().is_none() {
+        return Err("unsupported browser profile path".into());
+    }
+    Ok(profile)
 }
 
 #[derive(serde::Serialize)]
@@ -3101,6 +3116,14 @@ fn startup_discovery_closes_unresponsive_loopback_on_logout() {
     });
 }
 
+fn spawn_browser(profile: &std::path::Path, more: &[String]) -> Result<std::process::Child, String> {
+    let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
+        .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
+    std::process::Command::new(exe).args(more).args(browser::launch_args(profile))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().map_err(|e| format!("could not start the browser: {e}"))
+}
+
 /// Start or reuse a Chromium-family browser for the current login only.
 /// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
@@ -3114,13 +3137,7 @@ async fn browser_launch(
     let epoch = state.stop_epoch()?;
     let ts = ts.unwrap_or(0);
     let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| {
-        let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
-            .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
-        std::process::Command::new(exe).args(browser::launch_args(profile))
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .spawn().map_err(|e| format!("could not start the browser: {e}"))
-    })?;
+    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| spawn_browser(profile, &[]))?;
     let ws = discover_launch_target(&state, epoch, &profile).await?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
@@ -6752,6 +6769,7 @@ pub fn run() {
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
         .manage(relay_sealed::SealedState::default())
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
@@ -6798,11 +6816,17 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_ask,
+            site_read::site_read_claim,
+            site_read::site_read_decide,
             site_read::site_read_document,
             site_read::site_read_page,
             site_read::site_read_revoke,
             site_read::site_read_revocations,
             site_read::site_read_report,
+            site_read::session::site_session_start,
+            site_read::session::site_session_state,
+            site_read::session::site_session_end,
             computer_status,
             computer_request_access,
             computer_open_settings,
@@ -6866,6 +6890,12 @@ pub fn run() {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if let tauri::RunEvent::MenuEvent(ref menu) = event {
                 session_menu::dispatch(app_handle, &menu.id().0);
+            }
+            // The quit command of macOS ends the app without an exit request.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    site_read::session::end_all(&state);
+                }
             }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
