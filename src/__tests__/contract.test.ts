@@ -55,4 +55,9 @@ describe("API client contract (drift-guard vs the CLI port)", () => {
   it("keeps the login call public (auth:false — no bearer sent on sign-in)", () => {
     expect(clientSrc).toMatch(/\/auth\/login[\s\S]{0,200}auth:\s*false/);
   });
+
+  it("sends the code of a sign-in without a bearer, and only the code", () => {
+    expect(clientSrc).toMatch(/apiFetch\("\/auth\/second-step", \{\s*method: "POST",\s*body: \{ code \},\s*cfg,\s*auth: false,/);
+    expect(clientSrc).not.toContain("secondStepHandle");
+  });
 });

@@ -21,7 +21,7 @@ import { withinRequestBudget } from "./request-budget";
  *   GET  /memory?companyId=…  → company-scoped memory rows (right-inspector panel)
  */
 import { type Config, saveConfig } from "./config";
-import { createHostFetch } from "./host-api";
+import { createHostFetch, hostSignedOut } from "./host-api";
 import type { InboxBucket, JobReceipt, JobRunRow } from "./jobTypes";
 import { getLocale, makeT } from "./i18n";
 import { parseCompareSelectionOptions, type CompareSelectionOptions, type ModelSelection } from "./compare-selection";
@@ -113,6 +113,16 @@ const closedAccountHandlers = new WeakMap<Config, () => void>();
 export function onAccountClosed(cfg: Config, handler: () => void): void {
   closedAccountHandlers.set(cfg, handler);
 }
+/** What the app does when the server ended the session, on another device or by its age. */
+const endedSessionHandlers = new WeakMap<Config, () => void>();
+export function onSessionEnded(cfg: Config, handler: () => void): void {
+  endedSessionHandlers.set(cfg, handler);
+}
+/** Once per session: the handler signs out, so later answers belong to an older owner. */
+function leaveEndedSession(cfg: Config, owner: SessionSnapshot): void {
+  if (owner.token || owner.refreshToken) endedSessionHandlers.get(cfg)?.();
+  assertSession(cfg, owner);
+}
 const refreshes = new WeakMap<Config, { owner: SessionSnapshot; promise: Promise<string | undefined> }>();
 
 function currentSession(cfg: Config): SessionSnapshot {
@@ -176,6 +186,8 @@ async function refreshSession(
         if (r.status === 408 || r.status === 429 || (r.status >= 500 && r.status < 600)) {
           throw new TransientRefreshError(r.status, "Authentication refresh temporarily unavailable");
         }
+        // A refused pair is dead: leave now, so it is not sent again.
+        if (r.status === 400 || r.status === 401) leaveEndedSession(cfg, owner);
         return undefined;
       }
       let d: { token?: string; refreshToken?: string };
@@ -261,7 +273,8 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   // Transparent single refresh on 401 (never on /auth/* to avoid loops).
   // Template writes are confirmed once for a particular tenant and revision.
   const libraryWrite = opts.method === "POST" && path.startsWith("/marketplace/templates/");
-  if (res.status === 401 && authed && owner.refreshToken && !libraryWrite && !path.startsWith("/auth/")) {
+  const renewable = authed && !path.startsWith("/auth/");
+  if (res.status === 401 && renewable && owner.refreshToken && !libraryWrite) {
     opts.dispatchSignal?.throwIfAborted();
     let token: string | undefined;
     try {
@@ -275,6 +288,11 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
     }
     if (token) res = await req(token);
     assertSession(cfg, owner);
+  }
+  // Under Tauri the host renews; it has dropped the pair when the server refused to.
+  if (res.status === 401 && renewable && endedSessionHandlers.has(cfg) && await hostSignedOut()) {
+    assertSession(cfg, owner);
+    leaveEndedSession(cfg, owner);
   }
 
   if (opts.raw) {
@@ -410,6 +428,25 @@ export async function login(
   return apiFetch("/auth/login", {
     method: "POST",
     body: creds,
+    cfg,
+    auth: false,
+    fetchImpl: o.fetchImpl,
+    save: o.save,
+  });
+}
+
+/**
+ * POST /auth/second-step: the code of a sign-in that answered SECOND_STEP_REQUIRED. The answer is that of login().
+ * The host holds the handle of the open sign-in and adds it; it never comes here.
+ */
+export async function secondStep(
+  cfg: Config,
+  code: string,
+  o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
+): Promise<LoginResult> {
+  return apiFetch("/auth/second-step", {
+    method: "POST",
+    body: { code },
     cfg,
     auth: false,
     fetchImpl: o.fetchImpl,

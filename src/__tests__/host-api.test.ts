@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { describe, it, expect, vi } from "vitest";
-import { createHostFetch, relativeTo } from "../host-api";
-import { apiFetch } from "../client";
+import { createHostFetch, dropSecondStep, relativeTo } from "../host-api";
+import { apiFetch, secondStep } from "../client";
 
 describe("host API transport (credential never in the webview)", () => {
   it("turns absolute URLs into base-relative paths and refuses other origins", () => {
@@ -37,5 +38,21 @@ describe("host API transport (credential never in the webview)", () => {
       expect(out).toEqual([]);
       expect((invoke.mock.calls[0] as any[])[0]).toBe("api_request");
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("the code of a sign-in goes to the host alone, and leaving the question tells the host", async () => {
+    const code = randomUUID(), session = { token: randomUUID() };
+    const invoke = vi.fn(async (_cmd: string, _args?: any): Promise<unknown> => ({ status: 200, statusText: "OK", headers: {}, body: JSON.stringify(session) }));
+    vi.stubGlobal("__TAURI__", { core: { invoke } });
+    try {
+      expect(await secondStep({ apiUrl: "https://h.example/api/v1" }, code)).toEqual(session);
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls[0][1].req).toMatchObject({ method: "POST", path: "/auth/second-step", body: { code }, auth: false, sse: false });
+      await dropSecondStep();
+      expect(invoke.mock.calls[1]).toEqual(["second_step_drop"]);
+      invoke.mockRejectedValueOnce(new Error("gone"));
+      await expect(dropSecondStep()).resolves.toBeUndefined();
+    } finally { vi.unstubAllGlobals(); }
+    await expect(dropSecondStep()).resolves.toBeUndefined();
   });
 });
