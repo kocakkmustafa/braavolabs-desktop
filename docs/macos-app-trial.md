@@ -36,8 +36,8 @@ that the platform signs. Driving the app (screenshots, clicks, typing) stays on 
 - Network: closed. The user can open it for the next start; turning it on is a native question.
 - Local sockets (Docker, an ssh agent): closed, also with the network open. While it is open, only the
   sockets the app makes itself work, and the one through which macOS looks up names.
-- Other processes, Braavolabs too: it can send them no signal, change no priority and learn nothing about their
-  arguments, environment, open files or folders from the kernel.
+- Other processes, Braavolabs too: it can send them no signal that ends or stops them, change no priority and learn nothing about their
+  arguments, environment, open files or folders.
 - Programs: it starts no second program. It can replace itself with another one, which stays in the same sandbox.
 - macOS permissions: it answers for itself, so it does not use the Screen Recording and Accessibility
   permission of Braavolabs. Where macOS cannot do that, the app is not started.
@@ -55,6 +55,10 @@ settings (`cfprefsd`).
 - Files outside the folders above can be read: the system, `/Applications`, `/Library`, `/opt`.
 - With the network open it also reaches programs on this Mac that listen on a network port (`localhost`).
 - Which apps are open can be seen through the window system and Launch Services.
+- A program of macOS that takes the app's place brings rights of its own. The known way through one of them
+  (`pgrep`, which asks `sysmond` for the arguments of all processes) is closed; others were not all tried.
+- That another process exists, its signing identity and its priority can be seen. SIGIO, which macOS ignores
+  unless a program asks for it, can still be sent.
 - The app cannot change its own priority.
 - Other system services can still be reached, and there is no limit on memory or processor time.
 - An app that needs a helper process, its own keychain entry or stored settings may not work in a trial.
