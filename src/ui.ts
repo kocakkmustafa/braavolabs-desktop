@@ -27,6 +27,7 @@ import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
+import { mountCallerGrants } from "./caller-grants-view";
 import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
@@ -1900,12 +1901,17 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const scopeStop = cfg.token && scopeStopEnabled()
     ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
+  // EK1-06: which model each app may use. Native code decides whether this build has it; until then it stays hidden.
+  const callerGrants = cfg.token && tauriInvoke
+    ? mountCallerGrants({ t, cfg, invoke: tauriInvoke, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
     ...(scopeStop ? [scopeStop.root] : []),
     ...(scopeBudgets ? [scopeBudgets.root] : []),
+    ...(callerGrants ? [callerGrants.root] : []),
     ...(usageReports ? [usageReports.root] : []),
   );
 
@@ -1975,6 +1981,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
     if (settingsOpen && currentPage === "approvals") usageReports?.open(); else usageReports?.close();
     if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();
+    if (settingsOpen && currentPage === "approvals") callerGrants?.open(); else callerGrants?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -3357,6 +3364,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    callerGrants?.close();
     scopeStop?.close();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;

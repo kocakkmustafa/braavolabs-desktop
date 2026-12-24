@@ -14,6 +14,7 @@ class NodeStub {
   replaceChildren(...nodes: NodeStub[]) { this.children = nodes; }
   contains(node: NodeStub) { return this.all().includes(node); }
   setAttribute() {}
+  focus() {}
   addEventListener(name: string, fn: () => void) { this.handlers.set(name, fn); }
   all(): NodeStub[] { return [this, ...this.children.flatMap(n => n.all())]; }
 }
@@ -97,6 +98,21 @@ describe("how a step ends", () => {
     await f.says(key, { app: "Notes" });
     expect(f.button("start")).toBeUndefined(); // never the same offer twice
     expect(f.button("cancel").hidden).toBe(true);
+  });
+  it("asks for the code from the e-mail when the server wants one, and takes it back with the next step", async () => {
+    let wants = true;
+    const f = screen({ start: (p) => { if (!wants) return "applied"; p.refused?.("code"); return "denied"; } });
+    const entry = f.root.all().find(n => n.className === "enroll-code-entry")!;
+    expect(entry.hidden).toBe(true);
+    await f.listed();
+    f.press("start");
+    await f.says("code");
+    expect(entry.hidden).toBe(false);
+    wants = false;
+    await f.listed();
+    f.press("start");
+    await f.says("done");
+    expect(entry.hidden).toBe(true);
   });
   it("can be stopped only while it waits, and one step runs at a time", async () => {
     let progress!: StepProgress;

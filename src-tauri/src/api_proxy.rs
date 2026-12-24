@@ -418,6 +418,8 @@ pub struct ApiState {
     /// The only handle to the network; its inner client is private to `gate`.
     client: gate::Sender,
     refresh_gate: tokio::sync::Mutex<()>,
+    /// EK1-06: proves which app is calling; off unless the build has the switch.
+    pub(crate) caller: crate::computer_executor::caller::Caller,
     /// Credential epoch. Sign-out and login bump it and hold this lock while they
     /// touch the keychain; a refresh that started before the bump must not write.
     epoch: Mutex<u64>,
@@ -443,6 +445,7 @@ impl Default for ApiState {
             browser: Default::default(),
             client: gate::Sender::new(),
             refresh_gate: tokio::sync::Mutex::new(()),
+            caller: Default::default(),
             epoch: Mutex::new(0),
             cancels: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -457,6 +460,7 @@ impl ApiState {
         self.relay.reset(self);
         self.computer.retire();
         self.browser.retire_owner();
+        self.caller.clear();
     }
 
     fn epoch_guard(&self) -> std::sync::MutexGuard<'_, u64> {
@@ -1125,6 +1129,8 @@ mod gate {
         pub(super) sse: bool,
         pub(super) timeout: Duration,
         pub(super) pairing: Option<&'a owner::Permit>,
+        /// Where the key for the caller proof is (EK1-06). `None`: this request never carries one.
+        pub(super) caller: Option<&'a dyn SecretBackend>,
     }
 
     /// A send that carries no credential still goes only where the session is
@@ -1187,6 +1193,30 @@ mod gate {
             map.insert("refreshToken".into(), Value::String(c.value.clone()));
             body = Some(Value::Object(map));
         }
+        // EK1-06: which app is calling, signed over exactly this attempt for the account of this bearer.
+        // Without a usable key it goes out as before, and the server decides.
+        let mut caller = None;
+        if let (true, Some(c), Some(backend)) = (state.caller.on(), bearer, out.caller) {
+            let method = out.method.as_str();
+            if crate::computer_executor::caller::covers(method, &normalized_api_path(&c.base, &out.url)) {
+                let path = &out.url[url::Position::BeforePath..url::Position::AfterQuery];
+                let path = path.strip_prefix(c.base.path().trim_end_matches('/')).unwrap_or(path);
+                let at = crate::computer_dispatch::wall_ms();
+                caller = owner_of(&c.base, &c.value)
+                    .and_then(|owner| state.caller.header(backend, &owner, method, path, body.as_ref(), at))
+                    .and_then(|raw| reqwest::header::HeaderValue::from_str(&raw).ok());
+                if let Some(h) = &mut caller {
+                    h.set_sensitive(true);
+                }
+                state.checkpoint("caller");
+                // The key store may have taken long: the session can be over by now.
+                if state.current_epoch() != c.epoch {
+                    state.caller.clear();
+                    return Err(SendError::Stale);
+                }
+                ensure_locked(dir, &c.base).map_err(SendError::Refused)?;
+            }
+        }
         // Pairing never follows redirects or retries, including HTTP/2 retries.
         let once;
         let mut pairing = None;
@@ -1216,6 +1246,9 @@ mod gate {
         let mut rb = client.request(out.method, out.url).header("Content-Type", "application/json");
         if let Some(h) = pairing {
             rb = rb.header("X-Braavo-Pairing-Handle", h);
+        }
+        if let Some(h) = caller {
+            rb = rb.header("X-Braavo-Caller", h);
         }
         if out.sse {
             rb = rb.header("Accept", "text/event-stream");
@@ -1317,14 +1350,19 @@ pub(crate) struct NativeSession {
     base: Url,
 }
 
+/// Whose session this is at the API `base`. Reads the claims only and keeps nothing of the credential.
+fn owner_of(base: &Url, session: &str) -> Option<crate::computer_executor::key::Owner> {
+    let (user, tenant) = claims_of(session)?;
+    let id = |s: Option<String>| s.filter(|s| (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    Some(crate::computer_executor::key::Owner { api: base.as_str().trim_end_matches('/').to_owned(), tenant_id: id(tenant)?, user_id: id(user)? })
+}
+
 /// The account of the stored session and the API it is locked to. `None` = not signed in.
 pub(crate) fn native_session(state: &ApiState, dir: &Path, backend: &dyn SecretBackend) -> Option<(crate::computer_executor::key::Owner, NativeSession)> {
     // Before the credentials are read: a login that lands after this makes the session stale.
     let epoch = state.current_epoch();
     let base = parse_base(&read_locked_base(dir).ok()??).ok()?;
-    let (user, tenant) = claims_of(&gate::session(dir, backend).ok()?.placeholder?)?;
-    let id = |s: Option<String>| s.filter(|s| (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-    let owner = crate::computer_executor::key::Owner { api: base.as_str().trim_end_matches('/').to_owned(), tenant_id: id(tenant)?, user_id: id(user)? };
+    let owner = owner_of(&base, &gate::session(dir, backend).ok()?.placeholder?)?;
     Some((owner, NativeSession { epoch, base }))
 }
 
@@ -1349,7 +1387,8 @@ pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn Secr
     let url = resolve_url(&session.base, route).ok()?;
     let norm = normalized_api_path(&session.base, &url);
     let p = Prepared { pairing_id: None, dir: dir.to_owned(), base: session.base.clone(), url, method, norm, epoch: session.epoch };
-    let out = || Outgoing { pairing: None, method: p.method.clone(), url: p.url.clone(), body, sse: false, timeout: limit };
+    // The gate knows the routes that want no proof, `/executor/v1` among them.
+    let out = || Outgoing { pairing: None, caller: Some(backend), method: p.method.clone(), url: p.url.clone(), body, sse: false, timeout: limit };
     let before = Masker::snapshot(dir, backend).ok()?;
     let access = gate::credential_for_send(state, &p, backend, Which::Access).ok()??;
     let mut resp = gate::send(state, dir, out(), Some(&access), None).await.ok()?;
@@ -1511,7 +1550,7 @@ async fn refresh(
     };
     let started_at = refresh_cred.epoch();
     let url = resolve_url(&p.base, "/auth/refresh").map_err(|e| (0, e))?;
-    let out = Outgoing { pairing: None, method: Method::POST, url, body: None, sse: false, timeout: REQUEST_TIMEOUT };
+    let out = Outgoing { pairing: None, caller: None, method: Method::POST, url, body: None, sse: false, timeout: REQUEST_TIMEOUT };
     let resp = match refresh_check(gate::send(state, &p.dir, out, None, Some(&refresh_cred)).await)? {
         Ok(r) => r,
         Err(()) => return Ok(None),
@@ -1579,6 +1618,7 @@ async fn send_authed(
     let has_refresh = authed && gate::has_refresh(&p.dir, backend)?;
     let out = || Outgoing {
         pairing: None,
+        caller: Some(backend),
         method: p.method.clone(),
         url: p.url.clone(),
         body: req.body.as_ref(),
@@ -3120,7 +3160,7 @@ mod tests {
     // r5 ---------------------------------------------------------------------------
 
     fn outgoing_to(url: Url) -> Outgoing<'static> {
-        Outgoing { pairing: None, method: Method::GET, url, body: None, sse: false, timeout: Duration::from_secs(5) }
+        Outgoing { pairing: None, caller: None, method: Method::GET, url, body: None, sse: false, timeout: Duration::from_secs(5) }
     }
 
     #[test]
@@ -4018,6 +4058,47 @@ mod exposure_audit {
         }
         // Only the gate builds a checked credential (declaration + one construction).
         assert_eq!(compact(&prod.join("\n")).matches("CheckedCredential{base").count(), 2);
+    }
+
+    /// EK1-06: the caller proof is written in one place, `gate::send`, for the request that goes out
+    /// there. No other code names the header or asks for a signature, the webview can neither send nor
+    /// read one, and every place that builds an `Outgoing` says whether it may carry one.
+    #[test]
+    fn the_caller_proof_is_made_only_inside_send() {
+        let owned = gate_production();
+        let gate: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (ss, se) = block(&gate, "    pub(super) async fn send(", "    }");
+        let send = compact(&gate[ss..=se].join("\n"));
+        for once in [".header(\"X-Braavo-Caller\",", ".caller.header("] {
+            assert_eq!(send.matches(once).count(), 1, "`{once}` in `send`");
+        }
+        let (mut named, mut asked, mut signed, mut may, mut never) = (0, 0, 0, 0, 0);
+        for (_, prod) in all_sources().into_iter().filter(|(file, _)| !file.contains("tests")) {
+            let text = compact(&prod.join("\n"));
+            named += text.to_ascii_lowercase().matches("x-braavo-caller").count();
+            asked += text.matches(".caller.header(").count();
+            signed += text.matches(".sign_caller(").count();
+            may += text.matches("caller:Some(backend)").count();
+            never += text.matches("caller:None").count();
+        }
+        assert_eq!((named, asked, signed), (1, 1, 1));
+        // The webview's requests, the native process's own and the paired review; the refresh.
+        assert_eq!((may, never), (3, 1));
+        let prod = production(include_str!("api_proxy.rs"));
+        let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
+        let (rs, re) = block(&lines, "pub struct ApiRequest {", "}");
+        let fields: Vec<&str> = lines[rs + 1..re].iter().map(|l| l.trim()).filter(|l| !l.starts_with("//")).filter_map(|l| l.split(':').next()).collect();
+        assert_eq!(fields, ["library_epoch", "id", "api_url", "method", "path", "body", "auth", "sse"]);
+        assert!(!super::exposable("x-braavo-caller"));
+        // What a command may say of it: whether this computer is connected, and as what.
+        for (name, ret) in all_commands() {
+            let wanted = match name.as_str() {
+                "computer_executor_connect" => "Result<bool,String>", // false: the person said no
+                "computer_executor_code" => "Result<(),String>",
+                _ => continue,
+            };
+            assert!(compact(&ret).contains(wanted), "{name}: {ret}");
+        }
     }
 
     /// The gate's production lines (comments and doc lines kept; callers strip).

@@ -9,6 +9,7 @@ import { governedBrowser, type GateFn } from "./browser";
 import { fenceUntrusted, pageText, tauriBrowserDriver, type Invoke } from "./browser-pane";
 import { apiFetch, listRuns } from "./client";
 import type { Config } from "./config";
+import { createEnrollCode, notConnected, wantsCode } from "./enroll-code";
 import { getLocale, type Translator } from "./i18n";
 import { sessionUser } from "./sessions";
 import { nativeSiteQuestions, openSitePermissions, SITE_READ_FLAG_KEY, type SiteContext, sitePermissionsClient } from "./site-permissions-client";
@@ -162,7 +163,16 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   ownState.setAttribute("role", "status");
   own.append(el("div", "company-name", t("sites.ownTitle")), el("p", "cp-hint", t("sites.ownNote")), ownForm, ownRow, ownState);
 
-  root.append(form, buttons, status, result, el("div", "company-name", t("sites.held")), heldNote, held, own);
+  // EK1-06: a yes on this computer is signed with its key, and the server may want a code before it takes one.
+  const codeBox = el("div");
+  let code: ReturnType<typeof createEnrollCode> | null = null;
+  const endCode = () => {
+    code?.dispose();
+    code = null;
+    codeBox.replaceChildren();
+  };
+
+  root.append(form, buttons, status, codeBox, result, el("div", "company-name", t("sites.held")), heldNote, held, own);
 
   let permissions: SitePermissions | null = null;
   /** The last one that was there. Ending needs no task, so it works while another one is chosen. */
@@ -364,6 +374,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     if (!origin) return say(t("sites.badSite"), true);
     site.value = origin;
     clear();
+    endCode();
     const duration = lasts.value as Duration;
     const stop = new AbortController();
     waiting = stop;
@@ -386,7 +397,15 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       // What was just said stays, also when the list cannot be read now.
       await list().catch(() => undefined);
     } catch (e) {
-      if (!stop.signal.aborted) throw e;
+      if (disposed || stop.signal.aborted) return;
+      const first = notConnected(e);
+      if (!first && !wantsCode(e)) throw e;
+      // Nothing was allowed. Once connected, the person asks again.
+      say(t(first ? "callerGrants.hereNot" : "enroll.why"));
+      code = createEnrollCode({ t, invoke, now: Date.now, connected: () => say("") });
+      codeBox.append(code.element);
+      if (first) void code.connect();
+      else code.ask();
     } finally {
       waiting = null;
       if (stop.signal.aborted && !disposed && !listed) say("");
@@ -524,6 +543,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       waiting?.abort();
       clearTimeout(look);
       clearTimeout(later);
+      endCode();
       clear();
       sync();
     },

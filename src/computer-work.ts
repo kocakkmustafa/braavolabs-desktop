@@ -5,6 +5,7 @@ import { refusalOf, type ClickPoint, type Refusal, type StepRef } from "./comput
 import type { ExternalSource, ExternalStep, StepOutcome } from "./computer-external";
 import { renderStepReview, type StepReview } from "./computer-step-review";
 import { waitingSteps, type WaitingStep } from "./computer-steps";
+import { createEnrollCode } from "./enroll-code";
 import type { Translator } from "./i18n";
 
 export type StepResult = "applied" | "denied" | "unconfirmed" | "stalled" | "failed";
@@ -65,6 +66,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   const cancel = button(t("computer.work.cancel"), () => running?.abort());
   const forget = button(t("computer.work.forget"), () => void forgetKey(), "set-btn cc-delete");
   cancel.hidden = true;
+  const code = createEnrollCode({ t, invoke, now: deps.now, connected: () => undefined }); // the user starts the step again
 
   function render() {
     check.disabled = forget.disabled = working || !!running;
@@ -115,6 +117,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     gone?.addEventListener("abort", leave, { once: true });
     cancel.hidden = false;
     outside.textContent = source ? t("computer.outside.step", { name: source.label }) : "";
+    code.reset();
     say(t("computer.work.waiting"));
     render();
     let result: StepResult = "failed";
@@ -156,6 +159,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
     else say(t("computer.work.unknown", { app }), true);
+    if (none && why === "code") code.ask();
     return ended;
   }
 
@@ -190,7 +194,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   const actions = el("div", "cp-inline");
   actions.append(check, cancel, forget);
-  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, ...(deps.outside ? [outside] : []), reading, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
+  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, ...(deps.outside ? [outside] : []), reading, code.element, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
   render();
   return {
     element: root,
@@ -200,6 +204,6 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     update: () => { if (!disposed) render(); },
     /** Stop, handoff or the end of the session. */
     stop: () => running?.abort(),
-    dispose: () => { disposed = true; reading.replaceChildren(); running?.abort(); },
+    dispose: () => { disposed = true; code.dispose(); reading.replaceChildren(); running?.abort(); },
   };
 }
