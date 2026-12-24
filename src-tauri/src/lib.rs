@@ -6523,6 +6523,9 @@ impl computer_executor::Port for ExecutorPort {
     fn caller(&self) -> bool {
         proves_caller(&self.app)
     }
+    fn uses_key(&self) -> bool {
+        uses_key(&self.app)
+    }
     fn key_changed(&self) {
         self.app.state::<api_proxy::ApiState>().caller.clear();
     }
@@ -6531,6 +6534,12 @@ impl computer_executor::Port for ExecutorPort {
 /// EK1-06: the switch of the build, never the webview's.
 fn proves_caller(app: &AppHandle) -> bool {
     app.state::<api_proxy::ApiState>().caller.on()
+}
+
+/// This build needs this computer's key for more than a step: to prove its calls, or for a sealed
+/// companion session (ONY-15). So the user can connect and forget the computer without a pinned key.
+fn uses_key(app: &AppHandle) -> bool {
+    proves_caller(app) || relay_sealed::on()
 }
 
 fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, control: Option<String>) -> Result<(computer_executor::key::Owner, std::sync::Arc<ExecutorPort>), String> {
@@ -6638,7 +6647,7 @@ async fn computer_executor_offers(app: AppHandle, window: tauri::WebviewWindow) 
 #[tauri::command]
 async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, ts: Option<u64>) -> Result<Option<computer_executor::key::Forgotten>, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    if computer_dispatch::PINNED.is_empty() && !uses_key(&app) { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     // The account is the one signed in when the question was asked: a change since then ends it.
@@ -6679,7 +6688,7 @@ async fn computer_executor_caller(app: AppHandle, window: tauri::WebviewWindow) 
 #[tauri::command]
 async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, code: Option<String>, ts: Option<u64>) -> Result<bool, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    if computer_dispatch::PINNED.is_empty() && !uses_key(&app) { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
@@ -6697,7 +6706,7 @@ async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow,
 #[tauri::command]
 async fn computer_executor_code(app: AppHandle, window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    if computer_dispatch::PINNED.is_empty() && !proves_caller(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    if computer_dispatch::PINNED.is_empty() && !uses_key(&app) { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
@@ -6829,7 +6838,6 @@ pub fn run() {
         .manage(api.computer.clone())
         .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
-        .manage(relay_sealed::SealedState::default())
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
         .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths

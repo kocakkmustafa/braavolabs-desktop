@@ -3535,7 +3535,7 @@ mod exposure_audit {
 
     fn all_commands() -> Vec<(String, String)> {
         let mut all = Vec::new();
-        for f in ["src/lib.rs", "src/api_proxy.rs", "src/daemon.rs", "src/pty.rs", "src/browser.rs", "src/computer.rs", "src/publish.rs", "src/sandbox.rs", "src/external.rs"] {
+        for f in ["src/lib.rs", "src/api_proxy.rs", "src/daemon.rs", "src/pty.rs", "src/browser.rs", "src/computer.rs", "src/publish.rs", "src/sandbox.rs", "src/external.rs", "src/relay_sealed.rs"] {
             all.extend(commands(&read(f)));
         }
         all
@@ -3554,6 +3554,7 @@ mod exposure_audit {
         for want in ["api_request", "api_stream", "api_cancel", "auth_session"] {
             assert!(cmds.iter().any(|(n, _)| n == want), "{want} missing");
         }
+        assert!(cmds.iter().any(|(n, _)| n == "relay_sealed_identity"), "relay_sealed.rs is not read");
         let ret = |n: &str| cmds.iter().find(|(c, _)| c == n).unwrap().1.clone();
         assert!(ret("auth_session").contains("AuthSession"));
         assert!(ret("api_request").contains("ApiResponse"));
