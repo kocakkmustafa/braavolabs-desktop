@@ -8,7 +8,7 @@ import { createHandoff, type Supervisor, type Ticket, type Target } from "./comp
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
+import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp, worksBehind } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { stopAfterSleep } from "./sleep-signal";
@@ -72,6 +72,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     catch { return false; }
   })();
   let background = false; // the person's choice, for this pane only
+  let behindBox: HTMLInputElement | undefined;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -423,6 +424,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         const label = el("label", "cc-app");
         const box = el("input") as HTMLInputElement;
         box.type = "checkbox"; box.checked = background;
+        behindBox = box;
         box.addEventListener("change", () => {
           if (!current()) return;
           // A question that is open now was about the other way of doing it.
@@ -594,6 +596,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const x = Math.floor((event.clientX - rect.left) * selected.width / rect.width);
       const y = Math.floor((event.clientY - rect.top) * selected.height / rect.height);
       if (!(rect.width > 0 && rect.height > 0 && x >= 0 && x < selected.width && y >= 0 && y < selected.height)) return;
+      // Said before anybody is asked. The way out, the box above, is named in the text.
+      if (background && !worksBehind("click")) { say(t("computer.work.notBehind"), true); return; }
       const until = deadline;
       const behind = background;
       if (!until || now() >= until) { expirePreview(); return; }
@@ -772,10 +776,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       await join();
     },
     t, invoke, now, appName,
+    inFront: () => {
+      clearPreview();
+      background = false;
+      if (behindBox) behindBox.checked = false;
+    },
     start: async (bundle, offered, signal, progress) => {
       // As chosen when the step was started: a change of mind later is for the next one.
       // A step an outside program named is asked on this Mac without that mode, so it is done in front.
       const step: StepRef = background && !offered.externalSource ? { ...offered, background: true } : offered;
+      if (step.background && !worksBehind(step.op)) { progress.refused?.("notBehind"); return "denied"; }
       if (state && target?.id !== bundle && appName(bundle) !== null) {
         clearPreview();
         target = { sessionId: session.id, id: bundle };

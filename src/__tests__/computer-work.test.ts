@@ -234,7 +234,7 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const over of [{}, { target: { ...review.target, background: true } }, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod", "phonePicture", "notBehind", "tookFocus", "noLine", "pictureWaiting", "pictureShown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod", "phonePicture", "notBehind", "inFront", "tookFocus", "noLine", "pictureWaiting", "pictureShown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
     const point = l("computer.work.point", { app: "Notes", x: "31", y: "42" });
     expect(point).not.toMatch(/computer\.work|\{/);
     for (const part of ["Notes", "31", "42"]) expect(point).toContain(part);

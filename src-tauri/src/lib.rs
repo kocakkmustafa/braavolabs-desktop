@@ -5978,7 +5978,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             current()?;
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
-            let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
+            let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned)?;
             // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
             #[cfg(target_os = "macos")]
             let forward = || Ok::<_, String>(match trial::tried_process(worker_app, &target)? {
@@ -6256,6 +6256,11 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
     if let Some(reason) = computer::deny_reason(Some(&input.app), interact_kind, input.value.as_deref()) {
         audit("denied", reason);
         return Err(reason.into());
+    }
+    // BIL-07: what does not work in the background is refused, never tried and never called done.
+    if input.background && !computer_focus::works_behind(op) {
+        audit("denied", computer_review::NOT_BEHIND);
+        return Err(computer_review::NOT_BEHIND.into());
     }
     if !computer_allow(&app).iter().any(|a| a == &input.app) {
         audit("denied", "not in the allowed apps");

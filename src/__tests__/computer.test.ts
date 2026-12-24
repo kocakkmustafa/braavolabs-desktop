@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys,
+  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys, NOT_BEHIND, worksBehind,
   type ComputerAction, type ComputerDriver,
 } from "../computer";
 import { classifyAction, createMemoryGovernance } from "../governance";
@@ -125,6 +125,25 @@ describe("governedComputer", () => {
     const session = { id: "cs_1", readGranted: false };
     for (const background of [false, false, true, true, false]) await governedComputer({ op: "screenshot" }, notes, session, gate, d, background);
     expect(calls.map(c => c.token)).toEqual(["tok", null, "tok", null, "tok"]);
+  });
+
+  // BIL-07
+  it("asks nobody for what does not work in the background; typing and reading go on", async () => {
+    const { d, calls } = driver();
+    const gate = vi.fn(async () => ({ ok: true as const, token: "tok" }));
+    const session = { id: "cs_1", readGranted: false };
+    const at = { x: 1, y: 2 };
+    const refused: ComputerAction[] = [{ op: "click", ...at }, { op: "double_click", ...at }, { op: "right_click", ...at }, { op: "scroll", ...at, dx: 0, dy: 300 }, { op: "key", keys: "cmd+a" }];
+    for (const action of refused) expect(await governedComputer(action, notes, session, gate, d, true)).toEqual({ ok: false, reason: NOT_BEHIND });
+    expect([gate.mock.calls, calls]).toEqual([[], []]);
+    const fine: ComputerAction[] = [{ op: "type", text: "x" }, { op: "screenshot" }];
+    for (const action of fine) expect(await governedComputer(action, notes, session, gate, d, true)).toMatchObject({ ok: true });
+    for (const action of refused) expect(await governedComputer(action, notes, session, gate, d)).toMatchObject({ ok: true });
+    // The host has the same rule and the same words.
+    const rust = (name: string) => readFileSync(join(__dirname, `../../src-tauri/src/${name}.rs`), "utf8");
+    expect(rust("computer_review")).toContain(`pub const NOT_BEHIND: &str = "${NOT_BEHIND}";`);
+    expect(rust("computer_focus")).toContain('matches!(op, "type" | "screenshot")');
+    expect(["type", "screenshot", "click", "double_click", "right_click", "scroll", "key", "look"].filter(worksBehind)).toEqual(["type", "screenshot"]);
   });
 
   it("never reaches the driver on a deny, a reject or a launcher key", async () => {
