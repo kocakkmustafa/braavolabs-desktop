@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureSession, invalidateSession, isCurrentSession } from "../client";
 import type { Config } from "../config";
+import { NOT_CONNECTED } from "../enroll-code";
+import { LOCALES, makeT } from "../i18n";
+import { mountSealedRelay } from "../relay-sealed-desktop";
+import { sealedTexts } from "../relay-sealed-texts";
 
 // Execute the actual settings handlers; transport/native effects are synthetic.
 const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -34,7 +38,7 @@ function fixture() {
   // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
   const sandbox: Record<string, unknown> = { activityEnabled: false, pairing: undefined, sealedCompanion: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
-    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0,
+    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0, stopEpoch: 0,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
   };
   const ui = runInNewContext(compiled, sandbox) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
@@ -155,4 +159,236 @@ it("keeps a continuity warning during registration but ignores retired bridges",
   expect(f.status.textContent).toBe("settings.companionOn");
   f.bridges[1].options.onContinuityGap();
   expect(f.status.textContent).toBe("settings.companionGap");
+});
+
+/** As much of a document as the sealed part of the settings uses. */
+class El {
+  children: El[] = []; own = ""; className = ""; hidden = false; disabled = false; value = "";
+  attrs = new Map<string, string>(); handlers: Record<string, () => void> = {};
+  get textContent(): string { return this.hidden ? "" : this.own + this.children.map(c => c.textContent).join(" "); }
+  set textContent(text: string) { this.children = []; this.own = text; }
+  append(...nodes: El[]) { this.children.push(...nodes); }
+  replaceChildren(...nodes: El[]) { this.children = nodes; this.own = ""; }
+  setAttribute(k: string, v: string) { this.attrs.set(k, v); }
+  addEventListener(name: string, fn: () => void) { this.handlers[name] = fn; }
+  focus() {}
+  all(): El[] { return this.children.flatMap(c => [c, ...c.all()]); }
+}
+
+describe("a sealed Companion on a computer that is not connected", () => {
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => new El() }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const t = makeT("en");
+  const wants = "the server asks for the code from the e-mail";
+  /** Native: the key exists only after a yes to `computer_executor_connect`. */
+  function sealed(answer: (args: Record<string, unknown>) => unknown, forget: () => unknown = () => null) {
+    const f = fixture();
+    let open = true;
+    const native = { connected: false };
+    const invoke = vi.fn(async (cmd: string, args: Record<string, unknown> = {}): Promise<unknown> => {
+      if (cmd === "computer_executor_connect") {
+        const yes = await answer(args);
+        if (yes) native.connected = true;
+        return yes;
+      }
+      if (cmd === "computer_executor_forget") {
+        const left = await forget();
+        if (left === "removed" || left === "unconfirmed") native.connected = false;
+        return left;
+      }
+      if (cmd !== "relay_sealed_identity") return undefined;
+      if (!native.connected) throw NOT_CONNECTED;
+      return { computerId: "c1", keyId: "k1", publicKey: "04" + "ab".repeat(64) };
+    });
+    const part = mountSealedRelay(invoke, () => "en", { getItem: () => null, setItem: () => {} }, () => open, t, () => void f.stop());
+    f.sandbox.sealedCompanion = part;
+    const root = part.element as unknown as El;
+    return { ...f, native, asked: () => invoke.mock.calls.filter(([cmd]) => cmd === "computer_executor_connect"), text: () => root.textContent, root,
+      invoke, close: async () => { open = false; await f.dispose(); } };
+  }
+  const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+  it("yes: asks natively once, then starts", async () => {
+    const f = sealed(() => true);
+    await f.start();
+    expect(f.asked()).toHaveLength(1);
+    expect(f.asked()[0][1]).not.toHaveProperty("code");
+    expect(f.bridge()).toBe(f.bridges[0]);
+    expect(f.status.textContent).toBe("settings.companionOn");
+    expect(f.text()).not.toContain(t("callerGrants.hereNot"));
+    expect(f.text()).not.toContain(sealedTexts("en").again); // it started with this very press
+    await f.stop(); await f.start();
+    expect(f.asked()).toHaveLength(1);
+  });
+
+  const forgetButton = (f: { root: El }) => f.root.all().find(n => n.own === t("computer.work.forget"));
+  it("forget this computer: a no changes nothing, a yes ends the session and the next start asks natively again", async () => {
+    let left: string | null = null;
+    const f = sealed(() => true, () => left);
+    await f.start();
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.bridge()).toBe(f.bridges[0]);
+    left = "removed";
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.bridge()).toBeNull();
+    expect(f.bridges[0].stop).toHaveBeenCalledTimes(1);
+    expect(f.text()).toContain(t("computer.work.forgotten"));
+    expect(f.text()).toContain(t("callerGrants.hereNot"));
+    expect(forgetButton(f)).toBeUndefined();
+    await f.start();
+    expect(f.asked()).toHaveLength(2);
+    expect(f.text()).not.toContain(t("computer.work.forgotten"));
+  });
+
+  it("forget this computer: it is there before a start, and says what the server did not confirm or native refused", async () => {
+    let left: () => unknown = () => "nothing";
+    const f = sealed(() => true, () => left());
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.noKey"));
+    await f.start();
+    left = () => { throw "another step is in progress on this computer"; };
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.busy"));
+    expect(f.bridge()).toBe(f.bridges[0]);
+    left = () => { throw "no safe credential store on this computer"; };
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.forgetFailed"));
+    left = () => "unconfirmed";
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.forgetLater"));
+    expect(f.bridge()).toBeNull();
+    expect(forgetButton(f)).toBeDefined(); // asking again finishes it
+  });
+
+  it("forgetting and starting never overlap", async () => {
+    const answer = delayed<string>();
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise, () => answer.promise);
+    const button = forgetButton(f)!;
+    button.handlers.click();
+    await f.start();
+    expect(f.asked()).toHaveLength(0);
+    answer.resolve("removed"); await settle();
+    const pending = f.start(); await settle();
+    button.handlers.click(); await settle();
+    expect(f.invoke.mock.calls.filter(([cmd]) => cmd === "computer_executor_forget")).toHaveLength(1);
+    question.resolve(true); await pending;
+    expect(f.bridge()).toBe(f.bridges[0]);
+  });
+
+  it("the hint for the second press is written in every language", () => {
+    expect(new Set(LOCALES.map(l => sealedTexts(l).again)).size).toBe(LOCALES.length);
+  });
+
+  it("no: nothing is connected or started, the screen says why, and the next press asks again", async () => {
+    let yes = false;
+    const f = sealed(() => yes);
+    await f.start();
+    expect(f.asked()).toHaveLength(1);
+    expect(f.native.connected).toBe(false);
+    expect(f.bridges).toHaveLength(0);
+    expect(f.status.textContent).toBe("settings.companionOff");
+    expect(f.toggle.disabled).toBe(false);
+    expect(f.text()).toContain(t("callerGrants.hereNot"));
+    yes = true;
+    await f.start();
+    expect(f.asked()).toHaveLength(2);
+    expect(f.status.textContent).toBe("settings.companionOn");
+  });
+
+  it.each(["yes", "no"])("closed window: a late %s starts nothing", async late => {
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise);
+    const pending = f.start();
+    await settle();
+    expect(f.toggle.disabled).toBe(true); // one question at a time
+    await f.close();
+    question.resolve(late === "yes");
+    await pending;
+    expect(f.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["relay_sealed_identity", "computer_executor_connect"]);
+    expect(f.bridges).toHaveLength(0);
+    expect(f.bridge()).toBeNull();
+  });
+
+  it.each(["closed window", "logout"])("%s before native answered: the question is not even asked", async boundary => {
+    const f = sealed(() => true);
+    const pending = f.start();
+    if (boundary === "logout") { invalidateSession(f.cfg); f.cfg.token = undefined; } else await f.close();
+    await pending;
+    expect(f.asked()).toHaveLength(0);
+    expect(f.bridges).toHaveLength(0);
+  });
+
+  it("asks for the code from the e-mail when the server wants it, and starts only with the next press", async () => {
+    const f = sealed(args => { if (!args.code) throw wants; return true; });
+    await f.start();
+    expect(f.bridges).toHaveLength(0);
+    expect(f.text()).toContain(t("enroll.why"));
+    const digits = String(Date.now()).slice(-8);
+    f.root.all().find(n => n.attrs.get("aria-label") === t("enroll.label"))!.value = digits;
+    f.root.all().find(n => n.own === t("enroll.connect"))!.handlers.click();
+    await settle();
+    expect(f.asked().at(-1)?.[1]).toMatchObject({ code: digits });
+    expect(f.text()).toContain(t("enroll.done"));
+    expect(f.text()).not.toContain(t("callerGrants.hereNot"));
+    expect(f.text()).toContain(sealedTexts("en").again); // nothing started, and the screen says what is missing
+    expect(f.bridges).toHaveLength(0);
+    await f.start();
+    expect(f.text()).not.toContain(sealedTexts("en").again);
+    expect(f.status.textContent).toBe("settings.companionOn");
+    expect(f.text()).not.toContain(t("enroll.done"));
+  });
+
+  it.each(["question", "last read"])("Stop everything during the %s: a yes starts nothing", async when => {
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise);
+    const pending = f.start();
+    await settle();
+    if (when === "question") f.sandbox.stopEpoch = 1;
+    else f.invoke.mockImplementationOnce(async () => { f.sandbox.stopEpoch = 1; return { computerId: "c1", keyId: "k1", publicKey: "04" + "ab".repeat(64) }; });
+    question.resolve(true);
+    await pending;
+    expect(f.bridges).toHaveLength(0);
+    expect(f.status.textContent).toBe("settings.companionOff");
+    expect(f.toggle.disabled).toBe(false);
+  });
+
+  it("logout while the question is open: a late yes starts nothing", async () => {
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise);
+    const pending = f.start();
+    await settle();
+    invalidateSession(f.cfg); f.cfg.token = undefined;
+    question.resolve(true);
+    await pending;
+    expect(f.bridges).toHaveLength(0);
+  });
+
+  it("a press while a code is on its way neither asks again nor loses the answer", async () => {
+    const answer = delayed<boolean>();
+    const f = sealed(args => { if (!args.code) throw wants; return answer.promise; });
+    await f.start();
+    f.root.all().find(n => n.attrs.get("aria-label") === t("enroll.label"))!.value = String(Date.now()).slice(-8);
+    f.root.all().find(n => n.own === t("enroll.connect"))!.handlers.click();
+    await f.start();
+    expect(f.asked()).toHaveLength(2);
+    answer.resolve(true);
+    await settle();
+    expect(f.text()).toContain(t("enroll.done"));
+    expect(f.text()).not.toContain(t("callerGrants.hereNot"));
+  });
+
+  it("another failure is no reason to ask", async () => {
+    const f = sealed(() => true);
+    f.invoke.mockRejectedValueOnce("not signed in");
+    await f.start();
+    expect(f.asked()).toHaveLength(0);
+    expect(f.status.textContent).toBe("settings.companionErr");
+  });
+
+  it("native reads the key for Companion and never makes one", () => {
+    const rust = readFileSync(new URL("../../src-tauri/src/relay_sealed.rs", import.meta.url), "utf8");
+    expect(rust).toContain("key::enrolled(backend, owner)?.ok_or(key::NOT_CONNECTED)?");
+    expect(rust).not.toMatch(/key::enroll(_with)?\(|\.identity\(/);
+  });
 });

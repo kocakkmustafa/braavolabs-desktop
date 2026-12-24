@@ -11,7 +11,10 @@
 //! reading back, never by a second input.
 //!
 //! OFF: no dispatch key is pinned, so the commands refuse before they read a key or send anything.
+//! With the switch of [`caller`] (EK1-06) this computer's key can be made and forgotten even then.
 
+pub mod awake;
+pub mod caller;
 pub mod key;
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only macOS says that it goes to sleep
 pub mod sleep;
@@ -118,6 +121,16 @@ pub trait Port: Send + Sync {
     fn phone(&self) -> bool {
         true
     }
+    /// EK1-06: this build proves to the server which app is calling.
+    fn caller(&self) -> bool {
+        false
+    }
+    /// Something other than a step uses the key in this build.
+    fn uses_key(&self) -> bool {
+        self.caller()
+    }
+    /// The key counts from now on, or signs nothing any more: whoever holds a copy reads it again.
+    fn key_changed(&self) {}
     fn wall_ms(&self) -> u64 {
         dispatch::wall_ms()
     }
@@ -719,6 +732,18 @@ impl ExecutorState {
         Ok((busy, turn))
     }
 
+    /// This computer's identity, for a decision the person made here. Enrolls a key when there is none,
+    /// never beside a turn or a forget: two enrollments at once would close each other's key.
+    /// Where more than a step uses the key (EK1-06, ONY-15), only [`ExecutorState::connect`] makes one,
+    /// behind its own question. A yes to something else is no yes to that.
+    pub async fn identity(&self, backend: &dyn crate::SecretBackend, owner: &key::Owner, port: &dyn Port) -> Result<key::Identity, &'static str> {
+        let _one = self.busy.try_lock().map_err(|_| BUSY)?;
+        if port.uses_key() {
+            return key::enrolled(backend, owner)?.ok_or(key::NOT_CONNECTED);
+        }
+        key::enroll(backend, owner, port).await
+    }
+
     async fn run(turn: &Arc<Turn>, pins: &[DispatchPin<'_>], folder: &Path, want: &Chosen, question: Option<Question>) -> Result<Released, &'static str> {
         // Read before the claim: a step that has nowhere to go must not use the attempt up.
         let place = if want.op == "click" { None } else { Some(Place { background: want.background, ..turn.port.place(&want.app, &want.op)? }) };
@@ -830,6 +855,10 @@ impl ExecutorState {
         if pins.is_empty() {
             return Err(dispatch::NO_PIN);
         }
+        self.deliver(backend, owner, port, folder).await
+    }
+
+    async fn deliver(&self, backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<(), &'static str> {
         let Ok(_one) = self.recovering.try_lock() else { return Ok(()) };
         let Some(me) = key::enrolled(backend, &owner)? else { return Ok(()) };
         let turn = Turn { me, port, connection: String::new(), assignment: Default::default(), phase: Mutex::new(Phase::Over), lost: AtomicBool::new(false), generation: Default::default(), mine: 0 };
@@ -837,24 +866,44 @@ impl ExecutorState {
         Ok(())
     }
 
-    /// Forget this account's computer key. Not while a step is in progress: Stop comes first. What
-    /// could not be delivered is tried once more, because without the key it never can be.
-    pub async fn forget(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<key::Forgotten, &'static str> {
-        if pins.is_empty() {
+    /// EK1-06: enroll this computer because the user asked for it here, with the code from the e-mail
+    /// when the server wants one. The other way to a key is the first step a user starts.
+    pub async fn connect(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, code: Option<&str>) -> Result<(), &'static str> {
+        let _busy = self.ready(pins, &*port)?;
+        key::enroll_with(backend, &owner, &*port, code).await.map(drop)
+    }
+
+    /// Have the code for [`ExecutorState::connect`] e-mailed.
+    pub async fn send_code(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>) -> Result<(), &'static str> {
+        let _busy = self.ready(pins, &*port)?;
+        key::send_code(backend, &owner, &*port).await
+    }
+
+    /// One change of the key at a time, only for the signed-in account and only when something uses it.
+    fn ready(&self, pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
+        if pins.is_empty() && !port.uses_key() {
             return Err(dispatch::NO_PIN);
         }
-        let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
+        let busy = self.busy.try_lock().map_err(|_| BUSY)?;
         if self.current().is_some_and(|t| !t.over()) {
             return Err(BUSY);
         }
         if !port.live() {
             return Err("not signed in");
         }
+        Ok(busy)
+    }
+
+    /// Forget this account's computer key. Not while a step is in progress: Stop comes first. What
+    /// could not be delivered is tried once more, because without the key it never can be.
+    pub async fn forget(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path) -> Result<key::Forgotten, &'static str> {
+        let _busy = self.ready(pins, &*port)?;
         // A damaged key delivers nothing, but it can be forgotten. A delivery that runs already is waited for.
-        let _ = self.recover(pins, backend, owner.clone(), port.clone(), folder).await;
+        let _ = self.deliver(backend, owner.clone(), port.clone(), folder).await;
         let _one = self.recovering.lock().await;
-        let (left, computer) = key::forget(backend, &owner, &*port).await?;
+        let out = key::forget(backend, &owner, &*port).await;
         *lock(&self.turn) = None; // the ended turn still had the key
+        let (left, computer) = out?;
         if let Some(computer) = computer {
             drop_outcomes(folder, &computer);
         }
@@ -866,6 +915,49 @@ impl Waiting {
     /// `step` is this offer, in every word the user was shown.
     pub fn is(&self, step: &Chosen) -> bool {
         self.run_id == step.run_id && self.step_id == step.step_id && self.app.as_ref() == Some(&step.app) && self.op.as_ref() == Some(&step.op) && self.step == step.step
+    }
+}
+
+/// What the question before giving an effect up names.
+pub struct Stuck {
+    /// To the minute, UTC.
+    pub since: String,
+    pub computer_id: String,
+}
+
+/// The effect as the server lists it now, if its owner may give it up. The question shows this, not
+/// what the page says of it.
+pub async fn stuck(port: &dyn Port, effect: &str, hash: &str) -> Result<Option<Stuck>, &'static str> {
+    if !dispatch::is_uuid(effect) || !dispatch::is_sha256(hash) {
+        return Err("no such effect");
+    }
+    if !port.live() {
+        return Err("not signed in");
+    }
+    let Some((200, body)) = call(port, "GET", "/stalls".into(), None, NORMAL).await else { return Err("no answer") };
+    let found = body["stalls"].as_array().ok_or("no answer")?.iter().find(|s| s["effectId"] == effect && s["effectHash"] == hash && s["abandonable"] == true);
+    let Some(s) = found else { return Ok(None) };
+    let (since, computer) = (s["since"].as_str().unwrap_or(""), s["computerId"].as_str().unwrap_or(""));
+    let instant = since.len() >= 20 && since.bytes().zip(b"0000-00-00T00:00:".iter()).all(|(c, p)| if *p == b'0' { c.is_ascii_digit() } else { c == *p });
+    if !instant || !dispatch::is_uuid(computer) {
+        return Err("no answer");
+    }
+    Ok(Some(Stuck { since: format!("{} {} UTC", &since[..10], &since[11..16]), computer_id: computer.into() }))
+}
+
+/// The owner gives up waiting for one effect. `Ok(false)`: the server refused, for example because the
+/// computer reported meanwhile or can still report.
+pub async fn give_up(port: &dyn Port, effect: &str, hash: &str) -> Result<bool, &'static str> {
+    if !dispatch::is_uuid(effect) || !dispatch::is_sha256(hash) {
+        return Err("no such effect");
+    }
+    if !port.live() {
+        return Err("not signed in");
+    }
+    match call(port, "POST", format!("/effects/{effect}/abandon"), Some(serde_json::json!({ "effectHash": hash })), NORMAL).await {
+        Some((200, _)) => Ok(true),
+        Some((409, _)) => Ok(false),
+        _ => Err("no answer"),
     }
 }
 

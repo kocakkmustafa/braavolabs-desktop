@@ -71,8 +71,8 @@ mod pty;
 // (`is_safe_http_url`) the host mirrors from governance.ts. The `#[tauri::command]`
 // wiring (token spend + connection registry + audit) lives below. See browser.rs.
 mod browser;
-// BIL-09: unwired until the server consent route lands; see site_session.rs
-#[allow(dead_code)]
+// BIL-09: a browser for one consented site: its grant and its only way out. Switched off with site_read
+mod site_proxy;
 mod site_session;
 // BIL-03 b: permitted site reads (pinned document, durable revocations); switched off, see site_read.rs
 mod site_read;
@@ -1941,7 +1941,17 @@ fn from_outside(enforced_body: &str) -> bool {
     enforced_body.lines().next() == Some(native_presentation::message("en", "external_request"))
 }
 
-/// The same question with Deny as the default, for a request from outside this app.
+/// A question that leaves the screen when its future is dropped, for `while_wanted`. The sheet of the
+/// dialog plugin would stay, with an Allow that does nothing. Windows and Linux cannot close theirs.
+async fn native_confirm_while(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    { confirm_outside(app, window, enforced_body).await }
+    #[cfg(not(target_os = "macos"))]
+    { native_confirm(app, Some(window), enforced_body).await }
+}
+
+/// The same question with Deny as the default, for a request from outside this app and for a question
+/// that can be taken back.
 #[cfg(target_os = "macos")]
 async fn confirm_outside(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
@@ -2694,6 +2704,10 @@ struct BrowserSession {
     conn: Option<browser::CdpConnection>,
     /// A dispatch currently holds `conn` OUT (so `conn` is None but a session lives).
     in_flight: Option<tokio::sync::watch::Sender<()>>,
+    /// BIL-09: `process` and `profile` are the site session's own browser; the ordinary one waits in it.
+    site: Option<site_read::session::Site>,
+    /// Rises when site permissions end here. A site browser that was being opened then stays closed.
+    site_ends: u64,
 }
 
 impl BrowserSession {
@@ -2792,17 +2806,21 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
-        Ok(Self::disconnect(&mut s))
+        let outcome = Self::disconnect(&mut s);
+        let gone = site_read::session::close(&mut s);
+        drop(s);
+        Ok(if gone.is_some() && outcome == DisconnectOutcome::Nothing { DisconnectOutcome::Dropped } else { outcome })
     }
 
     // Retire the socket, queued opens and process ownership atomically. Stop
     // alone keeps the same login's browser profile available for reconnect.
     fn retire_owner(&self) {
-        let (child, profile) = {
+        let (site, child, profile) = {
             let mut s = self.0.lock().unwrap_or_else(|err| err.into_inner());
             Self::disconnect(&mut s);
-            (s.process.take(), s.profile.take())
+            (site_read::session::close(&mut s), s.process.take(), s.profile.take())
         };
+        drop(site);
         drop(child);
         drop(profile);
     }
@@ -2964,7 +2982,7 @@ impl BrowserHostState {
 
     fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
         self.with_live_browser(|s| {
-            if epoch == s.stop_epoch && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
+            if epoch == s.stop_epoch && s.site.is_none() && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
                 return Ok(());
             }
             Err("invalid browser launch".into())
@@ -2973,7 +2991,7 @@ impl BrowserHostState {
 
     fn current_target(&self, port: u16) -> Result<String, String> {
         self.with_live_browser(|s| {
-            s.target.as_ref().filter(|(issued, _)| *issued == port)
+            s.target.as_ref().filter(|(issued, _)| *issued == port && s.site.is_none())
                 .map(|(_, url)| url.clone()).ok_or_else(|| "no managed page for this port".into())
         })
     }
@@ -2988,23 +3006,13 @@ impl BrowserHostState {
         if epoch != s.stop_epoch {
             return Err("browser launch cancelled".into());
         }
+        if s.site.is_some() {
+            return Err("a site session is open".into());
+        }
         if s.profile.is_none() {
             // Never adopt the old unscoped config profile or reuse a directory
             // after restart. The host owns selection, independent of JWT claims.
-            let parent = root.join("browser-profile");
-            std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
-            let mut builder = tempfile::Builder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(std::fs::Permissions::from_mode(0o700));
-            }
-            let profile = builder.prefix("session-").tempdir_in(parent)
-                .map_err(|_| "cannot create private browser profile")?;
-            if profile.path().to_str().is_none() {
-                return Err("unsupported browser profile path".into());
-            }
-            s.profile = Some(profile);
+            s.profile = Some(private_profile(root, "session-")?);
         }
         let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
         let running = match &mut s.process {
@@ -3025,6 +3033,23 @@ impl BrowserHostState {
         }
         Ok((profile, running, s.stop_epoch))
     }
+}
+
+fn private_profile(root: &std::path::Path, prefix: &str) -> Result<tempfile::TempDir, String> {
+    let parent = root.join("browser-profile");
+    std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let profile = builder.prefix(prefix).tempdir_in(parent)
+        .map_err(|_| "cannot create private browser profile")?;
+    if profile.path().to_str().is_none() {
+        return Err("unsupported browser profile path".into());
+    }
+    Ok(profile)
 }
 
 #[derive(serde::Serialize)]
@@ -3101,6 +3126,14 @@ fn startup_discovery_closes_unresponsive_loopback_on_logout() {
     });
 }
 
+fn spawn_browser(profile: &std::path::Path, more: &[String]) -> Result<std::process::Child, String> {
+    let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
+        .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
+    std::process::Command::new(exe).args(more).args(browser::launch_args(profile))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().map_err(|e| format!("could not start the browser: {e}"))
+}
+
 /// Start or reuse a Chromium-family browser for the current login only.
 /// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
@@ -3114,13 +3147,7 @@ async fn browser_launch(
     let epoch = state.stop_epoch()?;
     let ts = ts.unwrap_or(0);
     let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| {
-        let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
-            .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
-        std::process::Command::new(exe).args(browser::launch_args(profile))
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .spawn().map_err(|e| format!("could not start the browser: {e}"))
-    })?;
+    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| spawn_browser(profile, &[]))?;
     let ws = discover_launch_target(&state, epoch, &profile).await?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
@@ -5515,6 +5542,8 @@ fn computer_handoff_fences_workers_and_preserves_limits() {
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
     let ended = state.retire();
+    // The pane's Stop and "Stop everything" come here, also when no step runs: a waiting step and the question of a give-up end with it.
+    app.state::<computer_executor::ExecutorState>().stop();
     #[cfg(target_os = "macos")]
     app.state::<computer_external::ExternalState>().close();
     if let (Some(s), Ok(mut gate)) = (ended, gov.0.lock()) {
@@ -6503,6 +6532,26 @@ impl computer_executor::Port for ExecutorPort {
     fn phone(&self) -> bool {
         api_proxy::executor_phone(&self.app.state(), &self.session)
     }
+    fn caller(&self) -> bool {
+        proves_caller(&self.app)
+    }
+    fn uses_key(&self) -> bool {
+        uses_key(&self.app)
+    }
+    fn key_changed(&self) {
+        self.app.state::<api_proxy::ApiState>().caller.clear();
+    }
+}
+
+/// EK1-06: the switch of the build, never the webview's.
+fn proves_caller(app: &AppHandle) -> bool {
+    app.state::<api_proxy::ApiState>().caller.on()
+}
+
+/// This build needs this computer's key for more than a step: to prove its calls, for a sealed
+/// companion session (ONY-15), or for a yes to a site (BIL-03). So the user can connect and forget the computer without a pinned key.
+fn uses_key(app: &AppHandle) -> bool {
+    proves_caller(app) || relay_sealed::on() || site_read::ENABLED
 }
 
 fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, control: Option<String>) -> Result<(computer_executor::key::Owner, std::sync::Arc<ExecutorPort>), String> {
@@ -6610,7 +6659,7 @@ async fn computer_executor_offers(app: AppHandle, window: tauri::WebviewWindow) 
 #[tauri::command]
 async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, ts: Option<u64>) -> Result<Option<computer_executor::key::Forgotten>, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
-    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    if computer_dispatch::PINNED.is_empty() && !uses_key(&app) { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     // The account is the one signed in when the question was asked: a change since then ends it.
@@ -6621,6 +6670,95 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match &out { Ok(left) => ("success", format!("{left:?}")), Err(e) => ("error", (*e).to_string()) };
         audit_append(&app, &mut gate, "computer.key.forget", "-", outcome, &note, ts.unwrap_or(0));
+    }
+    out.map(Some).map_err(String::from)
+}
+
+/// EK1-06: what the settings may know of this computer. It decides nothing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallerView {
+    /// The server's name for this installation. `None`: not connected.
+    application_id: Option<String>,
+    /// A key that is no longer used stands here and is not certainly closed: Forget can finish it.
+    unfinished: bool,
+}
+
+/// `None`: this build does not prove which app is calling, and the settings show nothing about it.
+#[tauri::command]
+async fn computer_executor_caller(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<CallerView>, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if !proves_caller(&app) { return Ok(None); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, _) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let me = computer_executor::key::enrolled(backend.as_ref(), &owner)?;
+    let unfinished = computer_executor::key::unfinished(backend.as_ref(), &owner)?;
+    Ok(Some(CallerView { application_id: me.map(|me| format!("executor:{}", me.computer_id)), unfinished }))
+}
+
+/// Connect this computer because the user asked for it here. `code`: the one from the e-mail, once the
+/// server wants it. It is neither logged nor stored. The question is native: a webview cannot answer it.
+/// `false` = the user said no.
+#[tauri::command]
+async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, code: Option<String>, ts: Option<u64>) -> Result<bool, String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() && !uses_key(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, native_presentation::CONNECT)).await { return Ok(false); }
+    let out = executor.connect(computer_dispatch::PINNED, backend.as_ref(), owner, port, code.as_deref()).await;
+    if let Ok(mut gate) = gov.0.lock() {
+        let (outcome, note) = match out { Ok(()) => ("success", "connected"), Err(e) => ("error", e) };
+        audit_append(&app, &mut gate, "computer.key.connect", "-", outcome, note, ts.unwrap_or(0));
+    }
+    out.map(|()| true).map_err(String::from)
+}
+
+/// Have the code for [`computer_executor_connect`] e-mailed to the owner.
+#[tauri::command]
+async fn computer_executor_code(app: AppHandle, window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() && !uses_key(&app) { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    executor.send_code(computer_dispatch::PINNED, backend.as_ref(), owner, port).await.map_err(String::from)
+}
+
+/// BIL-01: the user looked at the computer and gives up waiting for an effect whose result nobody
+/// knows. The server allows it only when no live computer can still report one. Asked natively: after
+/// this the step may run again. `None` = the user said no, `false` = the server refused it, `stopped` = a
+/// Stop came first.
+#[tauri::command]
+async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, effect_id: String, effect_hash: String, ts: Option<u64>) -> Result<Option<bool>, String> {
+    let since = executor.now(); // a Stop from here on counts
+    if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
+    if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
+    let dir = config_dir(&app)?;
+    let backend = make_backend(&dir);
+    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    let Some(stuck) = computer_executor::stuck(&*port, &effect_id, &effect_hash).await? else { return Ok(Some(false)) };
+    let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
+    let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { native_presentation::STUCK_HERE } else { native_presentation::STUCK_ELSEWHERE };
+    let question = format!("{}\n\n{}\n{}", native_presentation::message(&locale, "give_up_effect"), native_presentation::message(&locale, place), stuck.since);
+    // A Stop takes the question away. That is no answer of the user, so the page may not say so either.
+    match computer_external::while_wanted(native_confirm_while(&app, &window, &question), || executor.now() == since).await {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        None => {
+            if let Ok(mut gate) = gov.0.lock() {
+                audit_append(&app, &mut gate, "computer.effect.give_up", "-", "error", "stopped", ts.unwrap_or(0));
+            }
+            return Err("stopped".into());
+        }
+    }
+    let out = computer_executor::give_up(&*port, &effect_id, &effect_hash).await;
+    if let Ok(mut gate) = gov.0.lock() {
+        let (outcome, note) = match &out { Ok(true) => ("success", effect_id.as_str()), Ok(false) => ("error", "refused"), Err(e) => ("error", *e) };
+        audit_append(&app, &mut gate, "computer.effect.give_up", "-", outcome, note, ts.unwrap_or(0));
     }
     out.map(Some).map_err(String::from)
 }
@@ -6743,15 +6881,16 @@ pub fn run() {
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         // BIL-11: a page that is loaded anew opens the way for outside programs itself, or it stays closed.
         .on_page_load(|webview, load| {
-            if webview.label() == MAIN_WINDOW_LABEL && load.event() == tauri::webview::PageLoadEvent::Started { webview.state::<computer_external::ExternalState>().close(); }
+            if webview.label() == MAIN_WINDOW_LABEL && load.event() == tauri::webview::PageLoadEvent::Started { webview.state::<computer_external::ExternalState>().close(); webview.state::<computer_executor::awake::Awake>().page_gone(); }
         })
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
         .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
-        .manage(relay_sealed::SealedState::default())
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(computer_executor::awake::Awake::default()) // MOB-05: holds nothing until the person turns the setting on
+        .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
@@ -6798,11 +6937,17 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_ask,
+            site_read::site_read_claim,
+            site_read::site_read_decide,
             site_read::site_read_document,
             site_read::site_read_page,
             site_read::site_read_revoke,
             site_read::site_read_revocations,
             site_read::site_read_report,
+            site_read::session::site_session_start,
+            site_read::session::site_session_state,
+            site_read::session::site_session_end,
             computer_status,
             computer_request_access,
             computer_open_settings,
@@ -6818,8 +6963,14 @@ pub fn run() {
             computer_executor_look,
             computer_executor_offers,
             computer_executor_forget,
+            computer_executor_caller,
+            computer_executor_connect,
+            computer_executor_code,
+            computer_effect_give_up,
             computer_executor_stop,
             computer_executor_recover,
+            computer_executor::awake::keep_awake,
+            computer_executor::awake::keep_awake_page,
             relay_sealed::relay_sealed_identity,
             relay_sealed::relay_sealed_sign,
             computer_external::computer_external_sources,
@@ -6867,10 +7018,17 @@ pub fn run() {
             if let tauri::RunEvent::MenuEvent(ref menu) = event {
                 session_menu::dispatch(app_handle, &menu.id().0);
             }
+            // The quit command of macOS ends the app without an exit request.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    site_read::session::end_all(&state);
+                }
+            }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // Runs once for each of the two events; all of it can run twice.
             if app_ends(&event) {
+                if let Some(awake) = app_handle.try_state::<computer_executor::awake::Awake>() { awake.close(); }
                 if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.close(); }
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();

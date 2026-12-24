@@ -1,5 +1,5 @@
 // EK1-04 c: the desktop side of chat conversations (platform EK1-04 b, #813).
-// Behind a local flag, OFF: with it off nothing here runs and chat sends exactly
+// Behind a local flag or VITE_BRAAVO_CHAT_CONVERSATIONS=1 in the build, both OFF: with it off nothing here runs and chat sends exactly
 // the bodies it always did. The server issues the conversation id and owns the
 // total; the desktop only echoes the id and shows what the server returns.
 
@@ -9,6 +9,7 @@ export interface FlagStorage { getItem(key: string): string | null }
 
 /** Only the literal "1" turns it on. Missing or unreadable storage = off. */
 export function isChatConversationsEnabled(storage?: FlagStorage): boolean {
+  if (import.meta.env.VITE_BRAAVO_CHAT_CONVERSATIONS === "1") return true;
   try { return (storage ?? (globalThis.localStorage as FlagStorage | undefined))?.getItem(CHAT_CONVERSATIONS_FLAG_KEY) === "1"; } catch { return false; }
 }
 

@@ -13,8 +13,10 @@ use key::Owner;
 mod sleep;
 mod whole_path;
 
+/// The entries; true for a store that is not a safe one; true while it keeps what it should delete;
+/// true while the first read of a key marked as not enrolled will get no answer.
 #[derive(Default)]
-struct Store(Mutex<BTreeMap<String, String>>, bool);
+struct Store(Mutex<BTreeMap<String, String>>, bool, AtomicBool, AtomicBool);
 #[cfg(test)]
 impl crate::SecretBackend for Store {
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
@@ -22,9 +24,16 @@ impl crate::SecretBackend for Store {
         Ok(())
     }
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        Ok(lock(&self.0).get(account).cloned())
+        let kept = lock(&self.0).get(account).cloned();
+        if kept.as_ref().is_some_and(|k| k.contains(r#""enrolled":false"#)) && self.3.swap(false, SeqCst) {
+            return Err("locked".into());
+        }
+        Ok(kept)
     }
     fn delete(&self, account: &str) -> Result<(), String> {
+        if self.2.load(SeqCst) {
+            return Err("locked".into());
+        }
         lock(&self.0).remove(account);
         Ok(())
     }
@@ -102,14 +111,26 @@ struct Book {
     answers: Vec<Option<bool>>,
     /// How often this screen was told that the phone has the picture.
     told: u32,
+    /// The code the server wants for a new computer: none, or empty until one was e-mailed.
+    code: Option<String>,
+    /// How often whoever holds a copy of the key was told to read it again.
+    changed: u32,
 }
 
 struct Server {
+    /// The switch of EK1-06 in this build.
+    caller: AtomicBool,
+    /// The switch of ONY-15 in this build.
+    sealed: AtomicBool,
     key: TestKey,
     started: tokio::time::Instant,
     live: AtomicBool,
     phone: AtomicBool,
     book: Mutex<Book>,
+}
+
+fn digits(n: u32) -> String {
+    n.to_string().repeat(8)
 }
 
 fn owner() -> Owner {
@@ -133,6 +154,7 @@ impl Server {
         let mut all = vec![json!("braavo.executor"), json!(1), json!("ES256"), json!(op), json!("tenant_1"), json!("user_1"), json!(computer), json!(key_id)];
         all.extend_from_slice(fields);
         all.push(v["issuedAtMs"].clone());
+        all.extend(v.get("app").cloned()); // only an enrollment names it, as its last field
         let public: Vec<u8> = (0..public.len()).step_by(2).map(|i| u8::from_str_radix(&public[i..i + 2], 16).unwrap()).collect();
         let signature = URL_SAFE_NO_PAD.decode(v["signature"].as_str().unwrap()).unwrap();
         v["computerId"] == json!(computer) && v["keyId"] == json!(key_id) && (self.wall_ms() - 30_000..=self.wall_ms() + 5_000).contains(&v["issuedAtMs"].as_u64().unwrap())
@@ -160,8 +182,22 @@ impl Server {
                     b.enrolled = before;
                     return no;
                 }
+                if let Some(wanted) = &b.code {
+                    let sent = v.get("code").map(|c| c.as_str().unwrap());
+                    if sent != Some(wanted.as_str()) || wanted.is_empty() {
+                        b.enrolled = before;
+                        return (409, json!({ "error": if sent.is_none() { "code_required" } else { "code_invalid" } }));
+                    }
+                }
                 (201, json!({ "computerId": ids.0, "keyId": ids.1 }))
             }
+            "code" => match &mut b.code {
+                Some(code) => {
+                    *code = digits(7);
+                    (202, json!({ "expiresInSeconds": 600 }))
+                }
+                None => (404, Value::Null),
+            },
             "close" => match b.enrolled.take_if(|e| json!(e.0) == v["computerId"]) {
                 Some(_) => (200, Value::Null),
                 None => no,
@@ -224,6 +260,18 @@ impl Server {
                 b.settled = Some((v["outcome"].as_str().unwrap().to_owned(), v["resultHash"].as_str().unwrap().to_owned()));
                 (200, self.effect_row(b))
             }
+            "stalls" => {
+                let row = |id: String, open: bool| json!({ "effectId": id, "effectHash": "b".repeat(64), "abandonable": open, "since": "2026-12-21T11:59:30.000Z", "computerId": SESSION });
+                let ours = (b.settled.is_none() && !b.abandoned).then(|| row(EFFECT.into(), true));
+                (200, json!({ "truncated": false, "stalls": ours.into_iter().chain([row(RUN.into(), false)]).collect::<Vec<_>>() }))
+            }
+            "abandon" => {
+                if v["effectHash"] != json!("b".repeat(64)) || b.settled.is_some() || b.abandoned {
+                    return no;
+                }
+                b.abandoned = true;
+                (200, self.effect_row(b))
+            }
             _ => (200, self.effect_row(b)),
         }
     }
@@ -239,6 +287,7 @@ impl Port for Server {
             }
             let kind = match (method, route) {
                 ("POST", "/enroll") => "enroll",
+                ("POST", "/enroll/code") => "code",
                 ("GET", "/offers") => "offers",
                 ("POST", "/claims") => "claim",
                 ("POST", "/reports") => "report",
@@ -249,12 +298,21 @@ impl Port for Server {
                     "close"
                 }
                 ("GET", r) if r == format!("/effects/{EFFECT}") => "readback",
+                ("POST", r) if r == format!("/effects/{EFFECT}/abandon") => "abandon",
+                ("GET", "/stalls") => "stalls",
                 ("GET", r) if r == format!("/assignments/{ASSIGNMENT}/effect") => "fetch",
                 other => panic!("not in the contract: {other:?}"),
             };
             // The server's schemas are strict: exactly these fields.
             let want: &[&str] = match kind {
-                "enroll" => &["computerId", "issuedAtMs", "keyId", "publicKey", "signature"],
+                // The app is named exactly while the switch is on, a code only once the server wants one.
+                "enroll" => match (self.caller.load(SeqCst), v.get("code").is_some() && lock(&self.book).code.is_some()) {
+                    (false, false) => &["computerId", "issuedAtMs", "keyId", "publicKey", "signature"],
+                    (false, true) => &["code", "computerId", "issuedAtMs", "keyId", "publicKey", "signature"],
+                    (true, false) => &["app", "computerId", "issuedAtMs", "keyId", "publicKey", "signature"],
+                    (true, true) => &["app", "code", "computerId", "issuedAtMs", "keyId", "publicKey", "signature"],
+                },
+                "code" => &["computerId", "publicKey"],
                 "claim" => &["computerId", "connectionId", "issuedAtMs", "keyId", "runId", "signature", "stepId"],
                 "report" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "sequence", "signature"],
                 "power" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "signature", "v"],
@@ -263,6 +321,7 @@ impl Port for Server {
                 "offers" if v.get("runId").is_none() => &[], // the list for the start screen
                 "offers" => &["runId"],
                 "close" => &["computerId"],
+                "abandon" => &["effectHash"],
                 _ => &[],
             };
             let mut sent: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -353,6 +412,15 @@ impl Port for Server {
     fn seen(&self) {
         lock(&self.book).told += 1;
     }
+    fn caller(&self) -> bool {
+        self.caller.load(SeqCst)
+    }
+    fn uses_key(&self) -> bool {
+        self.caller() || self.sealed.load(SeqCst)
+    }
+    fn key_changed(&self) {
+        lock(&self.book).changed += 1;
+    }
     fn capture(&self, _app: &str) -> Result<Shown, &'static str> {
         lock(&self.book).capture.clone()
     }
@@ -406,10 +474,10 @@ impl Desk {
         let book = Book {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, slept: false, granted: false, consumed: None, yes: true,
             place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
-            op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0,
+            op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0, code: None, changed: 0,
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
-        let server = Server { key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
+        let server = Server { caller: AtomicBool::new(false), sealed: AtomicBool::new(false), key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
         Desk { server: Arc::new(server), state: Default::default(), store: Default::default(), dir: tempfile::tempdir().unwrap() }
     }
     async fn start(&self, chosen: Chosen) -> Result<Released, &'static str> {
@@ -517,7 +585,7 @@ fn the_computer_id_is_the_contracts() {
 fn a_key_is_kept_only_in_a_safe_store_and_enrolled_once_per_account() {
     run(|| async {
         let d = Desk::new();
-        let plain = Store(Default::default(), true);
+        let plain = Store(Default::default(), true, Default::default(), Default::default());
         assert!(key::enroll(&plain, &owner(), &*d.server).await.is_err());
         assert!(d.server.kinds().is_empty() && lock(&plain.0).is_empty());
 
@@ -1095,18 +1163,78 @@ fn the_commands_keep_their_order() {
         assert!(body.find("executor.now()").unwrap() < body.find("executor_start(").unwrap() && !body.contains("make_backend("));
     }
     for (from, to) in [("\nfn executor_start(", "\nfn computer_executor_stop("), ("\nasync fn computer_executor_recover(", "\nfn computer_effect_disarm("),
-        ("\nasync fn computer_executor_offers(", "\nasync fn computer_executor_forget("), ("\nasync fn computer_executor_forget(", "\nfn computer_executor_stop(")] {
+        ("\nasync fn computer_executor_offers(", "\nasync fn computer_executor_forget("), ("\nasync fn computer_executor_forget(", "\nstruct CallerView "),
+        ("\nasync fn computer_executor_connect(", "\nasync fn computer_executor_code("), ("\nasync fn computer_executor_code(", "\nfn computer_executor_stop(")] {
         let body = part(from, to);
         let pins = body.find("PINNED.is_empty()").unwrap();
         assert!(pins < body.find("make_backend(").unwrap() && pins < body.find("executor_port(").unwrap());
     }
+    // EK1-06: the switch opens only the way to this computer's own key, never a step. While it is off the
+    // settings learn that before a key is read, and a code never gets into the log.
+    assert_eq!(lib.matches("PINNED.is_empty() && !uses_key(&app)").count(), 3);
+    for (from, to) in [("\nfn executor_start(", "\n}\n"), ("\nasync fn computer_executor_offers(", "\n}\n"), ("\nasync fn computer_executor_recover(", "\n}\n")] {
+        assert!(!part(from, to).contains("proves_caller") && !part(from, to).contains("uses_key"), "{from}");
+    }
+    let view = part("\nasync fn computer_executor_caller(", "\n}\n");
+    assert!(view.find("if !proves_caller(&app) { return Ok(None); }").unwrap() < view.find("make_backend(").unwrap());
+    let connect = part("\nasync fn computer_executor_connect(", "\n}\n");
+    assert_eq!((connect.matches("code").count(), connect.matches("code.as_deref()").count()), (2, 1));
     // Nothing is sent or removed before the native answer.
-    let forget = part("\nasync fn computer_executor_forget(", "\nfn computer_executor_stop(");
+    assert!(connect.find("native_confirm(").unwrap() < connect.find("executor.connect(").unwrap() && connect.contains(".await { return Ok(false); }"));
+    // The real port knows every switch; its default would refuse a yes in a build with Companion's alone,
+    // and a yes to a site would connect the computer without its own question.
+    assert!(lib.contains("fn uses_key(&self) -> bool {\n        uses_key(&self.app)") && lib.contains("proves_caller(app) || relay_sealed::on() || site_read::ENABLED"));
+    // Companion reads the key and never makes one: its page has to go through that question.
+    let sealed = include_str!("../relay_sealed.rs");
+    assert!(!sealed.contains(concat!("key::", "enroll(")) && !sealed.contains("enroll_with") && !sealed.contains(".identity("));
+    let forget = part("\nasync fn computer_executor_forget(", "\nstruct CallerView ");
     assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
+    let up = part("\nasync fn computer_effect_give_up(", "\n}\n");
+    assert!(up.find("PINNED.is_empty()").unwrap() < up.find("make_backend(").unwrap());
+    // A Stop takes the open question away and also ends a yes that came with it.
+    assert!(up.find("executor.now();").unwrap() < up.find("make_backend(").unwrap());
+    let asked = up.find("while_wanted(native_confirm_while(&app, &window, &question), || executor.now() == since).await").unwrap();
+    assert!(up.find("computer_executor::stuck(").unwrap() < asked && asked < up.find("computer_executor::give_up(").unwrap());
+    assert_eq!((up.matches("native_confirm").count(), up.matches("Some(true) => {}").count()), (1, 1));
+    // The plugin's sheet would stay on the screen; this one closes with its future.
+    assert!(part("\nasync fn native_confirm_while(", "\n}\n").contains("#[cfg(target_os = \"macos\")]\n    { confirm_outside("));
+    assert!(part("\nasync fn confirm_outside(", "\n}\n").contains("let _question = computer_external::question::show("));
+    // The pane's Stop and "Stop everything" reach that count also when no step runs.
+    assert!(part("\nfn computer_session_stop(", "\n}\n").contains("app.state::<computer_executor::ExecutorState>().stop();"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
     let at = |s: &str| apply.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(at("executor.begin(id, spend)") < at("native_action(") && at("computer_dispatch::outcome(") < at("executor.finish(&folder, &effect_id, s.outcome)"));
     assert!(part("\nstruct EffectInput {", "\n}").contains("#[serde(skip)]\n    dispatch:"));
+}
+
+#[test]
+fn only_a_named_effect_is_given_up_and_a_refusal_is_no_success() {
+    run(|| async {
+        let d = Desk::new();
+        let hash = "b".repeat(64);
+        for (effect, hash) in [("", hash.as_str()), ("../computers/x", &hash), (&EFFECT.replacen('3', "A", 1), &hash), (EFFECT, "b"), (EFFECT, &"B".repeat(64))] {
+            assert_eq!(give_up(&*d.server, effect, hash).await, Err("no such effect"), "{effect} {hash}");
+            assert_eq!(stuck(&*d.server, effect, hash).await.err(), Some("no such effect"));
+        }
+        d.server.live.store(false, SeqCst);
+        assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Err("not signed in"));
+        d.server.live.store(true, SeqCst);
+        assert_eq!(d.server.count("abandon") + d.server.count("stalls"), 0);
+        // The question names what the server lists, and there is none for anything else.
+        let s = stuck(&*d.server, EFFECT, &hash).await.unwrap().unwrap();
+        assert_eq!((s.since.as_str(), s.computer_id.as_str()), ("2026-12-21 11:59 UTC", SESSION));
+        assert!(stuck(&*d.server, EFFECT, &"a".repeat(64)).await.unwrap().is_none());
+        d.server.fault("stalls", Status(404));
+        assert_eq!(stuck(&*d.server, EFFECT, &hash).await.err(), Some("no answer"));
+        for fault in [Dropped, Status(500), Status(429), Status(401)] {
+            d.server.fault("abandon", fault);
+            assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Err("no answer"));
+        }
+        assert_eq!(give_up(&*d.server, EFFECT, &"a".repeat(64)).await, Ok(false));
+        assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Ok(true));
+        assert!(stuck(&*d.server, EFFECT, &hash).await.unwrap().is_none());
+        assert_eq!(give_up(&*d.server, EFFECT, &hash).await, Ok(false));
+    });
 }
 
 fn stored(d: &Desk) -> Option<Value> {
@@ -1117,6 +1245,172 @@ impl Desk {
     async fn forget(&self) -> Result<key::Forgotten, &'static str> {
         self.state.forget(&[self.server.key.pin()], &self.store, owner(), self.server.clone(), self.dir.path()).await
     }
+}
+
+impl Desk {
+    /// The user asks for it in the settings of a build without a pinned dispatch key.
+    async fn connect(&self, code: Option<&str>) -> Result<(), &'static str> {
+        self.state.connect(&[], &self.store, owner(), self.server.clone(), code).await
+    }
+    async fn send_code(&self) -> Result<(), &'static str> {
+        self.state.send_code(&[], &self.store, owner(), self.server.clone()).await
+    }
+    fn last(&self, kind: &str) -> Value {
+        lock(&self.server.book).calls.iter().rfind(|(k, _)| *k == kind).unwrap().1.clone()
+    }
+}
+
+#[test]
+fn the_switch_names_the_app_and_lets_the_user_connect_and_forget_here() {
+    run(|| async {
+        let d = Desk::new();
+        assert_eq!(d.connect(None).await, Err(dispatch::NO_PIN));
+        assert_eq!(d.send_code().await, Err(dispatch::NO_PIN));
+        assert!(d.server.kinds().is_empty() && stored(&d).is_none(), "off: nothing is read, made or sent");
+        d.server.caller.store(true, SeqCst);
+        assert_eq!(d.connect(None).await, Ok(())); // the server checked the signature with the app in it
+        assert_eq!(d.last("enroll")["app"], "desktop");
+        assert_eq!((d.server.count("enroll"), lock(&d.server.book).changed), (1, 1));
+        assert_eq!(d.connect(None).await, Ok(()));
+        assert_eq!(d.server.count("enroll"), 1, "connected already");
+        assert_eq!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Ok(key::Forgotten::Removed));
+        assert_eq!((lock(&d.server.book).changed, stored(&d)), (2, None));
+        // The switch opens nothing else.
+        assert_eq!(waiting(&[], &*d.server).await, Err(dispatch::NO_PIN));
+        assert_eq!(d.state.recover(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Err(dispatch::NO_PIN));
+        d.server.live.store(false, SeqCst);
+        assert_eq!(d.connect(None).await, Err("not signed in"));
+    });
+}
+
+#[test]
+fn the_same_key_waits_for_the_code_from_the_email() {
+    for switched in [false, true] {
+        run(|| async {
+            let d = Desk::new();
+            d.server.caller.store(switched, SeqCst);
+            lock(&d.server.book).code = Some(String::new());
+            // Only the server's switch may be on: then the first step asks for the code.
+            let ask = |code: Option<String>| {
+                let d = &d;
+                async move { key::enroll_with(&d.store, &owner(), &*d.server, code.as_deref()).await.map(|me| me.computer_id) }
+            };
+            assert_eq!(d.next().await.unwrap_err(), key::CODE_REQUIRED);
+            let first = d.last("enroll");
+            assert!(key::enrolled(&d.store, &owner()).unwrap().is_none(), "it signs nothing yet");
+            assert_eq!(key::send_code(&d.store, &owner(), &*d.server).await, Ok(()));
+            assert_eq!(d.last("code"), json!({ "computerId": first["computerId"], "publicKey": first["publicKey"] }));
+            wait(1_000).await;
+            // Not eight digits: not even sent.
+            for bad in [String::new(), digits(7)[1..].into(), "a".repeat(8), "٣".repeat(4)] {
+                assert_eq!(ask(Some(bad)).await.unwrap_err(), key::CODE_INVALID);
+            }
+            assert_eq!(d.server.count("enroll"), 1);
+            assert_eq!(ask(Some(digits(3))).await.unwrap_err(), key::CODE_INVALID);
+            assert_eq!(ask(Some(digits(7))).await.unwrap(), first["computerId"].as_str().unwrap());
+            let last = d.last("enroll");
+            assert_eq!((&last["publicKey"], &last["keyId"]), (&first["publicKey"], &first["keyId"]));
+            assert!(last["issuedAtMs"].as_u64() > first["issuedAtMs"].as_u64() && last["signature"] != first["signature"]);
+            assert_eq!((d.server.count("enroll"), d.server.count("close")), (3, 0));
+            assert!(!stored(&d).unwrap().to_string().contains(&digits(7)), "the code is not stored");
+        });
+    }
+}
+
+#[test]
+fn a_lost_reply_to_the_code_closes_the_key_and_the_code_goes_with_it() {
+    run(|| async {
+        let d = Desk::new();
+        d.server.caller.store(true, SeqCst);
+        lock(&d.server.book).code = Some(String::new());
+        assert_eq!(d.connect(None).await, Err(key::CODE_REQUIRED));
+        assert_eq!(d.send_code().await, Ok(()));
+        d.server.fault("enroll", Lost);
+        assert!(d.connect(Some(&digits(7))).await.is_err());
+        let doubtful = lock(&d.server.book).enrolled.clone().unwrap().0;
+        assert_eq!(d.send_code().await, Err(key::NO_CODE), "no key waits for one now");
+        // The code belonged to the key that is closed now: the new one is asked for its own.
+        assert_eq!(d.connect(Some(&digits(7))).await, Err(key::CODE_REQUIRED));
+        assert_eq!(d.server.count("close"), 1);
+        assert_ne!(d.last("enroll")["computerId"], doubtful);
+        assert!(d.last("enroll").get("code").is_none());
+        for (fault, why) in [(Status(429), key::TOO_OFTEN), (Status(409), key::NO_CODE), (Dropped, key::NO_CODE)] {
+            d.server.fault("code", fault);
+            assert_eq!(d.send_code().await, Err(why));
+        }
+        // Any other refusal is about the key itself: none is left.
+        d.server.fault("enroll", Status(409));
+        assert!(d.connect(Some(&digits(7))).await.is_err());
+        assert!(stored(&d).is_none());
+    });
+}
+
+/// ONY-15: turning Companion on never connects this computer; only the user's yes to the native question does.
+#[test]
+fn a_sealed_session_connects_nothing_by_itself() {
+    use crate::relay_sealed::computer;
+    for caller in [false, true] {
+        run(|| async {
+            let d = Desk::new();
+            d.server.caller.store(caller, SeqCst);
+            d.server.sealed.store(true, SeqCst);
+            assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+            assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.err(), Some(key::NOT_CONNECTED), "a yes to a site is none to this");
+            assert!(d.server.kinds().is_empty() && stored(&d).is_none(), "nothing is made or sent");
+            // A key that still waits for the code from the e-mail does not count either.
+            lock(&d.server.book).code = Some(String::new());
+            assert_eq!(d.connect(None).await, Err(key::CODE_REQUIRED));
+            assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+            assert_eq!(d.server.count("enroll"), 1);
+            assert_eq!(d.send_code().await, Ok(()));
+            assert_eq!(d.connect(Some(&digits(7))).await, Ok(()));
+            let me = key::enrolled(&d.store, &owner()).unwrap().unwrap();
+            let seen = serde_json::to_value(computer(&d.store, &owner()).unwrap()).unwrap();
+            assert_eq!(seen, json!({ "computerId": me.computer_id, "keyId": me.key_id, "publicKey": me.public_hex() }));
+            assert_eq!(d.last("enroll").get("app").is_some(), caller, "only the switch of EK1-06 names the app");
+            // The user can take it back, and the switch opens no step.
+            assert_eq!(waiting(&[], &*d.server).await, Err(dispatch::NO_PIN));
+            assert_eq!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Ok(key::Forgotten::Removed));
+            assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+        });
+    }
+}
+
+/// With the switch the key also proves the app's calls: only the question about that makes one.
+#[test]
+fn a_decision_made_here_connects_nothing_while_the_app_proves_its_calls() {
+    run(|| async {
+        let d = Desk::new();
+        d.server.caller.store(true, SeqCst);
+        assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.err(), Some(key::NOT_CONNECTED));
+        assert!(d.server.kinds().is_empty() && stored(&d).is_none());
+        assert_eq!(d.connect(None).await, Ok(()));
+        assert!(d.state.identity(&d.store, &owner(), &*d.server).await.is_ok());
+        assert_eq!(d.server.count("enroll"), 1);
+    });
+}
+
+/// BIL-03: the text is the platform's `decisionClientStatement`, byte for byte.
+#[test]
+fn a_decision_made_here_is_signed_with_the_enrolled_key_under_its_own_domain() {
+    run(|| async {
+        let d = Desk::new();
+        let me = d.state.identity(&d.store, &owner(), &*d.server).await.unwrap();
+        let hash = format!("v1:{}", "a".repeat(64));
+        let proof = me.decision_client("ap_1", &hash, 1_766_361_600_000).unwrap();
+        let text = format!(r#"["braavo.decision-client",1,"ES256","decide","{}","{}","ap_1","{hash}","APPROVED","desktop","{}","{}",1766361600000]"#, me.owner.tenant_id, me.owner.user_id, me.computer_id, me.key_id);
+        let public = lock(&d.server.book).enrolled.clone().unwrap().2;
+        let public: Vec<u8> = (0..public.len()).step_by(2).map(|i| u8::from_str_radix(&public[i..i + 2], 16).unwrap()).collect();
+        let signature = URL_SAFE_NO_PAD.decode(proof["signature"].as_str().unwrap()).unwrap();
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, &public).verify(text.as_bytes(), &signature).unwrap();
+        assert_eq!((&proof["channel"], &proof["computerId"], &proof["keyId"]), (&json!("desktop"), &json!(me.computer_id), &json!(me.key_id)));
+        assert_eq!(proof.as_object().unwrap().len(), 5);
+        // The same key the next time, and never beside a step that is in progress.
+        assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.unwrap().key_id, me.key_id);
+        assert_eq!(d.server.count("enroll"), 1);
+        let _turn = d.state.busy.try_lock().unwrap();
+        assert!(d.state.identity(&d.store, &owner(), &*d.server).await.is_err());
+    });
 }
 
 #[test]
@@ -1157,6 +1451,59 @@ fn a_key_the_server_did_not_confirm_is_never_used_again_and_can_be_finished_late
 }
 
 #[test]
+fn a_dead_key_whose_copy_stays_here_is_told_as_dead() {
+    run(|| async {
+        let d = Desk::new();
+        key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        d.store.2.store(true, SeqCst);
+        let (left, _) = key::forget(&d.store, &owner(), &*d.server).await.unwrap();
+        d.store.2.store(false, SeqCst);
+        assert_eq!(left, key::Forgotten::Unconfirmed, "no failure: a session that signs with it has to end");
+        assert!(stored(&d).is_some() && key::enrolled(&d.store, &owner()).unwrap().is_none());
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+    });
+}
+
+#[test]
+fn no_copy_in_memory_signs_on_when_the_store_did_not_confirm_the_mark() {
+    run(|| async {
+        let d = Desk::new();
+        key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        let before = lock(&d.server.book).changed;
+        d.store.3.store(true, SeqCst);
+        // The mark stands there all the same: that is no failure, a session that signs with the key has to end.
+        d.server.fault("close", Dropped);
+        assert_eq!(key::forget(&d.store, &owner(), &*d.server).await.unwrap().0, key::Forgotten::Unconfirmed);
+        let changed = lock(&d.server.book).changed;
+        assert_eq!(changed, before + 1);
+        assert!(!d.store.3.load(SeqCst) && key::enrolled(&d.store, &owner()).unwrap().is_none());
+        assert_eq!(key::unfinished(&d.store, &owner()), Ok(true));
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+        assert_eq!(key::unfinished(&d.store, &owner()), Ok(false));
+    });
+}
+
+#[test]
+fn no_copy_in_memory_signs_on_when_the_stored_key_is_damaged_or_gone() {
+    for (damaged, stays, told) in [(true, false, Some(key::Forgotten::Removed)), (true, true, None), (false, false, Some(key::Forgotten::Nothing))] {
+        run(|| async {
+            let d = Desk::new();
+            key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+            let before = lock(&d.server.book).changed;
+            if damaged {
+                lock(&d.store.0).values_mut().for_each(|v| *v = "{".into());
+            } else {
+                lock(&d.store.0).clear();
+            }
+            d.store.2.store(stays, SeqCst);
+            assert_eq!(key::forget(&d.store, &owner(), &*d.server).await.ok().map(|(left, _)| left), told);
+            let changed = lock(&d.server.book).changed;
+            assert_eq!(changed, before + 1);
+        });
+    }
+}
+
+#[test]
 fn a_crash_while_forgetting_leaves_no_usable_key() {
     run(|| async {
         let d = Desk::new();
@@ -1175,7 +1522,7 @@ fn a_crash_while_forgetting_leaves_no_usable_key() {
 fn a_store_that_does_not_answer_sends_nothing_and_a_damaged_key_can_go() {
     run(|| async {
         let d = Desk::new();
-        let plain = Store(Default::default(), true);
+        let plain = Store(Default::default(), true, Default::default(), Default::default());
         assert!(d.state.forget(&[d.server.key.pin()], &plain, owner(), d.server.clone(), d.dir.path()).await.is_err());
         assert!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await.is_err(), "off without a pinned key");
         assert!(d.server.kinds().is_empty());

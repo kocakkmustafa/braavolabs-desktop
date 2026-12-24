@@ -7,7 +7,8 @@
 //! - a screen that is locked, or a menu or another program that holds the keyboard or the pointer;
 //! - a picture without a compositor while another window lies on top: it would show that window;
 //! - a focus the accessibility tree does not name, and a password field (computer_atspi.rs);
-//! - a character the active keyboard layout does not have (computer_board.rs), and an input method;
+//! - a character the active keyboard layout does not have, or that the keyboard test input comes from has
+//!   on another key (computer_board.rs), and an input method;
 //! - a key or button the person holds, and Caps Lock;
 //! - the focus of an app that is not in front: there is no background mode.
 //!
@@ -16,12 +17,12 @@
 
 use super::{authorize_point, pick_window, ScreenRect, WindowInfo};
 use crate::computer_atspi as tree;
-use crate::computer_board::{Board, Kind, Press, Row, ALT, CONTROL, SHIFT};
+use crate::computer_board::{agreed, Board, Kind, Press, Row, ALT, CONTROL, SHIFT};
 use crate::computer_platform::{current_os, Os};
 use crate::computer_review::{Element, NO_KEY};
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::protocol::{composite, randr, res, screensaver, xkb, xproto::*, xtest};
+use x11rb::protocol::{composite, randr, res, screensaver, xinput, xkb, xproto::*, xtest};
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
@@ -328,13 +329,41 @@ impl X {
         }
     }
 
-    /// The keyboard as it is now.
-    fn board(&self) -> Option<Board> {
+    /// Every keyboard that writes into the same place as test input: the one test input comes from first.
+    /// None when the server does not name exactly one of those.
+    fn keyboards(&self) -> Option<Vec<u16>> {
+        xinput::xi_query_version(&self.c, 2, 0).ok()?.reply().ok()?;
+        let mark = self.atom("XTEST Device")?;
+        let marked = |id: u16| -> Option<bool> {
+            let value = xinput::xi_get_property(&self.c, id, false, mark, u32::from(AtomEnum::ANY), 0, 1).ok()?.reply().ok()?;
+            Some(matches!(value.items, xinput::XIGetPropertyItems::Data8(v) if v.first() == Some(&1)))
+        };
+        // 0: all devices.
+        let mut all = xinput::xi_query_device(&self.c, 0u16).ok()?.reply().ok()?.infos;
+        all.retain(|d| d.enabled && d.type_ == xinput::DeviceType::SLAVE_KEYBOARD);
+        let mut found = Vec::new();
+        for device in &all {
+            if marked(device.deviceid)? {
+                found.push((device.deviceid, device.attachment));
+            }
+        }
+        let [(test, whole)] = found[..] else { return None };
+        let others = all.iter().filter(|d| d.attachment == whole && d.deviceid != test).map(|d| d.deviceid);
+        Some(std::iter::once(test).chain(others).collect())
+    }
+    /// The layout as it is now, and the one of every keyboard. Each has a layout of its own, and the server
+    /// takes over the one of the keyboard that gave the last key: with a key sent here that is the one of
+    /// the test keyboard, and with a key of the person it can be theirs again before the app has read ours.
+    fn boards(&self) -> Option<Vec<Board>> {
         xkb::use_extension(&self.c, 1, 0).ok()?.reply().ok().filter(|r| r.supported)?;
         let core = u16::from(xkb::ID::USE_CORE_KBD);
+        // The active group and the locks stay those of the whole keyboard.
         let state = xkb::get_state(&self.c, core).ok()?.reply().ok()?;
+        std::iter::once(core).chain(self.keyboards()?).map(|of| self.board(of, &state)).collect()
+    }
+    fn board(&self, of: u16, state: &xkb::GetStateReply) -> Option<Board> {
         let want = xkb::MapPart::KEY_TYPES | xkb::MapPart::KEY_SYMS | xkb::MapPart::MODIFIER_MAP;
-        let map = xkb::get_map(&self.c, core, want, 0u16.into(), 0, 0, 0, 0, 0, 0, 0, 0, 0u16.into(), 0, 0, 0, 0, 0, 0).ok()?.reply().ok()?;
+        let map = xkb::get_map(&self.c, of, want, 0u16.into(), 0, 0, 0, 0, 0, 0, 0, 0, 0u16.into(), 0, 0, 0, 0, 0, 0).ok()?.reply().ok()?;
         let first = map.first_key_sym;
         let kinds = map.map.types_rtrn?.iter().map(|t| Kind { mods: bits(t.mods_mask), map: t.map.iter().map(|e| (e.active, bits(e.mods_mask), e.level)).collect() }).collect();
         let rows = map.map.syms_rtrn?.into_iter().zip(first..=u8::MAX).map(|(r, code)| Row { code, group_info: r.group_info, width: r.width, kinds: r.kt_index, syms: r.syms }).collect();
@@ -664,45 +693,91 @@ fn keys_of(board: &Board, c: char) -> Option<Press> {
     }
 }
 
-/// The window with the keyboard is noted before `current` judges it, and must be the same when the server
-/// is held. The field in it is not asked again there: the app cannot answer while the server is held.
+/// Why the rest of a text was refused. What went out before it is in the field, so it never says that nothing did.
+fn rest_refused(sent: bool, why: &str) -> String {
+    if !sent {
+        return why.to_string();
+    }
+    format!("{}{}", crate::computer_review::PART_SENT, why.trim_end_matches("; nothing was sent"))
+}
+
+/// An answer about the field that is older than this is not used.
+const FRESH: Duration = Duration::from_millis(250);
+
+/// Longer than this without the questions of the caller, and they are asked within a part too.
+const ASK_AGAIN: Duration = Duration::from_millis(500);
+
+/// The window and the field with the keyboard are noted before `current` judges them. The window must be the
+/// same when the server is held. The app cannot answer while it is, so the field is asked just before that,
+/// for every character: a focus that moves takes one character with it, not a whole part.
 pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let x = X::open().ok_or(BUSY)?;
     let front = x.front_of(app).ok_or(crate::computer_review::MOVED)?;
+    // A locked screen also takes the focus from the field: it is named first.
+    may_send(&x)?;
     // All of it or nothing: a text this keyboard cannot write is not begun.
-    let board = x.board().ok_or(NO_KEY)?;
-    if text.chars().any(|c| keys_of(&board, c).is_none()) {
+    let boards = x.boards().ok_or(NO_KEY)?;
+    if text.chars().any(|c| agreed(&boards, |b| keys_of(b, c)).is_none()) {
         return Err(NO_KEY.into());
     }
-    super::type_chunks(text, current, |part| {
-        x.alone(|| {
-            may_send(&x)?;
-            if x.front_of(app) != Some(front) {
-                return Err(crate::computer_review::MOVED.into());
+    let mut field = Some(tree::Watch::on(front.1)?);
+    let mut sent = false;
+    super::type_chunks(text, &current, |part| {
+        let mut asked = Instant::now();
+        // A tab or a line end may move the focus: the field after it is noted, and judged again.
+        let here = match &mut field {
+            Some(here) => here,
+            none => {
+                let here = none.insert(tree::Watch::on(front.1).map_err(|why| rest_refused(sent, why))?);
+                current()?;
+                here
             }
-            // The layout can change between two parts.
-            let board = x.board().ok_or(NO_KEY)?;
-            let part = if part == "\r\n" { "\n" } else { part };
-            let presses: Vec<Press> = part.chars().map(|c| keys_of(&board, c)).collect::<Option<_>>().ok_or(NO_KEY)?;
-            presses.iter().try_for_each(|p| x.press(p))
-        })?;
-        std::thread::sleep(Duration::from_millis(if part.chars().any(char::is_control) { 60 } else { 12 }));
+        };
+        let part = if part == "\r\n" { "\n" } else { part };
+        for c in part.chars() {
+            if asked.elapsed() > ASK_AGAIN {
+                current()?;
+                asked = Instant::now();
+            }
+            here.still().map_err(|why| rest_refused(sent, why))?;
+            let answered = Instant::now();
+            x.alone(|| {
+                // Another program had the server meanwhile.
+                if answered.elapsed() > FRESH {
+                    return Err(BUSY.into());
+                }
+                may_send(&x)?;
+                if x.front_of(app) != Some(front) {
+                    return Err(crate::computer_review::MOVED.into());
+                }
+                // The layout can change between two characters.
+                x.press(&agreed(&x.boards().ok_or(NO_KEY)?, |b| keys_of(b, c)).ok_or(NO_KEY)?)
+            })
+            .map_err(|why| rest_refused(sent, &why))?;
+            sent = true;
+            std::thread::sleep(Duration::from_millis(if c.is_control() { 60 } else { 12 }));
+        }
+        if part.chars().any(char::is_control) {
+            field = None;
+        } else if let Some(here) = &mut field {
+            here.next_part();
+        }
         Ok(())
     })
 }
 
 /// Whether the layout that is active now has the keys of an approved combination.
 pub fn has_keys(wanted: &crate::computer_keys::Wanted) -> bool {
-    X::open().and_then(|x| x.board()).is_some_and(|board| keys_for(&board, wanted).is_some())
+    X::open().and_then(|x| x.boards()).is_some_and(|boards| keys_for(&boards, wanted).is_some())
 }
 
-fn keys_for(board: &Board, wanted: &crate::computer_keys::Wanted) -> Option<Press> {
+fn keys_for(boards: &[Board], wanted: &crate::computer_keys::Wanted) -> Option<Press> {
     use crate::computer_keys::Name;
     let mods = [(wanted.ctrl, CONTROL), (wanted.alt, ALT), (wanted.shift, SHIFT)].iter().filter(|(on, _)| *on).fold(0, |all, (_, bit)| all | bit);
-    match wanted.key {
+    agreed(boards, |board| match wanted.key {
         Name::Sym(sym) => board.combination(mods, |s| s == sym),
         Name::Char(c) => board.combination(mods, |s| !(0xff80..=0xffb9).contains(&s) && character(s) == Some(c)),
-    }
+    })
 }
 
 pub fn key(app: &str, wanted: &crate::computer_keys::Wanted, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
@@ -715,7 +790,7 @@ pub fn key(app: &str, wanted: &crate::computer_keys::Wanted, current: impl Fn() 
             return Err(crate::computer_review::MOVED.into());
         }
         // The layout can have changed since the combination was looked up.
-        x.press(&keys_for(&x.board().ok_or(NO_KEY)?, wanted).ok_or(NO_KEY)?)
+        x.press(&keys_for(&x.boards().ok_or(NO_KEY)?, wanted).ok_or(NO_KEY)?)
     })
 }
 

@@ -4,27 +4,23 @@
 //! the text that is signed.
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
-use crate::computer_executor::key::{self, Identity};
-use crate::{config_dir, executor_port, make_backend, MAIN_WINDOW_LABEL};
+use crate::computer_executor::key::{self, Identity, Owner};
+use crate::{config_dir, executor_port, make_backend, SecretBackend, MAIN_WINDOW_LABEL};
 
-fn on() -> bool {
+pub(crate) fn on() -> bool {
     option_env!("BRAAVO_SEALED_RELAY") == Some("1")
 }
 const OFF: &str = "sealed companion sessions are not in this build";
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Computer {
     computer_id: String,
     key_id: String,
     public_key: String,
 }
-
-/// One key at a time: two starts at once must not enroll two keys.
-#[derive(Default)]
-pub struct SealedState(tokio::sync::Mutex<()>);
 
 /// The contract's agreement statement (platform docs/relay-sealed-envelope.md) for this computer's
 /// own key id, or None when a part could not be one of the relay's.
@@ -38,17 +34,22 @@ fn statement(me: &Identity, session: &str, agreement: &str, epoch: u64) -> Optio
     Some(format!("braavo.relay.agreement.v1\nexecutor.{}.{}\n{agreement}\n{session}\n{epoch}", me.computer_id, me.key_id))
 }
 
-/// The enrolled identity of the signed-in account; a first use enrolls it.
+/// The connected computer of this account. It makes no key and sends nothing: only the native question of
+/// `computer_executor_connect` connects a computer.
+pub(crate) fn computer(backend: &dyn SecretBackend, owner: &Owner) -> Result<Computer, &'static str> {
+    let me = key::enrolled(backend, owner)?.ok_or(key::NOT_CONNECTED)?;
+    Ok(Computer { public_key: me.public_hex(), computer_id: me.computer_id, key_id: me.key_id })
+}
+
+/// The identity of the signed-in account on this computer, or `NOT_CONNECTED`.
 #[tauri::command]
-pub async fn relay_sealed_identity(app: AppHandle, window: tauri::WebviewWindow, one: State<'_, SealedState>) -> Result<Computer, String> {
+pub async fn relay_sealed_identity(app: AppHandle, window: tauri::WebviewWindow) -> Result<Computer, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     if !on() { return Err(OFF.into()); }
-    let _one = one.0.lock().await;
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
-    let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
-    let me = key::enroll(backend.as_ref(), &owner, &*port).await.map_err(String::from)?;
-    Ok(Computer { public_key: me.public_hex(), computer_id: me.computer_id, key_id: me.key_id })
+    let (owner, _) = executor_port(&app, &dir, backend.as_ref(), None)?;
+    computer(backend.as_ref(), &owner).map_err(String::from)
 }
 
 /// Bind an agreement key of one session to this computer. `computer_id` is the one the session was

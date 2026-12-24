@@ -11,7 +11,7 @@ import { apiFetch, captureSession, isCurrentSession, type RequestOpts } from "./
 import type { Config } from "./config";
 import { listTrustedSites, type SiteReadHost, siteReader } from "./site-read";
 import { createSiteReadHost, type SiteTrustTransport } from "./site-read-host";
-import { type CurrentBinding, nativeSiteReadPorts } from "./site-read-native";
+import { type CurrentBinding, nativeSiteReadPorts, type SiteGrant } from "./site-read-native";
 
 type Target = Parameters<SiteReadHost["checkAndRead"]>[0];
 type What = Target["what"];
@@ -117,13 +117,14 @@ export function sitePermissionsClient(deps: {
   cfg: Config;
   /** The signed-in person. An answer about anyone else is refused. */
   user: { tenantId: string; userId: string };
-  context: SiteContext;
+  /** The run to ask for and to read under. Without it permissions can only be listed and ended. */
+  context?: SiteContext;
   /**
-   * Sends a phone question to `/request`. The pairing handle and the phone of
-   * this computer are held natively, never in the webview, so this port adds
-   * both. Without it a phone question is not asked.
+   * `/request` and `/claim` as the native process sends them (`nativeSiteQuestions`): only it holds
+   * the phone and the pairing handle, only what it asked can be decided on this computer, and only an
+   * answer it took itself lets it read once. Without it a phone question is not asked.
    */
-  phoneRequest?: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+  native?: { ask(question: Record<string, unknown>): Promise<unknown>; claim(decisionId: string): Promise<unknown> };
   request?: Pick<RequestOpts, "fetchImpl" | "save">;
   pollMs?: number;
 }) {
@@ -133,6 +134,8 @@ export function sitePermissionsClient(deps: {
   // It holds only under the principal it was asked for (the server takes no answer under another one).
   const once = new Map<string, Asked & { origin: string; who: string; state: "asked" | "granted" | "over" }>();
   let grants = new Map<string, Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> }>();
+  // When the question about it ends. Until then a lost answer is asked for again.
+  const deadline = new Map<string, number>();
   // Rises with every revoke: an answer given before it is not used after it.
   let revokes = 0;
   // Revokes the server did not confirm. Nothing saved is used before they are done.
@@ -147,15 +150,23 @@ export function sitePermissionsClient(deps: {
     return schema.parse(reply);
   }
 
+  /** The same rules as `post` for an answer that came through the native process. */
+  async function own<T>(schema: z.ZodType<T>, call: () => Promise<unknown> | undefined): Promise<T> {
+    if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
+    const reply = await call();
+    if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
+    return schema.parse(reply);
+  }
+
   /** Every page, or an error: a part of the list must not look like all of it. */
   async function list(signal?: AbortSignal) {
     const entries: Entry[] = [];
     let who: z.infer<typeof principal> | null = null;
     let after: string | undefined;
     for (let n = 0; n < MAX_PAGES; n++) {
-      const got = await post(page, "/list", { context, ...(after ? { after } : {}) }, signal);
+      const got = await post(page, "/list", { ...(context ? { context } : {}), ...(after ? { after } : {}) }, signal);
       if (got.principal && (got.principal.tenantId !== user.tenantId || got.principal.userId !== user.userId ||
-          (Object.keys(context) as (keyof SiteContext)[]).some((k) => got.principal?.[k] !== context[k])))
+          !context || (Object.keys(context) as (keyof SiteContext)[]).some((k) => got.principal?.[k] !== context[k])))
         throw new Error("Unexpected principal");
       // Revisions that moved between two pages do not make one list.
       if (n > 0 && JSON.stringify(got.principal) !== JSON.stringify(who)) throw new Error("List changed");
@@ -189,6 +200,13 @@ export function sitePermissionsClient(deps: {
     return !open || end(open.decisionId);
   }
 
+  /** Whether an entry holds for this run, role and policy as they are now. */
+  const holds = (who: z.infer<typeof principal> | null, e: Entry): e is Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> } =>
+    !!who && e.verified && !!e.check && e.companyId === who.companyId && e.agentId === who.agentId &&
+    (e.runId === null || e.runId === who.runId) && (e.duration === "always") === (e.runId === null) &&
+    e.check.planVersion === who.planVersion && e.check.role === who.role &&
+    e.check.authorizationRevision === who.authorizationRevision && e.check.policyRevision === who.policyRevision;
+
   /** The permissions that hold for this run right now, bound to the principal. */
   async function usable(signal?: AbortSignal) {
     if (unchecked.length) await settle(unchecked);
@@ -199,14 +217,7 @@ export function sitePermissionsClient(deps: {
     if (at !== revokes) throw new Error("Revoked meanwhile");
     const who = got.principal;
     const next: typeof grants = new Map();
-    for (const e of got.entries) {
-      if (!who || !e.verified || !e.check || e.companyId !== who.companyId || e.agentId !== who.agentId ||
-          (e.runId !== null && e.runId !== who.runId) || (e.duration === "always") !== (e.runId === null) ||
-          e.check.planVersion !== who.planVersion || e.check.role !== who.role ||
-          e.check.authorizationRevision !== who.authorizationRevision || e.check.policyRevision !== who.policyRevision)
-        continue;
-      next.set(e.decisionId, { ...e, check: e.check });
-    }
+    for (const e of got.entries) if (holds(who, e)) next.set(e.decisionId, e);
     grants = next;
     return { principal: who, entries: got.entries };
   }
@@ -214,11 +225,22 @@ export function sitePermissionsClient(deps: {
   const bind = (who: z.infer<typeof principal>, g: { decisionId: string; origin: string; expiresAt: number }, actionHash: string, what: What) =>
     ({ ...who, decisionId: g.decisionId, actionHash, toolName: "browser.read" as const, origin: g.origin, expiresAt: g.expiresAt, what });
 
-  /** Waits for the person's answer. "claimed" is said once per question. */
+  /**
+   * Waits for the person's answer. "claimed" is said once per question. A failed request does not end
+   * the wait before the question ends: the answer may still come, or was taken and its reply was lost.
+   */
   async function answer(decisionId: string, signal: AbortSignal) {
     for (;;) {
-      const { status } = await post(answered, "/claim", { decisionId }, signal);
-      if (status !== "pending") return status;
+      signal.throwIfAborted();
+      try {
+        const { status } = deps.native
+          ? await own(answered, () => deps.native?.claim(decisionId))
+          : await post(answered, "/claim", { decisionId }, signal);
+        if (status !== "pending") return status;
+      } catch (e) {
+        const final = !isCurrentSession(cfg, session) || String(e).includes("not asked here");
+        if (final || signal.aborted || Date.now() >= (deadline.get(decisionId) ?? 0)) throw e;
+      }
       await pause(deps.pollMs ?? POLL_MS, signal);
     }
   }
@@ -264,7 +286,11 @@ export function sitePermissionsClient(deps: {
     const single = once.get(decisionId);
     if (single) {
       const who = (await list(signal)).principal;
-      if (!who || JSON.stringify(who) !== single.who) throw new Error("No permission");
+      if (!who || JSON.stringify(who) !== single.who) {
+        // Role, policy or plan moved on: it never holds again. No principal at all can be a pause.
+        if (who) single.state = "over";
+        throw new Error("No permission");
+      }
       return bind(who, single, single.actionHash, what);
     }
     const { principal: who } = await usable(signal);
@@ -280,14 +306,16 @@ export function sitePermissionsClient(deps: {
     /** Null: the server refused and nobody was asked. */
     async ask(question: SiteQuestion, signal?: AbortSignal): Promise<Asked | null> {
       const { origin, duration, surface } = question;
+      if (!context) throw new Error("No run");
       const body = { context, origin, duration, surface };
-      if (surface === "phone" && (!deps.phoneRequest || duration === "always")) return null;
+      if (surface === "phone" && (!deps.native || duration === "always")) return null;
       if (!isCurrentSession(cfg, session)) throw new Error("Session changed");
       // Read before asking: a change after this makes the answer unusable, never wider.
       const who = duration === "once" ? JSON.stringify((await list(signal)).principal) : "";
-      const reply = surface === "phone"
-        ? asked.parse(await deps.phoneRequest?.(body, signal))
+      const reply = deps.native
+        ? await own(asked, () => deps.native?.ask(body))
         : await post(asked, "/request", body, signal);
+      if (reply.asked) deadline.set(reply.asked.decisionId, reply.asked.expiresAt);
       if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, who, state: "asked" });
       return reply.asked;
     },
@@ -299,6 +327,8 @@ export function sitePermissionsClient(deps: {
       if (single) {
         if (single.state !== "asked") return false; // ended here meanwhile
         single.state = status === "claimed" ? "granted" : "over";
+        // The yes was taken, its reply was lost: it cannot be used, but it was no refusal.
+        if (status === "used") throw new Error("Answer lost");
         return status === "claimed";
       }
       if (status !== "used") return status === "claimed";
@@ -313,8 +343,23 @@ export function sitePermissionsClient(deps: {
         grants: [...grants.values()].map((g) => bind(who, g, g.check.actionHash, what)),
       };
     },
-    /** Everything the person can end, also what cannot be used by this run or not be verified. */
-    held: async () => (await list()).entries,
+    /** What the native check needs beside the target. Null for "once", which has no saved permission. */
+    grant(decisionId: string): SiteGrant | null {
+      const check = grants.get(decisionId)?.check;
+      if (!check) return null;
+      const { baseline, restriction, mode, costMicros, thresholdMicros } = check;
+      return { baseline, restriction, mode, costMicros, thresholdMicros };
+    },
+    /** Everything the person can end, also what cannot be used by this run or not be verified. `now`: it can be used. */
+    held: async () => {
+      const { principal: who, entries } = await list();
+      return entries.map((e) => ({ ...e, now: holds(who, e) }));
+    },
+    /** Whether a "once" was allowed and not used up by a read. */
+    unread(decisionId: string): boolean {
+      const single = once.get(decisionId);
+      return single?.state === "granted" && single.expiresAt > Date.now();
+    },
     /**
      * After a start: a revocation that is saved on this computer but that the
      * server never took. True when the server holds none of them any more.
@@ -323,6 +368,12 @@ export function sitePermissionsClient(deps: {
   };
 }
 export type SitePermissionsClient = ReturnType<typeof sitePermissionsClient>;
+
+/** `/request` and `/claim` through the native process (src-tauri/src/site_read/server.rs). */
+export const nativeSiteQuestions = (invoke: Invoke) => ({
+  ask: (question: Record<string, unknown>) => invoke("site_read_ask", { question }),
+  claim: (decisionId: string) => invoke("site_read_claim", { decisionId }),
+});
 
 /**
  * The parts joined: server transport, pinned document, saved revocations and
@@ -344,13 +395,21 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
   const revokesFinished = await compare().catch(() => false);
   const hostFor = async (binding: CurrentBinding) => {
     if (!compared) await compare();
-    return createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding)) });
+    return createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding, client.grant)) });
   };
   return {
     revokesFinished,
     ask: client.ask,
     claim: client.claim,
     held: client.held,
+    unread: client.unread,
+    /** The native question about something asked with `ask` for this computer. False: refused. */
+    decide: async (decisionId: string) => (await invoke("site_read_decide", { decisionId })) === true,
+    /** Everything the native process needs to check a saved permission itself. Rejects when it does not hold now. */
+    async target(decisionId: string) {
+      const now = await client.binding(decisionId, "dom")(new AbortController().signal);
+      return { ...now, grant: client.grant(decisionId) };
+    },
     /** The reader of one permission of this run. Rejects when it does not hold now. */
     async reader(decisionId: string, what: What) {
       const binding = client.binding(decisionId, what);

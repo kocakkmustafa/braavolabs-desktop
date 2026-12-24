@@ -763,9 +763,15 @@ pub fn read_findings(home: &Path, company_id: &str, role: &str) -> Result<Findin
 
 use tauri::{AppHandle, Manager, State};
 
-fn endpoint_for(app: &AppHandle) -> Result<Endpoint, String> {
+pub fn endpoint_for(app: &AppHandle) -> Result<Endpoint, String> {
     let home = app.path().home_dir().map_err(|_| ERR_NOT_RUNNING.to_string())?;
     read_endpoint(&daemon_dir(&home))
+}
+
+/// When the service that runs now was started, as it wrote it.
+pub fn running_since(app: &AppHandle) -> Option<String> {
+    let state = std::fs::read_to_string(daemon_dir(&app.path().home_dir().ok()?).join("state.json")).ok()?;
+    serde_json::from_str::<Value>(&state).ok()?.get("startedAt")?.as_str().map(str::to_string)
 }
 
 #[derive(Debug, Serialize)]

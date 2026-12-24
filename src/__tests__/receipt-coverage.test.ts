@@ -138,7 +138,7 @@ describe("runReceiptExtras", () => {
 describe("locales", () => {
   it("every locale has every key with its placeholders", () => {
     const keys = Object.keys(MESSAGES.en).filter(k => /^receipt\.(coverage|session|match)\./.test(k));
-    expect(keys.length).toBe(24);
+    expect(keys.length).toBe(28);
     for (const locale of LOCALES) for (const k of keys) {
       const m = (MESSAGES[locale] as Record<string, string>)[k];
       expect(m, `${locale} ${k}`).toBeTruthy();

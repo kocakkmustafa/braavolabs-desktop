@@ -73,6 +73,53 @@ describe("inbox panel", () => {
     panel.button("Approve").handlers.get("click")!(); await flush();
     expect(sent).toEqual([{ decision: "APPROVED", controlReview: review, reason: "It sends twice" }]);
   });
+  it("keeps the keyboard: on the same button over a redraw, on the next question after a decision, never on its button", async () => {
+    const host = stubDom();
+    let at: El | null = null;
+    const create = (document as any).createElement;
+    vi.stubGlobal("document", {
+      get activeElement() { return at; },
+      createElement: (tag: string) => { const e = create(tag); return Object.assign(e, { isConnected: true, focus() { at = e; } }); },
+    });
+    let left: unknown[] = [A, { ...A, id: "a2", description: "Pay the bill" }];
+    let refuse = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (init.method === "POST") { if (refuse) throw new TypeError("offline"); left = left.slice(1); return res(200, {}); }
+      return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : left);
+    }));
+    const h = mountInbox(host as any, cfg(), t);
+    h.open(); await flush();
+    const panel = host.children[0];
+    const approve = () => panel.button("Approve");
+    const press = async () => { approve().handlers.get("click")!(); at = null; await flush(); }; // an engine that drops the focus of a disabled button
+    const now = () => at as El | null;
+    const first = approve();
+    at = first;
+    h.open(); await flush();
+    expect(now()).toBe(approve());
+    expect(now()).not.toBe(first); // drawn again
+    refuse = true;
+    const same = approve();
+    at = same;
+    await press();
+    expect(now()).toBe(same); // it can be tried again
+    refuse = false;
+    await press();
+    expect(now()?.textContent).toBe("Pay the bill"); // the next question, not its button
+    expect(now()?.tag).toBe("span");
+    const read = now();
+    h.open(); await flush(); // the next look at the server draws it again
+    expect(now()?.textContent).toBe("Pay the bill");
+    expect(now()).not.toBe(read);
+    at = approve();
+    await press();
+    expect(now()?.tag).toBe("h2"); // that was the last one
+    left = [A, { ...A, id: "a2" }];
+    h.open(); await flush();
+    at = panel.button(t("inbox.close"));
+    approve().handlers.get("click")!(); await flush();
+    expect(now()?.textContent).toBe(t("inbox.close")); // pressed without the keyboard: nothing is moved
+  });
   it("OTO-03: a Make retry says that today's scenario runs; a pause shows neither line nor field", async () => {
     for (const [action, shown] of [["RETRY", true], ["PAUSE", false]] as const) {
       const host = stubDom();

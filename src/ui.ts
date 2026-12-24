@@ -1,4 +1,4 @@
-import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
+import { sessionUsage, sessionLines, shownSum, usageId, chatUsage } from "./sessionUsage";
 import { sessionReceiptExtras } from "./receiptCoverage";
 import { executorLines, showExecutor } from "./executorProof";
 import { mountBuilder } from "./company-builder-ui";
@@ -13,6 +13,8 @@ import { mountService } from "./background-service";
 import { mountOwnerEnrollment } from "./owner-enrollment";
 import { agentInventory } from "./agent-inventory";
 import { mountSessionMenu } from "./session-menu";
+import { mountKeepAwake } from "./keep-awake";
+import { tauriListen } from "./computer-step-review";
 import { mountLocalAwake } from "./local-awake";
 import { mountLocalModels } from "./local-models";
 /**
@@ -27,11 +29,16 @@ import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
+import { mountCallerGrants } from "./caller-grants-view";
+import { wordsFor } from "./computer-words";
 import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
+import { isRunCostConsentEnabled } from "./run-cost-consent";
+import { askRunCostConsentModal } from "./run-cost-consent-ui";
+import { mountRunStart } from "./run-start";
 import { scopeStopEnabled } from "./scope-stop";
 import { mountScopeStop } from "./scope-stop-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
@@ -197,8 +204,10 @@ import { mountSetup, pairingSteps } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
 import { createBrowserPane } from "./browser-pane";
+import { openSitePermissionsPane } from "./site-permissions-pane";
 import { createComputerPane } from "./computer-pane";
-import { ltr } from "./bidi";
+import { readServerStalls, readStallNames } from "./computer-stalls";
+import { isolated, ltr } from "./bidi";
 
 /** How an approval was settled. `token` is present only when the resolver
  *  ALREADY minted one (companion approve) — the local click mints its own. */
@@ -1103,10 +1112,20 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const builder = mountBuilder(builderHost, t, { cfg, save: deps.persist },
     () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
     () => { void loadCompany(); });
+  // MAL-02: start a workflow after approving its cost limit (bv.flags.runCostConsent = "1"). Flag off: nothing is created.
+  if (cfg.token && isRunCostConsentEnabled()) builderHost.after(mountRunStart({ t, cfg, save: deps.persist,
+    alive: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner),
+    lease: () => { const epoch = stopEpoch; return () => !workspaceDisposed && !stopsRunning && epoch === stopEpoch && isCurrentSession(cfg, workspaceOwner); },
+    gate: (detail, live) => gateAction(deps, "server.dispatch", detail, live),
+    settle: (outcome, detail) => deps.gov.settle("server.dispatch", outcome, detail),
+    ask: (offer, live, note) => askRunCostConsentModal({ host: document.body, contain: containDialog, live }, offer, t, note),
+    company: () => companyInput.value.trim() }));
   // Plan 5.1: the Braavo browser (own Chromium profile, governed CDP); Tauri only.
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
   let browserPane: ReturnType<typeof createBrowserPane> | undefined;
   let computerPane: ReturnType<typeof createComputerPane> | undefined;
+  let sitesPane: ReturnType<typeof openSitePermissionsPane> = null;
+  let browserReset: (() => void) | undefined;
   if (tauriInvoke) {
     browserPane = createBrowserPane({
       stopping: () => stopsRunning > 0,
@@ -1114,11 +1133,22 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
     });
-    activeBrowserReset = browserPane.reset;
+    const resetBrowser = browserPane.reset;
+    browserReset = () => { resetBrowser(); sitesPane?.reset(); };
+    activeBrowserReset = browserReset;
     companyPane.append(browserPane.element);
+    // BIL-03: what an agent may read on which site. Off without its flag.
+    sitesPane = openSitePermissionsPane({
+      forgotten: () => keyForgotten(),
+      cfg, save: deps.persist, t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
+      addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
+    });
+    if (sitesPane) companyPane.append(sitesPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
-      t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      t, invoke: tauriInvoke, stopping: () => stopsRunning > 0, forgotten: () => keyForgotten(),
+      stalls: { locale: getLocale, read: readServerStalls(cfg, deps.persist), names: readStallNames(cfg, deps.persist) },
       readRun: (id, signal) => apiFetch("/runs/" + encodeURIComponent(id), { cfg, save: deps.persist, signal }),
       gate: (kind, detail, signal, takeOver) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && !signal?.aborted, signal, takeOver),
     });
@@ -1222,6 +1252,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   localModelInput.setAttribute("aria-label", t("chat.localModel"));
   localModelInput.style.display = "none";
   const localAwake = mountLocalAwake(t);
+  const keepAwake = mountKeepAwake(t, tauriInvoke, tauriListen, () => globalThis.localStorage, () => workspaceDisposed);
+  if (keepAwake) titlebar.insertBefore(keepAwake.chip, nowWrap);
   const localModels = mountLocalModels(t, localModelInput, () =>
     !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) && mode === "local" && !stopsRunning,
     undefined, tauriInvoke ? () => tauriInvoke("model_free_bytes") : undefined);
@@ -1566,6 +1598,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             dispatched ? "success" : "error", detail)).catch(() => auditFailed?.());
         }
       } : undefined,
+      jobCost: (offer, live) => {
+        const epoch = stopEpoch;
+        return askRunCostConsentModal({ host: document.body, contain: containDialog, live: () => live() && epoch === stopEpoch }, offer, t);
+      },
       onPairPhone: ownerPairingEnabled ? () => {
         if (workspaceDisposed || stopsRunning || !isCurrentSession(cfg, workspaceOwner)) return;
         showPage("companion");
@@ -1708,9 +1744,13 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const pairing = tauriInvoke && ownerPairingEnabled
     ? mountOwnerEnrollment(t, tauriInvoke, () => compBridge?.getSessionId() ?? null)
     : undefined;
+  // BIL-10: outside the computer pane too, a computer that is no Mac is not called one.
+  const hostWords = wordsFor(t, () => undefined);
   // ONY-15, OFF: with the switch of the build a session is sealed or it is not started.
   const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
-    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed) : undefined;
+    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed, hostWords, () => void stopCompanion()) : undefined;
+  // This computer's key was removed elsewhere on this page: a sealed session signs with it and has to end.
+  const keyForgotten = () => { if (sealedCompanion && !workspaceDisposed) void stopCompanion(); }; // the next page has its own session
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -1736,6 +1776,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (workspaceDisposed || compToggle.disabled || compBridge || startingCompanion) return;
     const owner = captureSession(cfg);
     const current = () => !workspaceDisposed && isCurrentSession(cfg, owner);
+    // A Stop while the computer is being connected ends this start: there is no bridge yet that it could stop.
+    const since = stopEpoch;
+    const wanted = () => current() && stopEpoch === since && stopsRunning === 0;
     let pending: RelayBridge | null = null;
     const stopRegistration = async () => {
       if (pending && (startingCompanion === pending || compBridge === pending)) await stopCompanion();
@@ -1743,8 +1786,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     compToggle.disabled = true;
     try {
       const plain = createRelayTransport(sealedCompanion ? { cfg, sealed: true } : { cfg });
-      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg) : plain;
+      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg, wanted) : plain;
       if (!current()) return;
+      if (transport === null || (sealedCompanion && !wanted())) { compStatus.textContent = t("settings.companionOff"); return; } // stopped, or not connected: its own lines say so
       let gap = false;
       const b = new RelayBridge(transport, {
         /**
@@ -1888,12 +1932,17 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const scopeStop = cfg.token && scopeStopEnabled()
     ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
+  // EK1-06: which model each app may use. Native code decides whether this build has it; until then it stays hidden.
+  const callerGrants = cfg.token && tauriInvoke
+    ? mountCallerGrants({ t: hostWords, cfg, invoke: tauriInvoke, forgotten: keyForgotten, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
     policyList,
     setRow(t("settings.killTitle"), t("settings.killSub"), killBtn),
     ...(scopeStop ? [scopeStop.root] : []),
     ...(scopeBudgets ? [scopeBudgets.root] : []),
+    ...(callerGrants ? [callerGrants.root] : []),
     ...(usageReports ? [usageReports.root] : []),
   );
 
@@ -1916,6 +1965,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     setRow(t("settings.reducedMotion"), t("settings.reducedMotionSub"), rmToggle),
     rmNotice,
   );
+  if (keepAwake) {
+    keepAwake.root.append(setRow(t("keepAwake.title"), t("keepAwake.note"), keepAwake.toggle), keepAwake.status, keepAwake.unsaved);
+    secAppearance.append(keepAwake.root);
+  }
   const sessionMenu = mountSessionMenu(t, tauriInvoke, () => workspaceDisposed);
   if (sessionMenu) {
     secAppearance.append(setRow(t("sessionMenu.title"), t("sessionMenu.note"), sessionMenu.button), sessionMenu.status);
@@ -1963,6 +2016,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
     if (settingsOpen && currentPage === "approvals") usageReports?.open(); else usageReports?.close();
     if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();
+    if (settingsOpen && currentPage === "approvals") callerGrants?.open(); else callerGrants?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
   };
@@ -2230,8 +2284,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const result = await apiFetch("/runs/" + id, { cfg, save: deps.persist, signal: controller.signal, raw: true });
         if (clearLocation !== reset || !current() || result.status !== 200) return;
         const view = sessionUsage(id, result.body);
-        const lines = sessionLines(view, getLocale());
-        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t), ...executorLines(result.body).map(k => t(k)));
+        const lines = sessionLines(view, getLocale(), t);
+        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t, undefined, !!shownSum(view)), ...executorLines(result.body).map(k => t(k)));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
       } catch { if (clearLocation === reset) reset(); }
     });
@@ -2245,11 +2299,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       const age = relativeAge(j.lastRunAt, now);
       meta.append(
         el("div", "company-name", j.name),
-        el(
-          "div",
-          "company-sub mono",
-          [j.schedule, age ? t("company.lastRun", { age }) : ""].filter(Boolean).join(" · "),
-        ),
+        scheduleLine(j.schedule, age ? t("company.lastRun", { age }) : ""),
       );
       if (j.serverDispatch && j.nextRunAt && Date.parse(j.nextRunAt) > now) {
         meta.append(el("div", "company-sub", scheduleDisclosure(getLocale())));
@@ -2619,14 +2669,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     scrollToEnd();
   };
   const daemonErrorText = (e: unknown): string => {
-    if (!(e instanceof DaemonError)) return t("chat.daemonFailed", { detail: redactSummary(String(e instanceof Error ? e.message : e)) });
+    if (!(e instanceof DaemonError)) return t("chat.daemonFailed", { detail: isolated(redactSummary(String(e instanceof Error ? e.message : e))) });
     switch (e.code) {
       case "busy": return t("chat.daemonBusy");
-      case "missing-key": return t("chat.daemonMissingKey", { detail: redactSummary(e.message) });
+      case "missing-key": return t("chat.daemonMissingKey", { detail: isolated(redactSummary(e.message)) });
       case "model-required": return t("chat.daemonModelRequired");
-      case "budget": return t("chat.daemonBudget", { detail: redactSummary(e.message) });
+      case "budget": return t("chat.daemonBudget", { detail: isolated(redactSummary(e.message)) });
       case "not-running": return t("chat.daemonOffline");
-      default: return t("chat.daemonFailed", { detail: redactSummary(e.message) });
+      default: return t("chat.daemonFailed", { detail: isolated(redactSummary(e.message)) });
     }
   };
 
@@ -2912,6 +2962,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       const state = answerMotion(answer);
       setRunMotion(state, t(state === "success" ? "chat.finalAnswer" : "chat.empty"));
     };
+    // MOB-05: only from here on does this answer count as work; the question to the person before it does not.
+    let awakeEnd: (() => void) | undefined;
+    const working = () => { awakeEnd ??= keepAwake?.begin(controller.signal); };
     const runThinkingRows: HTMLElement[] = [];
     const thinkingRow = (label: string | Text, state: MotionState = "thinking") => {
       const row = el("div", "thinking");
@@ -2967,6 +3020,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const conversationId = isChatConversationsEnabled() ? await chatConversation.ensure() : null;
         if (!ownsRun()) return;
         let raw;
+        working();
         try {
           const request = conversationId ? { prompt: wire, conversationId } : { prompt: wire };
           raw = await cascade(cfg, budgetCompany && runCompanyId ? { ...request, companyId: runCompanyId } : request, { signal: controller.signal });
@@ -2988,7 +3042,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
         if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
-        renderCascadeInspector(inspectorBody, view, t);
+        renderCascadeInspector(inspectorBody, view, t, !scroll.querySelector(".conv-row"));
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
@@ -3006,6 +3060,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         } else {
           const host = resolveOllamaHost();
           const thinking = thinkingRow(t("chat.localThinking"));
+          working();
           scroll.append(thinking);
           scrollToEnd();
           try {
@@ -3074,6 +3129,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             } else {
               const model = resolveDirectModel(provider, directModelInput.value.trim() || undefined);
               const thinking = thinkingRow(t("chat.directThinking", { provider }));
+              working();
               scroll.append(thinking);
               scrollToEnd();
               try {
@@ -3121,6 +3177,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         };
         compareOperation = { controller, cancel: async () => {},
           hardStop: async () => { hardStopped = true; return "unknown"; } };
+        working();
         const stub = await startCompare(cfg, { companyId: runCompanyId, query: wire,
           ...(runSelections !== undefined ? { selections: runSelections } : {}) }, { signal: controller.signal, retainAck: () => hardStopped });
         if (hardStopped) { await stopResearch(stub.id); return; }
@@ -3194,7 +3251,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           : resultMotion === "error" ? view.error || t("chat.empty") : t("app.tagline"));
         renderCompareAnswer(scroll, view, t);
         if (view.hasResult && view.status === "COMPLETED") renderStatusCard(scroll, t, "", seeDetails);
-        renderCompareInspector(inspectorBody, view, t);
+        renderCompareInspector(inspectorBody, view, t, !scroll.querySelector(".conv-row"));
         const succeeded = resultMotion === "success";
         recordRun(succeeded ? "assistant" : "error", succeeded
           ? view.finalAnswer || view.synthesis
@@ -3211,6 +3268,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       recordRun("error", msg);
       renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
     } finally {
+      awakeEnd?.();
       if (awakeChoice) localAwake?.clearPending(awakeChoice);
       // Voice chat: a turn that ended without an answer (error card, cancel) goes back to listening.
       if (voiceLive()) { voiceCurrent = 0; voiceChat?.turnEnded(); }
@@ -3338,12 +3396,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     releaseWriter?.();
     stopDispatch();
     if (activeDispatchStopper === stopDispatch) activeDispatchStopper = null;
-    if (activeBrowserReset === browserPane?.reset) activeBrowserReset = null;
+    if (activeBrowserReset === browserReset) activeBrowserReset = null;
     browserPane?.dispose();
+    sitesPane?.dispose();
     activeDaemonStopper = null;
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    callerGrants?.close();
+    keepAwake?.dispose();
     scopeStop?.close();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
@@ -4288,6 +4349,14 @@ function renderMcpSection(deps: UiDeps) {
   return Object.assign(sec, { dispose() { disposed = true; revision++; discovery++; } });
 }
 
+/** A cron pattern reads from left to right also in an Arabic row; the words after it do not. */
+function scheduleLine(pattern: string | null | undefined, rest: string): HTMLElement {
+  const line = el("div", "company-sub mono");
+  if (pattern) line.append(ltr(el("span", undefined, pattern)));
+  if (rest) line.append(el("span", undefined, pattern ? ` · ${rest}` : rest));
+  return line;
+}
+
 // ── inspector renderers (right) ─────────────────────────────────────────────
 function kv(k: string, v: string, escalated = false): HTMLElement {
   const row = el("div", "kv");
@@ -4295,7 +4364,9 @@ function kv(k: string, v: string, escalated = false): HTMLElement {
   return row;
 }
 
-function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator): void {
+/** `noTotal`: say that the total of the chat is not known. With chat conversations on, the chat itself gives the total,
+ *  and a line beside it that knows none would contradict it. */
+function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator, noTotal = true): void {
   body.innerHTML = "";
   body.append(
     kv(t("inspector.provider"), v.provider || "—"),
@@ -4304,7 +4375,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
     kv(t("inspector.confidence"), formatNumber(v.confidence, { maximumFractionDigits: 2 })),
     kv(t("inspector.escalated"), v.escalated === null ? t("common.unknown") : t(v.escalated ? "common.yes" : "common.no"), v.escalated === true),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
-    el("div", "company-sub", chatUsage(getLocale())),
+    ...(noTotal ? [el("div", "company-sub", chatUsage(getLocale()))] : []),
     kv(t("inspector.stoppedReason"), v.stoppedReason || "—"),
   );
   if (v.attempts.length) {
@@ -4319,7 +4390,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
   }
 }
 
-function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator): void {
+function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator, noTotal = true): void {
   body.innerHTML = "";
   if (!v.hasResult) {
     body.append(el("div", "inspector-empty", v.error || v.status));
@@ -4329,7 +4400,7 @@ function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator
     kv(t("chat.perModel"), formatNumber(v.perModel.length)),
     kv(t("chat.failed"), formatNumber(v.failed.length), v.failed.length > 0),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
-    el("div", "company-sub", chatUsage(getLocale())),
+    ...(noTotal ? [el("div", "company-sub", chatUsage(getLocale()))] : []),
     kv(t("chat.synthesis"), v.status !== "COMPLETED" ? v.status : t(v.synthesisParsed ? "chat.parsed" : "chat.raw"), v.status !== "COMPLETED" || !v.synthesisParsed),
   );
 }

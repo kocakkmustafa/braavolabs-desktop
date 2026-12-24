@@ -1,6 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::{SystemTime, UNIX_EPOCH};
 fn now() -> u64 {
     SystemTime::now()
@@ -11,9 +11,37 @@ fn now() -> u64 {
 thread_local! {
     static UNTIL:u64=now()+100000;
     static CHECKS:Cell<u32>=const{Cell::new(0)};
+    /// The answer of the cost-quote route; none = an older server without it.
+    static QUOTE:RefCell<Option<(u16,Value)>>=const{RefCell::new(None)};
+    static QUOTES:Cell<u32>=const{Cell::new(0)};
+    static REVIEWS:Cell<u32>=const{Cell::new(0)};
+}
+fn quote(upper: Value, valid_until: &str) -> Value {
+    let (status, enforced) = match upper.is_null() {
+        true => ("unbounded", Value::Null),
+        false => ("verified", json!("provider-spend-cap")),
+    };
+    json!({"version":"run-cost-quote.v1","pipelineId":"pipe_1","status":status,"upperBoundUsd":upper,
+        "taskBudgetUsd":upper,"enforcedBy":enforced,"unverifiedReasons":[],"quoteId":"f".repeat(64),
+        "validUntil":valid_until})
 }
 const REQUEST: &str = "f734562b-362c-41fb-84da-0123456789ab";
 fn responder(req: reqwest::Request) -> reqwest::Response {
+    if req.url().path() == "/api/v1/pipelines/pipe_1/cost-quote" {
+        CHECKS.with(|n| assert_eq!(n.get(), 1, "read before the person is asked"));
+        QUOTES.with(|n| n.set(n.get() + 1));
+        assert_eq!(req.method(), Method::POST);
+        assert_eq!(req.headers()["authorization"], "Bearer synthetic");
+        assert_eq!(req.body().unwrap().as_bytes().unwrap(), b"{}");
+        let (status, body) = QUOTE
+            .with(|q| q.borrow().clone())
+            .unwrap_or((404, json!({})));
+        return tauri::http::Response::builder()
+            .status(status)
+            .body(body.to_string())
+            .unwrap()
+            .into();
+    }
     if req.url().path() == "/api/v1/pipelines/pipe_1/paired-review" {
         CHECKS.with(|n| assert_eq!(n.get(), 2));
         assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
@@ -24,11 +52,16 @@ fn responder(req: reqwest::Request) -> reqwest::Response {
             "{:x}",
             Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes())
         );
-        assert_eq!(
-            body,
-            json!({"pairedStep":{"requestId":REQUEST,"surface":"desktop",
-            "relaySessionId":"relay_one","deviceId":"phone","keyId":"key","challengeHash":hash}})
-        );
+        REVIEWS.with(|n| n.set(n.get() + 1));
+        let mut expected = json!({"pairedStep":{"requestId":REQUEST,"surface":"desktop",
+            "relaySessionId":"relay_one","deviceId":"phone","keyId":"key","challengeHash":hash}});
+        if let Some((_, answer)) = QUOTE.with(|q| q.borrow().clone()) {
+            if answer["consentRequired"] == true {
+                expected["costConsent"] = json!({"quoteId":"f".repeat(64),
+                    "upperBoundUsd":answer["quote"]["upperBoundUsd"]});
+            }
+        }
+        assert_eq!(body, expected);
         return tauri::http::Response::builder().status(201).body(json!({
             "reviewOnly":true,"runId":format!("pr16_{REQUEST}"),"approvalId":format!("p16_{REQUEST}")
         }).to_string()).unwrap().into();
@@ -101,6 +134,9 @@ fn responder(req: reqwest::Request) -> reqwest::Response {
 }
 fn setup() -> (ApiState, std::path::PathBuf, MemBackend) {
     CHECKS.with(|n| n.set(0));
+    QUOTE.with(|q| *q.borrow_mut() = None);
+    QUOTES.with(|n| n.set(0));
+    REVIEWS.with(|n| n.set(0));
     let (mut state, dir, be) = fixture();
     state.owner_fake = Some(responder);
     let mut reg = request("register", BASE, "POST", "/relay/sessions");
@@ -405,6 +441,7 @@ fn verified_review_only_once_after_consent() {
                 json!({"op":"requestReview","pipeline":if mode=="path" {"../bad"} else {"pipe_1"}});
             let result = owner::enroll::step(&s, &d, &b, op(request.clone()), |message| {
                 assert!(message.contains("pipe_1") && message.contains("No execution"));
+                assert!(!message.contains("Cost limit"));
                 if mode == "stop" {
                     s.relay.reset(&s);
                 }
@@ -422,6 +459,130 @@ fn verified_review_only_once_after_consent() {
             assert!(call(&s, &d, &b, request).await.is_none());
             CHECKS.with(|n| assert_eq!(n.get(), if mode == "send" { 3 } else { 1 }));
         });
+    }
+}
+
+const FAR: &str = "2999-01-01T00:00:00.000Z";
+/// One request for a review against this answer of the cost-quote route:
+/// what the person was asked, and whether a review came back.
+fn reviewed(status: u16, answer: Value) -> (Option<String>, bool) {
+    let (s, d, b) = setup();
+    QUOTE.with(|q| *q.borrow_mut() = Some((status, answer)));
+    let asked = RefCell::new(None);
+    let mut done = false;
+    run(async {
+        review(&s, &d, &b).await;
+        call(&s, &d, &b, approve()).await.unwrap();
+        call(&s, &d, &b, json!({"op":"verify"})).await.unwrap();
+        let request = json!({"op":"requestReview","pipeline":"pipe_1"});
+        done = owner::enroll::step(&s, &d, &b, op(request.clone()), |message| {
+            *asked.borrow_mut() = Some(message);
+            std::future::ready(true)
+        })
+        .await
+        .is_some();
+        assert!(call(&s, &d, &b, request).await.is_none(), "one attempt");
+    });
+    QUOTES.with(|n| assert_eq!(n.get(), 1));
+    REVIEWS.with(|n| assert_eq!(n.get(), u32::from(done)));
+    (asked.into_inner(), done)
+}
+
+#[test]
+fn required_consent_shows_the_limit_and_sends_exactly_that_quote() {
+    let answer = |upper| json!({"quote":quote(upper, FAR),"consentRequired":true});
+    let (asked, done) = reviewed(200, answer(json!("5.000000")));
+    let asked = asked.unwrap();
+    assert!(done && asked.contains("\nCost limit you approve: USD 5.000000\n"));
+    let (asked, done) = reviewed(200, answer(Value::Null));
+    let asked = asked.unwrap();
+    assert!(done && asked.contains("\nCost limit you approve: unknown, not verified\n"));
+    assert!(!asked.contains("USD"), "unknown is never an amount");
+}
+
+#[test]
+fn without_the_server_switch_the_review_is_asked_as_before() {
+    let (asked, done) = reviewed(
+        200,
+        json!({"quote":quote(json!("5.000000"), FAR),"consentRequired":false}),
+    );
+    assert!(done && !asked.unwrap().contains("Cost limit"));
+    // Off and unreadable, or no quote right now: the review does not depend on it.
+    for (status, answer) in [
+        (200, json!({"consentRequired":false})),
+        (429, json!({})),
+        (500, json!({})),
+    ] {
+        let (asked, done) = reviewed(status, answer);
+        assert!(done && !asked.unwrap().contains("Cost limit"), "{status}");
+    }
+}
+
+#[test]
+fn an_unclear_offer_sends_no_review_and_a_wrong_clock_blocks_none() {
+    let good = json!({"quote":quote(json!("5.000000"), FAR),"consentRequired":true});
+    assert_eq!(reviewed(200, json!({})), (None, false));
+    let mut late = good;
+    late["quote"]["validUntil"] = json!("2020-01-01T00:00:00Z");
+    let (asked, done) = reviewed(200, late);
+    assert!(asked.is_some() && done); // the server decides about its own time
+}
+
+#[test]
+fn an_offer_ends_five_minutes_after_it_arrived() {
+    use owner::enroll::offer_ends_for_test as ended;
+    for until in ["2020-01-01T00:00:00Z", FAR] {
+        let answer = json!({"quote":quote(json!("5.000000"), until),"consentRequired":true});
+        assert!(!ended(&answer, "pipe_1", 290_000), "{until}");
+        assert!(ended(&answer, "pipe_1", 300_000), "{until}");
+    }
+}
+
+#[test]
+fn the_cost_offer_is_read_strictly() {
+    use owner::enroll::{offer_for_test as offer, utc_ms_for_test as utc_ms};
+    let good = json!({"quote":quote(json!("5.000000"), FAR),"consentRequired":true});
+    let consent = json!({"quoteId":"f".repeat(64),"upperBoundUsd":"5.000000"});
+    assert_eq!(offer(&good, "pipe_1"), Some(Some(consent)));
+    assert_eq!(offer(&good, "pipe_2"), None);
+    for (field, bad) in [
+        ("version", json!("run-cost-quote.v2")),
+        ("pipelineId", Value::Null),
+        ("planHash", json!("v1:a")),
+        ("status", json!("unbounded")),
+        ("upperBoundUsd", Value::Null),
+        ("upperBoundUsd", json!(5)),
+        ("upperBoundUsd", json!("5.00")),
+        ("taskBudgetUsd", json!("6.000000")),
+        ("enforcedBy", Value::Null),
+        ("unverifiedReasons", json!(["spend-cap-off"])),
+        ("quoteId", json!("F".repeat(64))),
+        ("validUntil", Value::Null),
+        ("validUntil", json!("2026-02-30T00:00:00Z")),
+    ] {
+        let mut answer = good.clone();
+        answer["quote"][field] = bad;
+        assert_eq!(offer(&answer, "pipe_1"), None, "{field}");
+    }
+    for field in ["upperBoundUsd", "taskBudgetUsd", "enforcedBy"] {
+        let mut answer = json!({"quote":quote(Value::Null, FAR),"consentRequired":true});
+        assert!(offer(&answer, "pipe_1").is_some());
+        answer["quote"].as_object_mut().unwrap().remove(field);
+        assert_eq!(offer(&answer, "pipe_1"), None, "missing {field}");
+    }
+    let mut unclear = good;
+    unclear["consentRequired"] = json!("yes");
+    assert_eq!(offer(&unclear, "pipe_1"), None);
+    assert_eq!(utc_ms("1970-01-02T00:00:00.5Z"), Some(86_400_500));
+    assert_eq!(utc_ms("2026-12-23T10:00:00.000Z"), Some(1_798_020_000_000));
+    for bad in [
+        "",
+        "2026-12-23",
+        "2026-12-23T10:00:00+02:00",
+        "2026-13-01T00:00:00Z",
+        "2026-12-23T24:00:00Z",
+    ] {
+        assert_eq!(utc_ms(bad), None, "{bad}");
     }
 }
 
@@ -535,6 +696,24 @@ fn an_execution_grant_is_asked_only_for_the_bound_phone_of_this_session() {
             tauri::http::Response::builder().status(200).body("{}".to_owned()).unwrap().into()
         });
         assert!(executor_revoke(&s, &d, &b, &at(0), "p16_1").await);
+        // BIL-03: a site question. The webview's words, plus the phone and the handle only native has.
+        let question = json!({"context":{"companyId":"c1","agentId":"a1","runId":"r1","planVersion":1},"origin":"https://app.example.com","duration":"task","surface":"phone"});
+        s.owner_fake = Some(|req| {
+            assert_eq!(req.url().as_str(), format!("{BASE}/site-permissions/v1/request"));
+            assert_eq!(req.headers()[HEADER].as_bytes(), "ab".repeat(32).as_bytes());
+            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+            let hash = format!("{:x}", Sha256::digest(format!("BRAAVO-PAIR|1|{}", "c".repeat(64)).as_bytes()));
+            assert_eq!(body["phone"], json!({"relaySessionId":"relay_one","host":"desktop","deviceId":"phone","keyId":"key","challengeHash":hash}));
+            assert_eq!((&body["origin"], &body["duration"], body.as_object().unwrap().len()), (&json!("https://app.example.com"), &json!("task"), 5));
+            tauri::http::Response::builder().status(200).body(r#"{"asked":null}"#.to_owned()).unwrap().into()
+        });
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(0), question.clone()).await, Ok(json!({"asked":null})));
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(500).body(String::new()).unwrap().into());
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(0), question.clone()).await, Err(false));
+        s.owner_fake = Some(|_| tauri::http::Response::builder().status(400).body(String::new()).unwrap().into());
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(0), question.clone()).await, Err(true));
+        s.owner_fake = Some(refused);
+        assert_eq!(site_ask_phone(&s, &d, &b, &at(1), question).await, Err(true));
         call(&s, &d, &b, json!({"op":"cancel"})).await;
         assert!(!executor_phone(&s, &at(0)), "the pairing ended");
     });

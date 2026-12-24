@@ -79,7 +79,8 @@ describe("the system the host names", () => {
 
   it.each([...LOCALES])("%s: no computer text speaks of a Mac on Windows or Linux", locale => {
     const t = wordsFor(makeT(locale), () => ({ os: "windows" }));
-    for (const key of keys.filter(k => !onlyMac.includes(k))) expect(t(key), key).not.toMatch(/mac/i);
+    // "macet" is Indonesian for "stuck" (BIL-01), not the name of a computer.
+    for (const key of keys.filter(k => !onlyMac.includes(k))) expect(t(key), key).not.toMatch(/mac(?!et\b)/i);
   });
 
   it("changes nothing on macOS, and nothing for a host that names no system", () => {

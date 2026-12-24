@@ -353,7 +353,7 @@ it("is open only while the Approvals page of the settings is shown (actual ui.ts
   const js = ts.transpileModule(ui.slice(at, ui.indexOf("const showPage =", at)), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const scopeBudgets = { open: vi.fn(), close: vi.fn() };
   const ctx: Record<string, unknown> = { scopeBudgets, hooks: { abort() {} }, settingsOpen: true, currentPage: "approvals",
-    teamRoom: undefined, profiles: undefined, library: undefined, service: undefined, update: undefined, usageReports: undefined, scopeStop: undefined };
+    teamRoom: undefined, profiles: undefined, library: undefined, service: undefined, update: undefined, usageReports: undefined, callerGrants: undefined, scopeStop: undefined };
   const sync = runInNewContext(js + ";syncUpdateAnnouncements", ctx) as () => void;
   sync();
   expect([scopeBudgets.open.mock.calls.length, scopeBudgets.close.mock.calls.length]).toEqual([1, 0]);

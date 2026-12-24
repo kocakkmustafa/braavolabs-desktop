@@ -118,6 +118,14 @@ impl Board {
     }
 }
 
+/// The keys `find` names, when every one of the keyboards gives the same ones. A test key can switch the
+/// server from the layout of one keyboard to that of another, and each of these must then mean the same.
+pub fn agreed(boards: &[Board], find: impl Fn(&Board) -> Option<Press>) -> Option<Press> {
+    let mut found = boards.iter().map(find);
+    let first = found.next()??;
+    found.all(|other| other.as_ref() == Some(&first)).then_some(first)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -166,6 +174,19 @@ pub(crate) mod tests {
         assert_eq!(tr.text(|s| s == 0xff0d), press(&[], 36), "a key with one layout serves both");
         assert_eq!(us.text(|s| s == 0xffb1), press(&[], 87), "Num Lock is on");
         assert_eq!(Board { locked: 0, ..us }.text(|s| s == 0xffb1), None);
+    }
+
+    #[test]
+    fn two_keyboards_must_give_the_same_keys() {
+        let both = [board(0), board(1)];
+        let a = |b: &Board| b.text(|s| s == 0x61);
+        assert_eq!(agreed(&both, a), press(&[], 38), "the same key on both");
+        assert_eq!(agreed(&both, |b| b.text(|s| s == 0x3b)), None, "only on the first");
+        assert_eq!(agreed(&both, |b| b.text(|s| s == 0x1ba)), None, "only on the second");
+        let mut moved = board(0);
+        moved.rows[0].code = 39;
+        assert_eq!(agreed(&[board(0), moved], a), None, "another key");
+        assert_eq!(agreed(&[], a), None, "no keyboard was read");
     }
 
     #[test]

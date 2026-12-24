@@ -1,3 +1,4 @@
+import { ltrText } from "./bidi";
 import { createLibraryFetch, hostHoldsCredentials } from "./host-api";
 import { advanceBuilder, type Draft, type Transport } from "./company-builder";
 import { getLocale, type Translator } from "./i18n";
@@ -57,7 +58,9 @@ export function mountBuilder(host: HTMLElement, t: Translator, transport: Transp
         add("h4", "company-name", pipeline.name + " · " + pipeline.trigger);
         const schedule = pipeline.schedulePreview;
         if (schedule) {
-          add("div", "company-name", [schedule.pattern, schedule.timeZone, t("builder.next"), schedule.nextFireLocal, schedule.nextFireAt].join(" · "));
+          // The pattern and the times read from left to right in every language.
+          const data = [ltrText(schedule.pattern), schedule.timeZone, t("builder.next"), ltrText(schedule.nextFireLocal), ltrText(schedule.nextFireAt)];
+          add("div", "company-name", data.join(" · "));
           add("p", "set-sub", scheduleDisclosure(getLocale()));
         }
         for (const step of [...pipeline.steps].sort((a, b) => a.order - b.order)) {
