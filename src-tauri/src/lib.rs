@@ -6690,6 +6690,9 @@ pub fn run() {
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
             if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); }
+            // MOB-05: a step never outlives the computer's sleep. Off without a pinned key, like every step.
+            #[cfg(target_os = "macos")]
+            if !computer_dispatch::PINNED.is_empty() { computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone()); }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
