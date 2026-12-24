@@ -250,6 +250,8 @@ fn profile(app: &Path, home: &Path, private: &[PathBuf], network: bool) -> Strin
         "(deny mach-task* mach-priv-task-port)".into(),
         "(allow mach-task* (target self))".into(),
         "(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))".into(),
+        // The service that tells Apple's own programs the same (pgrep), and one of them can take the app's place.
+        "(deny mach-lookup (global-name \"com.apple.sysmond\"))".into(),
         // Clipboard, keychain, and the user's own settings, which a system service would write to the real home.
         "(deny mach-lookup (global-name \"com.apple.pasteboard.1\") (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\") (global-name \"com.apple.secd\") (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.cfprefsd.agent\"))".into(),
         // Helpers that macOS starts for an app do not inherit this profile: a web view or a background

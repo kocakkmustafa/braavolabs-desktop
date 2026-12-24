@@ -288,6 +288,26 @@ fn it_learns_nothing_about_another_process() {
 }
 
 #[test]
+fn a_program_of_macos_in_its_place_tells_it_nothing_about_another_process() {
+    let other = neighbour();
+    // Outside the trial pgrep finds the neighbour by its arguments, so the question is a real one.
+    let found = Command::new("/usr/bin/pgrep").args(["-lf", &other.1]).output().unwrap();
+    assert!(String::from_utf8_lossy(&found.stdout).contains(&other.0.id().to_string()));
+    // The app ends at once and its folder with it, so the answer goes out through the open network.
+    let p = place();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    // Half of the word is in the question, the whole of it only in an answer.
+    let run = start(&p, &format!("exec 3<>/dev/tcp/127.0.0.1/{}; echo asking >&3; exec /usr/bin/pgrep -lf arg-{} >&3 2>&3", server.local_addr().unwrap().port(), &other.1[..16]), true, MINUTE, || true);
+    assert_eq!(run.ends(), End::Closed);
+    let (mut from, _) = server.accept().unwrap();
+    from.set_nonblocking(false).unwrap();
+    let mut said = String::new();
+    from.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("asking") && !said.contains(&other.1), "{said}");
+}
+
+#[test]
 fn a_local_socket_of_another_program_stays_closed() {
     // Also with the network on: behind such a socket can be Docker or an ssh agent.
     for network in [false, true] {
