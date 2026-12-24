@@ -4,7 +4,8 @@
 use super::*;
 use std::process::{Child, Command};
 
-/// Two fields one above the other: text, then a password. The title says what the text field holds.
+/// Two fields one above the other: text, then a password. The title says what the text field holds, and
+/// has a dot for every character in the other. A "!" in the text moves the focus to the password.
 const WINDOW: &str = r#"
 import gi
 gi.require_version("Gtk", "3.0")
@@ -13,7 +14,13 @@ w = Gtk.Window(title="live:")
 w.set_default_size(400, 200)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, homogeneous=True)
 text, hidden = Gtk.Entry(), Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
-text.connect("changed", lambda e: w.set_title("live:" + e.get_text()))
+def changed(e):
+    w.set_title("live:" + text.get_text() + "." * len(hidden.get_text()))
+    # As a form that goes on by itself: the rest of a text would land in the password field.
+    if e == text and e.get_text().endswith("!"):
+        hidden.grab_focus()
+text.connect("changed", changed)
+hidden.connect("changed", changed)
 box.add(text)
 box.add(hidden)
 for e in (text, hidden):
@@ -104,6 +111,24 @@ fn the_driver_works_on_a_real_x_server() {
     // The text field has the keyboard, and gets exactly the approved text.
     until("the text field", || (focused_secure() == Some(false)).then_some(()));
     assert!(matches!(focused_field(&window), Ok((Some(_), _, title)) if title == "live:"));
+    step("a second layout");
+    // The keyboard test input comes from has another layout than the one in use, as beside a second keyboard.
+    // No key was sent yet: after one, the server gives both the same.
+    let layout = |args: &[&str]| assert!(Command::new("setxkbmap").args(args).status().expect("setxkbmap").success());
+    let both = || X::open().and_then(|x| x.boards()).unwrap();
+    let same = |c: char| agreed(&both(), |b| keys_of(b, c)).is_some();
+    assert!(same(';') && same('a'));
+    let test_keyboard = X::open().unwrap().test_keyboard().unwrap().to_string();
+    layout(&["-device", &test_keyboard, "-layout", "tr"]);
+    until("two layouts", || (both().iter().all(|b| keys_of(b, ';').is_some()) && !same(';')).then_some(()));
+    assert_eq!(type_text(&app, "a;", || Ok(())), Err(NO_KEY.to_string()));
+    let slash = crate::computer_keys::wanted("ctrl+/").unwrap();
+    assert!(!has_keys(&slash));
+    assert_eq!(key(&app, &slash, || Ok(())), Err(NO_KEY.to_string()));
+    assert_eq!(window_title(window.id), "live:");
+    layout(&["-layout", "us"]);
+    until("one layout again", || same(';').then_some(()));
+
     step("typing");
     type_text(&app, "Az 09-_", || Ok(())).unwrap();
     until("the text", || (window_title(window.id) == "live:Az 09-_").then_some(()));
@@ -123,7 +148,7 @@ fn the_driver_works_on_a_real_x_server() {
 
     step("a held key");
     // A key the person holds stops the step too.
-    let board = other.board().unwrap();
+    let [board, _] = other.boards().unwrap();
     let shift = keys_of(&board, 'A').unwrap().held[0];
     other.fake(PRESS, shift, 0, 0).unwrap();
     assert_eq!(type_text(&app, "c", || Ok(())), Err(HELD.to_string()));
@@ -172,6 +197,15 @@ fn the_driver_works_on_a_real_x_server() {
         assert!(bring_forward(&app));
         until("the field in front", || front_app(&app));
     }
+
+    step("the focus moves while a text is typed");
+    // The "!" moves it to the password field. One character may be on its way; the rest is not sent.
+    let stopped = type_text(&app, "ab!cdefghijk", || Ok(()));
+    assert_eq!(stopped, Err(crate::computer_review::MOVED.to_string()));
+    std::thread::sleep(Duration::from_millis(300));
+    let title = window_title(window.id);
+    assert!(title == "live:ab!" || title == "live:ab!.", "{title}");
+    assert_eq!(focused_secure(), Some(true));
 
     step("a changed window");
     // What the last look says stops the input.
