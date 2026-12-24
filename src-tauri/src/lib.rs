@@ -94,6 +94,7 @@ mod computer_focus;
 mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
+mod computer_look; // BIL-02 with BIL-04: the agent's own look at a trial app; only the switch of the build opens it
 #[cfg(target_os = "linux")]
 mod computer_atspi; // BIL-10: the focused field of an app on a Linux desktop
 #[cfg(any(test, target_os = "linux"))]
@@ -5544,6 +5545,7 @@ fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: Stat
     let ended = state.retire();
     // The pane's Stop and "Stop everything" come here, also when no step runs: a waiting step and the question of a give-up end with it.
     app.state::<computer_executor::ExecutorState>().stop();
+    app.state::<computer_look::app::LookState>().end();
     #[cfg(target_os = "macos")]
     app.state::<computer_external::ExternalState>().close();
     if let (Some(s), Ok(mut gate)) = (ended, gov.0.lock()) {
@@ -6538,6 +6540,21 @@ impl computer_executor::Port for ExecutorPort {
     fn uses_key(&self) -> bool {
         uses_key(&self.app)
     }
+    #[cfg(target_os = "macos")]
+    fn sight<'a>(&'a self, ask: &'a computer_executor::LookAsk, follow: bool, wanted: &'a (dyn Fn() -> bool + Send + Sync)) -> computer_executor::Later<'a, computer_look::Sight> {
+        Box::pin(computer_look::app::sight(self, ask, follow, wanted))
+    }
+    #[cfg(target_os = "macos")]
+    fn may_follow(&self, ask: &computer_executor::LookAsk) -> bool {
+        computer_look::app::may_follow(self, ask)
+    }
+    #[cfg(target_os = "macos")]
+    fn still(&self, ask: &computer_executor::LookAsk) -> bool {
+        computer_look::app::still(self, ask)
+    }
+    fn keep(&self, ask: &computer_executor::LookAsk, look: &computer_look::Look) {
+        computer_look::app::keep(self, ask, look);
+    }
     fn key_changed(&self) {
         self.app.state::<api_proxy::ApiState>().caller.clear();
     }
@@ -6580,7 +6597,7 @@ async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, st
         let dir = config_dir(&app)?;
         let backend = make_backend(&dir);
         let (_, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
-        let offered = computer_executor::waiting(computer_dispatch::PINNED, &*port).await.map_err(String::from)?;
+        let offered = computer_executor::waiting(computer_dispatch::PINNED, &*port, false).await.map_err(String::from)?;
         if !offered.iter().any(|o| o.is(&step)) { return Err("this step is not offered to a computer".into()); }
     }
     let wanted = || outside.is_open(&call) && executor.now() == since && state.in_control(&control_id);
@@ -6645,13 +6662,13 @@ fn executor_start(app: &AppHandle, window: &tauri::WebviewWindow, state: &Comput
 
 /// The steps that wait for a computer, for the user to start one here.
 #[tauri::command]
-async fn computer_executor_offers(app: AppHandle, window: tauri::WebviewWindow) -> Result<Vec<computer_executor::Waiting>, String> {
+async fn computer_executor_offers(app: AppHandle, window: tauri::WebviewWindow, looks: Option<bool>) -> Result<Vec<computer_executor::Waiting>, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
     let backend = make_backend(&dir);
     let (_, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
-    computer_executor::waiting(computer_dispatch::PINNED, &*port).await.map_err(String::from)
+    computer_executor::waiting(computer_dispatch::PINNED, &*port, looks == Some(true) && computer_look::on()).await.map_err(String::from)
 }
 
 /// Forget this computer's key for the signed-in account. The question is native: a webview cannot
@@ -6666,12 +6683,17 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
     if !native_confirm(&app, Some(&window), native_presentation::message(&locale, native_presentation::FORGET)).await { return Ok(None); }
-    let out = executor.forget(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir).await;
+    let out = executor.forget(computer_dispatch::PINNED, backend.as_ref(), owner.clone(), port, &dir).await;
+    // What agents saw here goes with the computer, also when the server could not be told.
+    app.state::<computer_look::app::LookState>().end();
+    let looks_gone = out.is_err() || computer_look::kept::forget(&dir, &owner);
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match &out { Ok(left) => ("success", format!("{left:?}")), Err(e) => ("error", (*e).to_string()) };
         audit_append(&app, &mut gate, "computer.key.forget", "-", outcome, &note, ts.unwrap_or(0));
     }
-    out.map(Some).map_err(String::from)
+    let left = out?;
+    if !looks_gone { return Err("the pictures agents saw could not be deleted from this computer".into()); }
+    Ok(Some(left))
 }
 
 /// EK1-06: what the settings may know of this computer. It decides nothing.
@@ -6764,9 +6786,10 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
 }
 
 #[tauri::command]
-fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>) -> Result<(), String> {
+fn computer_executor_stop(window: tauri::WebviewWindow, executor: State<'_, computer_executor::ExecutorState>, looks: State<'_, computer_look::app::LookState>) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     executor.stop();
+    looks.end(); // the next picture needs a new yes
     Ok(())
 }
 
@@ -6870,7 +6893,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
-            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); }
+            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); std::thread::spawn(move || computer_look::kept::sweep(&dir, std::time::SystemTime::now())); }
             // MOB-05: a step never outlives the computer's sleep. Off without a pinned key, like every step.
             #[cfg(target_os = "macos")]
             if !computer_dispatch::PINNED.is_empty() { computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone()); }
@@ -6889,6 +6912,7 @@ pub fn run() {
         .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(computer_look::app::LookState::default()) // BIL-02 with BIL-04: the yes to an agent's looks, in memory only
         .manage(computer_executor::awake::Awake::default()) // MOB-05: holds nothing until the person turns the setting on
         .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
@@ -6961,6 +6985,10 @@ pub fn run() {
             computer_effect_apply,
             computer_executor_next,
             computer_executor_look,
+            computer_look::app::computer_executor_see,
+            computer_look::app::computer_look_pictures,
+            computer_look::app::computer_look_picture,
+            computer_look::app::computer_look_delete,
             computer_executor_offers,
             computer_executor_forget,
             computer_executor_caller,

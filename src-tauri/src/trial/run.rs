@@ -67,6 +67,15 @@ impl TrialState {
         self.slot().run.as_ref().filter(|r| r.pid != 0 && r.bundle_id == bundle_id).map(|r| r.pid)
     }
 
+    /// The process an agent may look at now, and how long its trial still runs: only a trial that cannot
+    /// reach the network, and not while another copy of the app is open.
+    pub fn seen_process(&self, bundle_id: &str) -> Option<(i32, Duration)> {
+        let (pid, left) = self.slot().run.as_ref().filter(|r| r.pid != 0 && r.bundle_id == bundle_id && !r.network)
+            .map(|r| (r.pid, TRIAL_MAX.saturating_sub(r.started.elapsed())))?;
+        let open = computer::host::pids_of(bundle_id);
+        (!left.is_zero() && open.contains(&pid) && alone(&open, pid)).then_some((pid, left))
+    }
+
     /// The open process of an app that was ever tried: the trial itself, or the user's own copy.
     fn open_process(&self, bundle_id: &str) -> Option<i32> {
         self.pid_of(bundle_id).or_else(|| computer::host::pids_of(bundle_id).first().copied())
@@ -248,7 +257,8 @@ pub(super) fn permit(state: &ComputerState, control_id: &str, app: &TrialApp, ne
     Ok(())
 }
 
-pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, ts: u64) -> Result<Option<RunView>, String> {
+/// `wanted`: only this app may be chosen, because an agent asked for it by its id.
+pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, wanted: Option<&str>, ts: u64) -> Result<Option<RunView>, String> {
     let (computer, trial) = (app.state::<ComputerState>().inner().clone(), app.state::<TrialState>().inner().clone());
     let session = session_of(&computer, control_id).ok_or("start a computer-control session first")?;
     if trial.slot().run.is_some() { return Err(BUSY.into()); }
@@ -262,6 +272,7 @@ pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, ts
         if !computer::host::pids_of(target.bundle_id()).is_empty() { return Err("this app is already open; close it first".to_string()); }
         Ok(target)
     }).await.map_err(|e| e.to_string())??;
+    if wanted.is_some_and(|id| id != target.bundle_id()) { return Err("this is not the app the agent asked for".into()); }
     let network = network_on(&dir);
     if !crate::native_confirm(app, Some(window), &question(&locale(app), &target, network)).await {
         audit(app, "denied", target.bundle_id(), ts);

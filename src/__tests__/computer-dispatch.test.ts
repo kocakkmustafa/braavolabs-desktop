@@ -91,7 +91,7 @@ describe("the native port", () => {
   it("says why nothing was released, and only for a text native really has", async () => {
     // The production part of every native file that can refuse a step.
     const dir = new URL("../../src-tauri/src/", import.meta.url);
-    const files = ["computer_dispatch.rs", "computer_executor.rs", "computer_review.rs", "api_proxy/owner/enroll.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
+    const files = ["computer_dispatch.rs", "computer_executor.rs", "computer_review.rs", "api_proxy/owner/enroll.rs", "computer_look/app.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
     const native = files.map((f) => readFileSync(new URL(f, dir), "utf8").split(/#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod /)[0]).join("\n");
     for (const [words, why] of REFUSALS) {
       expect(native, words).toContain(`"${words}"`);

@@ -63,8 +63,8 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
   | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod"
-  | "phonePicture" | "notBehind" | "tookFocus" | "noLine" | "code";
-// The texts of src-tauri/src/computer_executor.rs, computer_executor/key.rs, computer_dispatch.rs and computer_review.rs; a test keeps them equal.
+  | "phonePicture" | "notBehind" | "tookFocus" | "noLine" | "code" | "needsYes" | "notTaken";
+// The texts of src-tauri/src/computer_executor.rs, computer_executor/key.rs, computer_dispatch.rs, computer_review.rs and computer_look/; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
   ["computer execution is not available on this server", "off"],
@@ -95,6 +95,9 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["the app came to the front by itself, so background control stopped for this session", "tookFocus"],
   ["the step could not be written to the audit log", "noLine"],
   ["the server asks for the code from the e-mail", "code"],
+  ["looks are off in this build", "off"],
+  ["this look needs a yes on this computer first", "needsYes"],
+  ["the server refused the answer", "notTaken"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);

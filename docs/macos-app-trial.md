@@ -5,12 +5,15 @@ and `trial/host.rs` are the code, `src/computer-trial.ts` is the screen.
 
 Starting the app is the user's own act: they choose it in a native file dialog and confirm it in a native
 question. The page can only ask for that. The agent cannot start an app, and there is no "launch" effect
-that the platform signs. Driving the app (screenshots, clicks, typing) stays on the governed
+that the platform signs. With `BRAAVO_BIL02_LOOK=1` an agent can ask for its app to be opened; the same dialog and
+question follow, and another app than the one it asked for is refused. It can then see the app's window, see
+"The agent's own look" in `supervised-effects.md`; a trial with the network on is never seen. Driving the app (screenshots, clicks, typing) stays on the governed
 `computer_*` path, with the approvals that path has for every app.
 
 ## Switches (all off)
 - `BRAAVO_BIL04_TRIAL=1` when the app is built. This is the barrier: without it every start is refused.
 - `bv.flags.appTrial` shows the screen in the computer-control pane. It protects nothing.
+- `BRAAVO_BIL02_LOOK=1` when the app is built: an agent may ask to see the running trial. Needs the first switch.
 - The network setting of the user, see below.
 
 ## What may be started

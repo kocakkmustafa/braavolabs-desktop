@@ -11,6 +11,7 @@ import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
+import { looksOn } from "./computer-look";
 import { stopAfterSleep } from "./sleep-signal";
 import { createComputerReview } from "./computer-review";
 import { externalComputerDriver } from "./computer-external";
@@ -772,6 +773,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       await join();
     },
     t, invoke, now, appName,
+    ...(looksOn() ? { look: {
+      control: () => (live() && !deps.stopping?.() ? session.id || undefined : undefined),
+      opened: () => void trial?.opened(),
+    } } : {}),
     start: async (bundle, offered, signal, progress) => {
       // As chosen when the step was started: a change of mind later is for the next one.
       // A step an outside program named is asked on this Mac without that mode, so it is done in front.

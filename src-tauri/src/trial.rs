@@ -21,6 +21,14 @@ pub use run::TrialState;
 
 const SWITCHED_OFF: &str = "app trials are off in this build";
 
+/// This build can start a trial.
+pub fn on() -> bool {
+    #[cfg(target_os = "macos")]
+    { run::on() }
+    #[cfg(not(target_os = "macos"))]
+    { false }
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunView {
@@ -56,6 +64,13 @@ impl TrialState {
     }
     pub fn stop_and_wait(&self) {}
     pub fn close(&self) {}
+}
+
+/// BIL-04: an agent asks its owner to start this very app. `None`: the owner chose none or said no.
+#[cfg(target_os = "macos")]
+pub async fn start_for(app: &AppHandle, window: &WebviewWindow, control_id: &str, bundle_id: &str) -> Result<Option<RunView>, String> {
+    if !run::on() { return Err(SWITCHED_OFF.into()); }
+    run::start(app, window, control_id, Some(bundle_id), crate::computer_dispatch::wall_ms()).await
 }
 
 /// At app start: private folders that a killed Braavolabs left behind.
@@ -106,7 +121,7 @@ pub async fn app_trial_network(app: AppHandle, window: WebviewWindow, on: bool, 
 pub async fn app_trial_start(app: AppHandle, window: WebviewWindow, control_id: String, ts: Option<u64>) -> Result<Option<RunView>, String> {
     main_only(&window)?;
     #[cfg(target_os = "macos")]
-    if run::on() { return run::start(&app, &window, &control_id, ts.unwrap_or(0)).await; }
+    if run::on() { return run::start(&app, &window, &control_id, None, ts.unwrap_or(0)).await; }
     Err(SWITCHED_OFF.into())
 }
 

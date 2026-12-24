@@ -27,7 +27,7 @@ impl std::fmt::Debug for Picture {
 }
 
 #[cfg(any(test, native_computer))]
-pub use make::redacted;
+pub use make::{encode_smooth, redacted, LONG_EDGE, MAX_SOURCE_PIXELS};
 
 #[cfg(any(test, native_computer))]
 mod make {
@@ -38,10 +38,10 @@ mod make {
     const MAX_COLUMNS: usize = 64;
     const MIN_CELL: f64 = 24.0;
     /// The longer side of the picture. The platform takes up to 2048.
-    pub(super) const LONG_EDGE: usize = 1024;
+    pub const LONG_EDGE: usize = 1024;
     const MAX_BYTES: usize = 512 * 1024;
     /// Larger captures are refused, not decoded.
-    const MAX_SOURCE_PIXELS: usize = 64_000_000;
+    pub const MAX_SOURCE_PIXELS: usize = 64_000_000;
 
     /// The redacted picture of the capture `source` (a PNG) with `scale` pixels per point. None = it
     /// cannot be made.
@@ -139,6 +139,15 @@ mod make {
     }
 
     pub(super) fn encode(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
+        encode_with(width, height, rgb, png::Filter::NoFilter)
+    }
+
+    /// For the pixels of a window instead of flat blocks (`computer_look`).
+    pub fn encode_smooth(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
+        encode_with(width, height, rgb, png::Filter::Adaptive)
+    }
+
+    fn encode_with(width: u32, height: u32, rgb: &[u8], filter: png::Filter) -> Option<Vec<u8>> {
         if width as usize > LONG_EDGE || height as usize > LONG_EDGE {
             return None;
         }
@@ -147,7 +156,7 @@ mod make {
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Balanced);
-        encoder.set_filter(png::Filter::NoFilter);
+        encoder.set_filter(filter);
         let mut writer = encoder.write_header().ok()?;
         writer.write_image_data(rgb).ok()?;
         writer.finish().ok()?;

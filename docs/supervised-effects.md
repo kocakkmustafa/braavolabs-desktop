@@ -104,6 +104,38 @@ A dispatch that is refused means: no input and no settlement. Stop, a lost lease
 of the control session drops work that has not begun. An attempt that has begun sends no further input from
 then on (a text stops at its next part, at most 16 UTF-16 units, because macOS drops what one event cannot carry) and is still reported.
 
+## The agent's own look (BIL-02 with BIL-04, OFF)
+
+Design and reasons: platform `docs/computer-look.md`. Built with `BRAAVO_BIL02_LOOK=1` and `BRAAVO_BIL04_TRIAL=1`; the
+page flag `bv.flags.computerLook` only shows it. Without the first two no look is listed, no question is asked and no
+picture is taken. macOS only.
+
+- What: the topmost normal window of the app the user started as a trial, without network, and nothing else. Never the
+  whole screen, another window or a notification.
+- The question is native, before the first look: the app, the window, the step, the AI company, 12 pictures, at most
+  10 minutes. A yes is for exactly that attempt, process and account, and lives in memory. Stop, the end of the control
+  session, of the trial or of the time ends it. A no ends looking for that attempt. Opening the app is the trial's own
+  file dialog and question; the app has to be the one the agent asked for.
+- Blacked out on the pixels, before the picture is made smaller, encoded or sent: marked password fields and texts the
+  app reports that have a known form of a key, a card number or an IBAN, each 6 points wider on every side.
+- No picture at all when that is not certain: the app does not answer in 2 s, an element cannot be read or has no
+  place, the window tells nothing about what is in it, two windows could be meant, title, place or content changed
+  while it was taken, a password is being typed anywhere on this Mac.
+- Each picture is signed, sent once and never sent again after a lost answer. The log gets the app, the number, the
+  size and how many places were covered, not the picture, its hash or a title.
+- The bytes that were sent stay on this Mac for the report: one private folder per account, at most 30 days, shown on a
+  click, gone with "Delete pictures" and with "Forget this Mac". They are not encrypted beyond the disk itself.
+
+Limits with the switch on:
+
+- What is not recognised is not removed: names, addresses, messages, health data, passwords shown as plain text,
+  one-time codes, recovery phrases and secrets inside images. The question says so.
+- It believes what the app says about itself. An app that draws a password without marking the field shows it. That is
+  why only an app the user built and started as a trial can be seen.
+- An app that tells macOS nothing, or only empty boxes, gives no picture. Some web views and games are like that.
+- The agent can write what it read into its output, and the AI company keeps the picture under its own terms.
+- Nobody has looked at it on a real Mac yet.
+
 ## Forget this Mac
 
 `computer_executor_forget` (button on the start screen) asks first, in a native dialog that says what is
@@ -122,14 +154,16 @@ the server of the tests, and against the real platform code when the platform re
 1. here: `cargo test --lib --no-run` prints the path of the test program;
 2. in the platform repo, with its test databases: `DESKTOP_TEST_BINARY=<that path>` and
    `vitest run src/modules/run/__tests__/computer-whole-path.db.test.ts` and the same with
-   `computer-proposal.db.test.ts` (an agent's click with its picture and title, in front and in the background).
+   `computer-proposal.db.test.ts` (an agent's click with its picture and title, in front and in the background, and the
+   loop of an agent that looks: open, look, act, look, a no, and Stop at every point).
 
 Run the second form after every change of the contract on either side. The CI of either repo alone skips it.
 
 ## Known limits
 
-- A workflow's agent does not see the screen. It names a place, a text, keys or a scroll and gets a fixed word as the
-  answer; no picture goes back to a model. The picture is for the person who approves.
+- Without the switch `BRAAVO_BIL02_LOOK` a workflow's agent does not see the screen. It names a place, a text, keys or
+  a scroll and gets a fixed word as the answer; no picture goes back to a model. The picture is for the person who
+  approves. With it an agent sees one kind of app only, see "The agent's own look".
 - No drag: a click, a text, keys and a scroll are all a workflow can ask for.
 - A form with several fields is several steps, each with its own approval. Nothing fills a form in one go, and no step
   is chosen from what the step before it changed.

@@ -1,10 +1,13 @@
 // BIL-02: the start screen for steps that wait for this Mac. OFF with the computer effect flag.
 // It lists what the server offers, starts one step when the user says so, and says honestly how it
 // ended. It decides nothing: the claim, the phone's grant and every check are native.
+// With looks (OFF, computer-look.ts) also what an agent asks to see. The first picture needs a start
+// here; while native's own yes to it holds, the next ones of that app follow without a click.
 import { refusalOf, type ClickPoint, type Refusal, type StepRef } from "./computer-dispatch";
 import type { ExternalSource, ExternalStep, StepOutcome } from "./computer-external";
-import { renderStepReview, type StepReview } from "./computer-step-review";
-import { waitingSteps, type WaitingStep } from "./computer-steps";
+import { LOOK_EVENT, lookNow, SIGHT_ENDS, type SightEnd } from "./computer-look";
+import { renderStepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
+import { isSight, waitingSteps, type WaitingStep } from "./computer-steps";
 import { createEnrollCode } from "./enroll-code";
 import type { Translator } from "./i18n";
 
@@ -36,10 +39,22 @@ export interface WorkScreenDeps {
   /** Name to show for an app the user allowed in the running session. Null = it cannot be used now. */
   appName: (bundleId: string) => string | null;
   start: (bundleId: string, step: StepRef, signal: AbortSignal, progress: StepProgress) => Promise<StepResult>;
+  /** An agent may ask to see an app. Without this nothing here asks for such steps. */
+  look?: {
+    /** The control session that may act now. */
+    control: () => string | undefined;
+    /** Native opened an app as a trial. */
+    opened: () => void;
+    listen?: Listen;
+  };
 }
+/** How often the next picture is looked for while a yes holds. */
+export const FOLLOW_MS = 2_000;
+/** The yes that is followed. No authority: only where to look for the next step. */
+interface Follow { control: string; app: string; missed?: boolean }
 
 export function createWorkScreen(deps: WorkScreenDeps) {
-  const { t, invoke } = deps;
+  const { t, invoke, look } = deps;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, content?: string) => {
     const n = document.createElement(tag);
     n.className = cls;
@@ -62,10 +77,17 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   let running: AbortController | undefined;
   let working = false; // a list or a forget is on its way
   let disposed = false;
+  let seeing: AbortController | undefined; // a look the user started; then it is `running` too
+  let follow: Follow | undefined;
+  let looking: Promise<unknown> | undefined; // a look that follows is on its way
+  let watched: string | null = null; // the app of the look that is on its way
+  let round = 0; // something else began: a list asked for before is old
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let heard: Promise<() => void> | undefined;
   const say = (content: string, error = false) => { status.textContent = content; status.className = error ? "cp-error" : "cp-sub"; };
 
   const check = button(t("computer.work.check"), () => void refresh());
-  const cancel = button(t("computer.work.cancel"), () => running?.abort());
+  const cancel = button(t("computer.work.cancel"), () => stop());
   const forget = button(t("computer.work.forget"), () => void forgetKey(), "set-btn cc-delete");
   cancel.hidden = true;
   const code = createEnrollCode({ t, invoke, now: deps.now, connected: () => undefined }); // the user starts the step again
@@ -76,6 +98,15 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       const row = el("div", "cc-perm");
       row.append(el("div", "company-name", step.step), el("p", "cp-hint", step.task));
       const name = step.app === null ? null : deps.appName(step.app);
+      if (isSight(step) && step.app) {
+        // The app that is to be opened runs nowhere yet, so it is in no list.
+        const missing = !look?.control() ? t("computer.trial.needSession") : step.op === "picture" && name === null ? t("computer.look.trial") : "";
+        row.append(el("p", "cp-hint", [t(`computer.work.${step.op}`, { app: name ?? step.app }), missing].filter(Boolean).join(" ")));
+        const start = button(t("computer.work.start"), () => { if (list.contains(row)) void see(step, document.activeElement === start); });
+        start.disabled = working || !!running || !!missing;
+        row.append(start);
+        return row;
+      }
       const what = !step.app || !step.op ? t("computer.work.unsupported")
         : `${t(`computer.work.${step.op === "look" ? "click" : step.op}`, { app: name ?? step.app })}${name === null ? ` ${t("computer.work.allow")}` : ""}`;
       row.append(el("p", "cp-hint", what));
@@ -86,14 +117,17 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     }));
   }
 
+  const offers = async () => waitingSteps(await (look ? invoke("computer_executor_offers", { looks: true }) : invoke("computer_executor_offers")), !!look);
+
   async function refresh(): Promise<void> {
     if (disposed || working || running) return;
     working = true;
+    round++;
     steps = undefined; // an old list never stays startable beside an error
     say("");
     render();
     try {
-      const found = waitingSteps(await invoke("computer_executor_offers"));
+      const found = await offers();
       if (disposed) return;
       steps = found;
       if (!found.length) say(t("computer.work.none"));
@@ -107,9 +141,10 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   /** `source`: an outside program named this step. The user reads that here; the phone decides as always. */
   async function run(step: WaitingStep, source?: ExternalSource, gone?: AbortSignal): Promise<StepOutcome> {
-    if (disposed || working || running || !step.app || !step.op || deps.appName(step.app) === null || gone?.aborted) return { ok: false, sent: false, reason: "the step cannot start now" };
+    if (disposed || working || running || !step.app || !step.op || isSight(step) || deps.appName(step.app) === null || gone?.aborted) return { ok: false, sent: false, reason: "the step cannot start now" };
     const mine = new AbortController();
     running = mine;
+    round++;
     const app = deps.appName(step.app) ?? step.app;
     let why = "refused" as Refusal; // set by the callback below
     let untouched = false;
@@ -124,10 +159,11 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     render();
     let result: StepResult = "failed";
     try {
+      if (looking) await looking; // never two at once
       const chosen = { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step };
       // The phone cannot say that a program from outside asks: this Mac asks first, natively, and names it.
       const no = (e: unknown) => { why = refusalOf(e); return false; };
-      const allowed = !source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no);
+      const allowed = !mine.signal.aborted && (!source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no));
       if (!allowed) result = "denied";
       else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
@@ -153,7 +189,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     const ended: StepOutcome = result === "applied" ? { ok: true } : { ok: false, sent: !none, reason: none ? `the step was not done: ${result === "stalled" ? "expired" : why}` : "it is not known whether the step ran" };
     steps = steps?.filter(s => s !== step); // never start the same offer twice from one list
     if (disposed) return ended;
-    cancel.hidden = true;
+    cancel.hidden = !follow;
     render();
     // Only an answer that says so is a success or a refusal. Everything else is unknown.
     if (result === "applied") say(t("computer.work.done"));
@@ -165,18 +201,156 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     return ended;
   }
 
+  /** One look or one opening, natively: how it ended, or why it was refused. */
+  async function ask(step: WaitingStep, controlId: string, following: boolean, wanted: () => boolean): Promise<SightEnd | Refusal> {
+    // Only for the number on this screen: native counts itself.
+    heard ??= (look?.listen ?? tauriListen)(LOOK_EVENT, ({ payload }) => {
+      const now = lookNow(payload);
+      if (disposed || !now || now.app !== watched || running !== seeing || seeing?.signal.aborted) return;
+      say(t("computer.look.looking", { used: String(now.used), of: String(now.of) }));
+    }).catch(() => () => undefined);
+    await heard;
+    if (disposed || !wanted()) return "stopped";
+    watched = step.app;
+    try {
+      const end = await invoke("computer_executor_see", { controlId, step: { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step }, follow: following });
+      return SIGHT_ENDS.find(e => e === end) ?? "unknown";
+    } catch (e) {
+      return refusalOf(e);
+    } finally { watched = null; }
+  }
+
+  /** "Nothing was done" is said only where that is certain. */
+  function ending(end: SightEnd | Refusal, open: boolean, app: string): string {
+    switch (end) {
+      case "picture": return t("computer.look.sent", { app });
+      case "opened": return t("computer.look.opened", { app });
+      case "declined": return t(open ? "computer.look.openDeclined" : "computer.look.declined", { app });
+      case "not_shown": return t(open ? "computer.look.notOpened" : "computer.look.notShown", { app });
+      case "no_picture": return t(open ? "computer.look.notOpened" : "computer.look.noPicture", { app });
+      case "stopped": return t(open ? "computer.look.openStopped" : "computer.look.stopped", { app });
+      case "off": case "busy": case "gone": case "code": case "needsYes": case "notTaken": return t(`computer.work.${end}`, { app });
+      default: return t(open ? "computer.work.unknown" : "computer.look.unknown", { app });
+    }
+  }
+
+  const stopNative = () => { void invoke("computer_executor_stop").catch(() => undefined); };
+  function unfollow() { follow = undefined; clearTimeout(timer); }
+  /** The looks ended. While another step runs, that step's words stay. */
+  function leave(why: string) {
+    unfollow();
+    if (running) return;
+    const held = document.activeElement === cancel;
+    cancel.hidden = true;
+    say(why, true);
+    render();
+    if (held) check.focus();
+  }
+  /** Whatever runs here, and the looks. */
+  function stop() {
+    const followed = !!follow;
+    unfollow();
+    running?.abort();
+    if (!followed) return;
+    stopNative();
+    if (!disposed) leave(t("computer.look.stopped"));
+  }
+
+  /** The user started a look or an opening. An outside program never gets here. */
+  async function see(step: WaitingStep, held: boolean): Promise<void> {
+    const control = look?.control();
+    if (!look || !control || disposed || working || running || !step.app || (step.op === "picture" && deps.appName(step.app) === null)) return;
+    const open = step.op === "open";
+    const app = deps.appName(step.app) ?? step.app;
+    const mine = new AbortController();
+    running = seeing = mine;
+    round++;
+    unfollow(); // a new yes takes its place
+    mine.signal.addEventListener("abort", stopNative, { once: true });
+    cancel.hidden = false;
+    code.reset();
+    say(t(open ? "computer.look.opening" : "computer.look.asking", { app }));
+    render();
+    if (held) cancel.focus();
+    if (looking) await looking;
+    let end = await ask(step, control, false, () => !mine.signal.aborted);
+    mine.signal.removeEventListener("abort", stopNative);
+    running = seeing = undefined;
+    steps = steps?.filter(s => s !== step);
+    if (disposed) return;
+    if (end === "opened") look.opened();
+    const stopped = mine.signal.aborted;
+    if (stopped && (end === "no_picture" || end === "not_shown" || end === "declined")) end = "stopped";
+    if (end === "picture" && !stopped) { follow = { control, app: step.app }; later(follow); }
+    const holds = document.activeElement === cancel;
+    cancel.hidden = !follow;
+    render();
+    say(`${ending(end, open, app)}${follow ? ` ${t("computer.look.goesOn")}` : ""}`, end !== "picture" && end !== "opened");
+    if (holds && !follow) check.focus();
+    if (end === "code") code.ask();
+  }
+
+  function later(mine: Follow) {
+    if (disposed || mine !== follow) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => void next(mine), FOLLOW_MS);
+  }
+  /** Take the next picture of that app, if one is asked for. Native refuses it without a yes that holds. */
+  async function next(mine: Follow): Promise<void> {
+    if (disposed || mine !== follow) return;
+    if (working || running) return later(mine);
+    if (look?.control() !== mine.control || deps.appName(mine.app) === null) {
+      // The pane reads the host again when the window comes back, so once is no end.
+      if (mine.missed) return leave(t("computer.look.ended"));
+      mine.missed = true;
+      return later(mine);
+    }
+    mine.missed = false;
+    const since = round;
+    const found = await offers().catch(() => null);
+    if (disposed || mine !== follow) return;
+    if (!found || since !== round || look.control() !== mine.control) return later(mine);
+    const step = found.find(s => s.op === "picture" && s.app === mine.app);
+    relist(found.filter(s => s !== step));
+    if (!step) return later(mine);
+    const app = deps.appName(mine.app) ?? mine.app;
+    const work = ask(step, mine.control, true, () => mine === follow);
+    looking = work;
+    const end = await work;
+    looking = undefined;
+    if (disposed || mine !== follow) return; // stopped, or another yes
+    if (end === "needsYes") steps = [step, ...(steps ?? [])];
+    if (end === "no_picture" || end === "not_shown") { if (!running) say(ending(end, false, app), true); }
+    else if (end !== "picture" && end !== "gone" && end !== "busy" && end !== "unreachable" && end !== "notTaken") {
+      leave(ending(end, false, app));
+      if (end === "code" && !running) code.ask();
+    }
+    later(mine);
+  }
+  /** Drawn again only when it changed, and the keyboard stays at the same step. */
+  function relist(found: WaitingStep[]) {
+    if (JSON.stringify(found) === JSON.stringify(steps)) return;
+    const was = steps?.[[...list.children].findIndex(row => row.contains(document.activeElement))];
+    steps = found;
+    render();
+    if (!was) return;
+    const row = list.children[found.findIndex(s => s.runId === was.runId && s.stepId === was.stepId)];
+    ((row?.lastElementChild as HTMLElement | null | undefined) ?? check).focus();
+  }
+
   /** BIL-11: start the one waiting step an outside program names. The list comes from the server first,
    * so the program cannot describe a step, only point at one. */
   async function startFor(named: ExternalStep, source: ExternalSource, gone: AbortSignal): Promise<StepOutcome> {
     if (disposed || working || running) return { ok: false, sent: false, reason: "another step is in progress" };
     await refresh();
-    const step = steps?.find(s => s.runId === named.runId && s.stepId === named.stepId && s.app === named.app);
+    const step = steps?.find(s => !isSight(s) && s.runId === named.runId && s.stepId === named.stepId && s.app === named.app);
     if (!step) return { ok: false, sent: false, reason: "no such step waits for this computer" };
     return run(step, source, gone);
   }
 
   async function forgetKey(): Promise<void> {
     if (disposed || working || running) return;
+    if (follow) stop(); // the key goes, and the looks with it
     working = true;
     render();
     say(t("computer.working"));
@@ -206,7 +380,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     /** The session or the allowed apps changed: a step may be startable now, or no longer. */
     update: () => { if (!disposed) render(); },
     /** Stop, handoff or the end of the session. */
-    stop: () => running?.abort(),
-    dispose: () => { disposed = true; code.dispose(); reading.replaceChildren(); running?.abort(); },
+    stop,
+    dispose: () => { disposed = true; code.dispose(); reading.replaceChildren(); stop(); void heard?.then(off => off()); },
   };
 }

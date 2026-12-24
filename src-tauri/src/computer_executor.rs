@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 
 use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
 use crate::computer_frame::Picture;
+use crate::computer_look::{Look, Sight};
 use crate::computer_review::{Place, Review, TOO_LONG, UNSHOWN};
 use key::Identity;
 
@@ -129,6 +130,22 @@ pub trait Port: Send + Sync {
     fn uses_key(&self) -> bool {
         self.caller()
     }
+    /// The agent's own look: ask the person here where that is needed, then take the picture or have the
+    /// app opened. `follow`: nobody pressed start, so only a yes that still holds counts. `wanted`: false
+    /// once the answer is no use any more.
+    fn sight<'a>(&'a self, _ask: &'a LookAsk, _follow: bool, _wanted: &'a (dyn Fn() -> bool + Send + Sync)) -> Later<'a, Sight> {
+        Box::pin(async { Sight::NotShown })
+    }
+    /// A yes the person gave here covers this look too.
+    fn may_follow(&self, _ask: &LookAsk) -> bool {
+        false
+    }
+    /// The yes this picture was taken under still holds.
+    fn still(&self, _ask: &LookAsk) -> bool {
+        false
+    }
+    /// The server has the picture: keep the same bytes for the report on this computer.
+    fn keep(&self, _ask: &LookAsk, _look: &Look) {}
     /// The key counts from now on, or signs nothing any more: whoever holds a copy reads it again.
     fn key_changed(&self) {}
     fn wall_ms(&self) -> u64 {
@@ -174,7 +191,7 @@ fn random_uuid() -> Result<String, &'static str> {
     Ok(uuid_text(&b))
 }
 
-fn row_id(s: &str) -> bool {
+pub(crate) fn row_id(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -197,6 +214,49 @@ struct About {
     task: String,
     step: String,
     effect: Option<AboutEffect>,
+    #[serde(default)]
+    look: Option<AboutLook>,
+}
+
+/// Which look the agent asks for. The server says it; the question here shows it to the person.
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AboutLook {
+    run_id: String,
+    attempt: String,
+    window: Option<String>,
+    number: Option<u32>,
+    provider: Option<String>,
+}
+
+/// One look, or the wish to have an app opened, in words that can be shown in full.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookAsk {
+    /// The run and the attempt of the step that asks.
+    pub run_id: String,
+    pub attempt: String,
+    pub step: String,
+    pub app: String,
+    /// The number of the picture and the company it goes to. `None`: have the app opened.
+    pub picture: Option<(u32, String)>,
+    pub window: Option<String>,
+}
+
+impl Offer {
+    /// `None`: this is not the look the start screen showed, or it could not be shown in full.
+    fn look(&self, want: &Chosen) -> Option<LookAsk> {
+        let (effect, look) = (self.about.effect.as_ref()?, self.about.look.as_ref()?);
+        let shown = |s: &str, most: usize| crate::shown_whole(s) && s.chars().count() <= most;
+        let picture = match (effect.op.as_str(), look.number, &look.provider) {
+            (PICTURE, Some(n), Some(to)) if (1..=100).contains(&n) && shown(to, 40) => Some((n, to.clone())),
+            (OPEN, None, None) => None,
+            _ => return None,
+        };
+        let same = effect.op == want.op && effect.app == want.app && dispatch::short(&self.about.step) == want.step;
+        let attempt = (20..=40).contains(&look.attempt.len()) && look.attempt.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'.'));
+        let fits = same && attempt && row_id(&look.run_id) && shown(&effect.app, 200) && look.window.as_ref().map_or(true, |w| shown(w, 400));
+        fits.then(|| LookAsk { run_id: look.run_id.clone(), attempt: look.attempt.clone(), step: want.step.clone(), app: effect.app.clone(), picture, window: look.window.clone() })
+    }
 }
 
 #[derive(Deserialize, Clone, PartialEq, Debug)]
@@ -329,6 +389,22 @@ impl Turn {
         let fields = [json!(o.run_id), json!(o.step_id), json!(o.attempt), json!(o.session_id), json!(o.revision)];
         let body = self.signed(&self.connection, "claim", &fields, json!({ "runId": o.run_id, "stepId": o.step_id }))?;
         call(&*self.port, "POST", "/claims".into(), Some(body), NORMAL).await
+    }
+
+    /// Say how a look ended. The signature covers the hash, and the hash the picture.
+    async fn seen(&self, sight: &Sight) -> Option<(u16, Value)> {
+        use base64::Engine;
+        let assignment = self.assignment();
+        let look = if let Sight::Picture(look) = sight { Some(look) } else { None };
+        let [w, h, pw, ph, hidden] = look.map_or([0; 5], |l| [l.width, l.height, l.points_width, l.points_height, l.hidden]);
+        let sha = look.map_or("", |l| &l.sha256);
+        let mut body = json!({ "outcome": sight.word(), "width": w, "height": h, "pointsWidth": pw, "pointsHeight": ph, "hidden": hidden, "pngSha256": sha });
+        if let Some(look) = look {
+            body["pngBase64"] = json!(base64::engine::general_purpose::STANDARD.encode(&look.png));
+        }
+        let fields = [json!(assignment), json!(sight.word()), json!(w), json!(h), json!(pw), json!(ph), json!(hidden), json!(sha)];
+        let body = self.signed(&self.connection, "seen", &fields, body)?;
+        call(&*self.port, "POST", format!("/assignments/{assignment}/seen"), Some(body), NORMAL).await
     }
 
     /// One accepted report, or `false` when the lease is in doubt or lost.
@@ -578,7 +654,7 @@ impl ExecutorState {
 
     /// Claim the wanted step and wait for its released work.
     pub async fn acquire(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, folder: &Path, want: Wanted) -> Result<Released, &'static str> {
-        if want.chosen.op == LOOK {
+        if want.chosen.op == LOOK || is_sight(&want.chosen.op) {
             return Err("bad step");
         }
         if pins.is_empty() {
@@ -647,6 +723,54 @@ impl ExecutorState {
                 Err(reason)
             }
         }
+    }
+
+    /// The agent's own look at an app that runs here as a trial, or its wish to have one opened. Nothing is
+    /// released, approved on a phone or settled: the person says yes on this computer, and the answer ends
+    /// the step. `follow`: nobody pressed start, so without a yes that still holds nothing is claimed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn see(&self, pins: &[DispatchPin<'_>], backend: &dyn crate::SecretBackend, owner: key::Owner, port: Arc<dyn Port>, want: Wanted, follow: bool) -> Result<&'static str, &'static str> {
+        if !is_sight(&want.chosen.op) || want.chosen.background || !row_id(&want.chosen.run_id) || !row_id(&want.chosen.step_id) {
+            return Err("bad step");
+        }
+        if pins.is_empty() {
+            return Err(dispatch::NO_PIN);
+        }
+        let ask = offered(&*port, &want.chosen).await?.and_then(|o| o.look(&want.chosen)).ok_or(NOT_OFFERED)?;
+        if follow && !port.may_follow(&ask) {
+            return Err(NOT_ASKED);
+        }
+        let (_busy, turn) = self.open(pins, backend, owner, port, &want, Phase::Waiting).await?;
+        let out = Self::answer(&turn, &want.chosen, follow).await;
+        *lock(&turn.phase) = Phase::Over;
+        out
+    }
+
+    async fn answer(turn: &Arc<Turn>, want: &Chosen, follow: bool) -> Result<&'static str, &'static str> {
+        let ask = Self::claim(turn, want).await?.look(want).ok_or("the work is not the step that was shown")?;
+        let mut sight = turn.port.sight(&ask, follow, &|| !turn.over()).await;
+        for tries in 0..3 {
+            if let Some(reason) = turn.blocked() {
+                return Err(reason);
+            }
+            // The app was closed or the time ran out since: what was seen stays here.
+            if matches!(sight, Sight::Picture(_)) && !turn.port.still(&ask) {
+                sight = Sight::NoPicture;
+            }
+            match turn.seen(&sight).await {
+                Some((201, _)) => {
+                    if let Sight::Picture(look) = &sight {
+                        turn.port.keep(&ask, look);
+                    }
+                    return Ok(sight.word());
+                }
+                // Nothing was taken: it may only have met a report in the server's database.
+                Some((409, _)) if tries < 2 => tokio::time::sleep(RETRY).await,
+                Some(_) => return Err("the server refused the answer"),
+                None => return Err("the server did not answer"), // it may have it: never sent again
+            }
+        }
+        Err("the server refused the answer")
     }
 
     /// The phone gets the picture as soon as it has opened the question, and only while the question is
@@ -723,7 +847,7 @@ impl ExecutorState {
         if self.current().is_some_and(|t| !t.over()) {
             return Err(BUSY);
         }
-        if !port.phone() {
+        if !is_sight(&want.chosen.op) && !port.phone() {
             return Err(NO_PHONE);
         }
         let me = key::enroll(backend, &owner, &*port).await?;
@@ -760,7 +884,7 @@ impl ExecutorState {
 
     /// Claim the offered attempt and keep its lease.
     async fn claim(turn: &Arc<Turn>, want: &Chosen) -> Result<Offer, &'static str> {
-        let mut offer = offered(&*turn.port, want).await?.ok_or("this step is not offered to a computer")?;
+        let mut offer = offered(&*turn.port, want).await?.ok_or(NOT_OFFERED)?;
         let mut answer = None;
         for tries in 0..3 {
             if let Some(reason) = turn.blocked() {
@@ -961,13 +1085,15 @@ pub async fn give_up(port: &dyn Port, effect: &str, hash: &str) -> Result<bool, 
     }
 }
 
-/// The owner's steps that wait for a computer. Claims nothing and needs no computer key.
-pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<Vec<Waiting>, &'static str> {
+/// The owner's steps that wait for a computer. Claims nothing and needs no computer key. `looks`: also
+/// the looks agents ask for; without it the server lists none.
+pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port, looks: bool) -> Result<Vec<Waiting>, &'static str> {
     if pins.is_empty() {
         return Err(dispatch::NO_PIN);
     }
-    Ok(offers(port, "/offers".into()).await?.into_iter().map(|o| {
-        let effect = o.about.effect.filter(|e| matches!(e.op.as_str(), "click" | "type" | "key" | "scroll" | LOOK));
+    let path = if looks { "/offers?looks=1" } else { "/offers" };
+    Ok(offers(port, path.into()).await?.into_iter().map(|o| {
+        let effect = o.about.effect.filter(|e| matches!(e.op.as_str(), "click" | "type" | "key" | "scroll" | LOOK) || (looks && is_sight(&e.op)));
         let (app, op) = effect.map(|e| (e.app, e.op)).unzip();
         Waiting { run_id: o.run_id, step_id: o.step_id, task: dispatch::short(&o.about.task), step: dispatch::short(&o.about.step), app, op }
     }).collect())
@@ -975,6 +1101,14 @@ pub async fn waiting(pins: &[DispatchPin<'_>], port: &dyn Port) -> Result<Vec<Wa
 
 /// A click an agent asked for, before anybody saw where it goes.
 const LOOK: &str = "look";
+/// The agent's own look, and its wish to have the app opened first.
+const PICTURE: &str = "picture";
+const OPEN: &str = "open";
+fn is_sight(op: &str) -> bool {
+    matches!(op, PICTURE | OPEN)
+}
+pub const NOT_ASKED: &str = "this look needs a yes on this computer first";
+const NOT_OFFERED: &str = "this step is not offered to a computer";
 /// No capture of the app that a click could still use.
 pub const NO_CAPTURE: &str = "there is no fresh picture of the app";
 const NO_PHONE: &str = "no phone is connected to approve the step";
@@ -984,7 +1118,8 @@ pub const EFFECTS: &str = "computer-effects";
 const SETTLEMENTS: &str = "computer-settlements";
 
 async fn offered(port: &dyn Port, want: &Chosen) -> Result<Option<Offer>, &'static str> {
-    Ok(offers(port, format!("/offers?runId={}", want.run_id)).await?.into_iter().find(|o| o.run_id == want.run_id && o.step_id == want.step_id))
+    let looks = if is_sight(&want.op) { "looks=1&" } else { "" };
+    Ok(offers(port, format!("/offers?{looks}runId={}", want.run_id)).await?.into_iter().find(|o| o.run_id == want.run_id && o.step_id == want.step_id))
 }
 
 async fn offers(port: &dyn Port, path: String) -> Result<Vec<Offer>, &'static str> {

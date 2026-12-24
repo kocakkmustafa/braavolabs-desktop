@@ -1,0 +1,274 @@
+use super::*;
+use crate::computer_executor::LookAsk;
+
+/// Letters and digits nobody wrote down here.
+fn random() -> String {
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 16];
+    ring::rand::SystemRandom::new().fill(&mut b).unwrap();
+    format!("a1{}", crate::computer_dispatch::hex(&b))
+}
+
+fn node(role: &str, text: &str, at: Option<Rect>) -> Node {
+    Node { role: role.into(), subrole: String::new(), texts: vec![text.into()], at }
+}
+const FRAME: Rect = (100.0, 50.0, 400.0, 300.0);
+const SECURE: &str = "AXSecureTextField";
+
+#[test]
+fn the_known_forms_of_a_secret_are_found_and_plain_text_is_not() {
+    for prefix in ["sk-", "ghp_", "AKIA", "AIza", "github_pat_"] {
+        assert!(holds_secret(&format!("use {prefix}{} here", random())), "{prefix}");
+        // A character nobody sees does not hide it.
+        assert!(holds_secret(&format!("{}\u{200b}{}{}", &prefix[..2], &prefix[2..], &random()[..12])), "{prefix}");
+    }
+    assert!(holds_secret(&random()));
+    assert!(holds_secret("Card 4242 4242 4242 4242") && holds_secret("4242-4242-4242-4242") && holds_secret("4242424242424242"));
+    assert!(holds_secret("DE89 3704 0044 0532 0130 00") && holds_secret("iban: GB82WEST12345698765432"));
+    for plain in ["", "Shopping list", "4242 4242 4242 4241", "DE88 3704 0044 0532 0130 00", "0000 0000 0000 0000", "Call 0212 555 01 02 at 10:30", "https://example.com/a/long/address/without/numbers", "sk-short"] {
+        assert!(!holds_secret(plain), "{plain}");
+    }
+}
+
+#[test]
+fn a_password_field_is_covered_with_a_margin_and_inside_the_window() {
+    let nodes = [node("AXWindow", "Login", Some(FRAME)), node("AXButton", "OK", None), node(SECURE, "", Some((150.0, 100.0, 80.0, 20.0)))];
+    let r = reading("Login", FRAME, &nodes).unwrap();
+    assert_eq!(r, Reading { title: "Login".into(), hidden: vec![(44.0, 44.0, 92.0, 32.0)] });
+    // Partly outside: cut at the edge. Wholly outside: not in the picture.
+    let at = |rect| reading("Login", FRAME, &[nodes[0].clone(), nodes[1].clone(), node(SECURE, "", Some(rect))]).unwrap().hidden;
+    assert_eq!(at((90.0, 40.0, 30.0, 30.0)), [(0.0, 0.0, 26.0, 26.0)]);
+    assert!(at((900.0, 900.0, 30.0, 30.0)).is_empty());
+    // A field that only its subrole marks, and a text that holds a secret.
+    let marked = Node { role: "AXTextField".into(), subrole: SECURE.into(), texts: vec![], at: Some((150.0, 100.0, 80.0, 20.0)) };
+    assert_eq!(reading("Login", FRAME, &[nodes[0].clone(), marked]).unwrap().hidden.len(), 1);
+    assert_eq!(reading("Login", FRAME, &[nodes[0].clone(), node("AXStaticText", &random(), Some((150.0, 100.0, 80.0, 20.0)))]).unwrap().hidden.len(), 1);
+}
+
+#[test]
+fn a_window_nobody_can_be_certain_about_gives_no_reading() {
+    let window = node("AXWindow", "Login", Some(FRAME));
+    let ok = node("AXButton", "OK", None);
+    let none = |nodes: &[Node]| assert_eq!(reading("Login", FRAME, nodes), None);
+    none(&[]);
+    none(&[window.clone()]);
+    none(&[window.clone(), node("AXGroup", "", None), node("AXStaticText", "Login", None)]);
+    none(&[window.clone(), ok.clone(), node(SECURE, "", None)]);
+    for rect in [(150.0, 100.0, 0.0, 20.0), (150.0, 100.0, f64::NAN, 20.0), (f64::INFINITY, 1.0, 1.0, 1.0), FRAME] {
+        none(&[window.clone(), ok.clone(), node(SECURE, "", Some(rect))]);
+    }
+    let mut many = vec![window];
+    many.resize(MAX_NODES + 1, ok);
+    none(&many);
+}
+
+/// A picture of `w` x `h` where every pixel is the colour `of` gives.
+fn png_of(w: u32, h: u32, of: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let mut data = vec![];
+    for y in 0..h {
+        for x in 0..w {
+            data.extend(of(x, y));
+        }
+    }
+    let mut out = vec![];
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(&data).unwrap();
+    out
+}
+
+pub(crate) fn pixels_of(png: &[u8]) -> (usize, Vec<u8>) {
+    let mut d = png::Decoder::new(std::io::Cursor::new(png));
+    d.set_transformations(png::Transformations::normalize_to_color8());
+    let mut r = d.read_info().unwrap();
+    assert_eq!(r.output_color_type().0, png::ColorType::Rgb);
+    let (w, mut all) = (r.info().width as usize, vec![]);
+    while let Some(row) = r.next_row().unwrap() {
+        all.extend_from_slice(row.data());
+    }
+    (w, all)
+}
+
+#[test]
+fn what_is_covered_is_black_before_the_picture_is_made_smaller() {
+    // 3000 x 1500 pixels of 1500 x 750 points. Only the secret place is red: no trace of red may stay.
+    let secret = |x: u32, y: u32| (400..800).contains(&x) && (200..300).contains(&y);
+    let source = png_of(3000, 1500, |x, y| if secret(x, y) { [255, 0, 0, 255] } else { [0, 200, 200, 255] });
+    let look = cover(&source, (1500.0, 750.0), &[(200.0, 100.0, 200.0, 50.0)]).unwrap();
+    assert_eq!((look.width, look.height, look.points_width, look.points_height, look.hidden), (1024, 512, 1500, 750, 1));
+    assert_eq!(look.sha256, crate::computer_dispatch::hex(&<sha2::Sha256 as sha2::Digest>::digest(&look.png)));
+    let (w, rgb) = pixels_of(&look.png);
+    assert!(rgb.chunks_exact(3).all(|p| p[0] == 0), "a rest of the secret");
+    let at = |x: usize, y: usize| rgb[(y * w + x) * 3..][..3].to_vec();
+    assert_eq!(at(200, 85), [0, 0, 0]);
+    assert_eq!(at(10, 10), [0, 200, 200]);
+    // Nothing of the bytes shows up in an error or a log.
+    assert_eq!(format!("{look:?}"), "Look(1024 x 512, 1 hidden)");
+}
+
+#[test]
+fn a_capture_that_is_not_surely_this_window_is_no_picture() {
+    let source = png_of(200, 100, |_, _| [9, 9, 9, 255]);
+    assert!(cover(&source, (100.0, 50.0), &[]).is_some());
+    for points in [(100.0, 60.0), (0.0, 0.0), (1000.0, 500.0), (10.0, 5.0)] {
+        assert!(cover(&source, points, &[]).is_none(), "{points:?}");
+    }
+    assert!(cover(&source[..source.len() / 2], (100.0, 50.0), &[]).is_none());
+    assert!(cover(b"no picture", (100.0, 50.0), &[]).is_none());
+}
+
+#[test]
+fn a_picture_with_too_many_bytes_becomes_smaller_and_stays_covered() {
+    use ring::rand::SecureRandom;
+    let mut noise = vec![0u8; 1024 * 1024 * 3];
+    ring::rand::SystemRandom::new().fill(&mut noise).unwrap();
+    let source = png_of(1024, 1024, |x, y| {
+        let i = ((y * 1024 + x) * 3) as usize;
+        [noise[i], noise[i + 1], noise[i + 2], 255]
+    });
+    if let Some(look) = cover(&source, (1024.0, 1024.0), &[(0.0, 0.0, 1024.0, 768.0)]) {
+        assert!(look.png.len() <= 512 * 1024 && look.width < 1024);
+        let (w, rgb) = pixels_of(&look.png);
+        assert!(rgb[..w * 3 * 100].iter().all(|v| *v == 0));
+    }
+}
+
+fn who(pid: i32) -> Who<u8> {
+    Who { run_id: "r".into(), attempt: "a".into(), app: "com.example.trial".into(), window: None, provider: "Anthropic".into(), pid, control_id: "1".into(), session: 1 }
+}
+
+#[test]
+fn one_yes_is_for_twelve_pictures_of_exactly_this() {
+    let (mut m, now, wall) = (Memory::default(), Instant::now(), 1_000_000);
+    assert_eq!(m.take(&who(7), now, wall), None);
+    m.allow(who(7), 60_000, now, wall);
+    let x = || String::from("x");
+    let others = [
+        who(8), Who { run_id: x(), ..who(7) }, Who { attempt: x(), ..who(7) }, Who { app: x(), ..who(7) }, Who { window: Some(x()), ..who(7) },
+        Who { provider: x(), ..who(7) }, Who { control_id: x(), ..who(7) }, Who { session: 2, ..who(7) },
+    ];
+    for other in &others {
+        assert!(!m.holds(other, now, wall) && m.take(other, now, wall).is_none(), "{other:?}");
+    }
+    let taken: Vec<_> = (0..=MAX).map(|_| m.take(&who(7), now, wall)).collect();
+    assert_eq!(taken, (1..=MAX).map(Some).chain([None]).collect::<Vec<_>>());
+    assert!(m.holds(&who(7), now, wall), "the twelfth may still be sent");
+    m.end();
+    assert!(!m.holds(&who(7), now, wall));
+}
+
+#[test]
+fn a_yes_ends_with_either_clock_and_never_holds_longer_than_the_limit() {
+    let (mut m, now, wall) = (Memory::default(), Instant::now(), 1_000_000);
+    m.allow(who(7), 60_000, now, wall);
+    assert!(m.open(&who(7), now + Duration::from_secs(59), wall + 59_000));
+    assert!(!m.open(&who(7), now + Duration::from_secs(61), wall));
+    assert!(!m.open(&who(7), now, wall + 61_000), "the computer slept");
+    m.allow(who(7), u64::MAX, now, wall);
+    assert!(!m.open(&who(7), now + TIME, wall));
+}
+
+#[test]
+fn a_no_stays_for_the_attempt_and_ends_its_yes() {
+    let (mut m, now, wall) = (Memory::default(), Instant::now(), 1_000_000);
+    m.allow(who(7), 60_000, now, wall);
+    m.refuse("r", "a");
+    assert!(m.refused("r", "a") && !m.refused("r", "b") && !m.holds(&who(7), now, wall));
+    m.end();
+    assert!(m.refused("r", "a"), "Stop does not forget a no");
+}
+
+#[test]
+fn the_question_names_everything_it_is_for_in_every_language() {
+    use crate::native_presentation::{body, message};
+    let ask = LookAsk { run_id: "r".into(), attempt: "a".into(), step: "Look at\nthe app".into(), app: "com.example.trial".into(), picture: Some((1, "Anthropic".into())), window: Some("Notes".into()) };
+    let text = app::question(&ask, 9).unwrap();
+    for line in ["App: com.example.trial", "Window: Notes", "Provider: Anthropic", "Pictures: 12", "Minutes: 9"] {
+        assert!(text.lines().any(|l| l == line), "{line}");
+    }
+    assert_eq!(text.lines().count(), 8, "a step cannot add a line");
+    for locale in ["tr", "ar", "ja", "zh-Hans"] {
+        let shown = body(locale, &text);
+        assert!(shown.starts_with(message(locale, "look_start")) && shown.ends_with(message(locale, "look_limits")));
+        assert!(shown.contains(&format!("{}: 12", message(locale, "Pictures"))) && !shown.contains("Let an agent"));
+    }
+    assert_eq!(app::question(&LookAsk { step: "x".repeat(4000), ..ask.clone() }, 9), None);
+    assert_eq!(app::question(&LookAsk { picture: None, ..ask }, 9), None);
+}
+
+#[test]
+fn it_is_off_without_both_switches() {
+    assert_eq!(on(), option_env!("BRAAVO_BIL02_LOOK") == Some("1") && option_env!("BRAAVO_BIL04_TRIAL") == Some("1"));
+}
+
+mod report {
+    use super::super::kept::*;
+    use crate::computer_executor::key::Owner;
+    use std::time::{Duration, SystemTime};
+
+    const ATTEMPT: &str = "2025-12-22T00:00:00.000Z";
+    fn owner(user: &str) -> Owner {
+        Owner { api: "https://api.example".into(), tenant_id: "tenant_1".into(), user_id: user.into() }
+    }
+
+    #[test]
+    fn pictures_are_kept_per_account_and_run_and_go_when_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, me, other) = (dir.path(), owner("u1"), owner("u2"));
+        save(dir, &me, "run_1", ATTEMPT, 2, b"two").unwrap();
+        save(dir, &me, "run_1", ATTEMPT, 1, b"one").unwrap();
+        save(dir, &me, "run_2", ATTEMPT, 1, b"else").unwrap();
+        assert!(save(dir, &me, "run_1", ATTEMPT, 1, b"again").is_err(), "never over another one");
+        let all = list(dir, &me, "run_1");
+        assert_eq!(all.iter().map(|e| e.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(read(dir, &me, "run_1", &all[0].id).unwrap(), b"one");
+        assert!(list(dir, &other, "run_1").is_empty() && read(dir, &other, "run_1", &all[0].id).is_none());
+        assert!(delete(dir, &me, "run_1") && list(dir, &me, "run_1").is_empty());
+        assert_eq!(list(dir, &me, "run_2").len(), 1);
+        assert!(forget(dir, &other) && forget(dir, &me) && list(dir, &me, "run_2").is_empty());
+    }
+
+    #[test]
+    fn no_name_leads_out_of_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, me) = (dir.path(), owner("u1"));
+        for run in ["..", "../x", "", "a/b"] {
+            assert!(save(dir, &me, run, ATTEMPT, 1, b"x").is_err() && list(dir, &me, run).is_empty() && !delete(dir, &me, run), "{run}");
+        }
+        assert!(save(dir, &me, "run_1", "../../x", 1, b"x").is_err() && save(dir, &me, "run_1", ATTEMPT, 0, b"x").is_err());
+        save(dir, &me, "run_1", ATTEMPT, 1, b"x").unwrap();
+        for id in ["../../x", "", "1-1", "20251222000000000-1/..", "20251222000000000-1.png"] {
+            assert!(read(dir, &me, "run_1", id).is_none(), "{id}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_user_can_read_them_and_a_link_is_not_followed() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let me = owner("u1");
+        save(dir.path(), &me, "run_1", ATTEMPT, 1, b"x").unwrap();
+        let mut at = dir.path().join("computer-looks");
+        for _ in 0..3 {
+            assert_eq!(std::fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o700);
+            at = std::fs::read_dir(&at).unwrap().next().unwrap().unwrap().path();
+        }
+        assert_eq!(std::fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o600);
+        symlink("/etc/hosts", at.with_file_name("20251222000000000-2.png")).unwrap();
+        assert!(read(dir.path(), &me, "run_1", "20251222000000000-2").is_none());
+    }
+
+    #[test]
+    fn after_thirty_days_they_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = owner("u1");
+        save(dir.path(), &me, "run_1", ATTEMPT, 1, b"x").unwrap();
+        let days = |n: u64| SystemTime::now() + Duration::from_secs(n * 86_400);
+        sweep(dir.path(), days(DAYS - 1));
+        assert_eq!(list(dir.path(), &me, "run_1").len(), 1);
+        sweep(dir.path(), days(DAYS) + Duration::from_secs(60));
+        assert!(list(dir.path(), &me, "run_1").is_empty());
+    }
+}

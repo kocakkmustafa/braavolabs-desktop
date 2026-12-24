@@ -1,14 +1,18 @@
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
-import { getLocale } from "./i18n";
+import { createLookReport, looksOn, type LookInvoke } from "./computer-look";
+import { getLocale, makeT } from "./i18n";
 import { ChatEditor, chatLabels, runChat } from "./run-chat";
 
 export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => void | Promise<void>) {
   const labels = chatLabels(getLocale());
   const owner = captureSession(cfg);
   let active: AbortController | undefined;
+  let pictures: ReturnType<typeof createLookReport> | undefined;
   function close() {
     active?.abort();
+    pictures?.dispose();
+    pictures = undefined;
     host.nextElementSibling?.removeAttribute("hidden");
     active = undefined;
     host.replaceChildren();
@@ -25,6 +29,12 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
     host.nextElementSibling?.setAttribute("hidden", "");
     const controller = active = new AbortController();
     const editor = new ChatEditor(desktopRunChat(id, cfg, controller, owner, save), labels);
+    // BIL-02: what an agent saw in this run. The pictures are on this computer only.
+    const invoke = looksOn() ? (globalThis as { __TAURI__?: { core?: { invoke?: LookInvoke } } }).__TAURI__?.core?.invoke : undefined;
+    if (invoke) {
+      pictures = createLookReport({ t: makeT(getLocale()), invoke, runId: id });
+      void pictures.refresh();
+    }
     async function act(action: Parameters<ChatEditor["act"]>[0], shown?: ChatEditor["conflict"]) {
       const pending = editor.act(action, shown);
       render();
@@ -63,6 +73,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
         for (const row of editor.rows) host.append(button("v" + row.revision + " · " + row.content, () => { editor.select(row); render(); }));
         if (editor.next || editor.status === labels.failed) host.append(button(labels.next, () => act("page")));
       }
+      if (pictures) host.append(pictures.element);
     }
     void act("page");
   }

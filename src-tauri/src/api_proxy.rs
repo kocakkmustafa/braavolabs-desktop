@@ -1345,6 +1345,7 @@ const EXECUTOR: &str = "/executor/v1";
 
 /// The signed-in session one executor turn belongs to. Holds no credential: every request goes
 /// through the gate and is refused once this session has ended.
+#[derive(Clone, PartialEq)]
 pub(crate) struct NativeSession {
     epoch: u64,
     base: Url,
