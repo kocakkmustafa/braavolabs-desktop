@@ -562,16 +562,19 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
             s.approvalBusy[id] || consumed.has(id) || (decision === "allow" && uncertain.has(id))) return;
         const epoch = generation;
         set({ approvalBusy: { ...s.approvalBusy, [id]: true }, approvalError: null });
+        let managedRefusal = false;
         try {
           await api.decideApproval(id, decision);
           consumed.add(id);
         }
         catch (error) {
+          // ENT-11: a managed computer refuses an allow from here for certain. The question still waits and can be rejected.
+          managedRefusal = error instanceof DaemonError && error.code === "managed_approval";
           // Never retry an uncertain allow. A new pending read may still be rejected explicitly.
-          uncertain.add(id);
+          if (!managedRefusal) uncertain.add(id);
           if (active && generation === epoch && get().companyId === s.companyId) set({ approvalError: toPanelError(error) });
         } finally {
-          set(now => ({ approvalBusy: without(now.approvalBusy, id), approvals: now.approvals.filter(a => a.id !== id) }));
+          set(now => ({ approvalBusy: without(now.approvalBusy, id), approvals: managedRefusal ? now.approvals : now.approvals.filter(a => a.id !== id) }));
         }
         if (active && generation === epoch && get().companyId === s.companyId && !get().approvalError) await get().refresh();
       },

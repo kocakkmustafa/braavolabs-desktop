@@ -181,11 +181,13 @@ describe("managed decision source (ENT-11, display only)", () => {
     expect(toDecisionSource("stop")).toEqual({ kind: "stop" });
     expect(toDecisionSource("unverified")).toEqual({ kind: "unverified" });
     expect(toDecisionSource("phone:abc_12-Z")).toEqual({ kind: "phone", session: "abc_12-Z" });
+    // the person's id is not carried on: the panel only says that the organization signed
+    expect(toDecisionSource("org:0b7c1d2e-1111-4222-8333-444455556666")).toEqual({ kind: "org" });
     // older daemon: no source stays absent, never invented
     expect(toDecisionSource(undefined)).toBeNull();
     expect(toDecisionSource(null)).toBeNull();
     // unrecognised, malformed or hostile values are never shown as a verified source
-    for (const bad of ["admin", "phone:", "phone:123456789", "phone:a b", "phone:<b>", "LOCAL", 7, {}, ["local"]]) expect(toDecisionSource(bad)).toEqual({ kind: "unverified" });
+    for (const bad of ["admin", "phone:", "phone:123456789", "phone:a b", "phone:<b>", "org", "org:", "org:a b c d e f", "org:<script>x", `org:${"a".repeat(65)}`, "LOCAL", 7, {}, ["local"]]) expect(toDecisionSource(bad)).toEqual({ kind: "unverified" });
   });
 
   it("keeps a clean approval id only", () => {
@@ -225,6 +227,12 @@ describe("managed decision source (ENT-11, display only)", () => {
     expect(consistentSource(local, "reject", "timeout")).toEqual({ kind: "unverified" });
     expect(consistentSource(local, "reject", "stop")).toEqual({ kind: "unverified" });
     expect(consistentSource({ kind: "policy" }, "reject", "user")).toEqual({ kind: "unverified" });
+    const org = { kind: "org" } as const;
+    expect(consistentSource(org, "allow", "user")).toEqual(org);
+    expect(consistentSource(org, "reject", "policy")).toEqual(org);
+    expect(consistentSource(org, "allow", "policy")).toEqual({ kind: "unverified" });
+    expect(consistentSource(org, "reject", "user")).toEqual({ kind: "unverified" });
+    expect(consistentSource(org, "reject", "timeout")).toEqual({ kind: "unverified" });
     expect(consistentSource(null, "allow", "user")).toBeNull();
   });
 });

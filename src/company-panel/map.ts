@@ -108,8 +108,8 @@ export function toApprovals(raw: unknown, companyId?: string): ApprovalView[] {
   }));
 }
 
-/** Who settled a managed permission (CLI daemon, ENT-11). `phone` carries the paired session label. */
-export type DecisionSourceView = { kind: "policy" | "local" | "timeout" | "stop" | "unverified" } | { kind: "phone"; session: string };
+/** Who settled a managed permission (CLI daemon, ENT-11). `phone` carries the paired session label; `org` is a decision the daemon accepted with the organization's signature. */
+export type DecisionSourceView = { kind: "policy" | "local" | "org" | "timeout" | "stop" | "unverified" } | { kind: "phone"; session: string };
 
 /**
  * Daemon `source` → display value. Display only: this never grants anything and is no proof of a platform-signed
@@ -119,6 +119,7 @@ export function toDecisionSource(v: unknown): DecisionSourceView | null {
   if (v === undefined || v === null || v === "") return null;
   if (typeof v !== "string") return { kind: "unverified" };
   if (v === "policy" || v === "local" || v === "timeout" || v === "stop" || v === "unverified") return { kind: v };
+  if (/^org:[A-Za-z0-9_-]{8,64}$/.test(v)) return { kind: "org" };
   const m = /^phone:([A-Za-z0-9_-]{1,8})$/.exec(v);
   return m ? { kind: "phone", session: m[1] } : { kind: "unverified" };
 }
@@ -134,7 +135,9 @@ export function consistentSource(src: DecisionSourceView | null, decision: "allo
     ((k === "timeout" || k === "stop") && (decision === "allow" || by !== k)) ||
     ((by === "timeout" || by === "stop") && k !== by) ||
     (by === "user" && k === "policy") ||
-    (by === "policy" && (k === "local" || k === "phone") && decision === "allow");
+    (by === "policy" && (k === "local" || k === "phone" || k === "org") && decision === "allow") ||
+    // Only an allow is ever signed; an allow the agent could not take is recorded as a policy reject.
+    (k === "org" && decision === "reject" && by === "user");
   return bad ? { kind: "unverified" } : src;
 }
 
