@@ -19,6 +19,8 @@ pub const TOO_LONG: &str = "the names of the window and the field are too long t
 pub const UNSHOWN: &str = "what would be done could not be shown on this computer";
 /// The window or the field is another one than the person was shown.
 pub const MOVED: &str = "the window or the field changed since the approval";
+/// Before the reason when a text stopped in the middle.
+pub const PART_SENT: &str = "part of the text was sent, the rest was not: ";
 pub const NO_KEY: &str = "this keyboard has no key for the approved combination";
 /// Nothing is typed into one: it could make other characters of the approved ones.
 pub const INPUT_METHOD: &str = "an input method is active, or macOS does not name the keyboard";
@@ -118,6 +120,7 @@ impl Place {
 /// sentences above, never what was typed.
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
+    let native = native.strip_prefix(PART_SENT).unwrap_or(native);
     [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, TOOK_FOCUS].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
@@ -237,6 +240,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_person_is_told_why_nothing_was_sent_in_fixed_words_only() {
+        assert_eq!(why(&format!("{PART_SENT}{MOVED}")), Some(MOVED));
         for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), (NO_KEY, Some(NO_KEY)), (INPUT_METHOD, Some(INPUT_METHOD)), ("com.apple.Notes is no longer in front", Some(MOVED)),
             ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
             ("this key combination opens a launcher and is refused in background mode", Some(NOT_BEHIND)), ("background control stopped: the app took focus earlier in this session; start a new session", Some(TOOK_FOCUS)), ("", None)] {

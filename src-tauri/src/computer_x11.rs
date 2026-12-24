@@ -329,8 +329,9 @@ impl X {
         }
     }
 
-    /// The keyboard that test input comes from. None when the server does not name exactly one.
-    fn test_keyboard(&self) -> Option<u16> {
+    /// Every keyboard that writes into the same place as test input: the one test input comes from first.
+    /// None when the server does not name exactly one of those.
+    fn keyboards(&self) -> Option<Vec<u16>> {
         xinput::xi_query_version(&self.c, 2, 0).ok()?.reply().ok()?;
         let mark = self.atom("XTEST Device")?;
         let marked = |id: u16| -> Option<bool> {
@@ -338,25 +339,27 @@ impl X {
             Some(matches!(value.items, xinput::XIGetPropertyItems::Data8(v) if v.first() == Some(&1)))
         };
         // 0: all devices.
-        let all = xinput::xi_query_device(&self.c, 0u16).ok()?.reply().ok()?.infos;
+        let mut all = xinput::xi_query_device(&self.c, 0u16).ok()?.reply().ok()?.infos;
+        all.retain(|d| d.enabled && d.type_ == xinput::DeviceType::SLAVE_KEYBOARD);
         let mut found = Vec::new();
-        for device in all.iter().filter(|d| d.enabled && d.type_ == xinput::DeviceType::SLAVE_KEYBOARD) {
+        for device in &all {
             if marked(device.deviceid)? {
-                found.push(device.deviceid);
+                found.push((device.deviceid, device.attachment));
             }
         }
-        let [id] = found[..] else { return None };
-        Some(id)
+        let [(test, whole)] = found[..] else { return None };
+        let others = all.iter().filter(|d| d.attachment == whole && d.deviceid != test).map(|d| d.deviceid);
+        Some(std::iter::once(test).chain(others).collect())
     }
-    /// The layout as it is now, and the one of the keyboard that test input comes from. Each keyboard has a
-    /// layout of its own, and the server takes over the one of the keyboard that gave the last key: with the
-    /// first key sent here that is the second one.
-    fn boards(&self) -> Option<[Board; 2]> {
+    /// The layout as it is now, and the one of every keyboard. Each has a layout of its own, and the server
+    /// takes over the one of the keyboard that gave the last key: with a key sent here that is the one of
+    /// the test keyboard, and with a key of the person it can be theirs again before the app has read ours.
+    fn boards(&self) -> Option<Vec<Board>> {
         xkb::use_extension(&self.c, 1, 0).ok()?.reply().ok().filter(|r| r.supported)?;
         let core = u16::from(xkb::ID::USE_CORE_KBD);
         // The active group and the locks stay those of the whole keyboard.
         let state = xkb::get_state(&self.c, core).ok()?.reply().ok()?;
-        Some([self.board(core, &state)?, self.board(self.test_keyboard()?, &state)?])
+        std::iter::once(core).chain(self.keyboards()?).map(|of| self.board(of, &state)).collect()
     }
     fn board(&self, of: u16, state: &xkb::GetStateReply) -> Option<Board> {
         let want = xkb::MapPart::KEY_TYPES | xkb::MapPart::KEY_SYMS | xkb::MapPart::MODIFIER_MAP;
@@ -690,6 +693,17 @@ fn keys_of(board: &Board, c: char) -> Option<Press> {
     }
 }
 
+/// Why the rest of a text was refused. What went out before it is in the field, so it never says that nothing did.
+fn rest_refused(sent: bool, why: &str) -> String {
+    if !sent {
+        return why.to_string();
+    }
+    format!("{}{}", crate::computer_review::PART_SENT, why.trim_end_matches("; nothing was sent"))
+}
+
+/// An answer about the field that is older than this is not used.
+const FRESH: Duration = Duration::from_millis(250);
+
 /// Longer than this without the questions of the caller, and they are asked within a part too.
 const ASK_AGAIN: Duration = Duration::from_millis(500);
 
@@ -707,13 +721,14 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
         return Err(NO_KEY.into());
     }
     let mut field = Some(tree::Watch::on(front.1)?);
+    let mut sent = false;
     super::type_chunks(text, &current, |part| {
         let mut asked = Instant::now();
         // A tab or a line end may move the focus: the field after it is noted, and judged again.
         let here = match &mut field {
             Some(here) => here,
             none => {
-                let here = none.insert(tree::Watch::on(front.1)?);
+                let here = none.insert(tree::Watch::on(front.1).map_err(|why| rest_refused(sent, why))?);
                 current()?;
                 here
             }
@@ -724,19 +739,28 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
                 current()?;
                 asked = Instant::now();
             }
-            here.still()?;
+            here.still().map_err(|why| rest_refused(sent, why))?;
+            let answered = Instant::now();
             x.alone(|| {
+                // Another program had the server meanwhile.
+                if answered.elapsed() > FRESH {
+                    return Err(BUSY.into());
+                }
                 may_send(&x)?;
                 if x.front_of(app) != Some(front) {
                     return Err(crate::computer_review::MOVED.into());
                 }
                 // The layout can change between two characters.
                 x.press(&agreed(&x.boards().ok_or(NO_KEY)?, |b| keys_of(b, c)).ok_or(NO_KEY)?)
-            })?;
+            })
+            .map_err(|why| rest_refused(sent, &why))?;
+            sent = true;
             std::thread::sleep(Duration::from_millis(if c.is_control() { 60 } else { 12 }));
         }
         if part.chars().any(char::is_control) {
             field = None;
+        } else if let Some(here) = &mut field {
+            here.next_part();
         }
         Ok(())
     })

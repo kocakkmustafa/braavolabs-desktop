@@ -215,12 +215,17 @@ fn is_window(role: u32) -> bool {
     matches!(role, DIALOG | FRAME | WINDOW)
 }
 
-/// One field while a text is typed into it. Asking about it again is short, so it is done before every
-/// character; the whole window is searched only once.
+/// One field while a text is typed into it. The whole window is searched only once. The field itself is
+/// asked before every character, and what lies inside it too; where that takes long (an editor with
+/// hundreds of parts), the inside is asked once for every part of the text.
 pub struct Watch {
     tree: Tree,
     at: Node,
+    /// Ask about the inside with the next question.
+    inside: bool,
 }
+/// Longer than this for a field and all in it, and the inside is not asked for every character.
+const SHORT: Duration = Duration::from_millis(50);
 impl Watch {
     /// The field of process `pid` that has the keyboard now.
     pub fn on(pid: u32) -> Result<Watch, &'static str> {
@@ -229,26 +234,40 @@ impl Watch {
         if at == window || tree.role(&at).map_or(true, is_window) {
             return Err(NO_FIELD);
         }
-        let mut watch = Watch { tree, at };
+        let mut watch = Watch { tree, at, inside: true };
         watch.still()?;
         Ok(watch)
     }
     /// It still has the keyboard, and is no password field.
     pub fn still(&mut self) -> Result<(), &'static str> {
-        self.tree.until = Instant::now() + TIME / 2;
-        same_field(&self.tree, &self.at, |at| self.tree.role(at))
+        let began = Instant::now();
+        self.tree.until = began + TIME;
+        same_field(&self.tree, &self.at, self.inside, |at| self.tree.role(at))?;
+        if self.inside {
+            self.inside = began.elapsed() <= SHORT;
+        }
+        Ok(())
+    }
+    pub fn next_part(&mut self) {
+        self.inside = true;
     }
 }
 
-/// `at` has the focus, no part inside it took it, and it is no password field. No answer is a no.
-fn same_field<L: Look>(tree: &L, at: &L::Node, role: impl Fn(&L::Node) -> Option<u32>) -> Result<(), &'static str>
+/// `at` has the focus, no part inside it took it, and it is no password field. No answer is a no. The focus
+/// is the last question: the others can take a while.
+fn same_field<L: Look>(tree: &L, at: &L::Node, inside: bool, role: impl Fn(&L::Node) -> Option<u32>) -> Result<(), &'static str>
 where
     L::Node: PartialEq,
 {
-    if tree.states(at).ok_or(NO_FIELD)? >> FOCUSED & 1 == 0 || innermost(tree, at.clone()).ok_or(NO_FIELD)? != *at {
+    let inner = if inside { innermost(tree, at.clone()) } else { Some(at.clone()) };
+    let role = role(at);
+    if tree.states(at).ok_or(NO_FIELD)? >> FOCUSED & 1 == 0 || inner.as_ref().is_some_and(|inner| inner != at) {
         return Err(MOVED);
     }
-    if role(at).ok_or(NO_FIELD)? == PASSWORD_TEXT { Err(PASSWORD) } else { Ok(()) }
+    if role.ok_or(NO_FIELD)? == PASSWORD_TEXT {
+        return Err(PASSWORD);
+    }
+    inner.map(|_| ()).ok_or(NO_FIELD)
 }
 
 /// The element with the keyboard in the active window of process `pid`.
@@ -344,12 +363,34 @@ mod tests {
     #[test]
     fn a_field_is_asked_again_for_the_focus_and_for_a_password() {
         const TEXT: u32 = 61;
-        let asked = |at: u64, inside: u64, role: Option<u32>| same_field(&Made(vec![(at, vec![1]), (inside, vec![])]), &0, |_| role);
+        let asked = |at: u64, inside: u64, role: Option<u32>| same_field(&Made(vec![(at, vec![1]), (inside, vec![])]), &0, true, |_| role);
         assert_eq!(asked(HAS, SHOWN, Some(TEXT)), Ok(()));
         assert_eq!(asked(SHOWN, SHOWN, Some(TEXT)), Err(MOVED));
         assert_eq!(asked(HAS, HAS, Some(TEXT)), Err(MOVED), "a part of it took the focus");
         assert_eq!(asked(HAS, SHOWN, Some(PASSWORD_TEXT)), Err(PASSWORD), "it became one");
         assert_eq!(asked(HAS, SHOWN, None), Err(NO_FIELD));
-        assert_eq!(same_field(&Made(vec![]), &0, |_| Some(TEXT)), Err(NO_FIELD), "it is gone");
+        assert_eq!(same_field(&Made(vec![]), &0, true, |_| Some(TEXT)), Err(NO_FIELD), "it is gone");
+        let part_gone = Made(vec![(HAS, vec![1, 7]), (SHOWN, vec![])]);
+        assert_eq!(same_field(&part_gone, &0, true, |_| Some(TEXT)), Err(NO_FIELD), "a part does not answer");
+        assert_eq!(same_field(&part_gone, &0, false, |_| Some(TEXT)), Ok(()), "only the field itself is asked");
+        assert_eq!(same_field(&Made(vec![(SHOWN, vec![])]), &0, false, |_| Some(TEXT)), Err(MOVED));
+    }
+
+    /// The focus leaves between two questions.
+    struct Leaving(std::cell::Cell<u32>);
+    impl Look for Leaving {
+        type Node = usize;
+        fn states(&self, _: &usize) -> Option<u64> {
+            self.0.set(self.0.get() + 1);
+            Some(if self.0.get() == 1 { HAS } else { SHOWN })
+        }
+        fn children(&self, _: &usize) -> Option<Vec<usize>> {
+            Some(vec![])
+        }
+    }
+
+    #[test]
+    fn the_focus_is_the_last_question() {
+        assert_eq!(same_field(&Leaving(Default::default()), &0, true, |_| Some(61)), Err(MOVED));
     }
 }

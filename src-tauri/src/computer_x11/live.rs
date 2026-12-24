@@ -113,14 +113,14 @@ fn the_driver_works_on_a_real_x_server() {
     assert!(matches!(focused_field(&window), Ok((Some(_), _, title)) if title == "live:"));
     step("a second layout");
     // The keyboard test input comes from has another layout than the one in use, as beside a second keyboard.
-    // No key was sent yet: after one, the server gives both the same.
+    // No key was sent yet: after one, the server uses the layout of that keyboard.
     let layout = |args: &[&str]| assert!(Command::new("setxkbmap").args(args).status().expect("setxkbmap").success());
-    let both = || X::open().and_then(|x| x.boards()).unwrap();
-    let same = |c: char| agreed(&both(), |b| keys_of(b, c)).is_some();
+    let all = || X::open().and_then(|x| x.boards()).unwrap();
+    let same = |c: char| agreed(&all(), |b| keys_of(b, c)).is_some();
     assert!(same(';') && same('a'));
-    let test_keyboard = X::open().unwrap().test_keyboard().unwrap().to_string();
-    layout(&["-device", &test_keyboard, "-layout", "tr"]);
-    until("two layouts", || (both().iter().all(|b| keys_of(b, ';').is_some()) && !same(';')).then_some(()));
+    let keyboards = X::open().unwrap().keyboards().unwrap();
+    layout(&["-device", &keyboards[0].to_string(), "-layout", "tr"]);
+    until("two layouts", || (all().iter().all(|b| keys_of(b, ';').is_some()) && !same(';')).then_some(()));
     assert_eq!(type_text(&app, "a;", || Ok(())), Err(NO_KEY.to_string()));
     let slash = crate::computer_keys::wanted("ctrl+/").unwrap();
     assert!(!has_keys(&slash));
@@ -132,6 +132,12 @@ fn the_driver_works_on_a_real_x_server() {
     step("typing");
     type_text(&app, "Az 09-_", || Ok(())).unwrap();
     until("the text", || (window_title(window.id) == "live:Az 09-_").then_some(()));
+    // Now the server uses the layout of the test keyboard. The keyboard of the person has another one.
+    layout(&["-device", &keyboards.get(1).expect("the keyboard of the server").to_string(), "-layout", "tr"]);
+    until("the layout of the person", || (!same(';')).then_some(()));
+    assert_eq!(type_text(&app, ";", || Ok(())), Err(NO_KEY.to_string()));
+    layout(&["-layout", "us"]);
+    until("one layout for all", || same(';').then_some(()));
     // A character without a key: nothing is typed, not even the part before it.
     assert_eq!(type_text(&app, "b\u{4e2d}", || Ok(())), Err(NO_KEY.to_string()));
 
@@ -148,8 +154,7 @@ fn the_driver_works_on_a_real_x_server() {
 
     step("a held key");
     // A key the person holds stops the step too.
-    let [board, _] = other.boards().unwrap();
-    let shift = keys_of(&board, 'A').unwrap().held[0];
+    let shift = keys_of(&other.boards().unwrap()[0], 'A').unwrap().held[0];
     other.fake(PRESS, shift, 0, 0).unwrap();
     assert_eq!(type_text(&app, "c", || Ok(())), Err(HELD.to_string()));
     other.fake(RELEASE, shift, 0, 0).unwrap();
@@ -198,10 +203,23 @@ fn the_driver_works_on_a_real_x_server() {
         until("the field in front", || front_app(&app));
     }
 
+    step("a tab into the password field");
+    // The X server knows of the focus before the app does.
+    until("the text field in front", || (focused_secure() == Some(false)).then_some(()));
+    // The field after a tab is noted and judged again: nothing is typed into the password field.
+    assert_eq!(type_text(&app, "a\tb", || Ok(())), Err(rest_refused(true, crate::computer_review::PASSWORD)));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(window_title(window.id), "live:a");
+    click(&app, top.0, top.1, "click", || Ok(())).unwrap();
+    until("the text field after the tab", || (focused_secure() == Some(false)).then_some(()));
+    key(&app, &combo("ctrl+a"), || Ok(())).unwrap();
+    key(&app, &combo("backspace"), || Ok(())).unwrap();
+    until("the field is empty", || (window_title(window.id) == "live:").then_some(()));
+
     step("the focus moves while a text is typed");
     // The "!" moves it to the password field. One character may be on its way; the rest is not sent.
     let stopped = type_text(&app, "ab!cdefghijk", || Ok(()));
-    assert_eq!(stopped, Err(crate::computer_review::MOVED.to_string()));
+    assert_eq!(stopped, Err(rest_refused(true, crate::computer_review::MOVED)));
     std::thread::sleep(Duration::from_millis(300));
     let title = window_title(window.id);
     assert!(title == "live:ab!" || title == "live:ab!.", "{title}");
