@@ -6,6 +6,7 @@
  * under an "untrusted" label and, when added to a message, fenced the same way the
  * daemon fences pages for agents.
  */
+import { isolated } from "./bidi";
 import { governedBrowser, type BrowserAction, type BrowserDriver, type BrowserResult, type GateFn } from "./browser";
 import type { Translator } from "./i18n";
 
@@ -129,7 +130,7 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
       await invoke("browser_connect", { cdpUrl, stopEpoch, ts: Date.now() });
       if (!current()) return;
       connected = true; say(t("browser.connected"));
-    } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
+    } catch (e) { if (current()) say(t("browser.failed", { detail: isolated(message(e)) }), true); }
     finally { finish(); }
   };
 
@@ -142,11 +143,11 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
       const out = await governedBrowser({ op: "navigate", url }, deps.gate, guarded);
       if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
-      if (!out.result.ok) { say(t("browser.failed", { detail: out.result.error ?? "" }), true); return; }
+      if (!out.result.ok) { say(t("browser.failed", { detail: isolated(out.result.error ?? "") }), true); return; }
       const currentUrl = typeof out.result.value === "string" ? out.result.value : url;
       if (urlInput.value.trim() === url) urlInput.value = currentUrl;
       say(t("browser.loaded", { url: currentUrl }));
-    } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
+    } catch (e) { if (current()) say(t("browser.failed", { detail: isolated(message(e)) }), true); }
     finally { finish(); }
   };
 
@@ -158,7 +159,7 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
       const out = await governedBrowser({ op: "read", what: "dom" }, deps.gate, guarded);
       if (!current()) return;
       if (!out.ok) { say(out.reason, true); return; }
-      if (!out.result.ok || typeof out.result.value !== "string") { say(t("browser.failed", { detail: out.result.error ?? "" }), true); return; }
+      if (!out.result.ok || typeof out.result.value !== "string") { say(t("browser.failed", { detail: isolated(out.result.error ?? "") }), true); return; }
       const page = pageText(out.result.value, deps.parse);
       // DOM reads carry no verified URL. Chromium may have navigated independently.
       result.replaceChildren();
@@ -174,7 +175,7 @@ export function createBrowserPane(deps: BrowserPaneDeps) {
       result.append(badge, head, body);
       result.hidden = false;
       say(t("browser.readDone", { chars: String(page.text.length) }));
-    } catch (e) { if (current()) say(t("browser.failed", { detail: message(e) }), true); }
+    } catch (e) { if (current()) say(t("browser.failed", { detail: isolated(message(e)) }), true); }
     finally { finish(); }
   };
 

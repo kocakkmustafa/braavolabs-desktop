@@ -101,7 +101,7 @@ it("shows what is stopped, by whom and since when", async () => {
   s.latches.push({ id: "l1", scope: "company", targetId: "c1", targetName: "Acme", reason: "budget", engagedBy: "u1", engagedByName: "Kim", engagedAt: T0 },
     { id: "l2", scope: "tenant", targetId: "t1", targetName: null, reason: null, engagedBy: "u9", engagedByName: null, engagedAt: T0 });
   const x = await view(s);
-  expect(x.root.textContent).toMatch(/Stopped: company Acme by Kim, since Dec 23, 2026.* Reason: budget/);
+  expect(x.root.textContent).toMatch(/Stopped: company Acme by Kim, since Dec 23, 2026.* Reason: \u2068budget\u2069/);
   expect(x.root.textContent).toMatch(/Stopped: the whole team by u9, since/);
   expect((await view()).root.textContent).toContain("No stop is on for your team");
 });
@@ -157,7 +157,7 @@ it("shows a refusal in the server's words and an unclear answer as unclear", asy
   const x = await view(s);
   s.answer.change = { status: 403, body: { error: "Insufficient permissions" } };
   await x.click("Release"); await x.click("Release", 1);
-  expect(x.root.textContent).toContain("The server refused: Insufficient permissions");
+  expect(x.root.textContent).toContain("The server refused: \u2068Insufficient permissions\u2069");
   expect(x.root.textContent).toContain("Stopped: the whole team");
   for (const change of ["throw" as const, { status: 502, body: {} }, { status: 200, body: { success: true, scope: "company", released: [] } }, { status: 200, body: {} }]) {
     s.answer.change = change;

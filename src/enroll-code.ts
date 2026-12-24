@@ -26,8 +26,9 @@ export const notConnected = (e: unknown) => String(e instanceof Error ? e.messag
 /** Native refused because the server wants the code first. */
 export const wantsCode = (e: unknown) => problemOf(e) === "code";
 
-/** Hidden until the server wants a code. `connected`: the computer key counts from now on. */
-export function createEnrollCode(d: { t: T; invoke: Invoke; now: () => number; connected: () => void }) {
+/** Hidden until the server wants a code. `connected`: the computer key counts from now on.
+ *  `failed`: a try to connect ended without one, and may have made or removed a key all the same. */
+export function createEnrollCode(d: { t: T; invoke: Invoke; now: () => number; connected: () => void; failed?: () => void }) {
   const { t } = d;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) => {
     const n = document.createElement(tag);
@@ -97,6 +98,7 @@ export function createEnrollCode(d: { t: T; invoke: Invoke; now: () => number; c
     try { answer = await d.invoke("computer_executor_connect", { ts: d.now(), ...(code ? { code } : {}) }); } catch (e) { problem = problemOf(e); }
     if (disposed) return;
     lock(false);
+    if (problem) d.failed?.();
     if (answer === false) { say(entry.hidden ? "" : t("enroll.code")); return; } // the user said no in the native question
     if (problem === "code") { ask(); return; }
     if (problem) { say(t(`enroll.${problem}`), true); if (!entry.hidden) digits.focus(); return; }
