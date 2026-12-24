@@ -5,6 +5,7 @@
 // every request against its own copy, and signs the settlement from what it saw itself.
 import type { ExternalSource } from "./computer-external";
 import { z } from "zod";
+import { NOT_BEHIND } from "./computer";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { PICTURE_EVENT, REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
 import { waitingSteps } from "./computer-steps";
@@ -91,7 +92,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["this keyboard has no key for the approved combination", "keyboard"],
   ["an input method is active, or macOS does not name the keyboard", "inputMethod"],
   ["the phone did not have the picture of this window", "phonePicture"],
-  ["this step cannot be done in the background", "notBehind"],
+  [NOT_BEHIND, "notBehind"],
   ["the app came to the front by itself, so background control stopped for this session", "tookFocus"],
   ["the step could not be written to the audit log", "noLine"],
   ["the server asks for the code from the e-mail", "code"],

@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
 use crate::computer_frame::Picture;
 use crate::computer_look::{Look, Sight};
-use crate::computer_review::{Place, Review, TOO_LONG, UNSHOWN};
+use crate::computer_review::{Place, Review, NOT_BEHIND, TOO_LONG, UNSHOWN};
 use key::Identity;
 
 pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -608,6 +608,14 @@ pub struct Chosen {
     pub background: bool,
 }
 
+impl Chosen {
+    /// BIL-07: a step that does not work in the background is refused before it is claimed and before
+    /// the phone is asked. So it still waits, and the person can start it in front.
+    fn can_run(&self) -> Result<(), &'static str> {
+        if self.background && !crate::computer_focus::works_behind(&self.op, None) { Err(NOT_BEHIND) } else { Ok(()) }
+    }
+}
+
 pub struct Wanted {
     pub chosen: Chosen,
     /// [`ExecutorState::now`] when the user started it: a Stop since then counts.
@@ -670,6 +678,7 @@ impl ExecutorState {
         if pins.is_empty() {
             return Err(dispatch::NO_PIN);
         }
+        want.chosen.can_run()?;
         // A click is never claimed on a yes to something the phone could not see.
         let question = if want.chosen.op == "click" {
             // What ends every step is said first: it is the reason the person can do something about.
@@ -713,6 +722,7 @@ impl ExecutorState {
         if pins.is_empty() {
             return Err(dispatch::NO_PIN);
         }
+        want.chosen.can_run()?;
         *lock(&self.question) = None;
         let shown = port.capture(&want.chosen.app)?; // before the claim: without one there is nothing to ask
         let until = port.mono() + CLICK_WAIT.saturating_sub(Duration::from_millis(shown.age_ms));

@@ -115,6 +115,14 @@ fn package(base: &Path, node: &Path) -> Option<Runtime> {
     })
 }
 
+/// EK1-06: the service gets no environment of ours, so the build's switch for masking
+/// personal data in text for a model is handed on by name (docs/model-text-masking.md). OFF by default.
+fn hand_on_masking(cmd: &mut Command, on: bool) {
+    if on {
+        cmd.env("BRAAVO_MODEL_TEXT_MASKING", "1");
+    }
+}
+
 fn plan(rt: &Runtime, home: &Path, id: &str) -> Command {
     let mut cmd = Command::new(&rt.node);
     cmd.env_clear()
@@ -131,6 +139,10 @@ fn plan(rt: &Runtime, home: &Path, id: &str) -> Command {
         ))
         .arg(&rt.script)
         .args(["daemon", "run"]);
+    hand_on_masking(
+        &mut cmd,
+        option_env!("BRAAVO_MODEL_TEXT_MASKING") == Some("1"),
+    );
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -520,7 +532,21 @@ mod tests {
                 | "TMP"
                 | "PATH"
                 | "BRAAVO_DESKTOP_LEASE"
+                | "BRAAVO_MODEL_TEXT_MASKING"
         )));
+    }
+    #[test]
+    fn the_service_masks_model_text_only_with_the_builds_switch() {
+        for on in [false, true] {
+            let mut cmd = Command::new("node");
+            hand_on_masking(&mut cmd, on);
+            let given: Vec<_> = cmd.get_envs().collect();
+            let expected = (
+                std::ffi::OsStr::new("BRAAVO_MODEL_TEXT_MASKING"),
+                Some(std::ffi::OsStr::new("1")),
+            );
+            assert_eq!(given, if on { vec![expected] } else { vec![] });
+        }
     }
     #[test]
     fn ownership_is_exclusive_and_external_daemons_stay_external() {

@@ -2,15 +2,27 @@
 
 `ComputerInput.background = true` (default false) makes one computer action run without taking the user's focus. Foreground mode (BIL-02) is unchanged.
 
+Typing and reading the window work in the background, and through the accessibility interface of the app a click, a scroll and "select all" (`works_behind`, `src-tauri/src/computer_act.rs`). As events sent to a process these three reach the app and need not change anything there, so they are never sent that way.
+
+| Step | How it is done | It counts as done when |
+|---|---|---|
+| click | `AXPress` of the very element under the approved point, in the approved window | the element says something else of itself (value, title, selected, expanded, enabled), or it is gone |
+| scroll (one direction) | the scroll bar of the nearest scroll area is set | the content moved as far as was approved, or to its end |
+| `cmd+a` in a text field | the selection is set | the whole text is selected |
+
+- **Refused before anything is done** with "this step cannot be done in the background": an element without a press, one that changes by itself within a second (then no change proves anything), a scroll area without a bar that can be set or already at its end, anything inside a web page for a scroll, a point in a menu or sheet, a text that is empty or selected already, a double or right click, every other shortcut. A point under another window of the same app is refused too, with its own sentence. The server is told `failed` for a step that was claimed; double and right clicks are refused before the claim, and it is told nothing.
+- **Not known:** the app took it and no change was seen within about one second (up to three with a slow app, some more with one that hangs). The server is told neither done nor failed: the result stays open on the server, and the person is asked to look. Many buttons show nothing of a press on themselves, so this is a normal end for them; a window that opens is no proof, because it can open by itself. The same is told when the element went away, or Stop came, in the last moment before the act.
+- **Shortcuts of an agent** are refused on the start screen before the step is claimed, `cmd+a` too: the list of waiting steps does not name the keys. The step still waits and can be started in front.
+
 Limits, enforced in `src-tauri/src/computer_focus.rs`:
 
 1. The target app is never raised or launched (no `open`, no activation). It must already be running with an on-screen window; otherwise the action is refused.
-2. Events go to the target process (`CGEventPostToPid`). The user's pointer does not move; no MouseMoved event is sent. The user's windows on top of the target do not block a click (the point must still lie in the bound window and on a display).
-3. Refused in background: `cmd+tab`, ``cmd+` ``, `cmd+h`, `cmd+m`, `cmd+space`, `cmd+q`, `ctrl+arrows`, `alt+space`.
-4. Focus guard: frontmost app is read before and after every posted event. If the target became frontmost, the action stops, the session is tripped (all later background actions refused until a new session) and the audit line is `error`. A change to a third app is the user's own switch and is ignored.
+2. Text goes to the target process (`CGEventPostToPid`). The user's pointer does not move.
+3. No key is pressed. The look-up of keys refuses `cmd+tab`, ``cmd+` ``, `cmd+h`, `cmd+m`, `cmd+space`, `cmd+q`, `ctrl+arrows` and `alt+space` for the background by itself too.
+4. Focus guard: the frontmost app is read when a step begins, after every event, and in a click, scroll or `cmd+a` directly before the act and at each reading of the result. If the target became frontmost, the action stops, the session is tripped (all later background actions refused until a new session) and the audit line is `error`, for a step approved on the phone `uncertain`. A change to a third app is the user's own switch and is ignored.
 5. Typing checks the target app's own focused element for a secure field (unknown or none = refused).
 6. No foreground fallback.
 
-Not covered: the supervised effect path (`computer_effect_apply`) still runs in foreground mode; macOS may ignore pid-addressed keyboard events for apps that need to be key (some Electron/Cocoa apps), then the action simply has no effect.
+macOS may ignore keyboard events sent to a process for apps that need to be key (some Electron and Cocoa apps). Typing is not confirmed by reading the field.
 
-A key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space) or of the backtick (next window). No key for the character: nothing is pressed.
+In front, a key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space) or of the backtick (next window). No key for the character: nothing is pressed.

@@ -1,5 +1,6 @@
 import { withinRequestBudget, boundedJson } from "./request-budget";
 import { getLocale, makeT } from "./i18n";
+import { modelQuestion } from "./model-text";
 /**
  * Lane-A local — talk directly to a local Ollama server from the webview. No
  * keys, no Braavolabs-server round-trip, works offline after the initial account sign-in and local model installation. A VERBATIM port of the
@@ -86,6 +87,7 @@ export async function ollamaChat(
   o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<OllamaChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
+  const sent = modelQuestion(question);
   return withinRequestBudget(async signal => {
   const res = await doFetch(fetchImpl, host, "/api/chat", {
     signal,
@@ -95,7 +97,7 @@ export async function ollamaChat(
     body: JSON.stringify({
       model,
       stream: false,
-      messages: [{ role: "user", content: question }],
+      messages: sent.messages,
     }),
   });
   if (!res.ok) {
@@ -113,7 +115,7 @@ export async function ollamaChat(
       (body.done !== undefined && body.done !== true)) {
     throw new Error(makeT(getLocale())("chat.empty"));
   }
-  return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
+  return { content: sent.restore(content), model: typeof body.model === "string" && body.model.trim() ? body.model : model };
   }, o);
 }
 
