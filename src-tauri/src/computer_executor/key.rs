@@ -51,14 +51,13 @@ impl Identity {
         let signature = self.pair.sign(&ring::rand::SystemRandom::new(), self.text(op, fields).as_bytes()).ok()?;
         Some(URL_SAFE_NO_PAD.encode(signature))
     }
-<<<<<<< HEAD
     /// The proof that the person approved `approval` on this computer (platform `decision-client.ts`).
     /// Its own domain: it can stand for no executor request, and no executor request for it.
     pub fn decision_client(&self, approval: &str, action_hash: &str, at_ms: u64) -> Option<Value> {
         let text = json!(["braavo.decision-client", 1, "ES256", "decide", self.owner.tenant_id, self.owner.user_id, approval, action_hash, "APPROVED", "desktop", self.computer_id, self.key_id, at_ms]).to_string();
         let signature = self.pair.sign(&ring::rand::SystemRandom::new(), text.as_bytes()).ok()?;
         Some(json!({ "channel": "desktop", "computerId": self.computer_id, "keyId": self.key_id, "issuedAtMs": at_ms, "signature": URL_SAFE_NO_PAD.encode(signature) }))
-=======
+    }
     /// ES256 over a text another contract fixes. The caller builds the text itself, never the webview;
     /// it must not begin like the JSON arrays above (ONY-15: `braavo.relay.agreement.v1`).
     pub fn sign_text(&self, text: &str) -> Option<String> {
@@ -68,7 +67,6 @@ impl Identity {
     /// The public key: uncompressed P-256, lower case hex.
     pub fn public_hex(&self) -> String {
         public_hex(&self.pair)
->>>>>>> claude/ony-15-w
     }
     /// Whether [`Identity::sign`] of this key made `signature`.
     pub fn signed(&self, op: &str, fields: &[Value], signature: &str) -> bool {
