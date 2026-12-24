@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { isChatConversationsEnabled } from "../conversation-usage";
 import { LOCALES, makeT } from "../i18n";
-import { sessionReceiptExtras } from "../receiptCoverage";
+import { sessionCoverageLines } from "../receiptCoverage";
 import { isRunCostConsentEnabled } from "../run-cost-consent";
 import { sessionLines, sessionUsage, chatUsage } from "../sessionUsage";
 
@@ -28,7 +28,7 @@ it.each([{ jobs: [] }, { jobs: [job, job] }, { jobs: [snapshot.jobs[1]] }, { com
   { jobs: [{ ...job, settled: { ...job.settled, totalMicroUsd: "-1" } }] }])("rejects conflicting evidence %j", changes => {
   expect(read(changes).jobs).toEqual([]);
 });
-const closed = [{ ...job, pending: 0 }];
+const closed = [{ ...job, pending: 0, settled: { ...job.settled, calls: 3, totalMicroUsd: "1200000" } }];
 const totals = { version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "1200000", calls: 3, tokens: { inputTokens: 7, outputTokens: 2 } };
 const t = makeT("en");
 it("EK1-04: shows the server's total of a closed session, only with the switch on", () => {
@@ -38,11 +38,12 @@ it("EK1-04: shows the server's total of a closed session, only with the switch o
   const growing = sessionLines(read({ jobs: closed, totals: { ...totals, final: false, tokens: null } }), "en", t, true);
   expect(growing.slice(1, 3)).toEqual(["Tokens unknown", "Part of it can still be run again, and the total can then grow."]);
   for (const locale of LOCALES) expect(sessionLines(view, locale, makeT(locale), true)[0]).toContain("USD 1.200000");
-  const coverage = { workSessionUsage: { sessionId: "s", coverage: { version: "session-coverage.v1" } } };
-  expect(sessionReceiptExtras("s", coverage, t, true, true).join()).not.toContain("no session total");
+  const covered = { listedRuns: 1, listedSettledMicroUsd: "1200000", listedRunsCovered: true } as Parameters<typeof sessionCoverageLines>[0];
+  expect(sessionCoverageLines(covered, t).join()).toContain("no session total");
+  expect(sessionCoverageLines(covered, t, true)).toEqual(sessionCoverageLines(covered, t).slice(1));
 });
 it.each([{ totals: undefined }, { totals: { ...totals, status: "unknown", reason: "open" } }, { totals: { ...totals, status: "mismatch" } },
-  { totals: { ...totals, version: "work-session-totals.v2" } }, { totals: { ...totals, totalMicroUsd: "0" } }, { totals: { ...totals, totalMicroUsd: "-5" } },
+  { totals: { ...totals, version: "work-session-totals.v2" } }, { totals: { ...totals, totalMicroUsd: "0" } }, { totals: { ...totals, totalMicroUsd: "1200001" } }, { totals: { ...totals, totalMicroUsd: "-5" } },
   { totals: { ...totals, tokens: { inputTokens: -1, outputTokens: 0 } } }, { totals, closed: false }, { totals, jobs: [job] }])("EK1-04: says unknown for %j", changes => {
   expect(sessionLines(read({ jobs: closed, ...changes }), "en", t, true)[0]).toBe("Session total · Cost and tokens unknown");
 });

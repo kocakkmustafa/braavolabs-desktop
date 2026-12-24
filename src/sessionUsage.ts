@@ -13,11 +13,11 @@ const unknown = { status: "unknown", totalMicroUsd: null, tokens: null, jobs: []
 /** The server's own total of a closed session (`work-session-totals.v1`), the only one there is. */
 export type SessionSum = { microUsd: string; calls: number; tokens: { input: number; output: number } | null; final: boolean };
 
-/** Only a matched total that does not contradict the postings beside it; anything else stays "unknown". */
+/** Only a matched total that is the sum of the postings beside it; anything else stays "unknown". */
 function sessionSum(v: unknown, closed: boolean, jobs: readonly Receipt[]): SessionSum | null {
   if (!closed || !record(v) || v.version !== "work-session-totals.v1" || v.status !== "matched" || typeof v.final !== "boolean" ||
       typeof v.totalMicroUsd !== "string" || !/^(0|[1-9]\d{0,38})$/.test(v.totalMicroUsd) || !count(v.calls) || jobs.some(j => j.pending)) return null;
-  if (jobs.reduce((all, j) => all + BigInt(j.postedMicroUsd ?? 0), 0n) > BigInt(v.totalMicroUsd)) return null;
+  if (jobs.reduce((all, j) => all + BigInt(j.postedMicroUsd ?? 0), 0n) !== BigInt(v.totalMicroUsd)) return null;
   const read = v.tokens;
   if (read !== null && !(record(read) && count(read.inputTokens) && count(read.outputTokens))) return null;
   return { microUsd: v.totalMicroUsd, calls: v.calls, final: v.final, tokens: read ? { input: read.inputTokens as number, output: read.outputTokens as number } : null };

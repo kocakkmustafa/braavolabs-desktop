@@ -128,8 +128,8 @@ Run the second form after every change of the contract on either side. The CI of
 
 ## Known limits
 
-- A workflow's agent does not see the screen. It names a place, a text, keys or a scroll before the run; no picture
-  goes back to a model. The picture is for the person who approves.
+- A workflow's agent does not see the screen. It names a place, a text, keys or a scroll and gets a fixed word as the
+  answer; no picture goes back to a model. The picture is for the person who approves.
 - No drag: a click, a text, keys and a scroll are all a workflow can ask for.
 - A form with several fields is several steps, each with its own approval. Nothing fills a form in one go, and no step
   is chosen from what the step before it changed.
