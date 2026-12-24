@@ -295,6 +295,22 @@ describe("the phones allowed on this computer", () => {
     expect(list.list()).toEqual([]);
   });
 
+  it("a list full of allowed phones makes room for a new one, which still has to be allowed; a question goes before a phone", () => {
+    const map = new Map<string, string>();
+    const list = new DesktopPhones({ getItem: k => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } }, "full");
+    const phones = Array.from({ length: 64 }, () => identity(phoneKid()));
+    for (const p of phones) { list.ask(p); list.allow(p); }
+    const next = identity(phoneKid()), later = identity(phoneKid());
+    list.ask(next);
+    expect(list.list()).toHaveLength(64);
+    expect(list.allowed(phones[0]!.kid)).toBeUndefined();
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.list().at(-1)).toMatchObject({ kid: next.kid, state: "asking" });
+    list.ask(later);
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.list().filter(r => r.state === "asking").map(r => r.kid)).toEqual([later.kid]);
+  });
+
   it("has every text in every language", () => {
     for (const locale of LOCALES) expect(Object.values(sealedTexts(locale)).every(text => text.length > 0)).toBe(true);
     expect(new Set(LOCALES.map(l => sealedTexts(l).on)).size).toBe(LOCALES.length);

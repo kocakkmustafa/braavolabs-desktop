@@ -54,11 +54,8 @@ export class DesktopPhones {
     if (!isPhoneKid(peer.kid)) return;
     const rows = this.list();
     if (rows.some(r => r.kid === peer.kid && r.publicKey === peer.publicKey)) return;
-    while (rows.length >= MAX_ROWS) {
-      const oldest = rows.findIndex(r => r.state === "asking");
-      if (oldest < 0) return;
-      rows.splice(oldest, 1);
-    }
+    // The oldest question goes first, then the oldest phone: every new sign-in of a phone is a new entry, and a dropped one asks again.
+    while (rows.length >= MAX_ROWS) rows.splice(Math.max(0, rows.findIndex(r => r.state === "asking")), 1);
     this.save([...rows, { kid: peer.kid, publicKey: peer.publicKey, state: "asking" }]);
   }
   allow(row: SealedPeer): void { this.save([...this.list().filter(r => r.kid !== row.kid), { kid: row.kid, publicKey: row.publicKey, state: "allowed" }]); }
