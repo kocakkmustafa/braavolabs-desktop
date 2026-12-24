@@ -105,5 +105,5 @@ export function createEnrollCode(d: { t: T; invoke: Invoke; now: () => number; c
     d.connected();
   }
 
-  return { element: root, ask, reset, connect, dispose: () => { disposed = true; digits.value = ""; } };
+  return { element: root, busy: () => busy, ask, reset, connect, dispose: () => { disposed = true; digits.value = ""; } };
 }

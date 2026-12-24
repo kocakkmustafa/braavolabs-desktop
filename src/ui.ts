@@ -1749,6 +1749,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (workspaceDisposed || compToggle.disabled || compBridge || startingCompanion) return;
     const owner = captureSession(cfg);
     const current = () => !workspaceDisposed && isCurrentSession(cfg, owner);
+    // A Stop while the computer is being connected ends this start: there is no bridge yet that it could stop.
+    const since = stopEpoch;
+    const wanted = () => current() && stopEpoch === since && stopsRunning === 0;
     let pending: RelayBridge | null = null;
     const stopRegistration = async () => {
       if (pending && (startingCompanion === pending || compBridge === pending)) await stopCompanion();
@@ -1756,9 +1759,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     compToggle.disabled = true;
     try {
       const plain = createRelayTransport(sealedCompanion ? { cfg, sealed: true } : { cfg });
-      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg, current) : plain;
+      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg, wanted) : plain;
       if (!current()) return;
-      if (transport === null) { compStatus.textContent = t("settings.companionOff"); return; } // not connected: its own lines say so
+      if (transport === null || (sealedCompanion && !wanted())) { compStatus.textContent = t("settings.companionOff"); return; } // stopped, or not connected: its own lines say so
       let gap = false;
       const b = new RelayBridge(transport, {
         /**

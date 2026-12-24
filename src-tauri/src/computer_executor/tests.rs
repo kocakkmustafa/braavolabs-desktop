@@ -1157,6 +1157,8 @@ fn the_commands_keep_their_order() {
     assert_eq!((connect.matches("code").count(), connect.matches("code.as_deref()").count()), (2, 1));
     // Nothing is sent or removed before the native answer.
     assert!(connect.find("native_confirm(").unwrap() < connect.find("executor.connect(").unwrap() && connect.contains(".await { return Ok(false); }"));
+    // The real port knows both switches; its default would refuse a yes in a build with Companion's alone.
+    assert!(lib.contains("fn uses_key(&self) -> bool {\n        uses_key(&self.app)") && lib.contains("proves_caller(app) || relay_sealed::on()"));
     // Companion reads the key and never makes one: its page has to go through that question.
     let sealed = include_str!("../relay_sealed.rs");
     assert!(!sealed.contains(concat!("key::", "enroll(")) && !sealed.contains("enroll_with") && !sealed.contains(".identity("));
@@ -1286,6 +1288,7 @@ fn a_sealed_session_connects_nothing_by_itself() {
             d.server.caller.store(caller, SeqCst);
             d.server.sealed.store(true, SeqCst);
             assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
+            assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.err(), Some(key::NOT_CONNECTED), "a yes to a site is none to this");
             assert!(d.server.kinds().is_empty() && stored(&d).is_none(), "nothing is made or sent");
             // A key that still waits for the code from the e-mail does not count either.
             lock(&d.server.book).code = Some(String::new());

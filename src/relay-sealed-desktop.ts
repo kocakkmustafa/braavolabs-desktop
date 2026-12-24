@@ -206,7 +206,7 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     const text = sealedTexts(locale());
     element.replaceChildren();
     line(text.on);
-    if (!connected) line(t("callerGrants.hereNot"));
+    if (!connected) line(t("callerGrants.hereNot")).setAttribute("role", "status");
     if (code) element.append(code.element);
     if (!shown) return;
     line(`${text.computer}: ${markOf(shown.computer)}`);
@@ -247,11 +247,13 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     element,
     /**
      * Seals `plain`. A computer that is not connected is never connected silently: the native question comes first,
-     * and null means that nothing was started. `current` ends with the window or the account that asked.
+     * and null means that nothing was started. `current` ends with the window, the account that asked or a Stop.
      */
     async seal(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
+      if (code?.busy()) return null; // its answer is still on the way
       code?.dispose();
       code = undefined;
+      draw();
       let found = await identity();
       if (!found) {
         if (!current() || !await connect() || !current()) return null;

@@ -37,7 +37,7 @@ function fixture() {
   // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
   const sandbox: Record<string, unknown> = { activityEnabled: false, pairing: undefined, sealedCompanion: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
-    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0,
+    activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0, stopEpoch: 0,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
   };
   const ui = runInNewContext(compiled, sandbox) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
@@ -269,6 +269,45 @@ describe("a sealed Companion on a computer that is not connected", () => {
     await f.start();
     expect(f.status.textContent).toBe("settings.companionOn");
     expect(f.text()).not.toContain(t("enroll.done"));
+  });
+
+  it.each(["question", "last read"])("Stop everything during the %s: a yes starts nothing", async when => {
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise);
+    const pending = f.start();
+    await settle();
+    if (when === "question") f.sandbox.stopEpoch = 1;
+    else f.invoke.mockImplementationOnce(async () => { f.sandbox.stopEpoch = 1; return { computerId: "c1", keyId: "k1", publicKey: "04" + "ab".repeat(64) }; });
+    question.resolve(true);
+    await pending;
+    expect(f.bridges).toHaveLength(0);
+    expect(f.status.textContent).toBe("settings.companionOff");
+    expect(f.toggle.disabled).toBe(false);
+  });
+
+  it("logout while the question is open: a late yes starts nothing", async () => {
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise);
+    const pending = f.start();
+    await settle();
+    invalidateSession(f.cfg); f.cfg.token = undefined;
+    question.resolve(true);
+    await pending;
+    expect(f.bridges).toHaveLength(0);
+  });
+
+  it("a press while a code is on its way neither asks again nor loses the answer", async () => {
+    const answer = delayed<boolean>();
+    const f = sealed(args => { if (!args.code) throw wants; return answer.promise; });
+    await f.start();
+    f.root.all().find(n => n.attrs.get("aria-label") === t("enroll.label"))!.value = String(Date.now()).slice(-8);
+    f.root.all().find(n => n.own === t("enroll.connect"))!.handlers.click();
+    await f.start();
+    expect(f.asked()).toHaveLength(2);
+    answer.resolve(true);
+    await settle();
+    expect(f.text()).toContain(t("enroll.done"));
+    expect(f.text()).not.toContain(t("callerGrants.hereNot"));
   });
 
   it("another failure is no reason to ask", async () => {
