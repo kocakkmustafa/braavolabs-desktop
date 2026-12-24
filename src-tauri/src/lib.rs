@@ -6536,10 +6536,10 @@ fn proves_caller(app: &AppHandle) -> bool {
     app.state::<api_proxy::ApiState>().caller.on()
 }
 
-/// This build needs this computer's key for more than a step: to prove its calls, or for a sealed
-/// companion session (ONY-15). So the user can connect and forget the computer without a pinned key.
+/// This build needs this computer's key for more than a step: to prove its calls, for a sealed
+/// companion session (ONY-15), or for a yes to a site (BIL-03). So the user can connect and forget the computer without a pinned key.
 fn uses_key(app: &AppHandle) -> bool {
-    proves_caller(app) || relay_sealed::on()
+    proves_caller(app) || relay_sealed::on() || site_read::ENABLED
 }
 
 fn executor_port(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend, control: Option<String>) -> Result<(computer_executor::key::Owner, std::sync::Arc<ExecutorPort>), String> {
@@ -6717,7 +6717,8 @@ async fn computer_executor_code(app: AppHandle, window: tauri::WebviewWindow, ex
 /// knows. The server allows it only when no live computer can still report one. Asked natively: after
 /// this the step may run again. `None` = the user said no, `false` = the server refused it.
 #[tauri::command]
-async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, effect_id: String, effect_hash: String, ts: Option<u64>) -> Result<Option<bool>, String> {
+async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, effect_id: String, effect_hash: String, ts: Option<u64>) -> Result<Option<bool>, String> {
+    let since = executor.now(); // a Stop from here on counts
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
     let dir = config_dir(&app)?;
@@ -6728,6 +6729,7 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
     let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { native_presentation::STUCK_HERE } else { native_presentation::STUCK_ELSEWHERE };
     let question = format!("{}\n\n{}\n{}", native_presentation::message(&locale, "give_up_effect"), native_presentation::message(&locale, place), stuck.since);
     if !native_confirm(&app, Some(&window), &question).await { return Ok(None); }
+    if executor.now() != since { return Ok(None); } // stopped while the question was open: nothing is given up
     let out = computer_executor::give_up(&*port, &effect_id, &effect_hash).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match &out { Ok(true) => ("success", effect_id.as_str()), Ok(false) => ("error", "refused"), Err(e) => ("error", *e) };

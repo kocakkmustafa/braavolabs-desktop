@@ -1172,8 +1172,9 @@ fn the_commands_keep_their_order() {
     assert_eq!((connect.matches("code").count(), connect.matches("code.as_deref()").count()), (2, 1));
     // Nothing is sent or removed before the native answer.
     assert!(connect.find("native_confirm(").unwrap() < connect.find("executor.connect(").unwrap() && connect.contains(".await { return Ok(false); }"));
-    // The real port knows both switches; its default would refuse a yes in a build with Companion's alone.
-    assert!(lib.contains("fn uses_key(&self) -> bool {\n        uses_key(&self.app)") && lib.contains("proves_caller(app) || relay_sealed::on()"));
+    // The real port knows every switch; its default would refuse a yes in a build with Companion's alone,
+    // and a yes to a site would connect the computer without its own question.
+    assert!(lib.contains("fn uses_key(&self) -> bool {\n        uses_key(&self.app)") && lib.contains("proves_caller(app) || relay_sealed::on() || site_read::ENABLED"));
     // Companion reads the key and never makes one: its page has to go through that question.
     let sealed = include_str!("../relay_sealed.rs");
     assert!(!sealed.contains(concat!("key::", "enroll(")) && !sealed.contains("enroll_with") && !sealed.contains(".identity("));
@@ -1181,6 +1182,10 @@ fn the_commands_keep_their_order() {
     assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
     let up = part("\nasync fn computer_effect_give_up(", "\n}\n");
     assert!(up.find("PINNED.is_empty()").unwrap() < up.find("make_backend(").unwrap());
+    // A Stop while the question is open ends it, also after a yes.
+    let stopped = up.find("if executor.now() != since { return Ok(None); }").unwrap();
+    assert!(up.find("executor.now();").unwrap() < up.find("make_backend(").unwrap());
+    assert!(up.find("native_confirm(").unwrap() < stopped && stopped < up.find("computer_executor::give_up(").unwrap());
     assert!(up.find("computer_executor::stuck(").unwrap() < up.find("native_confirm(").unwrap());
     assert!(up.find("native_confirm(").unwrap() < up.find("computer_executor::give_up(").unwrap() && up.contains(".await { return Ok(None); }"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
