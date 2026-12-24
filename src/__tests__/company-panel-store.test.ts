@@ -522,6 +522,27 @@ describe("skills (plan 5.3)", () => {
   });
 });
 
+describe("skills that change while the panel is open", () => {
+  it("reads them again after a change of the company and after a refused assignment", async () => {
+    const answers = [["good"], ["good", "new"], []];
+    let reads = 0;
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/skills": () => ({ status: 200, body: { skills: (answers[reads++] ?? []).map(name => ({ name, source: "user" })) } }),
+      "PUT /v1/agents/ag_1/skills": ok({ error: "unknown skills: good" }, 400),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport));
+    const names = () => store.getState().skills?.map(s => s.name);
+    store.getState().start();
+    await vi.waitFor(() => expect(names()).toEqual(["good"]));
+    fake.subs[0]!.onEvent({ event: "company.changed", data: { type: "company.changed", companyId: "co_1" } });
+    await vi.waitFor(() => expect(names()).toEqual(["good", "new"]));
+    expect(await store.getState().setAgentSkills("ag_1", ["good"])).toBe(false);
+    await vi.waitFor(() => expect(names()).toEqual([]));
+    store.getState().stop();
+  });
+});
+
 describe("CLI employees (plan 3.1)", () => {
   const approvalId = "ap_12345678-1234-4123-8123-123456789abc";
   const routes = () => ({
@@ -566,6 +587,20 @@ describe("CLI employees (plan 3.1)", () => {
     await decideApproval(approvalId, "reject");
     await refresh();
     await decideApproval(approvalId, "allow");
+    await decideApproval(approvalId, "reject");
+    expect(fake.calls.filter(c => c.method === "POST").map(c => c.body)).toEqual([{ decision: "allow" }, { decision: "reject" }]);
+    stop();
+  });
+
+  it("keeps a question that a managed computer refused to allow, so that it can still be rejected", async () => {
+    const post = `POST /v1/approvals/${approvalId}`;
+    const fake = fakeTransport({ ...routes(), [post]: ok({ error: "An administrator approves", code: "managed_approval" }, 403) });
+    const store = createPanelStore(createPanelApi(fake.transport));
+    const { start, stop, decideApproval } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().approvals).toHaveLength(1));
+    await decideApproval(approvalId, "allow");
+    expect(store.getState()).toMatchObject({ approvalError: { code: "managed_approval", message: "An administrator approves" }, approvals: [{ id: approvalId }], approvalBusy: {} });
     await decideApproval(approvalId, "reject");
     expect(fake.calls.filter(c => c.method === "POST").map(c => c.body)).toEqual([{ decision: "allow" }, { decision: "reject" }]);
     stop();

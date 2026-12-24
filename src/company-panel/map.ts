@@ -108,8 +108,8 @@ export function toApprovals(raw: unknown, companyId?: string): ApprovalView[] {
   }));
 }
 
-/** Who settled a managed permission (CLI daemon, ENT-11). `phone` carries the paired session label. */
-export type DecisionSourceView = { kind: "policy" | "local" | "timeout" | "stop" | "unverified" } | { kind: "phone"; session: string };
+/** Who settled a managed permission (CLI daemon, ENT-11). `phone` carries the paired session label; `org` is a decision the daemon accepted with the organization's signature. */
+export type DecisionSourceView = { kind: "policy" | "local" | "org" | "timeout" | "stop" | "unverified" } | { kind: "phone"; session: string };
 
 /**
  * Daemon `source` → display value. Display only: this never grants anything and is no proof of a platform-signed
@@ -119,6 +119,7 @@ export function toDecisionSource(v: unknown): DecisionSourceView | null {
   if (v === undefined || v === null || v === "") return null;
   if (typeof v !== "string") return { kind: "unverified" };
   if (v === "policy" || v === "local" || v === "timeout" || v === "stop" || v === "unverified") return { kind: v };
+  if (/^org:[A-Za-z0-9_-]{8,64}$/.test(v)) return { kind: "org" };
   const m = /^phone:([A-Za-z0-9_-]{1,8})$/.exec(v);
   return m ? { kind: "phone", session: m[1] } : { kind: "unverified" };
 }
@@ -134,7 +135,9 @@ export function consistentSource(src: DecisionSourceView | null, decision: "allo
     ((k === "timeout" || k === "stop") && (decision === "allow" || by !== k)) ||
     ((by === "timeout" || by === "stop") && k !== by) ||
     (by === "user" && k === "policy") ||
-    (by === "policy" && (k === "local" || k === "phone") && decision === "allow");
+    (by === "policy" && (k === "local" || k === "phone" || k === "org") && decision === "allow") ||
+    // Only an allow is ever signed; an allow the agent could not take is recorded as a policy reject.
+    (k === "org" && decision === "reject" && by === "user");
   return bad ? { kind: "unverified" } : src;
 }
 
@@ -173,12 +176,27 @@ export function toTaskEvents(raw: unknown): TaskEventView[] {
   return out;
 }
 
-export interface SkillView { name: string; description: string; source: "user" | "project" }
+/** What the computer can prove about a skill from the registry (ENT-03); absent for the user's own skills. */
+export interface SkillVerdict { verdict: "verified" | "changed" | "revoked" | "unchecked"; version: string; publisher: string }
+export interface SkillView { name: string; description: string; source: "user" | "project"; community?: SkillVerdict }
 
+const VERDICTS = ["verified", "changed", "revoked", "unchecked"] as const;
 export function toSkills(raw: unknown): SkillView[] {
-  return list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
+  // The daemon puts the verdict on the skill whose folder it checked. An older one sends none: then nothing is said.
+  const toVerdict = (c: Record<string, unknown>): SkillVerdict => {
+    const verdict = VERDICTS.find(v => v === c.verdict) ?? "unchecked";
+    return { verdict, version: verdict === "verified" ? str(c.version) : "", publisher: verdict === "verified" ? str(c.publisher) : "" };
+  };
+  const skills: SkillView[] = list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
     name: str(s.name), description: str(s.description), source: s.source === "project" ? "project" : "user",
+    ...(s.community ? { community: toVerdict(obj(s.community)) } : {}),
   }));
+  // The daemon no longer offers a revoked skill; it is still named, so that it does not vanish without a word.
+  for (const c of list(obj(raw).community).map(obj)) {
+    const name = str(c.name);
+    if (name && c.verdict === "revoked" && !skills.some(s => s.name === name)) skills.push({ name, description: "", source: "user", community: toVerdict(c) });
+  }
+  return skills;
 }
 
 export interface ConversationRef { id: string; title: string; updatedAt: string | null; messageCount: number }
