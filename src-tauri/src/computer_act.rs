@@ -291,7 +291,7 @@ pub mod mac {
             if err != 0 || names.is_null() { return false; }
             let names: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(names) };
             let press = names.iter().any(|n| n.downcast::<CFString>().is_some_and(|n| n == "AXPress"));
-            press && !self.secure() && self.read("AXEnabled").ok().and_then(|v| v.downcast::<CFBoolean>()).is_none_or(bool::from)
+            press && !self.secure() && self.read("AXEnabled").ok().and_then(|v| v.downcast::<CFBoolean>()).map_or(true, bool::from)
         }
         fn press(&self) -> bool {
             let err = unsafe { AXUIElementPerformAction(self.el.as_CFTypeRef(), CFString::new("AXPress").as_concrete_TypeRef()) };

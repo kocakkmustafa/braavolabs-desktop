@@ -800,7 +800,7 @@ describe("supervised preview step", () => {
       // The pane draws the box anew after each picture.
       const box = f.root.all().find(n => n.tag === "label" && n.children.some(c => c.textContent === "Work in the background"))!.children.find(n => n.tag === "input")!;
       box.checked = behind; box.handlers.get("change")!();
-      f.dispatch.mockResolvedValueOnce({ ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 });
+      f.dispatch.mockResolvedValueOnce({ ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 } as never);
       await f.pane.screenshot(app);
     };
     await look(true);
@@ -808,7 +808,7 @@ describe("supervised preview step", () => {
     if (error) f.dispatch.mockRejectedValueOnce(error);
     await f.click();
     expect([f.gate.mock.calls.length, f.dispatch.mock.calls.length]).toEqual([asked + 1, sent + 1]);
-    expect(f.gate.mock.calls[asked][1]).toMatchObject({ interactKind: "click", background: true });
+    expect((f.gate.mock.calls as unknown[][])[asked][1]).toMatchObject({ interactKind: "click", background: true });
     expect(f.root.all().some(n => n.textContent.includes(text))).toBe(true);
     if (error) expect(f.root.all().some(n => n.textContent.includes("Click sent"))).toBe(false);
     f.pane.dispose();

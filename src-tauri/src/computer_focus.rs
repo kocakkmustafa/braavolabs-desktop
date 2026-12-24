@@ -212,7 +212,7 @@ mod mac {
         /// An element outside the approved window, or one that cannot do it, is `NOT_BEHIND`.
         pub fn ready(&self, op: &str, at: Option<(f64, f64)>, value: Option<&str>, window: Option<u32>) -> Result<Option<Ready>, String> {
             let Deliver::Pid(bg) = self else { return Ok(None) };
-            let win = computer::pick_window(&host::list_windows(), &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid && window.is_none_or(|id| id == w.id)).ok_or(NOT_BEHIND)?;
+            let win = computer::pick_window(&host::list_windows(), &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid && window.map_or(true, |id| id == w.id)).ok_or(NOT_BEHIND)?;
             let app = Ax::app(bg.pid).ok_or(NOT_BEHIND)?;
             let near = |a: f64, b: f64| (a - b).abs() < 1.0;
             let inside = |e: &Ax| e.window().is_some_and(|(x, y, w, h)| near(x, win.x) && near(y, win.y) && near(w, win.width) && near(h, win.height));
