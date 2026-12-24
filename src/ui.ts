@@ -124,7 +124,7 @@ import {
   resultBorderColor,
   McpGateError,
 } from "./mcp";
-import { inspectSchedule, locationLabel, SCHEDULE_LOCATION, scheduleDisclosure } from "./scheduleDisclosure";
+import { checkLocationLabel, inspectSchedule, locationLabel, SCHEDULE_LOCATION, scheduleDisclosure } from "./scheduleDisclosure";
 import { type Translator, LOCALES, LOCALE_NAMES, makeT, getLocale, saveLocale, formatUsd, formatNumber, formatTime } from "./i18n";
 import { fallbackPanel } from "./fallback-preferences";
 import {
@@ -2304,7 +2304,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       if (j.serverDispatch && j.nextRunAt && Date.parse(j.nextRunAt) > now) {
         meta.append(el("div", "company-sub", scheduleDisclosure(getLocale())));
         if (j.companyId && SCHEDULE_LOCATION && companies.some(c => c.id === j.companyId && c.status === "ACTIVE")) {
-          const check = el("button", "company-sub", getLocale() === "tr" ? "Çalışma yerini kontrol et" : "Check run location");
+          const check = el("button", "company-sub", checkLocationLabel(getLocale()));
           const label = el("div", "company-sub", locationLabel(getLocale(), null, false));
           meta.append(check, label);
           check.addEventListener("click", async () => {

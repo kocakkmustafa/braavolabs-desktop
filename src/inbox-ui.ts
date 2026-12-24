@@ -1,7 +1,9 @@
 import { runSpend } from "./runSpend";
 import { runReceiptExtras } from "./receiptCoverage";
 import { chatLabels } from "./run-chat";
-import { getLocale } from "./i18n";
+import { formatUsd, getLocale } from "./i18n";
+import { contentCut, readingLines } from "./approval-reading";
+import { SCHEDULE_LOCATION } from "./scheduleDisclosure";
 import { chatPanel } from "./run-chat-ui";
 /** Minimal jobs inbox panel (BRA-P0-04i). With the inbox disabled only the on-demand chat picker is used. */
 import type { Config } from "./config";
@@ -18,6 +20,8 @@ import { apiFetch, getApprovalAdvice, getRunReceipt, listApprovals, listRuns, ca
 
 const REFRESH_TIMEOUT_MS = 15_000;
 const POLL_MS = 30_000;
+/** An answer about the place of work is a picture of one moment. */
+const PLACE_MS = 60_000;
 
 export interface InboxHandle { open(): void; dispose(): void }
 
@@ -68,7 +72,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const notifier = chatOnly ? null : createNotifier(a => {
     try {
       const N = (globalThis as { Notification?: any }).Notification;
-      if (N?.permission === "granted") new N(t("inbox.pending"), { body: a.description ?? a.id });
+      if (N?.permission === "granted") new N(t("inbox.pending"), { body: (a.description ?? a.id).slice(0, 120) });
     } catch { /* notification is best-effort */ }
   });
 
@@ -139,13 +143,34 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   /** What the waiting questions are called on the screen. */
   let questions: HTMLElement[] = [];
   let questionCards: string[] = [];
-  function reasonField() {
+  function wordsField(key: "inbox.stopReason" | "inbox.answer", max: number) {
     const field = document.createElement("input");
     field.type = "text";
-    field.maxLength = 500;
-    field.placeholder = t("inbox.stopReason");
-    field.setAttribute("aria-label", t("inbox.stopReason"));
+    field.maxLength = max;
+    field.placeholder = t(key);
+    field.setAttribute("aria-label", t(key));
     return field;
+  }
+
+  // MOB-04: a list row says "server" or "computer" and nothing else; it never names the computer. The line goes with its age.
+  let places: HTMLElement[] = [];
+  let placeTimer: ReturnType<typeof setTimeout> | undefined;
+  let placesAsked = 0;
+  const dropPlaces = () => { for (const line of places) line.remove(); places = []; };
+  function agePlaces(asked: number) {
+    clearTimeout(placeTimer);
+    places = [];
+    placesAsked = asked;
+    if (SCHEDULE_LOCATION) placeTimer = setTimeout(dropPlaces, Math.max(0, asked + PLACE_MS - Date.now()));
+  }
+  function placeLine(run: { status: string; executionHost?: unknown }): HTMLElement[] {
+    const host = run.executionHost;
+    if (!SCHEDULE_LOCATION || run.status !== "RUNNING" || (host !== "server" && host !== "computer")) return [];
+    const line = document.createElement("small");
+    line.style.display = "block";
+    line.textContent = `${t("inbox.place.label")}: ${t(`inbox.place.${host}`)}`;
+    places.push(line);
+    return [line];
   }
 
   /** The keyboard is somewhere: whoever went on meanwhile stays there. */
@@ -159,6 +184,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (disposed) return;
     let pending: PlatformApproval[] = [];
     let buckets;
+    const asked = Date.now();
+    if (asked - placesAsked >= PLACE_MS) dropPlaces(); // the timer can have slept with the computer
     try {
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
       pending = (await listApprovals(cfg, { limit: 50 }, { save, signal })).items;
@@ -174,6 +201,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     decisions = new Map();
     questions = [];
     questionCards = [];
+    agePlaces(asked);
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextReasons: typeof reasonRows = new Map();
     const nextSpend = new Map<string, HTMLElement>();
@@ -191,7 +219,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         const key = JSON.stringify([r.id, r.state, r.status, r.resultStatus, r.startedAt, r.completedAt]);
         const spend = spendRows.get(key) ?? spendControl(r.id);
         nextSpend.set(key, spend);
-        row.append(chat.trigger(r.id), spend, ...(playbooks?.saver(r) ?? []));
+        row.append(...placeLine(r), chat.trigger(r.id), spend, ...(playbooks?.saver(r) ?? []));
         if (showSources) {
           for (const label of observedSources(r.costAttribution, t)) {
             const detail = document.createElement("small");
@@ -243,7 +271,16 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           questions.push(label);
           questionCards.push(card);
           row.append(label);
-          const reason = needsStopReason(a) ? reasonRows.get(a.id) ?? reasonField() : null;
+          const cut = contentCut(a);
+          for (const line of readingLines(a, t, formatUsd)) {
+            const detail = document.createElement("div");
+            detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+            detail.setAttribute("dir", "auto");
+            detail.textContent = line;
+            row.append(detail);
+          }
+          const reason = cut ? null : needsStopReason(a) ? reasonRows.get(a.id) ?? wordsField("inbox.stopReason", 500)
+            : a.type === "INPUT" ? reasonRows.get(a.id) ?? wordsField("inbox.answer", 4000) : null;
           if (reason) { nextReasons.set(a.id, reason); row.append(reason); }
           if (isMakeReplay(a)) {
             const hint = document.createElement("small");
@@ -252,6 +289,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             row.append(hint);
           }
           for (const [text, d] of [[t("inbox.approve"), "APPROVED"], [t("inbox.reject"), "REJECTED"]] as const) {
+            if (cut && d === "APPROVED") continue; // only the beginning is here: no yes
             const btn = document.createElement("button");
             btn.textContent = text;
             decisions.set(JSON.stringify([card, d]), btn);
@@ -264,8 +302,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               if (o.ok) msg.textContent = "";
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(`inbox.${o.reason}`);
-              if (!o.ok && o.reason === "reasonNeeded") reason?.focus();
-              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
+              if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
+              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
               if (again) {
                 btn.disabled = false;
                 if (keyboard && !kept()) decisions.get(JSON.stringify([card, d]))?.focus(); // perhaps drawn again meanwhile
@@ -306,16 +344,18 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     const controller = picker = new AbortController();
     body.replaceChildren();
     msg.textContent = "…";
+    const asked = Date.now();
     try {
       const page = await listRuns(cfg, { cursor, limit: 25 }, {
         save, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]),
       });
       if (controller.signal.aborted || !isCurrentSession(cfg, owner)) return;
+      agePlaces(asked);
       msg.textContent = page.items.length ? "" : labels.empty;
       for (const run of page.items) {
         const row = document.createElement("div");
         row.textContent = [run.pipeline?.name, run.id].filter(Boolean).join(" · ");
-        row.append(chat.trigger(run.id), spendControl(run.id), ...(playbooks?.saver(run) ?? []));
+        row.append(...placeLine(run), chat.trigger(run.id), spendControl(run.id), ...(playbooks?.saver(run) ?? []));
         body.append(row);
       }
       if (page.nextCursor) {
@@ -350,6 +390,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       evidenceRows.clear();
       adviceRows.clear();
       reasonRows.clear();
+      clearTimeout(placeTimer);
       if (timer) clearInterval(timer);
       timer = undefined;
       panel.remove();
