@@ -1,5 +1,5 @@
 import { receiptUsageEnabled, usd } from "./receiptCoverage";
-import type { Translator } from "./i18n";
+import { makeT, normalizeLocale, type Translator } from "./i18n";
 
 const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
@@ -56,8 +56,8 @@ export const shownSum = (view: ReturnType<typeof sessionUsage>, enabled = receip
 
 /** `t`: with it the server's total is shown when there is one. */
 export function sessionLines(view: ReturnType<typeof sessionUsage>, locale: string, t?: Translator, enabled = receiptUsageEnabled()) {
-  const tr = locale === "tr";
-  const heading = tr ? "Oturum toplamı · Tutar ve token bilinmiyor" : "Session total · Cost and tokens unknown";
+  const say = makeT(normalizeLocale(locale) ?? "en");
+  const heading = say("usage.sessionUnknown");
   if (!("sessionId" in view)) return [heading];
   const sum = t && shownSum(view, enabled);
   const head = !sum || !t ? [heading] : [
@@ -68,16 +68,15 @@ export function sessionLines(view: ReturnType<typeof sessionUsage>, locale: stri
   return [...head, view.sessionId + " · v" + view.revision, ...view.jobs.map(job => {
     const value = job.postedMicroUsd?.padStart(7, "0");
     const amount = value ? "$" + value.slice(0, -6) + "." + value.slice(-6) : "—";
-    return [job.runId, (tr ? "İşlenen " : "Posted ") + amount, (tr ? "Bekleyen " : "Pending ") + job.pending,
-      (tr ? "İptal " : "Cancelled ") + job.cancelled].join(" · ");
+    return [job.runId, say("usage.posted", { amount }), say("usage.pending", { count: String(job.pending) }),
+      say("usage.cancelled", { count: String(job.cancelled) })].join(" · ");
   })];
 }
 
 export function chatUsage(locale: string, usage?: { inputTokens: number; outputTokens: number }) {
-  const tr = locale === "tr";
-  const total = tr ? "Sohbet toplamı · Tutar ve token bilinmiyor" : "Chat total · Cost and tokens unknown";
+  const say = makeT(normalizeLocale(locale) ?? "en");
+  const total = say("usage.chatUnknown");
   if (!usage || !count(usage.inputTokens) || !count(usage.outputTokens) ||
       !count(usage.inputTokens + usage.outputTokens) || !(usage.inputTokens + usage.outputTokens)) return total;
-  return (tr ? "Son istek · Giriş / çıkış " : "Last request · Input / output ") +
-    (usage.inputTokens || "?") + " / " + (usage.outputTokens || "?") + " tokens · " + total;
+  return say("usage.lastRequest", { input: String(usage.inputTokens || "?"), output: String(usage.outputTokens || "?") }) + " · " + total;
 }

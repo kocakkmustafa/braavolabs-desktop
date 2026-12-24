@@ -43,7 +43,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
 
   function view() {
     const lines = [message];
-    if (receipt && verified) lines.push("Run ID · " + receipt.runId, ...(labels.length ? labels : [t("common.unknown")]));
+    if (receipt && verified) lines.push(t("usage.runId") + " · " + receipt.runId, ...(labels.length ? labels : [t("common.unknown")]));
     const action = pending ? "loading" : receipt ? "refresh" :
       attempted ? undefined : preview ? "start" : "plan";
     return { lines, action, failed, notice, auditFailed, budget: preview && { name: preview.name, usd: preview.budget } } as const;
