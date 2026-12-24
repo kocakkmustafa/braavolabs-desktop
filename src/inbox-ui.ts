@@ -44,12 +44,13 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   panel.className = "inbox-panel";
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", heading);
-  panel.style.cssText = "display:none;position:fixed;inset:10% 15%;overflow:auto;background:#111;color:#eee;padding:16px;z-index:50";
+  panel.style.cssText = "display:none;position:fixed;inset:10% 15%;overflow:auto;background:var(--surface-card);color:var(--text-1);padding:16px;z-index:50";
 
   // Persistent nodes: header (with Close) and message line live outside the re-drawn body.
   const head = document.createElement("div");
   const title = document.createElement("h2");
   title.textContent = heading;
+  title.tabIndex = -1; // where the keyboard goes when a decision was the last one
   const chatHost = document.createElement("div");
   const chat = chatPanel(chatHost, cfg, save);
   // EK1-08: build flag OFF, nothing mounts and nothing is sent.
@@ -133,6 +134,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
 
   // OTO-03: a stop needs written words. The field outlives the redraws of the poll for as long as the question waits.
   let reasonRows = new Map<string, HTMLInputElement>();
+  /** The decision buttons on the screen, by card and decision: a redraw gives the keyboard back to the same one only. */
+  let decisions = new Map<string, HTMLButtonElement>();
+  /** What the waiting questions are called on the screen. */
+  let questions: HTMLElement[] = [];
   function reasonField() {
     const field = document.createElement("input");
     field.type = "text";
@@ -141,6 +146,12 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     field.setAttribute("aria-label", t("inbox.stopReason"));
     return field;
   }
+
+  /** The keyboard is somewhere: whoever went on meanwhile stays there. */
+  const kept = () => {
+    const at = document.activeElement;
+    return !!at && at !== document.body && at.isConnected;
+  };
 
   async function refresh(): Promise<void> {
     if (!decider || !notifier) return;
@@ -156,6 +167,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (!isCurrentSession(cfg, owner)) return disposeActiveInbox();
     notifier.feed(pending);
     const typing = [...reasonRows.values()].find(f => f === document.activeElement);
+    const held = [...decisions].find(([, b]) => b === document.activeElement)?.[0];
+    decisions = new Map();
+    questions = [];
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextReasons: typeof reasonRows = new Map();
     const nextSpend = new Map<string, HTMLElement>();
@@ -220,6 +234,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           const row = document.createElement("div");
           const label = document.createElement("span");
           label.textContent = a.description ?? a.id;
+          label.tabIndex = -1;
+          questions.push(label);
           row.append(label);
           const card = approvalFingerprint(a);
           const reason = needsStopReason(a) ? reasonRows.get(a.id) ?? reasonField() : null;
@@ -233,7 +249,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           for (const [text, d] of [[t("inbox.approve"), "APPROVED"], [t("inbox.reject"), "REJECTED"]] as const) {
             const btn = document.createElement("button");
             btn.textContent = text;
+            decisions.set(JSON.stringify([card, d]), btn);
             btn.addEventListener("click", async () => {
+              const keyboard = document.activeElement === btn; // some engines take it away once the button is disabled
               btn.disabled = true;
               const o = await decider.decide(a, d, d === "APPROVED" && reason ? reason.value : undefined);
               if (disposed) return;
@@ -243,11 +261,15 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               else msg.textContent = t(`inbox.${o.reason}`);
               if (!o.ok && o.reason === "reasonNeeded") reason?.focus();
               const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
-              if (again) btn.disabled = false;
-              else {
+              if (again) {
+                btn.disabled = false;
+                if (keyboard && !kept()) btn.focus();
+              } else {
                 const keep = msg.textContent;
                 await refresh();
                 if (keep) msg.textContent = keep; // message is set AFTER the redraw
+                // To the next question, never to its button: a second press must not decide something unread.
+                if (keyboard && !disposed && !kept()) (questions[0] ?? title).focus();
               }
             });
             row.append(btn);
@@ -269,6 +291,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     adviceRows = nextAdvice;
     reasonRows = nextReasons;
     if (typing && [...reasonRows.values()].includes(typing)) typing.focus();
+    else if (held) decisions.get(held)?.focus();
   }
 
   async function pickRun(cursor?: string) {

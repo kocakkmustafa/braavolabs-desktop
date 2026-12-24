@@ -24,11 +24,11 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const t = makeT("en");
 const offer = { runId: "r", stepId: "s", task: "Send the note", step: "Type it", app: "com.example.notes", op: "type" };
 type Start = (progress: StepProgress, signal: AbortSignal) => StepResult | Promise<StepResult>;
-function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null; here?: () => Promise<void> } = {}) {
+function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null; here?: () => Promise<void>; forgotten?: () => void } = {}) {
   const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_offers" ? (opts.offers ?? (() => [offer]))() : opts.forget?.()));
   const start = vi.fn(async (_app: string, _step: object, signal: AbortSignal, progress: StepProgress) => (opts.start ?? (() => "applied" as const))(progress, signal));
   const askHere = vi.fn(opts.here ?? (async () => undefined));
-  const work = createWorkScreen({ outside: true, askHere, t, invoke, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
+  const work = createWorkScreen({ outside: true, askHere, t, invoke, forgotten: opts.forgotten, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
   const root = work.element as unknown as NodeStub;
   const status = root.children[3];
   const button = (key: string) => root.all().find(n => n.tag === "button" && n.textContent === t(`computer.work.${key}`))!;
@@ -272,9 +272,11 @@ describe("forget this Mac", () => {
     ["an error", () => { throw "keychain"; }, "forgetFailed"],
     ["an answer it does not know", () => "yes", "forgetFailed"],
   ])("%s", async (_name, forget, key) => {
-    const f = screen({ forget });
+    const forgotten = vi.fn();
+    const f = screen({ forget, forgotten });
     f.press("forget");
     await f.says(key);
+    expect(forgotten).toHaveBeenCalledTimes(["forgotten", "noKey", "forgetLater"].includes(key) ? 1 : 0);
     expect(f.invoke.mock.calls).toEqual([["computer_executor_forget", { ts: 7 }]]);
   });
   it("says nothing when the user declined", async () => {

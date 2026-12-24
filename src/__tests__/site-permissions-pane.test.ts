@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import { wordsFor } from "../computer-words";
 import { NOT_CONNECTED } from "../enroll-code";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
 import { createSitePermissionsPane, openSitePermissionsPane, siteOrigin, siteRun, type SitePermissions, type SitePermissionsPaneDeps } from "../site-permissions-pane";
@@ -372,6 +373,42 @@ describe("site permissions pane (BIL-03)", () => {
     expect(r.text()).not.toContain("Pro $19");
     expect(r.text()).not.toContain(t("sites.reading"));
     expect(El.focused).toBe(r.all("button").find((b) => b.textContent === t("sites.read")));
+  });
+
+  it("gives the keyboard back to the button that asked, but not to someone who went on", async () => {
+    const r = await make();
+    r.site(SITE);
+    const ask = r.all("button").find((b) => b.textContent === t("sites.askHere"))!;
+    let answer!: (yes: boolean) => void;
+    for (const other of [null, r.all("input")[0]]) {
+      r.permissions.decide.mockImplementationOnce(() => new Promise<boolean>((ok) => { answer = ok; }));
+      ask.focus();
+      await r.press(t("sites.askHere"));
+      expect(ask.disabled).toBe(true);
+      El.focused = other; // as an engine that takes it from a disabled button
+      if (other) Object.assign(other, { isConnected: true });
+      answer(false);
+      await settle();
+      expect(El.focused).toBe(other ?? ask);
+    }
+  });
+
+  it("can forget the computer it connected, and tells whoever else signs with the key", async () => {
+    for (const [answer, key, told] of [["removed", "forgotten", 1], ["nothing", "noKey", 1], ["unconfirmed", "forgetLater", 1], [null, "", 0], ["in progress", "busy", 0], ["keychain", "forgetFailed", 0]] as const) {
+      const forgotten = vi.fn();
+      const asked: string[] = [];
+      const r = await make({ deps: { forgotten, invoke: async (cmd: string) => {
+        if (cmd !== "computer_executor_forget") return null;
+        asked.push(cmd);
+        if (answer === "in progress" || answer === "keychain") throw answer;
+        return answer;
+      } } });
+      await r.press(wordsFor(t, () => undefined)("computer.work.forget"));
+      expect(asked, String(answer)).toHaveLength(1);
+      expect(forgotten, String(answer)).toHaveBeenCalledTimes(told);
+      if (key) expect(r.text()).toContain(wordsFor(t, () => undefined)(`computer.work.${key}`));
+      else expect(r.text()).not.toContain(t("sites.failed"));
+    }
   });
 
   it("leaves the keyboard on a button when the list is drawn again", async () => {

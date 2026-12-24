@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "The computer stopped answering before anything was done.",
   "computer.stuck.overdue": "The computer is taking longer than allowed. It may still finish.",
   "computer.stuck.since": "Since {time}",
+  "computer.stuck.job": "Job: {name}",
+  "computer.stuck.computer": "Computer: {name}",
   "computer.stuck.later": "If it stays silent, you can say here in a few minutes that you checked it.",
   "computer.stuck.checked": "I have checked it",
   "computer.stuck.changed": "The server did not accept this. The step may have changed in the meantime.",

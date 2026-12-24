@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createComputerPane } from "../computer-pane";
-import { createStallScreen, readServerStalls, STALL_IDLE_MS, STALL_OFF_MS, STALL_POLL_MS, stallsOf } from "../computer-stalls";
+import { isolated } from "../bidi";
+import { createStallScreen, readServerStalls, readStallNames, STALL_IDLE_MS, STALL_OFF_MS, STALL_POLL_MS, stallsOf } from "../computer-stalls";
 import { LOCALES, makeT } from "../i18n";
 
 class NodeStub {
@@ -172,6 +173,46 @@ describe("stuck steps on the screen", () => {
     expect(f.read).toHaveBeenCalledTimes(5);
   });
 
+  it("says which job and which computer: the id at once, the name when it is known, on the same card", async () => {
+    const fetched: string[] = [];
+    let named = false;
+    const fetchImpl = vi.fn(async (url: string) => {
+      const path = url.split("/api/v1")[1];
+      fetched.push(path);
+      if (!named) return { ok: false, status: 404, statusText: "", headers: { get: () => null }, text: async () => "{}", json: async () => ({}) };
+      const body = path === "/runs/run" ? { pipeline: { name: "Weekly report" }, steps: [{ id: "other", name: "x" }, { id: "step", name: "Fill the form" }] }
+        : { computers: [{ computerId: "2b9a2c1e-1111-8222-8333-444455556666", name: "Office" }], truncated: false };
+      return { ok: true, status: 200, statusText: "OK", headers: { get: () => null }, text: async () => JSON.stringify(body), json: async () => body };
+    });
+    const cfg = { apiUrl: "https://api.example.test/api/v1", token: "signed-in" };
+    let reply = answer([stall("a"), stall("b")]);
+    const s = createStallScreen({ t, locale: () => "en", read: async () => reply, invoke: vi.fn(), active: () => true, names: readStallNames(cfg as never, undefined, fetchImpl as never) });
+    const root = s.element as unknown as NodeStub;
+    const text = () => root.all().map(n => n.textContent);
+    const said = (job: string, computer: string) => `${t("computer.stuck.job", { name: isolated(job) })} · ${t("computer.stuck.computer", { name: isolated(computer) })}`;
+    await s.poll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text().filter(x => x === said("run", "2b9a2c1e"))).toHaveLength(2);
+    expect(fetched.sort()).toEqual(["/executor/v1/computers", "/runs/run"]); // once for both cards
+    named = true;
+    reply = answer([stall("a"), stall("c")]);
+    await s.poll();
+    const card = root.children[1].children[0];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text().filter(x => x === said("Weekly report · Fill the form", "Office"))).toHaveLength(2);
+    expect(root.children[1].children[0]).toBe(card);
+    s.dispose();
+  });
+
+  it("an answer without a usable job or computer is still an alert", async () => {
+    const f = screen();
+    f.says(() => answer([stall("a", { runId: undefined, computerId: "../x" })]));
+    await f.s.poll();
+    expect(f.root.hidden).toBe(false);
+    expect(f.text().join()).not.toContain("../x");
+    f.s.dispose();
+  });
+
   it("gives up on an answer that never comes, and goes on", async () => {
     const f = screen();
     f.read.mockImplementationOnce(signal => new Promise((_, no) => signal.addEventListener("abort", () => no(new Error("aborted")))));
@@ -182,7 +223,7 @@ describe("stuck steps on the screen", () => {
   });
 
   it("has its own words in every language", () => {
-    for (const key of ["title", "unknown", "waiting", "overdue", "since", "later", "checked", "changed", "failed", "more"])
+    for (const key of ["title", "unknown", "waiting", "overdue", "since", "later", "checked", "changed", "failed", "more", "job"])
       for (const l of LOCALES.filter(l => l !== "en")) {
         const said = makeT(l)(`computer.stuck.${key}`);
         expect(said, `${l} ${key}`).not.toBe(`computer.stuck.${key}`);

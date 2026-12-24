@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "Der Computer antwortet nicht mehr. Es wurde noch nichts ausgeführt.",
   "computer.stuck.overdue": "Der Computer braucht länger als erlaubt. Er kann noch fertig werden.",
   "computer.stuck.since": "Seit {time}",
+  "computer.stuck.job": "Auftrag: {name}",
+  "computer.stuck.computer": "Computer: {name}",
   "computer.stuck.later": "Wenn er still bleibt, kannst du hier in ein paar Minuten angeben, dass du nachgesehen hast.",
   "computer.stuck.checked": "Ich habe nachgesehen",
   "computer.stuck.changed": "Der Server hat das nicht angenommen. Der Schritt hat sich vielleicht inzwischen geändert.",

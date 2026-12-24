@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "توقف الكمبيوتر عن الاستجابة قبل تنفيذ أي شيء.",
   "computer.stuck.overdue": "يستغرق الكمبيوتر وقتًا أطول من المسموح. قد ينتهي رغم ذلك.",
   "computer.stuck.since": "منذ {time}",
+  "computer.stuck.job": "المهمة: {name}",
+  "computer.stuck.computer": "الكمبيوتر: {name}",
   "computer.stuck.later": "إذا بقي صامتًا، فيمكنك بعد بضع دقائق أن تؤكد هنا أنك تحققت منه.",
   "computer.stuck.checked": "لقد تحققت منه",
   "computer.stuck.changed": "لم يقبل الخادم ذلك. ربما تغيّرت الخطوة في هذه الأثناء.",

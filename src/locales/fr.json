@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "L’ordinateur a cessé de répondre avant toute action.",
   "computer.stuck.overdue": "L’ordinateur prend plus de temps que permis. Il peut encore terminer.",
   "computer.stuck.since": "Depuis {time}",
+  "computer.stuck.job": "Tâche : {name}",
+  "computer.stuck.computer": "Ordinateur : {name}",
   "computer.stuck.later": "S’il reste silencieux, vous pourrez indiquer ici dans quelques minutes que vous avez vérifié.",
   "computer.stuck.checked": "J’ai vérifié",
   "computer.stuck.changed": "Le serveur n’a pas accepté. L’étape a peut-être changé entre-temps.",

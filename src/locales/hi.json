@@ -1066,6 +1066,8 @@
   "computer.stuck.waiting": "कुछ भी होने से पहले कंप्यूटर ने जवाब देना बंद कर दिया।",
   "computer.stuck.overdue": "कंप्यूटर तय समय से ज़्यादा ले रहा है। यह अब भी पूरा हो सकता है।",
   "computer.stuck.since": "{time} से",
+  "computer.stuck.job": "काम: {name}",
+  "computer.stuck.computer": "कंप्यूटर: {name}",
   "computer.stuck.later": "अगर यह चुप रहता है, तो कुछ मिनट बाद आप यहाँ बता सकते हैं कि आपने जाँच कर ली है।",
   "computer.stuck.checked": "मैंने जाँच लिया है",
   "computer.stuck.changed": "सर्वर ने इसे स्वीकार नहीं किया। हो सकता है इस बीच चरण बदल गया हो।",

@@ -62,11 +62,11 @@ afterEach(() => vi.unstubAllGlobals());
 
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)); };
 type Native = Record<string, (args?: any) => unknown>;
-async function view(o: { s?: ReturnType<typeof server>; native?: Native; current?: () => boolean; wait?: boolean } = {}) {
+async function view(o: { s?: ReturnType<typeof server>; native?: Native; current?: () => boolean; wait?: boolean; forgotten?: () => void } = {}) {
   const s = o.s ?? server();
   const native: Native = { computer_executor_caller: () => ({ applicationId: "app-mac" }), ...o.native };
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => native[cmd]?.(args));
-  const v = mountCallerGrants({ t, cfg: cfg(), invoke, current: o.current ?? (() => true), now: () => 7, fetchImpl: s.fetchImpl as never });
+  const v = mountCallerGrants({ t, cfg: cfg(), invoke, current: o.current ?? (() => true), forgotten: o.forgotten, now: () => 7, fetchImpl: s.fetchImpl as never });
   const root = v.root as unknown as El;
   v.open();
   if (o.wait !== false) await settle();
@@ -255,6 +255,15 @@ it("claims no connection when the user said no to the native question", async ()
   expect(x.root.textContent).not.toContain("This computer is connected.");
   expect(x.root.textContent).not.toContain("could not be connected");
   expect(x.button("Connect this computer")).toBeDefined();
+});
+
+it("tells whoever else signs with the key once it is gone, and only then", async () => {
+  for (const [left, told] of [["removed", 1], ["nothing", 1], ["unconfirmed", 1], [null, 0]] as const) {
+    const forgotten = vi.fn();
+    const x = await view({ forgotten, native: { computer_executor_forget: () => left } });
+    await x.click("Forget this Mac");
+    expect(forgotten, String(left)).toHaveBeenCalledTimes(told);
+  }
 });
 
 it("forgets this computer, and says nothing when the user declined", async () => {

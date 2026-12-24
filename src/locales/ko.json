@@ -1066,6 +1066,8 @@
   "computer.stuck.waiting": "아무 작업도 하기 전에 컴퓨터가 응답을 멈췄습니다.",
   "computer.stuck.overdue": "컴퓨터가 허용된 시간보다 오래 걸리고 있습니다. 아직 끝날 수 있습니다.",
   "computer.stuck.since": "{time}부터",
+  "computer.stuck.job": "작업: {name}",
+  "computer.stuck.computer": "컴퓨터: {name}",
   "computer.stuck.later": "계속 응답이 없으면 몇 분 뒤 여기에서 확인했다고 알릴 수 있습니다.",
   "computer.stuck.checked": "확인했습니다",
   "computer.stuck.changed": "서버가 받아들이지 않았습니다. 그동안 단계가 바뀌었을 수 있습니다.",

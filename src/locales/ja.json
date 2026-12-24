@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "何も実行されないうちにコンピューターが応答しなくなりました。",
   "computer.stuck.overdue": "コンピューターの処理が許可された時間を超えています。まだ完了する可能性があります。",
   "computer.stuck.since": "{time} から",
+  "computer.stuck.job": "ジョブ: {name}",
+  "computer.stuck.computer": "コンピューター: {name}",
   "computer.stuck.later": "応答がないままの場合、数分後にここで確認済みと伝えられます。",
   "computer.stuck.checked": "確認しました",
   "computer.stuck.changed": "サーバーに受け付けられませんでした。その間にステップが変わった可能性があります。",

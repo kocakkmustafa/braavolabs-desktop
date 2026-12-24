@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "La computadora dejó de responder antes de hacer algo.",
   "computer.stuck.overdue": "La computadora tarda más de lo permitido. Todavía puede terminar.",
   "computer.stuck.since": "Desde {time}",
+  "computer.stuck.job": "Tarea: {name}",
+  "computer.stuck.computer": "Computadora: {name}",
   "computer.stuck.later": "Si sigue sin responder, en unos minutos podrás indicar aquí que la revisaste.",
   "computer.stuck.checked": "Ya lo revisé",
   "computer.stuck.changed": "El servidor no lo aceptó. Es posible que el paso haya cambiado mientras tanto.",

@@ -118,7 +118,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     budgetCompany, HoldRefused, spendRefusal,
     withSpendHold: (c: HeldCall, send: Parameters<typeof withSpendHold>[1]) => withSpendHold({ ...c, fetchImpl: fetchImpl as never, wait: async () => {} }, send),
     OllamaUnreachableError: class extends Error {}, DirectApiError: class extends Error {},
-    daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
+    isolated: (text: string) => text, daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, chatUsage, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
     ...extra(cfg, fetchImpl),

@@ -204,8 +204,8 @@ import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction
 import { createBrowserPane } from "./browser-pane";
 import { openSitePermissionsPane } from "./site-permissions-pane";
 import { createComputerPane } from "./computer-pane";
-import { readServerStalls } from "./computer-stalls";
-import { ltr } from "./bidi";
+import { readServerStalls, readStallNames } from "./computer-stalls";
+import { isolated, ltr } from "./bidi";
 
 /** How an approval was settled. `token` is present only when the resolver
  *  ALREADY minted one (companion approve) — the local click mints its own. */
@@ -1137,6 +1137,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     companyPane.append(browserPane.element);
     // BIL-03: what an agent may read on which site. Off without its flag.
     sitesPane = openSitePermissionsPane({
+      forgotten: () => keyForgotten(),
       cfg, save: deps.persist, t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
       gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed),
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
@@ -1144,8 +1145,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (sitesPane) companyPane.append(sitesPane.element);
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
-      t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
-      stalls: { locale: getLocale, read: readServerStalls(cfg, deps.persist) },
+      t, invoke: tauriInvoke, stopping: () => stopsRunning > 0, forgotten: () => keyForgotten(),
+      stalls: { locale: getLocale, read: readServerStalls(cfg, deps.persist), names: readStallNames(cfg, deps.persist) },
       readRun: (id, signal) => apiFetch("/runs/" + encodeURIComponent(id), { cfg, save: deps.persist, signal }),
       gate: (kind, detail, signal, takeOver) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && !signal?.aborted, signal, takeOver),
     });
@@ -1744,6 +1745,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // ONY-15, OFF: with the switch of the build a session is sealed or it is not started.
   const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
     ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed, hostWords, () => void stopCompanion()) : undefined;
+  // This computer's key was removed elsewhere on this page: a sealed session signs with it and has to end.
+  const keyForgotten = () => { if (sealedCompanion) void stopCompanion(); };
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -1927,7 +1930,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     : undefined;
   // EK1-06: which model each app may use. Native code decides whether this build has it; until then it stays hidden.
   const callerGrants = cfg.token && tauriInvoke
-    ? mountCallerGrants({ t: hostWords, cfg, invoke: tauriInvoke, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    ? mountCallerGrants({ t: hostWords, cfg, invoke: tauriInvoke, forgotten: keyForgotten, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),
@@ -2288,11 +2291,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       const age = relativeAge(j.lastRunAt, now);
       meta.append(
         el("div", "company-name", j.name),
-        el(
-          "div",
-          "company-sub mono",
-          [j.schedule, age ? t("company.lastRun", { age }) : ""].filter(Boolean).join(" · "),
-        ),
+        scheduleLine(j.schedule, age ? t("company.lastRun", { age }) : ""),
       );
       if (j.serverDispatch && j.nextRunAt && Date.parse(j.nextRunAt) > now) {
         meta.append(el("div", "company-sub", scheduleDisclosure(getLocale())));
@@ -2662,14 +2661,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     scrollToEnd();
   };
   const daemonErrorText = (e: unknown): string => {
-    if (!(e instanceof DaemonError)) return t("chat.daemonFailed", { detail: redactSummary(String(e instanceof Error ? e.message : e)) });
+    if (!(e instanceof DaemonError)) return t("chat.daemonFailed", { detail: isolated(redactSummary(String(e instanceof Error ? e.message : e))) });
     switch (e.code) {
       case "busy": return t("chat.daemonBusy");
-      case "missing-key": return t("chat.daemonMissingKey", { detail: redactSummary(e.message) });
+      case "missing-key": return t("chat.daemonMissingKey", { detail: isolated(redactSummary(e.message)) });
       case "model-required": return t("chat.daemonModelRequired");
-      case "budget": return t("chat.daemonBudget", { detail: redactSummary(e.message) });
+      case "budget": return t("chat.daemonBudget", { detail: isolated(redactSummary(e.message)) });
       case "not-running": return t("chat.daemonOffline");
-      default: return t("chat.daemonFailed", { detail: redactSummary(e.message) });
+      default: return t("chat.daemonFailed", { detail: isolated(redactSummary(e.message)) });
     }
   };
 
@@ -3031,7 +3030,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
         if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
-        renderCascadeInspector(inspectorBody, view, t);
+        renderCascadeInspector(inspectorBody, view, t, !isChatConversationsEnabled());
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
@@ -3237,7 +3236,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           : resultMotion === "error" ? view.error || t("chat.empty") : t("app.tagline"));
         renderCompareAnswer(scroll, view, t);
         if (view.hasResult && view.status === "COMPLETED") renderStatusCard(scroll, t, "", seeDetails);
-        renderCompareInspector(inspectorBody, view, t);
+        renderCompareInspector(inspectorBody, view, t, !isChatConversationsEnabled());
         const succeeded = resultMotion === "success";
         recordRun(succeeded ? "assistant" : "error", succeeded
           ? view.finalAnswer || view.synthesis
@@ -4333,6 +4332,14 @@ function renderMcpSection(deps: UiDeps) {
   return Object.assign(sec, { dispose() { disposed = true; revision++; discovery++; } });
 }
 
+/** A cron pattern reads from left to right also in an Arabic row; the words after it do not. */
+function scheduleLine(pattern: string | null | undefined, rest: string): HTMLElement {
+  const line = el("div", "company-sub mono");
+  if (pattern) line.append(ltr(el("span", undefined, pattern)));
+  if (rest) line.append(el("span", undefined, pattern ? ` · ${rest}` : rest));
+  return line;
+}
+
 // ── inspector renderers (right) ─────────────────────────────────────────────
 function kv(k: string, v: string, escalated = false): HTMLElement {
   const row = el("div", "kv");
@@ -4340,7 +4347,9 @@ function kv(k: string, v: string, escalated = false): HTMLElement {
   return row;
 }
 
-function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator): void {
+/** `noTotal`: say that the total of the chat is not known. With chat conversations on, the chat itself gives the total,
+ *  and a line beside it that knows none would contradict it. */
+function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator, noTotal = true): void {
   body.innerHTML = "";
   body.append(
     kv(t("inspector.provider"), v.provider || "—"),
@@ -4349,7 +4358,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
     kv(t("inspector.confidence"), formatNumber(v.confidence, { maximumFractionDigits: 2 })),
     kv(t("inspector.escalated"), v.escalated === null ? t("common.unknown") : t(v.escalated ? "common.yes" : "common.no"), v.escalated === true),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
-    el("div", "company-sub", chatUsage(getLocale())),
+    ...(noTotal ? [el("div", "company-sub", chatUsage(getLocale()))] : []),
     kv(t("inspector.stoppedReason"), v.stoppedReason || "—"),
   );
   if (v.attempts.length) {
@@ -4364,7 +4373,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
   }
 }
 
-function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator): void {
+function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator, noTotal = true): void {
   body.innerHTML = "";
   if (!v.hasResult) {
     body.append(el("div", "inspector-empty", v.error || v.status));
@@ -4374,7 +4383,7 @@ function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator
     kv(t("chat.perModel"), formatNumber(v.perModel.length)),
     kv(t("chat.failed"), formatNumber(v.failed.length), v.failed.length > 0),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
-    el("div", "company-sub", chatUsage(getLocale())),
+    ...(noTotal ? [el("div", "company-sub", chatUsage(getLocale()))] : []),
     kv(t("chat.synthesis"), v.status !== "COMPLETED" ? v.status : t(v.synthesisParsed ? "chat.parsed" : "chat.raw"), v.status !== "COMPLETED" || !v.synthesisParsed),
   );
 }

@@ -174,4 +174,5 @@ it.each([true, false])("checks and displays only a future scheduled preview (fut
   await f.get("builder.preview").click();
   expect(Boolean(f.get("builder.confirm"))).toBe(future);
   expect(f.host.children.some(x => x.textContent.includes(nextFireLocal))).toBe(future);
+  expect(f.host.children.some(x => x.textContent.includes("\u2066" + pattern + "\u2069"))).toBe(future);
 });

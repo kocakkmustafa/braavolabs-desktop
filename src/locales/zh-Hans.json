@@ -1066,6 +1066,8 @@
   "computer.stuck.waiting": "电脑在执行任何操作之前就停止了响应。",
   "computer.stuck.overdue": "电脑用时超出了允许范围，但仍可能完成。",
   "computer.stuck.since": "自 {time} 起",
+  "computer.stuck.job": "任务：{name}",
+  "computer.stuck.computer": "电脑：{name}",
   "computer.stuck.later": "如果它一直没有响应，几分钟后你可以在这里确认已查看。",
   "computer.stuck.checked": "我已查看",
   "computer.stuck.changed": "服务器未接受。此步骤可能在此期间已发生变化。",

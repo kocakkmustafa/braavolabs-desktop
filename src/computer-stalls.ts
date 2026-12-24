@@ -3,6 +3,7 @@
 // step is information. Nothing here retries, settles or ends a step. The one thing the user can do,
 // saying that they checked an action whose result is unknown, is asked and sent natively.
 import { apiFetch, type RequestOpts } from "./client";
+import { isolated } from "./bidi";
 import type { Translator } from "./i18n";
 
 export interface Stall {
@@ -12,6 +13,10 @@ export interface Stall {
   effectId: string | null;
   effectHash: string | null;
   abandonable: boolean;
+  /** Which job and which computer: null when the server's answer does not say it in a form this page can use. */
+  runId: string | null;
+  stepId: string | null;
+  computerId: string | null;
 }
 const KINDS = ["takeover_unsettled", "return_unsettled", "turn_overdue", "computer_silent"];
 
@@ -23,6 +28,8 @@ export const STALL_IDLE_MS = 60_000;
 export const STALL_OFF_MS = 5 * 60_000;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const idOf = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : null);
 /** The answer, or null when it proves nothing. One bad entry spoils it: a missing id would clear an alert. */
 export function stallsOf(body: unknown): { stalls: Stall[]; truncated: boolean } | null {
   const b = body as { stalls?: unknown; truncated?: unknown } | null;
@@ -34,16 +41,21 @@ export function stallsOf(body: unknown): { stalls: Stall[]; truncated: boolean }
     const effect = typeof s.effectId === "string" && UUID.test(s.effectId) && typeof s.effectHash === "string" && /^[0-9a-f]{64}$/.test(s.effectHash);
     if (!effect && (s.effectId !== null || s.abandonable)) return null;
     stalls.push({ id: s.id, kind: s.kind as Stall["kind"], since: s.since, effectId: effect ? String(s.effectId) : null,
-      effectHash: effect ? String(s.effectHash) : null, abandonable: s.abandonable });
+      effectHash: effect ? String(s.effectHash) : null, abandonable: s.abandonable,
+      runId: idOf(s.runId), stepId: idOf(s.stepId), computerId: idOf(s.computerId) });
   }
   return { stalls, truncated: b.truncated };
 }
+
+export interface StallNames { job: string | null; computer: string | null }
 
 export interface StallDeps {
   t: Translator;
   locale: () => string;
   /** GET /executor/v1/stalls of the signed-in account. Rejects when there was no answer. */
   read: (signal: AbortSignal) => Promise<{ status: number; body: unknown }>;
+  /** What the job and the computer of a stuck step are called. Null: no name is known, its id is shown. */
+  names?: (stall: Stall, signal: AbortSignal) => Promise<StallNames>;
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   /** A computer session runs here. */
   active: () => boolean;
@@ -53,6 +65,32 @@ export interface StallDeps {
 /** Read with the owner's own sign-in, held by the host. */
 export const readServerStalls = (cfg: RequestOpts["cfg"], save?: RequestOpts["save"], fetchImpl?: RequestOpts["fetchImpl"]): StallDeps["read"] =>
   signal => apiFetch("/executor/v1/stalls", { cfg, save, signal, raw: true, fetchImpl });
+
+/** Looked up with the same sign-in. A part that cannot be read stays without a name. */
+export const readStallNames = (cfg: RequestOpts["cfg"], save?: RequestOpts["save"], fetchImpl?: RequestOpts["fetchImpl"]): NonNullable<StallDeps["names"]> => {
+  // Several steps of one look share a job or the list of computers: each is read once for them.
+  const asked = new Map<string, Promise<any>>();
+  return async (stall, signal) => {
+    const read = (path: string): Promise<any> => {
+      const flying = asked.get(path);
+      if (flying) return flying;
+      const answer = apiFetch(path, { cfg, save, signal, fetchImpl }).catch(() => null).finally(() => asked.delete(path));
+      asked.set(path, answer);
+      return answer;
+    };
+    const [run, own] = await Promise.all([
+      stall.runId ? read(`/runs/${encodeURIComponent(stall.runId)}`) : null,
+      stall.computerId ? read("/executor/v1/computers") : null,
+    ]);
+    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 200) : null);
+    const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+    const step = list(run?.steps).find(s => s?.id === stall.stepId);
+    return {
+      job: [text(run?.pipeline?.name), text(step?.name)].filter(Boolean).join(" · ") || null,
+      computer: text(list(own?.computers).find(c => c?.computerId === stall.computerId)?.name),
+    };
+  };
+};
 
 export function createStallScreen(deps: StallDeps) {
   const { t } = deps;
@@ -77,6 +115,10 @@ export function createStallScreen(deps: StallDeps) {
   let flight: AbortController | undefined;
   let due = 0;
   let buttons: HTMLButtonElement[] = [];
+  /** By stall: the names that were found. Looked up once; what had no name is asked for again when the list changes. */
+  const names = new Map<string, StallNames>();
+  const lines = new Map<string, HTMLElement>();
+  const ended = new AbortController();
 
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
   const line = (cls: string, text: string) => {
@@ -86,14 +128,40 @@ export function createStallScreen(deps: StallDeps) {
     return p;
   };
 
+  /** A name, or the beginning of its id: enough to tell two of them apart. */
+  const where = (s: Stall) => {
+    const known = names.get(s.id);
+    const called = (name: string | null | undefined, id: string | null) => name ?? id?.slice(0, 8);
+    const job = called(known?.job, s.runId);
+    const computer = called(known?.computer, s.computerId);
+    return [job && t("computer.stuck.job", { name: isolated(job) }), computer && t("computer.stuck.computer", { name: isolated(computer) })].filter(Boolean).join(" · ");
+  };
+  async function name(s: Stall) {
+    const known = names.get(s.id);
+    if (!deps.names || (known?.job && known.computer)) return;
+    const found = await deps.names(s, AbortSignal.any([ended.signal, AbortSignal.timeout(10_000)])).catch(() => null);
+    if (!found || disposed) return;
+    names.set(s.id, { job: found.job ?? known?.job ?? null, computer: found.computer ?? known?.computer ?? null });
+    const at = lines.get(s.id);
+    // Only the words of its line change: the card and the keyboard stay.
+    if (at && at.textContent !== where(s)) at.textContent = where(s);
+  }
+
   function render() {
     root.hidden = !shown.length;
     buttons = [];
+    lines.clear();
+    for (const id of [...names.keys()]) if (!shown.some(s => s.id === id)) names.delete(id);
     list.replaceChildren(...shown.map(s => {
       const card = document.createElement("div");
       card.className = "cc-perm";
       card.append(line("cp-error", t(`computer.stuck.${!s.effectId ? "waiting" : s.kind === "turn_overdue" ? "overdue" : "unknown"}`)),
         line("cp-sub", t("computer.stuck.since", { time: new Intl.DateTimeFormat(deps.locale(), { dateStyle: "short", timeStyle: "short" }).format(new Date(s.since)) })));
+      if (where(s)) {
+        const at = line("cp-sub", where(s));
+        lines.set(s.id, at);
+        card.append(at);
+      }
       if (s.abandonable) {
         const checked = document.createElement("button");
         checked.type = "button";
@@ -117,6 +185,7 @@ export function createStallScreen(deps: StallDeps) {
     shown = next;
     more = answer.truncated;
     render();
+    for (const s of shown) void name(s);
   }
 
   const schedule = (ms: number) => {
@@ -172,6 +241,6 @@ export function createStallScreen(deps: StallDeps) {
     poll,
     /** A session started or ended: the next look may have to come sooner. */
     update: () => { if (deps.active() && !flight && due - now() > STALL_POLL_MS && due - now() <= STALL_IDLE_MS) schedule(STALL_POLL_MS); },
-    dispose: () => { disposed = true; clearTimeout(timer); flight?.abort(); },
+    dispose: () => { disposed = true; clearTimeout(timer); flight?.abort(); ended.abort(); },
   };
 }

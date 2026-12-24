@@ -55,7 +55,7 @@ export const HANDOFF_STALL_MS = 10000;
 /** How long a preview can be used. Native enforces the same limit itself. */
 const PREVIEW_MS = 60_000;
 export type StallKind = "take" | "return" | "agent" | "driver";
-export interface ComputerPaneDeps { /** BIL-01: the stuck steps the server knows of. OFF by default. */ stalls?: Pick<StallDeps, "read" | "locale">; dispatchPort?: DispatchPort; readRun?: ReadRun; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
+export interface ComputerPaneDeps { /** BIL-01: the stuck steps the server knows of. OFF by default. */ stalls?: Pick<StallDeps, "read" | "locale" | "names">; /** This computer's key signs nothing any more. */ forgotten?: () => void; dispatchPort?: DispatchPort; readRun?: ReadRun; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
   const { invoke } = deps;
@@ -761,7 +761,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     catch { return false; }
   })();
   work = effectsOn() && stepEnabled && handoffEnabled ? createWorkScreen({
-    outside: outsideOn,
+    outside: outsideOn, forgotten: deps.forgotten,
     askHere: async (step, externalSource, signal) => {
       const stop = () => { void invoke("computer_executor_stop").catch(() => undefined); }; // takes the question away
       signal.addEventListener("abort", stop, { once: true });

@@ -1041,6 +1041,8 @@
   "computer.stuck.waiting": "Bilgisayar, hiçbir işlem yapılmadan yanıt vermeyi kesti.",
   "computer.stuck.overdue": "Bilgisayardaki işlem izin verilenden uzun sürüyor. Yine de bitebilir.",
   "computer.stuck.since": "Başlangıç: {time}",
+  "computer.stuck.job": "İş: {name}",
+  "computer.stuck.computer": "Bilgisayar: {name}",
   "computer.stuck.later": "Sessiz kalırsa birkaç dakika sonra burada kontrol ettiğinizi belirtebilirsiniz.",
   "computer.stuck.checked": "Kontrol ettim",
   "computer.stuck.changed": "Sunucu bunu kabul etmedi. Adım bu arada değişmiş olabilir.",

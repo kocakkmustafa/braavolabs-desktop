@@ -31,6 +31,8 @@ export interface WorkScreenDeps {
   t: Translator;
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   now: () => number;
+  /** This computer's key signs nothing any more. */
+  forgotten?: () => void;
   /** Name to show for an app the user allowed in the running session. Null = it cannot be used now. */
   appName: (bundleId: string) => string | null;
   start: (bundleId: string, step: StepRef, signal: AbortSignal, progress: StepProgress) => Promise<StepResult>;
@@ -185,6 +187,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       left = /no platform dispatch key/.test(String(e)) ? "off" : /in progress/.test(String(e)) ? "busy" : "failed";
     }
     working = false;
+    if (["removed", "nothing", "unconfirmed"].includes(String(left))) deps.forgotten?.();
     if (disposed) return;
     render();
     if (left === null) { say(""); return; } // the user said no

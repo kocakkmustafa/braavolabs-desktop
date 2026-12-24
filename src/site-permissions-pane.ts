@@ -9,6 +9,7 @@ import { governedBrowser, type GateFn } from "./browser";
 import { fenceUntrusted, pageText, tauriBrowserDriver, type Invoke } from "./browser-pane";
 import { apiFetch, listRuns } from "./client";
 import type { Config } from "./config";
+import { wordsFor } from "./computer-words";
 import { createEnrollCode, notConnected, wantsCode } from "./enroll-code";
 import { getLocale, type Translator } from "./i18n";
 import { sessionUser } from "./sessions";
@@ -35,6 +36,8 @@ export interface SitePermissionsPaneDeps {
   run(id: string): Promise<SiteRun>;
   stopping?: () => boolean;
   addToMessage(text: string): void;
+  /** This computer's key signs nothing any more. */
+  forgotten?: () => void;
   parse?: (html: string) => Document;
   /** Tests: how often the open browser is looked at, and how often an unfinished end is tried again. */
   lookMs?: number;
@@ -77,7 +80,7 @@ export function siteRun(run: any): SiteRun {
 
 /** The pane on the signed-in session, already asking for its list: an end that an earlier start could
  *  only save on this computer is finished then. Null while the switch is off. */
-export function openSitePermissionsPane(deps: Pick<SitePermissionsPaneDeps, "t" | "invoke" | "gate" | "stopping" | "addToMessage"> & { cfg: Config; save?: (c: Config) => void | Promise<void> }) {
+export function openSitePermissionsPane(deps: Pick<SitePermissionsPaneDeps, "t" | "invoke" | "gate" | "stopping" | "addToMessage" | "forgotten"> & { cfg: Config; save?: (c: Config) => void | Promise<void> }) {
   const { cfg, save, invoke } = deps;
   let on = false;
   try { on = globalThis.localStorage?.getItem(SITE_READ_FLAG_KEY) === "1"; } catch { /* default off */ }
@@ -172,7 +175,23 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     codeBox.replaceChildren();
   };
 
-  root.append(form, buttons, status, codeBox, result, el("div", "company-name", t("sites.held")), heldNote, held, own);
+  // The way back from connecting: a build may have this pane and no other place that forgets the computer.
+  const words = wordsFor(t, () => undefined);
+  const forget = button(words("computer.work.forget"), () => once(async () => {
+    endCode();
+    let left: unknown;
+    try { left = await invoke("computer_executor_forget", { ts: Date.now() }); }
+    catch (e) { left = /in progress/.test(String(e)) ? "busy" : "failed"; }
+    if (["removed", "nothing", "unconfirmed"].includes(String(left))) deps.forgotten?.();
+    if (disposed) return;
+    if (left === null) return say(""); // the user said no
+    const key = { removed: "forgotten", nothing: "noKey", unconfirmed: "forgetLater", busy: "busy" }[String(left)] ?? "forgetFailed";
+    say(words(`computer.work.${key}`), !["removed", "nothing"].includes(String(left)));
+  }));
+  const keyRow = el("div", "cp-inline");
+  keyRow.append(forget);
+
+  root.append(form, buttons, status, codeBox, result, el("div", "company-name", t("sites.held")), heldNote, held, own, keyRow);
 
   let permissions: SitePermissions | null = null;
   /** The last one that was there. Ending needs no task, so it works while another one is chosen. */
@@ -210,7 +229,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     askHere.disabled = !ready;
     askPhone.disabled = !ready || lasts.value === "always";
     cancel.hidden = !waiting;
-    again.disabled = runPick.disabled = agentPick.disabled = busy || disposed;
+    again.disabled = forget.disabled = runPick.disabled = agentPick.disabled = busy || disposed;
     for (const b of [...held.querySelectorAll("button"), ...ownRow.querySelectorAll("button")]) {
       // Ending is always possible, also while a question is open.
       if (!b.hasAttribute("data-end")) b.disabled = busy || disposed;
@@ -230,6 +249,10 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       busy = false;
       if (!disposed) sync();
       refocus?.();
+      // The button that was pressed was off while the work ran, which takes the keyboard from it.
+      const pressed = [askHere, askPhone, again, forget].find((b) => b === began);
+      const has = document.activeElement;
+      if (!disposed && pressed && !pressed.disabled && (!has?.isConnected || has === document.body)) pressed.focus();
       began = null;
     }
   };

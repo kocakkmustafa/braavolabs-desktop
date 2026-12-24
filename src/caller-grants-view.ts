@@ -11,7 +11,7 @@ type T = (key: string, vars?: Record<string, string | number>) => string;
 /** Names of companies, the same in every language. */
 const MAKER: Record<Provider, string> = { FAL: "fal.ai", ELEVENLABS: "ElevenLabs", GOOGLE_TTS: "Google" };
 
-export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; current: () => boolean; now?: () => number; fetchImpl?: RequestOpts["fetchImpl"] }) {
+export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; current: () => boolean; /** This computer's key signs nothing any more. */ forgotten?: () => void; now?: () => number; fetchImpl?: RequestOpts["fetchImpl"] }) {
   const { t } = d;
   const now = d.now ?? Date.now;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
@@ -229,6 +229,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
         try { left = await d.invoke("computer_executor_forget", { ts: now() }); }
         catch (e) { left = /in progress/.test(String(e)) ? "busy" : "failed"; }
         if (left === null) return ""; // the user said no
+        if (["removed", "nothing", "unconfirmed"].includes(String(left))) d.forgotten?.();
         return t(`computer.work.${{ removed: "forgotten", nothing: "noKey", unconfirmed: "forgetLater", busy: "busy" }[String(left)] ?? "forgetFailed"}`);
       }, again, changed);
     }

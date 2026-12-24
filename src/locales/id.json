@@ -1066,6 +1066,8 @@
   "computer.stuck.waiting": "Komputer berhenti merespons sebelum melakukan apa pun.",
   "computer.stuck.overdue": "Komputer memakan waktu lebih lama dari yang diizinkan. Mungkin masih bisa selesai.",
   "computer.stuck.since": "Sejak {time}",
+  "computer.stuck.job": "Tugas: {name}",
+  "computer.stuck.computer": "Komputer: {name}",
   "computer.stuck.later": "Jika tetap diam, dalam beberapa menit Anda dapat menyatakan di sini bahwa Anda sudah memeriksanya.",
   "computer.stuck.checked": "Sudah saya periksa",
   "computer.stuck.changed": "Server tidak menerimanya. Langkah ini mungkin sudah berubah sementara itu.",
