@@ -209,6 +209,12 @@ describe("stuck steps on the screen", () => {
     for (let i = 0; i < 9; i++) { await s.poll(); await vi.advanceTimersByTimeAsync(0); }
     expect(names).toHaveBeenCalledTimes(5);
     s.dispose();
+    const slow = vi.fn(() => new Promise<never>(() => undefined));
+    const one = createStallScreen({ t, locale: () => "en", read: async () => answer([stall("a")]), invoke: vi.fn(), active: () => true, names: slow });
+    await one.poll();
+    await one.poll();
+    expect(slow).toHaveBeenCalledTimes(1); // one at a time: a later answer without a name cannot take an earlier one away
+    one.dispose();
   });
 
   it("an answer without a usable job or computer is still an alert", async () => {

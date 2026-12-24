@@ -103,7 +103,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     ta, companyInput, compareControls,
     localModelInput: { value: "synthetic-model" }, directProviderSel: { value: "synthetic-provider" }, directModelInput: { value: "synthetic-model" },
     updateStorageNotice() {}, redactSummary: (value: string) => value,
-    AbortController, hint, sendBtn, cancelBtn, scroll: element(), inspectorBody: element(), surface: "chat",
+    AbortController, hint, sendBtn, cancelBtn, scroll: Object.assign(element(), { querySelector: () => null }), inspectorBody: element(), surface: "chat",
     document: { createTextNode: (text: string) => ({ textContent: text }) }, thinkingMotions: new Map(),
     el: element, scrollToEnd() {}, setChatMotion() {}, syncCrumb() {}, refreshSessionList() {}, trackMotion() {},
     createOwnedBrandMotion: () => null, answerMotion: () => "success", compareMotion, compareProgressMotion: () => "thinking",
@@ -906,6 +906,7 @@ class Node {
   addEventListener(n: string, h: () => void) { this.handlers.set(n, h); }
   click() { this.handlers.get("click")!(); }
   all(): Node[] { return [this, ...this.children.flatMap(c => c.all?.() ?? [])]; } // a text node has no children
+  querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
   querySelectorAll(selector: string) { return this.all().filter(n => n.className === selector.slice(1)); }
 }
 const makeNode = (tag: string, cls?: string, text?: string) => { const n = new Node(tag, cls); if (text !== undefined) n.textContent = text; return n; };

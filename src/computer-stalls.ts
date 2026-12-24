@@ -122,6 +122,7 @@ export function createStallScreen(deps: StallDeps) {
   /** By stall: the names that were found. What has no name yet is asked for again with the next looks. */
   const names = new Map<string, StallNames>();
   const tries = new Map<string, number>();
+  const asking = new Set<string>();
   const lines = new Map<string, HTMLElement>();
   const ended = new AbortController();
 
@@ -144,9 +145,11 @@ export function createStallScreen(deps: StallDeps) {
   async function name(s: Stall) {
     const known = names.get(s.id);
     const tried = tries.get(s.id) ?? 0;
-    if (!deps.names || tried >= NAME_TRIES || (known?.job && known.computer)) return;
+    if (!deps.names || asking.has(s.id) || tried >= NAME_TRIES || (known?.job && known.computer)) return;
     tries.set(s.id, tried + 1);
+    asking.add(s.id);
     const found = await deps.names(s, AbortSignal.any([ended.signal, AbortSignal.timeout(10_000)])).catch(() => null);
+    asking.delete(s.id);
     if (!found || disposed) return;
     names.set(s.id, { job: found.job ?? known?.job ?? null, computer: found.computer ?? known?.computer ?? null });
     const at = lines.get(s.id);

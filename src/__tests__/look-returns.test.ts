@@ -32,7 +32,7 @@ it("EK1-04: the inspector does not call the chat total unknown beside a chat tha
     expect(said(false)).not.toContain(unknown);
     expect(said(false).length).toBe(said().length - 1);
   }
-  expect(text.match(/render(Cascade|Compare)Inspector\(inspectorBody, view, t, !chatConversation\.id\(\)\)/g)).toHaveLength(2);
+  expect(text.match(/render(Cascade|Compare)Inspector\(inspectorBody, view, t, !scroll\.querySelector\("\.conv-row"\)\)/g)).toHaveLength(2);
 });
 
 it("a hidden element is hidden, whatever display its class sets", () => {

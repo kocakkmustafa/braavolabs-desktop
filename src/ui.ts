@@ -3030,7 +3030,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
         if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
-        renderCascadeInspector(inspectorBody, view, t, !chatConversation.id());
+        renderCascadeInspector(inspectorBody, view, t, !scroll.querySelector(".conv-row"));
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
@@ -3236,7 +3236,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           : resultMotion === "error" ? view.error || t("chat.empty") : t("app.tagline"));
         renderCompareAnswer(scroll, view, t);
         if (view.hasResult && view.status === "COMPLETED") renderStatusCard(scroll, t, "", seeDetails);
-        renderCompareInspector(inspectorBody, view, t, !chatConversation.id());
+        renderCompareInspector(inspectorBody, view, t, !scroll.querySelector(".conv-row"));
         const succeeded = resultMotion === "success";
         recordRun(succeeded ? "assistant" : "error", succeeded
           ? view.finalAnswer || view.synthesis

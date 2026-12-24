@@ -296,7 +296,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     adviceRows = nextAdvice;
     reasonRows = nextReasons;
     if (typing && [...reasonRows.values()].includes(typing)) typing.focus();
-    else if (held) decisions.get(held)?.focus();
+    else if (held) (decisions.get(held) ?? questions[0] ?? title).focus();
     else if (read >= 0) (questions[questionCards.indexOf(readCard)] ?? questions[0] ?? title).focus();
   }
 
