@@ -18,6 +18,7 @@ import { createExternalBridge } from "./computer-external-bridge";
 import { createSourcesPanel } from "./computer-sources";
 import { createTrialScreen } from "./computer-trial";
 import type { Translator } from "./i18n";
+import { type ComputerPlatform, isMacHost, wordsFor } from "./computer-words";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -31,6 +32,7 @@ export interface ComputerStatus {
   /** BIL-04: allowed only while its trial runs, not by the user's own list. */
   trialApp?: string;
   session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean; readBehind?: boolean } | null;
+  platform?: ComputerPlatform;
   /** BIL-11: this host names an outside program in its dialog. */
   externalSource?: boolean;
 }
@@ -55,7 +57,9 @@ export type StallKind = "take" | "return" | "agent" | "driver";
 export interface ComputerPaneDeps { dispatchPort?: DispatchPort; readRun?: ReadRun; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
-  const { t, invoke } = deps;
+  const { invoke } = deps;
+  let state: ComputerStatus | null = null;
+  const t = wordsFor(deps.t, () => (state ? state.platform ?? {} : undefined));
   const stepEnabled = (() => {
     try { return globalThis.localStorage?.getItem("bv.flags.computerStep") === "1"; }
     catch { return false; }
@@ -102,7 +106,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   })();
   if (review) root.append(review.element);
 
-  let state: ComputerStatus | null = null;
   const session: { id: string; readGranted: boolean; readBehind?: boolean } = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
@@ -413,7 +416,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       });
       const row = el("div", "cp-inline"); row.append(pick, test, stopButton);
       sessionBox.append(banner, row);
-      if (backgroundEnabled) {
+      // Windows and Linux give keys to the window in front only.
+      if (backgroundEnabled && isMacHost(s.platform)) {
         const label = el("label", "cc-app");
         const box = el("input") as HTMLInputElement;
         box.type = "checkbox"; box.checked = background;
@@ -492,8 +496,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       }
       recheckingId = "";
       state = fresh;
-      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
-      perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
+      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t(state.platform?.otherSession ? "computer.unsupportedWayland" : "computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
+      // Only macOS has these two permissions. Elsewhere the list of allowed apps is the consent.
+      perms.replaceChildren(...(isMacHost(state.platform) ? [permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility)] : []));
       renderApps(state);
       renderSession(state);
       changed();
