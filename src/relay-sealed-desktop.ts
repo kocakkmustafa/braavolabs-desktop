@@ -11,7 +11,7 @@ import type { Config } from "./config";
 import type { RelayTransport, SessionGone } from "./relay-bridge";
 import type { SessionEventInput, SessionRegistration } from "./relay-protocol";
 import { fingerprint, isPublicKey, isSealedPayload, type SealedPeer } from "./relay-sealed-core";
-import { SealedHost } from "./relay-sealed-host";
+import { SealedHost, type SealedApprovals } from "./relay-sealed-host";
 import { nobleSealedCrypto } from "./relay-sealed-noble";
 import { sealedTexts } from "./relay-sealed-texts";
 import type { Locale } from "./i18n";
@@ -82,6 +82,8 @@ const START_RETRY_MAX_MS = 60_000;
  */
 export function sealTransport(plain: RelayTransport, o: SealedTransportOptions): RelayTransport {
   const hosts = new Map<string, SealedHost>();
+  /** The open questions outlive a new listener of the same session. */
+  const questions = new Map<string, SealedApprovals>();
   /** One listener per session: listening again ends the one before. */
   const listeners = new Map<string, () => void>();
   const { computerId, keyId } = o.computer;
@@ -97,6 +99,9 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
 
   const subscribeCommands: RelayTransport["subscribeCommands"] = (sessionId, onCmd, options = {}) => {
     listeners.get(sessionId)?.();
+    for (const id of questions.keys()) if (id !== sessionId) questions.delete(id);
+    const approvals: SealedApprovals = questions.get(sessionId) ?? new Map();
+    questions.set(sessionId, approvals);
     let over = false;
     let detach = () => {};
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -132,11 +137,9 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
         return res.phones as SealedPeer[];
       },
       onCommand: onCmd,
-      onEnd: why => {
-        if (why === "gone") finish("404");
-        // The computer's key no longer counts: nothing more is sealed, but a Stop or a No must still arrive.
-        else if (!over) options.onGone?.("auth");
-      },
+      approvals,
+      // The computer's key no longer counts: nothing more is sealed, but a Stop or a No must still arrive.
+      onEnd: () => { if (!over) options.onGone?.("auth"); },
     });
     hosts.set(sessionId, host);
     listeners.set(sessionId, close);
@@ -146,10 +149,11 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
       else host.readable(raw as Record<string, unknown>);
     }, { ...options, onGone: finish });
     if (over) detach();
+    // Only the command stream says that the session is over. Sealing that cannot start, for example because the
+    // server switched it off, is tried again and never costs the owner the Stop.
     const begin = (delayMs: number) => {
-      host.start().catch((error: unknown) => {
+      host.start().catch(() => {
         if (over) return;
-        if ((error as { status?: unknown } | null)?.status === 404) return finish("404");
         retry = setTimeout(() => begin(Math.min(delayMs * 2, START_RETRY_MAX_MS)), delayMs);
         (retry as { unref?: () => void }).unref?.();
       });

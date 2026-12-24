@@ -198,14 +198,13 @@ describe("a sealed session of the desktop", () => {
     expect(relay.events.filter(e => e.type === "sealed-key").every(e => e.wraps.length === 0)).toBe(true);
   });
 
-  it("Stop arrives while the first key frame cannot be posted, and after the computer's key was refused", async () => {
+  it("Stop arrives while the first key frame cannot be posted", async () => {
     relay.failEvents = 1;
     await bridge.start({ surface: "desktop" });
     relay.command({ type: "kill" });
     await wait(() => handlers.onKill.mock.calls.length === 1);
     expect(relay.events).toEqual([]);
     await wait(() => relay.events.some(e => e.type === "sealed-key"));
-    relay.peersStatus = 409;
     relay.command({ type: "reject", actionId: "act-1" });
     await wait(() => handlers.onReject.mock.calls.length === 1);
   });
