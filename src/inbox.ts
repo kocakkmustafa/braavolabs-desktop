@@ -25,6 +25,7 @@ import { isWebhookTrigger, n8nReview, needsStopReason } from "./external-automat
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
+import { contentCut } from "./approval-reading";
 import { INBOX_BUCKETS, type InboxBucket, type JobRunRow } from "./jobTypes";
 
 // ── flag (default OFF; same `bv.*` localStorage convention as prefs.ts) ─────
@@ -66,6 +67,10 @@ export interface PlatformApproval {
   controlReview?: unknown;
   details?: unknown;
   artifact?: unknown;
+  /** The agent's own words of a sandbox escape. */
+  additionalText?: unknown;
+  /** The question is longer than what the server sent. */
+  descriptionCut?: unknown;
   expiresAt?: string | null;
 }
 
@@ -89,13 +94,15 @@ export function approvalFingerprint(a: PlatformApproval): string {
     controlReview: a.controlReview ?? null,
     details: a.details ?? null,
     artifact: a.artifact ?? null,
+    additionalText: a.additionalText ?? null,
+    descriptionCut: a.descriptionCut ?? null,
   });
 }
 
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "cut" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -174,6 +181,7 @@ export function createDecider(d: DecideDeps) {
   const settled = new Set<string>();
 
   async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
+    if (decision === "APPROVED" && contentCut(seen)) return { ok: false, reason: "cut" }; // nobody approves what is not here as a whole
     const online = d.isOnline ?? defaultOnline;
     if (!online()) return { ok: false, reason: "offline" }; // (c) fail-closed, no request
     const signal = AbortSignal.timeout(deadlineOf(d, seen));
