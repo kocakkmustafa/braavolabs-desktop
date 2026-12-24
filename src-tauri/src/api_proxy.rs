@@ -426,6 +426,9 @@ pub struct ApiState {
     /// Credential epoch. Sign-out and login bump it and hold this lock while they
     /// touch the keychain; a refresh that started before the bump must not write.
     epoch: Mutex<u64>,
+    /// The epoch that began when the server answered a refresh with "account closed" (0 = never):
+    /// what is asked in it, or was still waiting then, gets that answer and not a plain 401.
+    closed: std::sync::atomic::AtomicU64,
     cancels: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// Test-only pause points (see `checkpoint`): force an interleaving instead
     /// of hoping a race happens.
@@ -451,6 +454,7 @@ impl Default for ApiState {
             refresh_gate: tokio::sync::Mutex::new(()),
             caller: Default::default(),
             epoch: Mutex::new(0),
+            closed: Default::default(),
             cancels: Mutex::new(HashMap::new()),
             #[cfg(test)]
             pauses: Mutex::new(Vec::new()),
@@ -473,6 +477,9 @@ impl ApiState {
     }
     fn current_epoch(&self) -> u64 {
         *self.epoch_guard()
+    }
+    fn closed_at(&self, epoch: u64) -> bool {
+        epoch != 0 && self.closed.load(std::sync::atomic::Ordering::SeqCst) == epoch
     }
     /// A named point in the credential flow. Production: nothing. Tests: may
     /// block here until the test has changed the session (never called while
@@ -1012,8 +1019,9 @@ mod gate {
                 if *epoch != p.epoch {
                     return Err(LOGIN_REPLACED.to_owned());
                 }
-                // Nor may the answer to a code whose question was left meanwhile.
-                if p.norm == second_step::PATH && !state.second_step.current(turn) {
+                // Nor may an answer whose sign-in was left, or followed by another
+                // attempt, meanwhile: the page shows the newer one.
+                if !state.second_step.current(turn) {
                     return Err(LOGIN_REPLACED.to_owned());
                 }
                 *epoch += 1;
@@ -1035,7 +1043,7 @@ mod gate {
         Ok(())
     }
 
-    /// Tests drive the login absorption with a ready-made body.
+    /// Tests drive the login absorption with a ready-made body, as the open sign-in.
     #[cfg(test)]
     pub(super) fn absorb_login_for_tests(
         state: &ApiState,
@@ -1045,7 +1053,7 @@ mod gate {
         body: &mut Value,
         secrets: &Masker,
     ) -> Result<(), String> {
-        absorb_login(state, p, backend, gov, body, secrets, 0)
+        absorb_login(state, p, backend, gov, body, secrets, state.second_step.turn())
     }
 
     /// Which stored credential a send needs.
@@ -1541,10 +1549,31 @@ fn refresh_check<T>(r: Result<T, SendError>) -> Result<Result<T, ()>, (u16, Stri
     }
 }
 
+const ACCOUNT_CLOSED: &str = "This account has been closed";
+
+/// The server's own answer for a closed account; nothing more is sent for it.
+fn account_closed() -> ApiResponse {
+    let status = StatusCode::FORBIDDEN;
+    ApiResponse {
+        status: status.as_u16(),
+        status_text: status_text(status),
+        headers: HashMap::new(),
+        body: serde_json::json!({ "code": "ACCOUNT_CLOSED", "error": ACCOUNT_CLOSED }).to_string(),
+    }
+}
+
+/// Does this refusal of a refresh say that the account was closed? An unreadable one does not.
+async fn says_closed(p: &Prepared, backend: &dyn SecretBackend, resp: reqwest::Response) -> bool {
+    let Ok(raw) = gate::read_bounded(resp).await else { return false };
+    let Ok(secrets) = Masker::snapshot(&p.dir, backend) else { return false };
+    serde_json::from_str::<Value>(&raw.sanitized(&secrets)).is_ok_and(|v| v["code"] == "ACCOUNT_CLOSED")
+}
+
 /// Rotate the pair once (single flight). Returns the fresh access token (checked
 /// for this request's session and base), `None` if there is nothing to replay
 /// with (refresh rejected, no refresh token, or the session changed), or an
-/// `Err((status, message))` for a transient / protocol failure.
+/// `Err((status, message))` for a transient / protocol failure; 403 there means
+/// that the account was closed.
 async fn refresh(
     state: &ApiState,
     p: &Prepared,
@@ -1555,7 +1584,7 @@ async fn refresh(
     let _flight = state.refresh_gate.lock().await;
     // The request's session is gone (sign-out / login / clear): no refresh, no replay.
     if state.current_epoch() != p.epoch {
-        return Ok(None);
+        return if state.closed_at(p.epoch + 1) { Err((403, ACCOUNT_CLOSED.into())) } else { Ok(None) };
     }
     // Someone already rotated while we waited: reuse the fresh token, checked
     // like every other credential (same session, locked base).
@@ -1583,7 +1612,8 @@ async fn refresh(
         if status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err((status.as_u16(), "Authentication refresh temporarily unavailable".into()));
         }
-        if status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
+        let closed = status == StatusCode::FORBIDDEN && says_closed(p, backend, resp).await;
+        if closed || status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
             // The server rejected the refresh token: it is dead, drop the pair
             // (unless a sign-out or login already replaced the session).
             let _adopt = ADOPT_GATE.lock().unwrap_or_else(|p| p.into_inner());
@@ -1595,6 +1625,10 @@ async fn refresh(
                     g.invalidate_all();
                 }
                 let _ = gate::clear_pair(&p.dir, backend);
+                if closed {
+                    state.closed.store(*epoch, std::sync::atomic::Ordering::SeqCst);
+                    return Err((403, ACCOUNT_CLOSED.into()));
+                }
             }
         }
         return Ok(None);
@@ -1636,6 +1670,9 @@ async fn send_authed(
 ) -> Result<Result<reqwest::Response, ApiResponse>, String> {
     let authed = req.auth != Some(false);
     let bearer = if authed { gate::credential_for_send(state, p, backend, Which::Access).map_err(String::from)? } else { None };
+    if authed && bearer.is_none() && state.closed_at(p.epoch) {
+        return Ok(Err(account_closed()));
+    }
     let refresh_body =
         if with_refresh_body { gate::credential_for_send(state, p, backend, Which::Refresh).map_err(String::from)? } else { None };
     let has_refresh = authed && gate::has_refresh(&p.dir, backend)?;
@@ -1660,6 +1697,7 @@ async fn send_authed(
                 Err(e) => return Err(e.into()),
             },
             Ok(None) => {}
+            Err((403, _)) => return Ok(Err(account_closed())),
             Err((status, message)) => {
                 let st = StatusCode::from_u16(if status == 0 { 400 } else { status }).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
                 return Ok(Err(ApiResponse {
@@ -1806,6 +1844,8 @@ struct StreamOpen {
     head: ApiHead,
     /// `None`: the call ended at the head (synthetic answer); id already released.
     body: Option<StreamBody>,
+    /// The text of a synthetic answer.
+    own: String,
 }
 
 /// Everything of `api_stream` up to the response head, independent of the Tauri
@@ -1836,13 +1876,13 @@ async fn open_stream(
             Ok(r) => r,
             Err(synthetic) => {
                 let head = ApiHead { status: synthetic.status, status_text: synthetic.status_text, headers: synthetic.headers };
-                return Ok(StreamOpen { head, body: None });
+                return Ok(StreamOpen { head, body: None, own: synthetic.body });
             }
         };
         let secrets = before.union(&Masker::snapshot(&p.dir, backend)?);
         let status = resp.status();
         let head = ApiHead { status: status.as_u16(), status_text: status_text(status), headers: collect_headers(&resp) };
-        Ok(StreamOpen { head, body: Some(StreamBody { resp, secrets, cancel }) })
+        Ok(StreamOpen { head, body: Some(StreamBody { resp, secrets, cancel }), own: String::new() })
     }
     .await;
     if !matches!(opened, Ok(StreamOpen { body: Some(_), .. })) {
@@ -1865,7 +1905,12 @@ pub async fn api_stream(
     let backend = make_backend(&dir);
     let id = req.id.clone();
     let opened = open_stream(&state, &dir, backend.as_ref(), &gov, &req).await?;
-    let Some(StreamBody { resp, secrets, mut cancel }) = opened.body else { return Ok(opened.head) };
+    let Some(StreamBody { resp, secrets, mut cancel }) = opened.body else {
+        // The page reads the text of a refusal up to its end.
+        let _ = on_event.send(ApiStreamEvent::Chunk { text: opened.own });
+        let _ = on_event.send(ApiStreamEvent::End);
+        return Ok(opened.head);
+    };
     let head = opened.head;
     let cancels_owner = id.clone();
     let app2 = app.clone();
@@ -2161,6 +2206,10 @@ mod tests {
         }
         fn val(&self, account: &str) -> Option<String> {
             self.store.lock().unwrap().get(account).cloned()
+        }
+        /// The stored pair (access, refresh), for test files that may not name the accounts.
+        fn pair(&self) -> (Option<String>, Option<String>) {
+            (self.val(ACCT_TOKEN), self.val(ACCT_REFRESH))
         }
     }
     impl SecretBackend for MemBackend {
@@ -2561,6 +2610,59 @@ mod tests {
             assert!(be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none(), "{status}: pair must be dropped");
             assert!(auth_clear::is_signed_out(&dir).unwrap());
         }
+    }
+
+    /// The account was closed on another device: every caller learns that, and the refused pair is sent once.
+    #[test]
+    fn a_closed_account_at_the_refresh_is_final_and_named() {
+        let closed = |r: &ApiResponse| r.status == 403 && serde_json::from_str::<Value>(&r.body).unwrap()["code"] == "ACCOUNT_CLOSED";
+        for streamed in [false, true] {
+            let dir = tmpdir();
+            let be = signed_in_backend("old", "oldr");
+            let a = Fake::start(|req| {
+                if req.starts_with("POST /api/v1/auth/refresh") {
+                    (403, String::new(), r#"{"error":"closed","code":"ACCOUNT_CLOSED"}"#.into())
+                } else {
+                    (401, String::new(), "{}".into())
+                }
+            });
+            lock(&dir, &a.api());
+            let (state, g) = (ApiState::default(), gov());
+            let req = request("1", &a.api(), "GET", "/runs");
+            // Prepared in the same session; its own refresh comes after the refusal.
+            let waiting = prepare_in(&state, &dir, &be, &req).unwrap();
+            if streamed {
+                let opened = run(open_stream(&state, &dir, &be, &g, &req)).unwrap();
+                assert_eq!(opened.head.status, 403);
+                assert!(opened.body.is_none() && opened.own.contains("ACCOUNT_CLOSED"), "{}", opened.own);
+            } else {
+                assert!(closed(&run(perform_request(&state, &dir, &be, &g, &req)).unwrap()));
+            }
+            assert_eq!(be.pair(), (None, None));
+            assert!(auth_clear::is_signed_out(&dir).unwrap());
+            assert!(matches!(run(refresh(&state, &waiting, &be, None, &g)), Err((403, _))));
+            // Asked before the page has signed out: the same answer, and nothing leaves.
+            let sent = a.hits().len();
+            assert!(closed(&run(perform_request(&state, &dir, &be, &g, &request("2", &a.api(), "GET", "/runs"))).unwrap()));
+            assert_eq!(a.hits().len(), sent);
+            assert_eq!(a.hits().iter().filter(|h| h.contains("/auth/refresh")).count(), 1);
+            // The next session starts clean.
+            clear_local(&state, &dir, &be, &g).unwrap();
+            let r = run(perform_request(&state, &dir, &be, &g, &request("3", &a.api(), "GET", "/runs"))).unwrap();
+            assert_eq!(r.status, 401);
+        }
+    }
+
+    /// Another 403 says nothing about the session.
+    #[test]
+    fn another_forbidden_refresh_keeps_the_pair() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|req| (if req.starts_with("POST /api/v1/auth/refresh") { 403 } else { 401 }, String::new(), "{}".into()));
+        lock(&dir, &a.api());
+        let r = run(perform_request(&ApiState::default(), &dir, &be, &gov(), &request("1", &a.api(), "GET", "/runs"))).unwrap();
+        assert_eq!(r.status, 401);
+        assert_eq!(be.pair(), (Some("old".into()), Some("oldr".into())));
     }
 
     #[test]

@@ -83,6 +83,11 @@ impl Slot {
     }
 
     #[cfg(test)]
+    pub(super) fn turn(&self) -> u64 {
+        self.open().turn
+    }
+
+    #[cfg(test)]
     pub(super) fn run_out(&self) {
         if let Some(held) = self.open().held.as_mut() {
             held.until = Instant::now();

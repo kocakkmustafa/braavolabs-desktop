@@ -51,7 +51,7 @@ fn sent(hit: &str) -> Value {
 }
 
 fn signed_out(be: &MemBackend) -> bool {
-    be.val(ACCT_TOKEN).is_none() && be.val(ACCT_REFRESH).is_none()
+    be.pair() == (None, None)
 }
 
 fn code_of(r: &ApiResponse) -> String {
@@ -76,8 +76,7 @@ fn the_handle_stays_here_and_the_code_gives_the_ordinary_sign_in() {
     let body: Value = serde_json::from_str(&done.body).unwrap();
     assert_eq!(body["token"], placeholder_token(&m.access));
     assert_eq!(body["user"]["id"], "u1");
-    assert_eq!(be.val(ACCT_TOKEN), Some(m.access));
-    assert_eq!(be.val(ACCT_REFRESH), Some(m.refresh));
+    assert_eq!(be.pair(), (Some(m.access), Some(m.refresh)));
     assert_eq!(read_locked_base(&dir).unwrap(), Some(a.api()));
 
     let hits = a.hits();
@@ -101,7 +100,7 @@ fn every_spelling_of_the_route_is_absorbed() {
         req.path = path.into();
         let done = run(perform_request(&state, &dir, &be, &g, &req)).unwrap();
         assert!(!done.body.contains(&m.access) && !done.body.contains(&m.refresh), "{path}");
-        assert_eq!(be.val(ACCT_TOKEN), Some(m.access), "{path}");
+        assert_eq!(be.pair().0, Some(m.access), "{path}");
     }
 }
 
@@ -220,8 +219,9 @@ fn a_late_answer_to_a_code_stores_nothing() {
             let late = pending.join().unwrap();
             assert!(late.is_err(), "{what}: the late answer counted as a sign-in");
         });
-        assert_ne!(be.val(ACCT_TOKEN), Some(m.access), "{what}");
-        assert_ne!(be.val(ACCT_REFRESH), Some(m.refresh), "{what}");
+        let (access, refresh) = be.pair();
+        assert_ne!(access, Some(m.access), "{what}");
+        assert_ne!(refresh, Some(m.refresh), "{what}");
     }
 }
 
@@ -244,7 +244,7 @@ fn a_server_without_the_second_step_signs_in_with_one_request() {
     let a = login_server("A");
     let r = run(perform_request(&state, &dir, &be, &g, &login_request("1", &a.api()))).unwrap();
     assert_eq!(r.status, 200);
-    assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("access-A-0001"));
+    assert_eq!(be.pair().0.as_deref(), Some("access-A-0001"));
     assert_eq!(a.hits().len(), 1);
     // A refused password is passed on as before.
     let no = Fake::start(|_| (401, String::new(), value!({ "error": "Invalid credentials" }).to_string()));
@@ -252,4 +252,33 @@ fn a_server_without_the_second_step_signs_in_with_one_request() {
     let r = run(perform_request(&ApiState::default(), &dir, &be, &g, &login_request("2", &no.api()))).unwrap();
     assert_eq!((r.status, r.body.contains("Invalid credentials")), (401, true));
     assert!(signed_out(&be));
+}
+
+/// The page was loaded again while a password was on its way; the next sign-in is asked for a code.
+/// The late yes to the first one stores nothing, and the question stays open.
+#[test]
+fn a_late_answer_to_a_password_does_not_replace_the_newer_question() {
+    let (late, m) = (values(), values());
+    let (dir, be, state, g) = (tmpdir(), MemBackend::new(&[]), ApiState::default(), gov());
+    let (arrived_tx, arrived) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    let first = session(&late);
+    let slow = Fake::start(move |_| {
+        arrived_tx.send(()).unwrap();
+        let _ = go_rx.recv_timeout(WAIT);
+        first.clone()
+    });
+    let b = asking(&m.handle, session(&m));
+    let req = login_request("1", &slow.api());
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| run(perform_request(&state, &dir, &be, &g, &req)));
+        arrived.recv_timeout(WAIT).unwrap();
+        run(perform_request(&state, &dir, &be, &g, &login_request("2", &b.api()))).unwrap();
+        go.send(()).unwrap();
+        assert!(pending.join().unwrap().is_err(), "the late answer counted as a sign-in");
+    });
+    assert!(signed_out(&be), "a session was stored behind the question");
+    let done = run(perform_request(&state, &dir, &be, &g, &code_request("3", &b.api(), &made("c")))).unwrap();
+    assert_eq!(done.status, 200);
+    assert_eq!(be.pair(), (Some(m.access), Some(m.refresh)));
 }
