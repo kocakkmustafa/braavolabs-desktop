@@ -188,9 +188,17 @@ pub enum Forgotten {
 pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port) -> Result<(Forgotten, Option<String>), &'static str> {
     let mut record = match load(backend, owner) {
         Ok(Some((record, _))) => record,
-        Ok(None) => return Ok((Forgotten::Nothing, None)),
+        // In both of these a copy read earlier may still be in memory: it may not sign on either.
+        Ok(None) => {
+            port.key_changed();
+            return Ok((Forgotten::Nothing, None));
+        }
         // Damaged: it can sign nothing and names no computer for certain. Only the copy here can go.
-        Err(e) if e == BAD_KEY => return remove(backend, owner).map(|()| (Forgotten::Removed, None)),
+        Err(e) if e == BAD_KEY => {
+            let gone = remove(backend, owner);
+            port.key_changed();
+            return gone.map(|()| (Forgotten::Removed, None));
+        }
         Err(e) => return Err(e),
     };
     if record.enrolled {
@@ -214,6 +222,12 @@ pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port)
 /// The enrolled identity of this account, if there is one. Sends and creates nothing.
 pub fn enrolled(backend: &dyn SecretBackend, owner: &Owner) -> Result<Option<Identity>, &'static str> {
     Ok(load(backend, owner)?.filter(|(r, _)| r.enrolled).map(|(_, me)| me))
+}
+
+/// Whether a key stands here that signs nothing any more and is not certainly closed: asking again to
+/// forget it finishes that. One that waits for the code from the e-mail is not meant.
+pub fn unfinished(backend: &dyn SecretBackend, owner: &Owner) -> Result<bool, &'static str> {
+    Ok(load(backend, owner)?.is_some_and(|(r, _)| !r.enrolled && !r.waits_for_code))
 }
 
 /// The enrolled identity, enrolling a new key once when there is none.

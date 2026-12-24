@@ -900,8 +900,9 @@ impl ExecutorState {
         // A damaged key delivers nothing, but it can be forgotten. A delivery that runs already is waited for.
         let _ = self.deliver(backend, owner.clone(), port.clone(), folder).await;
         let _one = self.recovering.lock().await;
-        let (left, computer) = key::forget(backend, &owner, &*port).await?;
+        let out = key::forget(backend, &owner, &*port).await;
         *lock(&self.turn) = None; // the ended turn still had the key
+        let (left, computer) = out?;
         if let Some(computer) = computer {
             drop_outcomes(folder, &computer);
         }

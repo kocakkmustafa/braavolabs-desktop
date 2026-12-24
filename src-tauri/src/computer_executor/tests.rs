@@ -1477,8 +1477,30 @@ fn no_copy_in_memory_signs_on_when_the_store_did_not_confirm_the_mark() {
         let changed = lock(&d.server.book).changed;
         assert_eq!(changed, before + 1);
         assert!(!d.store.3.load(SeqCst) && key::enrolled(&d.store, &owner()).unwrap().is_none());
+        assert_eq!(key::unfinished(&d.store, &owner()), Ok(true));
         assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+        assert_eq!(key::unfinished(&d.store, &owner()), Ok(false));
     });
+}
+
+#[test]
+fn no_copy_in_memory_signs_on_when_the_stored_key_is_damaged_or_gone() {
+    for (damaged, stays, told) in [(true, false, Some(key::Forgotten::Removed)), (true, true, None), (false, false, Some(key::Forgotten::Nothing))] {
+        run(|| async {
+            let d = Desk::new();
+            key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+            let before = lock(&d.server.book).changed;
+            if damaged {
+                lock(&d.store.0).values_mut().for_each(|v| *v = "{".into());
+            } else {
+                lock(&d.store.0).clear();
+            }
+            d.store.2.store(stays, SeqCst);
+            assert_eq!(key::forget(&d.store, &owner(), &*d.server).await.ok().map(|(left, _)| left), told);
+            let changed = lock(&d.server.book).changed;
+            assert_eq!(changed, before + 1);
+        });
+    }
 }
 
 #[test]

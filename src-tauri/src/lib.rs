@@ -6680,6 +6680,8 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
 struct CallerView {
     /// The server's name for this installation. `None`: not connected.
     application_id: Option<String>,
+    /// A key that is no longer used stands here and is not certainly closed: Forget can finish it.
+    unfinished: bool,
 }
 
 /// `None`: this build does not prove which app is calling, and the settings show nothing about it.
@@ -6691,7 +6693,8 @@ async fn computer_executor_caller(app: AppHandle, window: tauri::WebviewWindow) 
     let backend = make_backend(&dir);
     let (owner, _) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let me = computer_executor::key::enrolled(backend.as_ref(), &owner)?;
-    Ok(Some(CallerView { application_id: me.map(|me| format!("executor:{}", me.computer_id)) }))
+    let unfinished = computer_executor::key::unfinished(backend.as_ref(), &owner)?;
+    Ok(Some(CallerView { application_id: me.map(|me| format!("executor:{}", me.computer_id)), unfinished }))
 }
 
 /// Connect this computer because the user asked for it here. `code`: the one from the e-mail, once the

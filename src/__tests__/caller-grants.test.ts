@@ -277,14 +277,19 @@ it("forgets this computer, and says nothing when the user declined", async () =>
 });
 
 it("keeps the button while the key is not certainly gone", async () => {
-  let left = "unconfirmed"; let id: string | null = "app-mac";
-  const x = await view({ native: { computer_executor_caller: () => ({ applicationId: id }), computer_executor_forget: () => { id = null; if (left === "failed") throw "the store is locked"; return left; } } });
+  let left = "failed"; let mine = { applicationId: "app-mac" as string | null, unfinished: false };
+  const x = await view({ native: { computer_executor_caller: () => mine, computer_executor_forget: () => {
+    mine = { applicationId: null, unfinished: left !== "removed" };
+    if (left === "failed") throw "the store is locked";
+    return left;
+  } } });
   await x.click("Forget this Mac");
+  expect(x.root.textContent).toContain("Try again.");
+  expect(x.button("Forget this Mac")).toBeDefined(); // also after a failure at the first attempt
+  left = "unconfirmed"; await x.click("Forget this Mac");
   expect(x.root.textContent).toContain("closed on the server and removed here. Try again");
-  const again = () => x.button("Forget this Mac")!;
-  expect(again().hidden).toBe(false);
-  left = "failed"; await x.click("Forget this Mac");
-  expect(again().hidden).toBe(false); // still not gone
+  x.v.close(); x.v.open(); await settle(); // native knows it, not the open page
+  expect(x.root.textContent).toContain("This computer is not connected yet.");
   left = "removed"; await x.click("Forget this Mac");
   expect(x.root.textContent).toContain("The key is removed from this Mac.");
   expect(x.button("Forget this Mac")).toBeUndefined();

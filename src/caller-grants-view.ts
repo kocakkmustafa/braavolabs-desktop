@@ -8,7 +8,9 @@ import { createEnrollCode, type Invoke } from "./enroll-code";
 import { getLocale } from "./i18n";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
-/** Names of companies, the same in every language. */
+/** `unfinished`: a key that is no longer used stands here and is not certainly closed, "try again" needs its button. */
+type Me = { id: string | null; unfinished: boolean };
+/** Names of companies,the same in every language. */
 const MAKER: Record<Provider, string> = { FAL: "fal.ai", ELEVENLABS: "ElevenLabs", GOOGLE_TTS: "Google" };
 
 export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; current: () => boolean; /** This computer's key signs nothing any more. */ forgotten?: () => void; now?: () => number; fetchImpl?: RequestOpts["fetchImpl"] }) {
@@ -36,10 +38,10 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
   }
 
   /** What native says of this computer. null: the switch of this build is off. */
-  async function thisComputer(): Promise<{ id: string | null } | "unknown" | null> {
+  async function thisComputer(): Promise<Me | "unknown" | null> {
     try {
-      const v = await d.invoke("computer_executor_caller") as { applicationId?: unknown } | null;
-      return v ? { id: typeof v.applicationId === "string" ? v.applicationId : null } : null;
+      const v = await d.invoke("computer_executor_caller") as { applicationId?: unknown; unfinished?: unknown } | null;
+      return v ? { id: typeof v.applicationId === "string" ? v.applicationId : null, unfinished: v.unfinished === true } : null;
     } catch { return "unknown"; }
   }
 
@@ -51,12 +53,10 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     void thisComputer().then(me => { if (live() && me) build(mine.signal, live, me); });
   }
 
-  function build(signal: AbortSignal, live: () => boolean, first: { id: string | null } | "unknown") {
+  function build(signal: AbortSignal, live: () => boolean, first: Me | "unknown") {
     const api = createCallerGrants({ cfg: d.cfg, fetchImpl: d.fetchImpl, signal });
     let me = first;
     let busy = false;
-    /** The key is no longer used, but not certainly gone: "try again" needs its button. */
-    let unfinished = false;
     let apps: Installation[] = [];
     let asked: Grant | undefined;
     /** Only the newest read may draw the list. */
@@ -95,11 +95,11 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     const connect = button(t("callerGrants.connect"), () => void code?.connect(), "set-btn primary");
     const forget = button(t("computer.work.forget"), () => void forgetHere());
     const mineRow = el("div", "scope-stop-row"); mineRow.append(here, connect, forget);
-    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { unfinished = false; if (live()) void changed(); } });
+    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); } });
     function drawHere() {
       here.textContent = t(`callerGrants.${me === "unknown" ? "hereUnknown" : me.id ? "hereConnected" : "hereNot"}`);
       connect.hidden = me !== "unknown" && !!me.id;
-      forget.hidden = me !== "unknown" && !me.id && !unfinished;
+      forget.hidden = me !== "unknown" && !me.id && !me.unfinished;
     }
     async function changed() {
       const got = await thisComputer();
@@ -231,7 +231,6 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
         try { left = await d.invoke("computer_executor_forget", { ts: now() }); }
         catch (e) { left = /in progress/.test(String(e)) ? "busy" : "failed"; }
         if (left === null) return ""; // the user said no
-        if (left !== "busy" && left !== "failed") unfinished = left === "unconfirmed";
         if (["removed", "nothing", "unconfirmed"].includes(String(left))) d.forgotten?.();
         return t(`computer.work.${{ removed: "forgotten", nothing: "noKey", unconfirmed: "forgetLater", busy: "busy" }[String(left)] ?? "forgetFailed"}`);
       }, again, changed);
