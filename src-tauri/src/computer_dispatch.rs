@@ -65,7 +65,7 @@ impl Work {
     pub fn effect_id(&self) -> &str {
         &self.effect_id
     }
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only the macOS input path reports an outcome
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))] // only the macOS input path reports an outcome
     pub fn effect_hash(&self) -> &str {
         &self.effect_hash
     }
@@ -317,7 +317,7 @@ pub const EXPIRED: &str = "approval expired";
 
 /// The permit's window, repeated right before the input: bringing the app forward takes time, and
 /// an effect must not begin after its window. `None` = not a supervised effect.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn in_time(until: Option<Deadline>) -> Result<(), String> {
     match until {
         Some(t) if t.passed() => Err(EXPIRED.into()),
@@ -328,7 +328,7 @@ pub fn in_time(until: Option<Deadline>) -> Result<(), String> {
 /// The honest outcome of a native attempt. `begun` is set right before the first event could be
 /// posted. Only `applied` and `failed` are settled, and the owner may run a failed effect again:
 /// whatever may have been sent is `uncertain`, and too late is `denied` (the contract settles neither).
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn outcome(begun: bool, native: Option<&str>, finished: bool) -> &'static str {
     match native {
         None if finished => "applied",
@@ -706,7 +706,12 @@ pub(crate) mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let part = |from: &str, to: &str| lib.split_once(from).unwrap().1.split_once(to).unwrap().0.to_owned();
         let native = part("\nfn native_action(", "\nasync fn computer_dispatch(");
-        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 2);
+        assert_eq!(native.matches("computer_dispatch::in_time(until)?;").count(), 4);
+        // Off macOS the last question before every key, scroll and click ends with the time.
+        let current = native.split_once("let current = ||").unwrap().1.split_once("\n            };\n").unwrap().0;
+        assert!(current.ends_with("if !cfg!(target_os = \"macos\") && op_owned != \"type\" { computer_dispatch::in_time(until)?; }\n                Ok(())"));
+        assert!(native.contains("let still = || if cfg!(target_os = \"macos\") { Ok(()) } else { current() };"));
+        assert!(native.contains("|| { in_front()?; exact_place()?; still() }") && native.contains("|| { in_front()?; still()?; if locate()? == (px, py)"));
         assert_eq!(native.matches("begun.store(true").count(), 4);
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         let (gate, act) = (apply.find("state.begin_effect(").unwrap(), apply.find("native_action(").unwrap());

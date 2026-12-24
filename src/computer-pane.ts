@@ -11,11 +11,14 @@ import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, type TargetApp } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
+import { stopAfterSleep } from "./sleep-signal";
 import { createComputerReview } from "./computer-review";
 import { externalComputerDriver } from "./computer-external";
 import { createExternalBridge } from "./computer-external-bridge";
 import { createSourcesPanel } from "./computer-sources";
+import { createTrialScreen } from "./computer-trial";
 import type { Translator } from "./i18n";
+import { type ComputerPlatform, isMacHost, wordsFor } from "./computer-words";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -26,7 +29,10 @@ export interface ComputerStatus {
   screenRecording: boolean;
   apps: Array<{ bundleId: string; name: string; blocked: string | null }>;
   allowApps: string[];
+  /** BIL-04: allowed only while its trial runs, not by the user's own list. */
+  trialApp?: string;
   session: { controlId?: string; manual?: boolean; id: string; actions: number; /** What a click must name: bound to this session, so never one of an earlier session. */ revision?: number; maxActions: number; remainingSecs: number; readGranted: boolean; readBehind?: boolean } | null;
+  platform?: ComputerPlatform;
   /** BIL-11: this host names an outside program in its dialog. */
   externalSource?: boolean;
 }
@@ -51,7 +57,9 @@ export type StallKind = "take" | "return" | "agent" | "driver";
 export interface ComputerPaneDeps { dispatchPort?: DispatchPort; readRun?: ReadRun; t: Translator; onStall?: (kind: StallKind | null) => void; invoke: Invoke; gate: (...args: [...Parameters<GateFn>, AbortSignal?, (() => void)?]) => ReturnType<GateFn>; now?: () => number; stopping?: () => boolean }
 
 export function createComputerPane(deps: ComputerPaneDeps) {
-  const { t, invoke } = deps;
+  const { invoke } = deps;
+  let state: ComputerStatus | null = null;
+  const t = wordsFor(deps.t, () => (state ? state.platform ?? {} : undefined));
   const stepEnabled = (() => {
     try { return globalThis.localStorage?.getItem("bv.flags.computerStep") === "1"; }
     catch { return false; }
@@ -98,7 +106,6 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   })();
   if (review) root.append(review.element);
 
-  let state: ComputerStatus | null = null;
   const session: { id: string; readGranted: boolean; readBehind?: boolean } = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
 
@@ -107,8 +114,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   // The user's own session runs and is not in their hands: only then may an outside program ask.
   const live = () => !!state && !disposed && !stopping && !stopFailed && !statusFailed && !handoffPending
     && !state.session?.manual && active(state.session) && now() < sessionUntil;
+  let trial: ReturnType<typeof createTrialScreen> | undefined;
   /** The session, the apps or the permissions may have changed. */
-  const changed = () => { work?.update(); void outside?.bridge.update(live()); };
+  const changed = () => { trial?.update(); work?.update(); void outside?.bridge.update(live()); };
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -244,17 +252,18 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const renderApps = (s: ComputerStatus) => {
     appsBox.replaceChildren(el("div", "rail-section-label", t("computer.apps")), el("p", "cp-hint", t("computer.appsNote")));
-    const allowed = desiredApps ?? new Set(s.allowApps);
+    const allowed = new Set([...(desiredApps ?? s.allowApps), ...(s.trialApp ? [s.trialApp] : [])]);
     const known = new Set(s.apps.map(a => a.bundleId));
     const rows = [...s.apps, ...s.allowApps.filter(id => !known.has(id)).map(id => ({ bundleId: id, name: id, blocked: null }))];
     for (const a of rows) {
       const label = el("label", "cc-app");
       const box = el("input") as HTMLInputElement;
-      box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked;
+      box.type = "checkbox"; box.checked = allowed.has(a.bundleId); box.disabled = !!a.blocked || a.bundleId === s.trialApp;
       box.addEventListener("change", () => {
         if (disposed || state !== s || box.disabled || !appsBox.contains(box)) return;
         discardPreview();
         const next = new Set(desiredApps ?? allowed);
+        if (s.trialApp) next.delete(s.trialApp);
         if (box.checked) next.add(a.bundleId); else next.delete(a.bundleId);
         desiredApps = next;
         void saveApps();
@@ -305,10 +314,12 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   const renderSession = (s: ComputerStatus) => {
     takeOver = undefined;
     sessionBox.replaceChildren();
-    const ready = s.accessibility && s.screenRecording && s.allowApps.length > 0;
+    const permitted = s.accessibility && s.screenRecording;
+    // A trial needs a session first, and its app is in no list before that.
+    const ready = permitted && (s.allowApps.length > 0 || !!trial?.available());
     if (s.session && active(s.session)) {
       session.id = s.session.controlId ?? s.session.id;
-      review?.setActive(ready);
+      review?.setActive(permitted && s.allowApps.length > 0);
       session.readGranted = s.session.readGranted;
       session.readBehind = s.session.readBehind || undefined;
       sessionUntil = now() + s.session.remainingSecs * 1000;
@@ -405,7 +416,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       });
       const row = el("div", "cp-inline"); row.append(pick, test, stopButton);
       sessionBox.append(banner, row);
-      if (backgroundEnabled) {
+      // Windows and Linux give keys to the window in front only.
+      if (backgroundEnabled && isMacHost(s.platform)) {
         const label = el("label", "cc-app");
         const box = el("input") as HTMLInputElement;
         box.type = "checkbox"; box.checked = background;
@@ -484,8 +496,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       }
       recheckingId = "";
       state = fresh;
-      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t("computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
-      perms.replaceChildren(permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility));
+      if (!state.supported) { perms.replaceChildren(el("p", "cp-hint", t(state.platform?.otherSession ? "computer.unsupportedWayland" : "computer.unsupported"))); appsBox.replaceChildren(); sessionBox.replaceChildren(); return false; }
+      // Only macOS has these two permissions. Elsewhere the list of allowed apps is the consent.
+      perms.replaceChildren(...(isMacHost(state.platform) ? [permCard("screen", state.screenRecording), permCard("accessibility", state.accessibility)] : []));
       renderApps(state);
       renderSession(state);
       changed();
@@ -658,7 +671,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     resetSession();
     raise(null);
     if (waiting) effects.stop();
+    awake?.();
     work?.dispose();
+    trial?.dispose();
     void outside?.bridge.dispose();
     outside?.panel.dispose();
   }
@@ -687,6 +702,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   };
   const effects = deps.dispatchPort ?? nativeDispatchPort(invoke, undefined, deps.readRun);
   let waiting = false;
+  let awake: (() => void) | undefined;
   // Outcomes that could not be delivered earlier. Never an input.
   const recover = () => { void invoke("computer_executor_recover").catch(() => undefined); };
   if (effectsOn()) recover();
@@ -768,7 +784,17 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       return step.op === "look" ? applyClick(bundle, step, signal, progress) : applyDispatch(bundle, step, signal, progress);
     },
   }) : undefined;
+  // MOB-05: what was started before the computer slept is not done after it.
+  if (work) awake = stopAfterSleep(() => { work?.stop(); if (waiting) effects.stop(); });
   if (work) root.append(work.element);
+  // BIL-04: the app the agent builds. The flag only shows it; the native build switch is the barrier.
+  if ((() => { try { return globalThis.localStorage?.getItem("bv.flags.appTrial") === "1"; } catch { return false; } })()) {
+    trial = createTrialScreen({ t, invoke, now, after: () => void refresh(),
+      onAvailable: () => { if (state && !disposed && !active(state.session)) renderSession(state); },
+      control: () => (state?.session && live() ? authority(state.session) : undefined) });
+    root.append(trial.element);
+    void trial.refresh();
+  }
   // BIL-11: programs outside this app. The flag only shows it; the native build switch is the barrier.
   if (outsideOn) {
     const panel = createSourcesPanel({ t, invoke, steps: !!work });
