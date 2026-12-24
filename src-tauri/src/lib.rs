@@ -6909,6 +6909,7 @@ pub fn run() {
             api_proxy::api_request,
             api_proxy::api_stream,
             api_proxy::api_cancel,
+            api_proxy::second_step_drop,
             secret_backend_secure,
             key_add,
             key_list,

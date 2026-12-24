@@ -191,7 +191,7 @@ pub(crate) fn placeholder_token(access_token: &str) -> String {
 }
 
 /// Field names (case/`_`/`-` insensitive) that never go to the webview.
-const SENSITIVE_KEYS: [&str; 5] = ["token", "refreshtoken", "accesstoken", "idtoken", "jwt"];
+const SENSITIVE_KEYS: [&str; 6] = ["token", "refreshtoken", "accesstoken", "idtoken", "jwt", "secondstephandle"];
 
 fn is_sensitive_key(key: &str) -> bool {
     let n: String = key.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
@@ -407,9 +407,12 @@ fn exposable(name: &str) -> bool {
 // ── State ────────────────────────────────────────────────────────────────────
 
 mod owner;
+mod second_step;
 
 pub struct ApiState {
     owner: owner::Slot,
+    /// The sign-in that waits for a code. Dropped whenever the session changes.
+    second_step: second_step::Slot,
     relay: owner::enroll::Registration,
     #[cfg(test)]
     owner_fake: Option<tests::owner_transport::Responder>,
@@ -438,6 +441,7 @@ impl Default for ApiState {
     fn default() -> Self {
         Self {
             owner: Default::default(),
+            second_step: Default::default(),
             relay: Default::default(),
             #[cfg(test)]
             owner_fake: None,
@@ -461,6 +465,7 @@ impl ApiState {
         self.computer.retire();
         self.browser.retire_owner();
         self.caller.clear();
+        self.second_step.forget();
     }
 
     fn epoch_guard(&self) -> std::sync::MutexGuard<'_, u64> {
@@ -941,8 +946,9 @@ mod gate {
             sanitize_body(&self.text, secrets)
         }
 
-        /// A successful `/auth/login` answer: parse it, keep the tokens here, and
-        /// return the body the webview may see (scrubbed).
+        /// The answer of a sign-in route (`/auth/login`, `/auth/second-step`): parse it,
+        /// keep the tokens (or the handle of a question) here, and return the body the
+        /// webview may see (scrubbed). `answer`: its status and the sign-in it belongs to.
         pub(super) fn into_login_body(
             self,
             state: &ApiState,
@@ -950,10 +956,16 @@ mod gate {
             backend: &dyn SecretBackend,
             gov: &Governance,
             secrets: &Masker,
+            answer: (StatusCode, u64),
         ) -> Result<String, String> {
+            let (status, turn) = answer;
             match serde_json::from_str::<Value>(&self.text) {
+                Ok(v) if !status.is_success() => {
+                    state.second_step.refused(turn, &p.base, status, &v);
+                    Ok(sanitize_body(&self.text, secrets))
+                }
                 Ok(mut v) => {
-                    absorb_login(state, p, backend, gov, &mut v, secrets)?;
+                    absorb_login(state, p, backend, gov, &mut v, secrets, turn)?;
                     Ok(v.to_string())
                 }
                 Err(_) => Ok(sanitize_body(&self.text, secrets)),
@@ -977,7 +989,7 @@ mod gate {
     /// The login request WAS sent and answered; its session was replaced by a newer one.
     const LOGIN_REPLACED: &str = "A newer sign-in replaced this one";
 
-    /// `/auth/login`: keep the credential here, hand the webview a scrubbed body.
+    /// A sign-in answer: keep the credential here, hand the webview a scrubbed body.
     fn absorb_login(
         state: &ApiState,
         p: &Prepared,
@@ -985,6 +997,7 @@ mod gate {
         gov: &Governance,
         body: &mut Value,
         secrets: &Masker,
+        turn: u64,
     ) -> Result<(), String> {
         let token = body.get("token").and_then(Value::as_str).map(str::to_owned);
         let refresh_token = body.get("refreshToken").and_then(Value::as_str).map(str::to_owned);
@@ -997,6 +1010,10 @@ mod gate {
                 // A login response prepared in an older session (a sign-out or another
                 // login landed since) must not overwrite what is there now.
                 if *epoch != p.epoch {
+                    return Err(LOGIN_REPLACED.to_owned());
+                }
+                // Nor may the answer to a code whose question was left meanwhile.
+                if p.norm == second_step::PATH && !state.second_step.current(turn) {
                     return Err(LOGIN_REPLACED.to_owned());
                 }
                 *epoch += 1;
@@ -1028,7 +1045,7 @@ mod gate {
         body: &mut Value,
         secrets: &Masker,
     ) -> Result<(), String> {
-        absorb_login(state, p, backend, gov, body, secrets)
+        absorb_login(state, p, backend, gov, body, secrets, 0)
     }
 
     /// Which stored credential a send needs.
@@ -1452,6 +1469,12 @@ pub fn api_cancel(state: State<'_, ApiState>, id: String) {
     }
 }
 
+/// The person left the code question at sign-in; a late answer to it stores nothing.
+#[tauri::command]
+pub fn second_step_drop(state: State<'_, ApiState>) {
+    state.second_step.forget();
+}
+
 struct Prepared {
     pairing_id: Option<(std::sync::Arc<()>, bool)>,
     dir: std::path::PathBuf,
@@ -1687,6 +1710,29 @@ async fn perform_prepared(
     req: &ApiRequest,
 ) -> Result<ApiResponse, String> {
     let dir = p.dir.as_path();
+    // A new sign-in ends the question of an older one. The code of the open one leaves
+    // with the handle held here; the webview never has it.
+    let mut turn = 0;
+    let mut with_handle = None;
+    if p.norm == "/auth/login" {
+        turn = state.second_step.forget();
+    } else if p.norm == second_step::PATH {
+        let Some((open, body)) = state.second_step.answer(&p.base, req.body.as_ref()) else {
+            return Ok(second_step::expired());
+        };
+        turn = open;
+        with_handle = Some(ApiRequest {
+            library_epoch: None,
+            id: req.id.clone(),
+            api_url: req.api_url.clone(),
+            method: req.method.clone(),
+            path: req.path.clone(),
+            body: Some(body),
+            auth: Some(false),
+            sse: None,
+        });
+    }
+    let req = with_handle.as_ref().unwrap_or(req);
     let id = req.id.clone();
     let cancel = state.register(&id)?;
     let is_logout = p.norm == "/auth/logout";
@@ -1715,9 +1761,9 @@ async fn perform_prepared(
         let headers = collect_headers(&resp);
         let raw = gate::read_bounded(resp).await?;
         let secrets = before.union(&Masker::snapshot(dir, backend)?);
-        let text = if status.is_success() && p.norm == "/auth/login" {
-            // The login answer is parsed and its tokens stored inside the gate.
-            raw.into_login_body(state, p, backend, gov, &secrets)?
+        let text = if p.norm == "/auth/login" || p.norm == second_step::PATH {
+            // A sign-in answer is parsed and its tokens (or handle) kept inside the host.
+            raw.into_login_body(state, p, backend, gov, &secrets, (status, turn))?
         } else {
             // Every other body, on every path, is scrubbed before it leaves the host.
             raw.sanitized(&secrets)
@@ -1879,6 +1925,7 @@ pub async fn api_stream(
 #[cfg(test)]
 mod tests {
     mod executor;
+    mod second_step;
     mod site;
     pub(super) mod owner_transport;
     use super::*;
