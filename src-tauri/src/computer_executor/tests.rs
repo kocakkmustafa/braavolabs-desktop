@@ -1759,6 +1759,7 @@ fn a_refusal_in_the_background_is_settled_as_failed() {
             d.next().await.unwrap();
             d.begin().unwrap();
             let native = crate::computer_focus::Deliver::begin("com.example.none", "s", true, op).err();
+            assert_eq!(native.as_deref(), Some(review::NOT_BEHIND), "{op}");
             assert_eq!(native.as_deref().and_then(review::why), Some(review::NOT_BEHIND), "{op}");
             assert_eq!(d.finish(dispatch::outcome(false, native.as_deref(), false)).await, Some(Settled::Confirmed));
             assert_eq!(lock(&d.server.book).settled.clone().unwrap().0, "failed", "{op}");
