@@ -101,7 +101,7 @@ impl Deliver {
     pub fn begin(target: &str, _session: &str, background: bool, _op: &str, _value: Option<&str>) -> Result<Deliver, String> {
         if background { Err(crate::computer_review::NOT_BEHIND.into()) } else { Ok(Deliver(target.to_string())) }
     }
-    pub fn ready(&self, _op: &str, _at: Option<(f64, f64)>, _value: Option<&str>) -> Result<Option<Ready>, String> {
+    pub fn ready(&self, _op: &str, _at: Option<(f64, f64)>, _value: Option<&str>, _window: Option<u32>) -> Result<Option<Ready>, String> {
         Ok(None)
     }
     pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
@@ -200,16 +200,19 @@ mod mac {
                     if size.is_some_and(|expected| expected != (win.width, win.height)) {
                         return Err("window resized since capture".into());
                     }
-                    bound_point(&win, captured, &host::screens(), x, y)
+                    let point = bound_point(&win, captured, &host::screens(), x, y)?;
+                    let own: Vec<_> = windows.into_iter().filter(|w| w.owner_pid == win.owner_pid).collect();
+                    computer::check_not_covered(&own, win.id, point.0, point.1)?;
+                    Ok(point)
                 }
             }
         }
 
         /// Background: the element that will act, looked at before anything is changed. `None` in front.
         /// An element outside the approved window, or one that cannot do it, is `NOT_BEHIND`.
-        pub fn ready(&self, op: &str, at: Option<(f64, f64)>, value: Option<&str>) -> Result<Option<Ready>, String> {
+        pub fn ready(&self, op: &str, at: Option<(f64, f64)>, value: Option<&str>, window: Option<u32>) -> Result<Option<Ready>, String> {
             let Deliver::Pid(bg) = self else { return Ok(None) };
-            let win = computer::pick_window(&host::list_windows(), &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid).ok_or(NOT_BEHIND)?;
+            let win = computer::pick_window(&host::list_windows(), &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid && window.is_none_or(|id| id == w.id)).ok_or(NOT_BEHIND)?;
             let app = Ax::app(bg.pid).ok_or(NOT_BEHIND)?;
             let near = |a: f64, b: f64| (a - b).abs() < 1.0;
             let inside = |e: &Ax| e.window().is_some_and(|(x, y, w, h)| near(x, win.x) && near(y, win.y) && near(w, win.width) && near(h, win.height));
@@ -220,7 +223,14 @@ mod mac {
         pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
                 Deliver::Hid => host::click(x, y, kind, current),
-                Deliver::Pid(bg) => bg.act(act, current),
+                Deliver::Pid(bg) => bg.act(act, || {
+                    current()?;
+                    // Still the same element under the point, asked after everything else.
+                    match act {
+                        Some(Act::Press { on, .. }) if Ax::app(bg.pid).and_then(|app| app.at(x, y)).as_ref() == Some(on) => Ok(()),
+                        _ => Err("target moved".into()),
+                    }
+                }),
             }
         }
 
@@ -314,7 +324,9 @@ mod mac {
         fn act(&self, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
             let act = act.ok_or(NOT_BEHIND)?;
             current()?;
-            self.guarded(|| computer_act::perform(act, &pause))?.map_err(String::from)
+            // The focus is watched during the whole reading: the person may take it back before the end.
+            let watch = || { pause(); let _ = self.guarded(|| ()); };
+            self.guarded(|| computer_act::perform(act, &watch))?.map_err(String::from)
         }
 
         /// Nothing goes to an app that took the focus in this session, and one that takes it now ends it.
@@ -323,6 +335,9 @@ mod mac {
                 return Err("background control stopped: the app took focus".into());
             }
             let sent = send();
+            if is_tripped(&self.session) {
+                return Err(format!("{} took focus during a background action; background control stopped for this session", self.target));
+            }
             let now = host::frontmost().map(|f| f.0);
             if takeover(self.baseline.as_deref(), now.as_deref(), &self.target) {
                 trip(&self.session);
@@ -344,7 +359,8 @@ mod mac {
 
     fn bound_point(win: &computer::WindowInfo, captured: Option<u32>, screens: &[ScreenRect], x: f64, y: f64) -> Result<(f64, f64), String> {
         // Like authorize_point without the "covered by another app" refusal: the event is
-        // addressed to the app's process, so the user's windows on top do not matter.
+        // addressed to the app's process, so the user's windows on top do not matter. One of the app
+        // itself does: a menu, a sheet or a panel would get it instead.
         computer::check_bound_window(captured, win.id)?;
         let (sx, sy) = computer::window_point_to_screen(win, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())?;
         computer::check_on_screen(screens, sx, sy)?;
@@ -390,7 +406,7 @@ mod tests {
             for (op, value) in works {
                 assert!(Deliver::begin("com.example.none", "s-refused", true, op, value).is_err_and(|e| e.contains("has no visible window")), "{op}");
             }
-            assert_eq!(Deliver::behind_for_test().ready("click", Some((40.0, 40.0)), None).err().as_deref(), Some(crate::computer_review::NOT_BEHIND), "no window");
+            assert_eq!(Deliver::behind_for_test().ready("click", Some((40.0, 40.0)), None, None).err().as_deref(), Some(crate::computer_review::NOT_BEHIND), "no window");
             let behind = Deliver::behind_for_test();
             let asked = std::cell::Cell::new(0);
             let current = || { asked.set(asked.get() + 1); Ok(()) };

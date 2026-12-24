@@ -5977,7 +5977,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 Ok(())
             };
             // What the drivers for Windows and Linux ask last before a key or a scroll; macOS has asked it already.
-            let still = || if cfg!(target_os = "macos") { Ok(()) } else { current() };
+            let still = || if cfg!(target_os = "macos") && !background { Ok(()) } else { current() };
             current()?;
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
@@ -6110,7 +6110,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let (local_x, local_y) = point()?;
                     let locate = || deliver.window_point(&target, shot_window, preview.as_ref().map(|(_, frame)| frame.size), local_x, local_y);
                     let (px, py) = locate()?;
-                    let act = deliver.ready(&op_owned, Some((px, py)), None)?;
+                    let act = deliver.ready(&op_owned, Some((px, py)), None, shot_window)?;
                     // Hover can move the target or open an overlay. Repeat the
                     // full window, coverage and display check before each down.
                     let looks = std::cell::Cell::new(0);
@@ -6150,7 +6150,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let combo = computer_keys::spelling(value.as_deref().unwrap_or("")).ok_or("unknown key combination")?;
                     // After the window came to the front: macOS can change the layout together with it.
                     let press = computer_keys::look_up(worker_app, &combo, background)?;
-                    let act = deliver.ready("key", None, Some(combo.as_str()))?;
+                    let act = deliver.ready("key", None, Some(combo.as_str()), shot_window)?;
                     // The look-up may have waited for the main thread, so the place is read after it.
                     same_picture()?;
                     exact_place()?;
@@ -6172,7 +6172,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                         .ok_or("scroll needs dx,dy")?;
                     // Nothing would move, so nothing could be called done.
                     if (dx, dy) == (0, 0) { return Err("scroll needs a distance".into()); }
-                    let act = deliver.ready("scroll", Some((px, py)), value.as_deref())?;
+                    let act = deliver.ready("scroll", Some((px, py)), value.as_deref(), shot_window)?;
                     same_picture()?;
                     exact_place()?;
                     same_title()?;
@@ -6180,7 +6180,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), act.as_ref(), || { in_front()?; still()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), act.as_ref(), || { in_front()?; still()?; if locate()? == (px, py) { still() } else { Err("target moved".into()) } })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }

@@ -635,7 +635,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         const why = message(e);
         // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
         if (current()) say(why === "preview changed" ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
-          : why === UNSEEN ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId }) : why, true);
+          : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId }) : why, true);
       }
       finally {
         if (request === preview) {

@@ -793,6 +793,7 @@ describe("supervised preview step", () => {
     [undefined, "Click sent"],
     [NOT_BEHIND, "This step cannot be done in the background."],
     [UNSEEN, "It is not known whether the step happened."],
+    ["com.example.notes took focus during a background action; background control stopped for this session", "It is not known whether the step happened."],
   ])("a click on the picture in the background asks once and tells how it ended: %s", async (error, text) => {
     const f = await preview(1, true);
     const look = async (behind: boolean) => {

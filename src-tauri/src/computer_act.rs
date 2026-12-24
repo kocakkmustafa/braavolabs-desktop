@@ -25,6 +25,7 @@ pub trait Element: Clone {
     fn role(&self) -> String;
     fn parent(&self) -> Option<Self>;
     fn can_press(&self) -> bool;
+    /// False: the app says that nothing was pressed. No answer in time is not that.
     fn press(&self) -> bool;
     /// What the element says of itself, one entry per attribute; `None` where it gives no answer.
     fn says(&self) -> Vec<Option<String>>;
@@ -73,13 +74,15 @@ impl Seen {
 pub enum Act<E> {
     Press { on: E, before: Seen },
     Scroll { area: E, bar: E, down: bool, to: f64, before: Reach, by: f64 },
-    SelectAll { field: E },
+    SelectAll { field: E, length: isize },
 }
 
 /// How often the result is read, with one `pause` before each.
 const READS: u32 = 10;
-/// Rounding of the app, in points.
+/// Rounding of the app, in points. A shorter scroll could not be told from none.
 const NEAR: f64 = 2.0;
+/// The end of the reading, however slowly the app answers.
+const READ_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `at`: the element under the approved point. `focused`: the one with the keyboard in this app.
 /// `pause` waits about a tenth of a second.
@@ -87,11 +90,12 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
     match op {
         "click" => {
             let on = at().filter(Element::can_press).ok_or(NOT_BEHIND)?;
-            let first = Seen::of(&on);
-            pause();
+            // Watched as long as the result will be: when it changes by itself, no change proves anything.
             let before = Seen::of(&on);
-            // One that changes by itself: no change after the press would prove anything.
-            if first.differs(&before) { return Err(NOT_BEHIND); }
+            for _ in 0..READS {
+                pause();
+                if on.gone() || before.differs(&Seen::of(&on)) { return Err(NOT_BEHIND); }
+            }
             Ok(Act::Press { on, before })
         }
         "scroll" => {
@@ -101,6 +105,8 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
             let mut area = at().ok_or(NOT_BEHIND)?;
             for _ in 0..40 {
                 if area.role() == "AXScrollArea" { break; }
+                // A page can have boxes of its own that scroll and do not say so: the page would move instead.
+                if area.role() == "AXWebArea" { return Err(NOT_BEHIND); }
                 area = area.parent().ok_or(NOT_BEHIND)?;
             }
             if area.role() != "AXScrollArea" { return Err(NOT_BEHIND); }
@@ -110,7 +116,7 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
             if !hidden.is_finite() || hidden < 1.0 || !(0.0..=1.0).contains(&from) { return Err(NOT_BEHIND); }
             let to = (from + f64::from(by) / hidden).clamp(0.0, 1.0);
             let by = (to - from) * hidden; // less than asked for near the end, as with a wheel
-            if by.abs() < 1.0 { return Err(NOT_BEHIND); } // it is at the end already: nothing would change
+            if by.abs() <= NEAR { return Err(NOT_BEHIND); } // it is at the end already: nothing would change
             Ok(Act::Scroll { area, bar, down, to, before, by })
         }
         "key" if value == Some(SELECT_ALL) => {
@@ -118,7 +124,7 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
             let (length, _) = field.selection().filter(|(n, _)| *n > 0).ok_or(NOT_BEHIND)?;
             // Already selected: a step that changes nothing could not be told from one that did not work.
             if field.selection() == Some((length, (0, length))) { return Err(NOT_BEHIND); }
-            Ok(Act::SelectAll { field })
+            Ok(Act::SelectAll { field, length })
         }
         _ => Err(NOT_BEHIND),
     }
@@ -127,26 +133,28 @@ pub fn ready<E: Element>(op: &str, value: Option<&str>, at: impl FnOnce() -> Opt
 /// Acts once, then reads back. Never acts a second time.
 pub fn perform<E: Element>(act: &Act<E>, pause: &dyn Fn()) -> Result<(), &'static str> {
     let seen = |look: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + READ_FOR;
         for _ in 0..READS {
             pause();
             if look() { return Ok(()); }
+            if std::time::Instant::now() >= end { break; }
         }
         Err(UNSEEN)
     };
     match act {
         Act::Press { on, before } => {
-            // An app that shows a dialog may answer late, so a missing answer alone decides nothing.
-            on.press();
+            // Gone or changed before the press: neither would be its doing.
+            if on.gone() || before.differs(&Seen::of(on)) || !on.press() { return Err(UNSEEN); }
             seen(&|| on.gone() || before.differs(&Seen::of(on)))
         }
         Act::Scroll { area, bar, down, to, before, by } => {
             bar.set_value(*to);
-            // The bar can say anything; the content has to have moved, and as far as it was approved.
-            seen(&|| area.reach(*down).is_some_and(|now| ((before.at - now.at) - by).abs() <= NEAR))
+            // The bar can say anything; the content has to have moved, and as far as it was approved. A
+            // header or a bar beside the content makes a small difference.
+            seen(&|| area.reach(*down).is_some_and(|now| ((before.at - now.at) - by).abs() <= NEAR.max(by.abs() * 0.05)))
         }
-        Act::SelectAll { field } => {
-            let Some((length, _)) = field.selection() else { return Err(UNSEEN) };
-            field.select(length);
+        Act::SelectAll { field, length } => {
+            field.select(*length);
             seen(&|| field.selection().is_some_and(|(n, is)| n > 0 && is == (0, n)))
         }
     }
@@ -186,13 +194,15 @@ pub mod mac {
 
     /// kAXErrorInvalidUIElement: the app says that the element is gone.
     const GONE: i32 = -25202;
+    /// kAXErrorCannotComplete: no answer in time, for example because a dialog opened.
+    const NO_ANSWER: i32 = -25204;
     const POINT: u32 = 1;
     const SIZE: u32 = 2;
     const RANGE: u32 = 4;
     /// An app that hangs must not hold the step.
-    const ANSWER_SECS: f32 = 2.0;
+    const ANSWER_SECS: f32 = 1.0;
 
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq)]
     pub struct Ax {
         el: CFType,
         app: CFType,
@@ -218,6 +228,8 @@ pub mod mac {
         /// Where the window of this element is, to compare it with the approved one: x, y, width, height.
         pub fn window(&self) -> Option<(f64, f64, f64, f64)> {
             let w = if self.role() == "AXWindow" { self.clone() } else { self.element("AXWindow")? };
+            // For what lies in a sheet or a menu, the window is the one below it.
+            if self.element("AXTopLevelUIElement").is_some_and(|top| top != w) { return None; }
             let ((x, y), (width, height)) = (w.pair("AXPosition", POINT)?, w.pair("AXSize", SIZE)?);
             Some((x, y, width, height))
         }
@@ -277,7 +289,8 @@ pub mod mac {
             press && !self.secure() && self.read("AXEnabled").ok().and_then(|v| v.downcast::<CFBoolean>()).is_none_or(bool::from)
         }
         fn press(&self) -> bool {
-            unsafe { AXUIElementPerformAction(self.el.as_CFTypeRef(), CFString::new("AXPress").as_concrete_TypeRef()) == 0 }
+            let err = unsafe { AXUIElementPerformAction(self.el.as_CFTypeRef(), CFString::new("AXPress").as_concrete_TypeRef()) };
+            matches!(err, 0 | NO_ANSWER)
         }
         fn says(&self) -> Vec<Option<String>> {
             ["AXValue", "AXTitle", "AXDescription", "AXSelected", "AXExpanded", "AXEnabled"].iter().map(|name| {
@@ -299,7 +312,9 @@ pub mod mac {
         fn reach(&self, down: bool) -> Option<Reach> {
             let contents = self.array("AXContents")?;
             // More than one: nobody can say which of them the bar moves.
-            let content = (contents.len() == 1).then(|| contents.get(0).map(|c| self.other((*c).clone())))??;
+            let content = (contents.len() == 1).then(|| contents.get(0).map(|c| (*c).clone()))??;
+            if unsafe { CFGetTypeID(content.as_CFTypeRef()) != AXUIElementGetTypeID() } { return None; }
+            let content = self.other(content);
             let side = |p: (f64, f64)| if down { p.1 } else { p.0 };
             Some(Reach {
                 content: side(content.pair("AXSize", SIZE)?), shown: side(self.pair("AXSize", SIZE)?),
@@ -327,12 +342,12 @@ mod tests {
 
     /// An app with one element in one scroll area. `works`: what is asked for really happens.
     #[derive(Debug)]
-    struct App { works: bool, pressable: bool, says: Vec<Option<String>>, after: Vec<Option<String>>, gone: bool, vanishes: bool, silent: bool, ticks: bool,
+    struct App { works: bool, pressable: bool, says: Vec<Option<String>>, after: Vec<Option<String>>, gone: bool, vanishes: bool, rejects: bool, web: bool, silent: bool, ticks: bool,
         windows: usize, opens: bool, bar: Option<f64>, moves: f64, content: f64, at: f64, text: isize, selected: (isize, isize), role: &'static str, acts: u32, reads: u32 }
 
     impl Default for App {
         fn default() -> Self {
-            App { works: true, pressable: true, says: vec![Some("0".into()), Some("Wrap lines".into())], after: vec![Some("1".into()), Some("Wrap lines".into())], gone: false, vanishes: false,
+            App { works: true, pressable: true, says: vec![Some("0".into()), Some("Wrap lines".into())], after: vec![Some("1".into()), Some("Wrap lines".into())], gone: false, vanishes: false, rejects: false, web: false,
                 silent: false, ticks: false, windows: 1, opens: false, bar: Some(0.0), moves: 1.0, content: 1200.0, at: 0.0, text: 12, selected: (3, 0), role: "AXTextArea", acts: 0, reads: 0 }
         }
     }
@@ -342,13 +357,14 @@ mod tests {
 
     impl Element for Fake {
         fn role(&self) -> String { if self.1 == "element" { self.0.borrow().role.into() } else { self.1.into() } }
-        fn parent(&self) -> Option<Self> { (self.1 == "element").then(|| Fake(self.0.clone(), "AXScrollArea")) }
+        fn parent(&self) -> Option<Self> { (self.1 == "element").then(|| Fake(self.0.clone(), if self.0.borrow().web { "AXWebArea" } else { "AXScrollArea" })) }
         fn can_press(&self) -> bool { self.0.borrow().pressable }
         fn press(&self) -> bool {
             let mut a = self.0.borrow_mut();
             a.acts += 1;
+            if a.rejects { a.gone = true; return false; }
             if a.works { a.says = a.after.clone(); a.gone = a.vanishes; if a.opens { a.windows += 1; } }
-            a.works
+            true
         }
         fn says(&self) -> Vec<Option<String>> {
             let mut a = self.0.borrow_mut();
@@ -409,6 +425,12 @@ mod tests {
         for app in [App { after: App::default().says, ..App::default() }, App { silent: true, ..App::default() }] {
             assert_eq!(go(app, "click", None).0, Err(UNSEEN));
         }
+        // The element was gone when the press came: that it is gone proves nothing.
+        assert_eq!(go(App { rejects: true, ..App::default() }, "click", None).0, Err(UNSEEN));
+        let e = Fake(Rc::new(RefCell::new(App::default())), "element");
+        let act = ready("click", None, || Some(e.clone()), || None, &|| {}).unwrap();
+        e.0.borrow_mut().gone = true;
+        assert_eq!((perform(&act, &|| {}), e.0.borrow().acts), (Err(UNSEEN), 0));
         // Moved, but not as far as the person approved.
         assert_eq!(go(App { moves: 0.5, ..App::default() }, "scroll", Some("0,300")).0, Err(UNSEEN));
     }
@@ -422,9 +444,10 @@ mod tests {
         refused(App { pressable: false, ..App::default() }, "click", None);
         refused(App { ticks: true, ..App::default() }, "click", None);
         for op in ["double_click", "right_click", "look", ""] { refused(App::default(), op, None); }
-        for value in [None, Some("0,0"), Some("5,5"), Some("300,0"), Some("down"), Some("0,-300")] { refused(App::default(), "scroll", value); }
+        for value in [None, Some("0,0"), Some("5,5"), Some("300,0"), Some("down"), Some("0,-300"), Some("0,2")] { refused(App::default(), "scroll", value); }
         refused(App { bar: None, ..App::default() }, "scroll", Some("0,300"));
         refused(App { bar: Some(1.0), ..App::default() }, "scroll", Some("0,300"));
+        refused(App { web: true, ..App::default() }, "scroll", Some("0,300"));
         refused(App { content: 200.0, ..App::default() }, "scroll", Some("0,300"));
         for value in [None, Some("cmd+s"), Some("return"), Some("cmd+tab")] { refused(App::default(), "key", value); }
         refused(App { role: "AXButton", ..App::default() }, "key", Some(SELECT_ALL));

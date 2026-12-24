@@ -710,8 +710,8 @@ pub(crate) mod tests {
         // Off macOS the last question before every key, scroll and click ends with the time.
         let current = native.split_once("let current = ||").unwrap().1.split_once("\n            };\n").unwrap().0;
         assert!(current.ends_with("if !cfg!(target_os = \"macos\") && op_owned != \"type\" { computer_dispatch::in_time(until)?; }\n                Ok(())"));
-        assert!(native.contains("let still = || if cfg!(target_os = \"macos\") { Ok(()) } else { current() };"));
-        assert!(native.contains("|| { in_front()?; exact_place()?; still() }") && native.contains("|| { in_front()?; still()?; if locate()? == (px, py)"));
+        assert!(native.contains("let still = || if cfg!(target_os = \"macos\") && !background { Ok(()) } else { current() };"));
+        assert!(native.contains("|| { in_front()?; exact_place()?; still() }") && native.contains("|| { in_front()?; still()?; if locate()? == (px, py) { still() }"));
         assert_eq!(native.matches("begun.store(true").count(), 4);
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         let (gate, act) = (apply.find("state.begin_effect(").unwrap(), apply.find("native_action(").unwrap());
