@@ -10,6 +10,7 @@ use crate::computer_dispatch::tests::{effect, signed, TestKey, EFFECT, NOW};
 use crate::computer_review::{self as review, tests::note};
 use key::Owner;
 
+mod sleep;
 mod whole_path;
 
 #[derive(Default)]
@@ -63,6 +64,7 @@ struct Book {
     connection: Option<String>,
     sequence: u64,
     lease: u64,
+    slept: bool,
     granted: bool,
     /// When the released work was first read: the server repeats it for 15 s.
     consumed: Option<u64>,
@@ -184,6 +186,17 @@ impl Server {
                 b.lease = now + LEASE_MS;
                 (200, json!({}))
             }
+            // The rule of the platform: a sleep needs the live lease and ends it, a wake needs that sleep.
+            "power" => {
+                let slept = b.slept;
+                let live = v["event"] == json!("sleep") && b.sequence > 0 && now <= b.lease;
+                if !(live || v["event"] == json!("wake") && slept) || !self.checks(b, "power", &[json!(b.connection), json!(1), json!(ASSIGNMENT), v["event"].clone()], v) {
+                    return no;
+                }
+                b.slept = true;
+                b.lease = b.lease.min(now);
+                (200, json!({ "ok": true }))
+            }
             "fetch" => {
                 if b.sequence == 0 || now > b.lease || !self.checks(b, "fetch", &[json!(b.connection), json!(ASSIGNMENT)], v) || !b.granted {
                     return (204, Value::Null); // the real server names no reason either
@@ -230,6 +243,7 @@ impl Port for Server {
                 ("POST", "/claims") => "claim",
                 ("POST", "/reports") => "report",
                 ("POST", "/settlements") => "settle",
+                ("POST", "/power") => "power",
                 ("DELETE", r) => {
                     v["computerId"] = json!(r.strip_prefix("/computers/").unwrap());
                     "close"
@@ -243,6 +257,7 @@ impl Port for Server {
                 "enroll" => &["computerId", "issuedAtMs", "keyId", "publicKey", "signature"],
                 "claim" => &["computerId", "connectionId", "issuedAtMs", "keyId", "runId", "signature", "stepId"],
                 "report" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "sequence", "signature"],
+                "power" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "signature", "v"],
                 "fetch" => &["computerId", "connectionId", "issuedAtMs", "keyId", "signature"],
                 "settle" => &["computerId", "connectionId", "effectId", "issuedAtMs", "keyId", "outcome", "resultHash", "signature"],
                 "offers" if v.get("runId").is_none() => &[], // the list for the start screen
@@ -389,7 +404,7 @@ struct Desk {
 impl Desk {
     fn new() -> Self {
         let book = Book {
-            calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
+            calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, slept: false, granted: false, consumed: None, yes: true,
             place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
             op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0,
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
