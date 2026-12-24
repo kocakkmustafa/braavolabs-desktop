@@ -51,3 +51,16 @@ it("a language the app does not have reads English", () => {
   expect(chatLabels("xx")).toEqual(chatLabels("en"));
   expect(chatUsage("xx")).toBe("Chat total · Cost and tokens unknown");
 });
+
+it("each text stands at its own place", () => {
+  expect(chatLabels("tr")).toEqual({
+    note: "Yalnızca kayıt değişir. İş yeniden çalışmaz. Gizli bilgi yazmayın.",
+    empty: "Bu sayfada mesajınız yok.", next: "Sonraki", save: "Kaydet", close: "Kapat", cancel: "Vazgeç",
+    conflict: "Mesaj değişti. Taslağınızı güncel metinle karşılaştırın.", replace: "Güncel metni taslağımla değiştir",
+    reload: "Günceli getir", failed: "İşlem tamamlanamadı.", saved: "Kaydedildi", draft: "Taslak", invalid: "Gizli bilgi içermeyen 1–4000 karakter girin.",
+  });
+  expect(sessionLines(sessionUsage("run_1", detail), "tr")).toEqual([
+    "Oturum toplamı · Maliyet ve token bilinmiyor", "s_1 · v3", "run_1 · İşlenen $1.250000 · Bekleyen 2 · İptal 1",
+  ]);
+  expect(chatUsage("tr", { inputTokens: 7, outputTokens: 2 })).toBe("Son istek · Giriş / çıkış 7 / 2 token · Sohbet toplamı · Maliyet ve token bilinmiyor");
+});

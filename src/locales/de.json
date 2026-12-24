@@ -731,7 +731,7 @@
   "usage.sessionUnknown": "Sitzung gesamt · Kosten und Tokens unbekannt",
   "usage.posted": "Gebucht {amount}",
   "usage.pending": "Ausstehend {count}",
-  "usage.cancelled": "Abgebrochen {count}",
+  "usage.cancelled": "Storniert {count}",
   "usage.chatUnknown": "Chat gesamt · Kosten und Tokens unbekannt",
   "usage.lastRequest": "Letzte Anfrage · Eingabe / Ausgabe {input} / {output} Tokens",
   "inbox.title": "Posteingang",

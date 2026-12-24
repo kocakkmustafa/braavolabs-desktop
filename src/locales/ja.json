@@ -731,7 +731,7 @@
   "usage.sessionUnknown": "セッション合計 · 費用とトークン数は不明",
   "usage.posted": "計上済み {amount}",
   "usage.pending": "保留中 {count}",
-  "usage.cancelled": "キャンセル {count}",
+  "usage.cancelled": "キャンセル済み {count}",
   "usage.chatUnknown": "チャットの合計 · 費用とトークン数は不明",
   "usage.lastRequest": "直近のリクエスト · 入力 / 出力 {input} / {output} トークン",
   "inbox.title": "受信トレイ",
