@@ -75,12 +75,12 @@ export type OwnMessage = Awaited<ReturnType<ReturnType<typeof runChat>["page"]>>
 
 export function chatLabels(locale: string) {
   return locale === "tr" ? {
-    open: "Sohbet · Mesajlarım", note: "Yalnızca kayıt değişir. İş yeniden çalışmaz. Gizli bilgi yazmayın.",
+    note: "Yalnızca kayıt değişir. İş yeniden çalışmaz. Gizli bilgi yazmayın.",
     empty: "Bu sayfada mesajınız yok.", next: "Sonraki", save: "Kaydet", close: "Kapat", cancel: "Vazgeç",
     conflict: "Mesaj değişti. Taslağınızı güncel metinle karşılaştırın.", replace: "Güncel metni taslağımla değiştir",
     reload: "Günceli getir", failed: "İşlem tamamlanamadı.", saved: "Kaydedildi", draft: "Taslak", invalid: "Gizli bilgi içermeyen 1–4000 karakter girin."
   } : {
-    open: "Chat · My messages", note: "Transcript only. No rerun. Do not include secrets.",
+    note: "Transcript only. No rerun. Do not include secrets.",
     empty: "No messages of yours on this page.", next: "Next", save: "Save", close: "Close", cancel: "Cancel",
     conflict: "Message changed. Compare your draft with the latest text.", replace: "Replace latest with my draft",
     reload: "Reload latest", failed: "Could not complete request.", saved: "Saved", draft: "Draft", invalid: "Enter 1–4000 characters without secrets."

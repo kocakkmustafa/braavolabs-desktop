@@ -73,7 +73,6 @@ import { beginSignIn, performSignOut } from "./session";
 import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
-import { chatLabels } from "./run-chat";
 import { resolvePanelTransport } from "./company-panel/api";
 import type { CompanyPanelHandle } from "./company-panel/mount";
 import {
@@ -2066,7 +2065,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const chatOnly = !isInboxEnabled();
   if (!chatOnly || cfg.token) {
     const inbox = mountInbox(root, cfg, t, deps.persist, chatOnly);
-    const inboxBtn = el("button", "tb-settings", chatOnly ? chatLabels(getLocale()).open : t("inbox.title"));
+    const inboxBtn = el("button", "tb-settings", chatOnly ? t("chat.myMessages") : t("inbox.title"));
     inboxBtn.addEventListener("click", () => inbox.open());
     titlebar.insertBefore(inboxBtn, nowWrap);
   }
@@ -2245,11 +2244,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     }
 
     cloudBox.append(el("div", "rail-section-label", t("company.jobs")));
-    const tr = getLocale() === "tr";
     const anchor = el("input", "company-input") as HTMLInputElement;
-    anchor.placeholder = tr ? "Çalıştırma kimliği" : "Run ID";
+    anchor.placeholder = t("usage.runId");
     anchor.setAttribute("aria-label", anchor.placeholder);
-    const lookup = el("button", "set-btn", tr ? "Oturum kullanımını kontrol et" : "Check session usage");
+    const lookup = el("button", "set-btn", t("usage.check"));
     const output = el("div", "company-sub");
     output.setAttribute("aria-live", "polite");
     cloudBox.append(anchor, lookup, output);

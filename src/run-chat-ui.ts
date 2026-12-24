@@ -1,6 +1,6 @@
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
-import { getLocale } from "./i18n";
+import { getLocale, makeT } from "./i18n";
 import { ChatEditor, chatLabels, runChat } from "./run-chat";
 
 export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => void | Promise<void>) {
@@ -66,7 +66,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
     }
     void act("page");
   }
-  return { close, trigger: (id: string) => button(labels.open, () => { open(id); host.scrollIntoView?.(); }) };
+  return { close, trigger: (id: string) => button(makeT(getLocale())("chat.myMessages"), () => { open(id); host.scrollIntoView?.(); }) };
 }
 
 export function desktopRunChat(id: string, cfg: Config, controller: AbortController,
