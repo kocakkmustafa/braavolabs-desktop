@@ -1268,6 +1268,20 @@ fn a_lost_reply_to_the_code_closes_the_key_and_the_code_goes_with_it() {
     });
 }
 
+/// With the switch the key also proves the app's calls: only the question about that makes one.
+#[test]
+fn a_decision_made_here_connects_nothing_while_the_app_proves_its_calls() {
+    run(|| async {
+        let d = Desk::new();
+        d.server.caller.store(true, SeqCst);
+        assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.err(), Some(key::NOT_CONNECTED));
+        assert!(d.server.kinds().is_empty() && stored(&d).is_none());
+        assert_eq!(d.connect(None).await, Ok(()));
+        assert!(d.state.identity(&d.store, &owner(), &*d.server).await.is_ok());
+        assert_eq!(d.server.count("enroll"), 1);
+    });
+}
+
 /// BIL-03: the text is the platform's `decisionClientStatement`, byte for byte.
 #[test]
 fn a_decision_made_here_is_signed_with_the_enrolled_key_under_its_own_domain() {

@@ -9,7 +9,7 @@ import { governedBrowser, type GateFn } from "./browser";
 import { fenceUntrusted, pageText, tauriBrowserDriver, type Invoke } from "./browser-pane";
 import { apiFetch, listRuns } from "./client";
 import type { Config } from "./config";
-import { createEnrollCode, wantsCode } from "./enroll-code";
+import { createEnrollCode, notConnected, wantsCode } from "./enroll-code";
 import { getLocale, type Translator } from "./i18n";
 import { sessionUser } from "./sessions";
 import { nativeSiteQuestions, openSitePermissions, SITE_READ_FLAG_KEY, type SiteContext, sitePermissionsClient } from "./site-permissions-client";
@@ -398,12 +398,14 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       await list().catch(() => undefined);
     } catch (e) {
       if (disposed || stop.signal.aborted) return;
-      if (!wantsCode(e)) throw e;
+      const first = notConnected(e);
+      if (!first && !wantsCode(e)) throw e;
       // Nothing was allowed. Once connected, the person asks again.
-      say(t("enroll.why"));
+      say(t(first ? "callerGrants.hereNot" : "enroll.why"));
       code = createEnrollCode({ t, invoke, now: Date.now, connected: () => say("") });
       codeBox.append(code.element);
-      code.ask();
+      if (first) void code.connect();
+      else code.ask();
     } finally {
       waiting = null;
       if (stop.signal.aborted && !disposed && !listed) say("");

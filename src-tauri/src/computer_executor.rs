@@ -729,8 +729,13 @@ impl ExecutorState {
 
     /// This computer's identity, for a decision the person made here. Enrolls a key when there is none,
     /// never beside a turn or a forget: two enrollments at once would close each other's key.
+    /// EK1-06: where the key also proves the app's calls, only [`ExecutorState::connect`] makes one,
+    /// behind its own question. A yes to something else is no yes to that.
     pub async fn identity(&self, backend: &dyn crate::SecretBackend, owner: &key::Owner, port: &dyn Port) -> Result<key::Identity, &'static str> {
         let _one = self.busy.try_lock().map_err(|_| BUSY)?;
+        if port.caller() {
+            return key::enrolled(backend, owner)?.ok_or(key::NOT_CONNECTED);
+        }
         key::enroll(backend, owner, port).await
     }
 

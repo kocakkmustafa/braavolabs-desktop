@@ -96,6 +96,8 @@ const BAD_KEY: &str = "the stored computer key is not valid for this account";
 const UNKNOWN: &str = "the enrollment result is unknown";
 /// The server e-mails a code to the owner, and the same key is enrolled with it.
 pub const CODE_REQUIRED: &str = "the server asks for the code from the e-mail";
+/// A build that proves its calls: connecting is a question of its own.
+pub const NOT_CONNECTED: &str = "this computer is not connected yet";
 pub const CODE_INVALID: &str = "the code is wrong or has expired";
 pub const TOO_OFTEN: &str = "too many codes were asked for";
 pub const NO_CODE: &str = "the server did not send a code";
