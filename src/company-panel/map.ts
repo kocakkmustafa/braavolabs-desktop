@@ -173,12 +173,27 @@ export function toTaskEvents(raw: unknown): TaskEventView[] {
   return out;
 }
 
-export interface SkillView { name: string; description: string; source: "user" | "project" }
+/** What the computer can prove about a skill from the registry (ENT-03); absent for the user's own skills. */
+export interface SkillVerdict { verdict: "verified" | "changed" | "revoked" | "unchecked"; version: string; publisher: string }
+export interface SkillView { name: string; description: string; source: "user" | "project"; community?: SkillVerdict }
 
+const VERDICTS = ["verified", "changed", "revoked", "unchecked"] as const;
 export function toSkills(raw: unknown): SkillView[] {
-  return list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
-    name: str(s.name), description: str(s.description), source: s.source === "project" ? "project" : "user",
+  // An older daemon sends no `community`: then nothing is said about any skill.
+  const verdicts = new Map(list(obj(raw).community).map(obj).filter(c => str(c.name)).map(c => {
+    const verdict = VERDICTS.find(v => v === c.verdict) ?? "unchecked";
+    return [str(c.name), { verdict, version: verdict === "verified" ? str(c.version) : "", publisher: verdict === "verified" ? str(c.publisher) : "" }];
   }));
+  const skills: SkillView[] = list(obj(raw).skills).map(obj).filter(s => str(s.name)).map(s => ({
+    name: str(s.name), description: str(s.description), source: s.source === "project" ? "project" : "user",
+    // A project may hold a skill of the same name; the verdict is about the installed one.
+    ...(s.source !== "project" && verdicts.has(str(s.name)) ? { community: verdicts.get(str(s.name)) } : {}),
+  }));
+  // The daemon no longer offers a revoked skill; it is still named, so that it does not vanish without a word.
+  for (const [name, community] of verdicts) {
+    if (community.verdict === "revoked" && !skills.some(s => s.name === name)) skills.push({ name, description: "", source: "user", community });
+  }
+  return skills;
 }
 
 export interface ConversationRef { id: string; title: string; updatedAt: string | null; messageCount: number }

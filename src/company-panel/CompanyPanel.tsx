@@ -10,7 +10,7 @@ import { modelOptions, parseModelRef, providersNeedingModel } from "../daemon-cl
 import {
   budgetLevel, EFFORT_CHOICES, FINDINGS_ROLES, keysAddCommand, parseBudget, parseUrls, PULL_MODEL_COMMAND, SETUP_COMMAND, TEMPLATE_IDS, URL_KEYS, urlKeyTemplate,
   APPROVAL_POLICIES, HIRE_ENGINES,
-  type AgentView, type HireForm, type RoutineView, type TaskEventView, type TaskView,
+  type AgentView, type HireForm, type RoutineView, type SkillVerdict, type TaskEventView, type TaskView,
 } from "./map";
 import { groupByDepartment } from "./departments";
 import { parseMarkdown, type Inline } from "./markdown";
@@ -433,10 +433,11 @@ function AgentSkills({ agent, busy }: { agent: AgentView; busy: boolean }) {
           {skills.map(s => (
             <li key={s.name}>
               <label className="cp-check" title={s.description}>
-                <input type="checkbox" checked={agent.skills.includes(s.name)} disabled={busy} onChange={e => toggle(s.name, e.target.checked)} />
+                <input type="checkbox" checked={agent.skills.includes(s.name)} disabled={busy || (s.community?.verdict === "revoked" && !agent.skills.includes(s.name))} onChange={e => toggle(s.name, e.target.checked)} />
                 <span className="mono">{s.name}</span>
                 <span className="cp-dim"> · {s.source === "project" ? t("panel.skillProject") : t("panel.skillUser")}{s.description ? ` · ${s.description}` : ""}</span>
               </label>
+              {s.community && <SkillVerdictLine community={s.community} />}
             </li>
           ))}
           {missing.map(n => (
@@ -450,6 +451,17 @@ function AgentSkills({ agent, busy }: { agent: AgentView; busy: boolean }) {
         </ul>
       )}
       <ErrorLine error={error} />
+    </div>
+  );
+}
+
+/** Under a skill from the registry: is it still what the registry signed? */
+function SkillVerdictLine({ community: { verdict, version, publisher } }: { community: SkillVerdict }) {
+  const { t } = useEnv();
+  const bad = verdict === "changed" || verdict === "revoked";
+  return (
+    <div className={bad ? "cp-error" : "cp-hint"}>
+      {t(`panel.skillVerdict.${verdict}`)}{version && <> · <bdi className="mono">{version}</bdi></>}{publisher && <> · <bdi>{publisher}</bdi></>}
     </div>
   );
 }
