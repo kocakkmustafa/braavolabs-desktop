@@ -1,5 +1,6 @@
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./sessionUsage";
 import { sessionReceiptExtras } from "./receiptCoverage";
+import { executorLines, showExecutor } from "./executorProof";
 import { mountBuilder } from "./company-builder-ui";
 import { mountProfiles } from "./connector-profiles";
 import { permissionPreview } from "./permission-preview";
@@ -2210,7 +2211,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         if (clearLocation !== reset || !current() || result.status !== 200) return;
         const view = sessionUsage(id, result.body);
         const lines = sessionLines(view, getLocale());
-        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t));
+        if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t), ...executorLines(result.body).map(k => t(k)));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
       } catch { if (clearLocation === reset) reset(); }
     });
@@ -2255,6 +2256,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             if (value) timer = setTimeout(reset, Math.max(0, value.until - Date.now()));
           });
         }
+      }
+      if (j.computerRun) {
+        // OTO-06: this job uses the person's own computer. Finished is what the job is, proven is what the computer signed.
+        const proof = el("div", "company-sub");
+        proof.setAttribute("aria-live", "polite");
+        meta.append(proof);
+        const owner = captureSession(cfg);
+        void showExecutor(proof, j.computerRun, path => apiFetch(path, { cfg, save: deps.persist }),
+          () => isCurrentSession(cfg, owner) && proof.isConnected, t);
       }
       row.append(meta);
       // "unscheduled" is its own word on purpose: an enabled job whose cron
