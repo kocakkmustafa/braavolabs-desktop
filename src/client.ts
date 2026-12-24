@@ -448,13 +448,14 @@ export async function login(
 export async function secondStep(
   cfg: Config,
   code: string,
-  o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
+  o: { signal?: AbortSignal; fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
 ): Promise<LoginResult> {
   return apiFetch("/auth/second-step", {
     method: "POST",
     body: { code },
     cfg,
     auth: false,
+    signal: o.signal,
     fetchImpl: o.fetchImpl,
     save: o.save,
   });

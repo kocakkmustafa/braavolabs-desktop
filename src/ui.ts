@@ -55,6 +55,7 @@ import {
   invalidateSession,
   isCurrentSession,
   login,
+  logout,
   secondStep,
   type LoginResult,
   apiFetch,
@@ -770,14 +771,14 @@ function plainDigits(typed: string): string {
 }
 
 /**
- * The code at sign-in, in place of the sign-in form. `leave` goes back to it, with a sentence when there is a reason.
+ * The code at sign-in, in place of the sign-in form. `goBack` returns to it, with a sentence when there is a reason.
  * What is typed here lives in the field only; the host holds the rest (api_proxy/second_step.rs).
  */
 function renderSecondStep(
   deps: UiDeps,
   wrap: HTMLElement,
-  isOpen: () => boolean,
-  leave: (reason?: string) => void,
+  isCurrent: () => boolean,
+  goBack: (reason?: string) => void,
   finish: (data: LoginResult) => Promise<boolean>,
 ): void {
   const { cfg, t } = deps;
@@ -797,6 +798,7 @@ function renderSecondStep(
   input.maxLength = 64;
   input.spellcheck = false;
   input.setAttribute("autocapitalize", "off");
+  input.setAttribute("autocorrect", "off");
   input.setAttribute("aria-describedby", "login-code-hint login-code-error");
   const label = el("label");
   label.htmlFor = input.id;
@@ -813,6 +815,10 @@ function renderSecondStep(
   row.append(other, back);
 
   let recovery = false;
+  // Leaving also stops a code that is on its way; its answer then counts for nothing.
+  const left = new AbortController();
+  const isOpen = () => !left.signal.aborted && isCurrent();
+  const leave = (reason?: string) => { left.abort(); goBack(reason); };
   const clearError = () => {
     error.textContent = "";
     error.style.display = "none";
@@ -842,14 +848,14 @@ function renderSecondStep(
     const attempt = beginSignIn(cfg);
     if (!attempt) return;
     clearError();
-    send.disabled = other.disabled = back.disabled = true;
+    send.disabled = other.disabled = true;
     send.textContent = t("login.signingIn");
     let focus: HTMLElement = input;
     try {
       if (attempt.ready && !await attempt.ready) { showError(t("common.signOutWarning")); return; }
       if (!isOpen()) return;
       let data: LoginResult;
-      try { data = await secondStep(cfg, typed); }
+      try { data = await secondStep(cfg, typed, { signal: left.signal }); }
       catch (e) {
         if (!isOpen()) return;
         const status = e instanceof ApiError ? e.status : 0;
@@ -859,17 +865,23 @@ function renderSecondStep(
         if (code === "SECOND_STEP_WRONG") {
           input.value = "";
           showError(t("login.codeWrong"), true);
-        } else if (status === 429) {
+        } else if (code === "SECOND_STEP_TOO_MANY" && !recovery) {
           // Another six digits would be refused too; a recovery code is the way that is left.
-          showError(t(recovery ? "login.errRateLimited" : "login.codeTooMany"));
-          if (!recovery) { input.value = ""; focus = other; }
+          showError(t("login.codeTooMany"));
+          input.value = ""; focus = other;
         } else {
           // No answer, or none about the code: the question and what was typed stay.
           showError(mapLoginErrorText(t, toLoginError({ status: status === 401 ? 400 : status })));
         }
         return;
       }
+      if (left.signal.aborted && isCurrent()) {
+        // The host had signed in just before the person left. Take that back; the next sign-in waits for it.
+        if (data?.token) await logout({ ...cfg, token: data.token, refreshToken: data.refreshToken }).catch(() => {});
+        return;
+      }
       if (!isOpen()) return;
+      back.disabled = true;
       input.value = "";
       if (!await finish(data)) leave(t("login.errUnavailable"));
     } finally {

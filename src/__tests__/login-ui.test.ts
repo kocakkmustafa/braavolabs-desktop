@@ -57,11 +57,11 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
   };
   const login = vi.fn().mockRejectedValue(new TypeError("PRIVATE_RAW_NETWORK_DETAIL"));
   const saveApiUrl = vi.fn(); const persist = vi.fn(); const renderWorkspace = vi.fn();
-  const secondStep = vi.fn(); const dropSecondStep = vi.fn(async () => {});
+  const secondStep = vi.fn(); const dropSecondStep = vi.fn(async () => {}); const logout = vi.fn(async () => {});
   const accountStore = vi.fn(); const cfg: Config = { apiUrl: "https://api.braavolabs.com/api/v1" };
   const ui = runInNewContext(`let readDraft=null, keptDraft=null;\n${compiled}\n({renderLogin,mapLoginErrorText});`, {
     ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
-    rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, secondStep, dropSecondStep, saveApiUrl,
+    rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, logout, secondStep, dropSecondStep, saveApiUrl, AbortController,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
   }) as { renderLogin(deps: unknown, reason?: string): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
   const deps = { root: el("div"), cfg, t: makeT(locale), persist };
@@ -77,7 +77,7 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
     expect(handler, "actual form owns the submit handler").toBeDefined();
     handler!(event); expect(event.preventDefault).toHaveBeenCalledOnce();
   };
-  return { ...ui, deps, nodes, form, button, error, field, submit, login, secondStep, dropSecondStep, saveApiUrl, persist, renderWorkspace, cfg, accountStore };
+  return { ...ui, deps, nodes, form, button, error, field, submit, login, logout, secondStep, dropSecondStep, saveApiUrl, persist, renderWorkspace, cfg, accountStore };
 }
 
 function delayed<T>() {
@@ -424,6 +424,8 @@ describe("the code at sign-in", () => {
     expect(f.input).toMatchObject({ type: "text", inputMode: "numeric", autocomplete: "one-time-code", dir: "ltr" });
     expect(f.label).toMatchObject({ htmlFor: "login-code", textContent: "6-digit code" });
     expect(f.input.attributes["aria-describedby"]).toContain("login-code-error");
+    // Nothing on the way may change what was typed.
+    expect(f.input).toMatchObject({ spellcheck: false, attributes: { autocorrect: "off", autocapitalize: "off" } });
     expect(f.stepError.attributes.role).toBe("alert");
     expect(Element.focused).toBe(f.input);
     expect(f.field("login-password").value).toBe("");
@@ -434,8 +436,8 @@ describe("the code at sign-in", () => {
     const f = await asked(), response = delayed<{ token: string; refreshToken: string }>();
     f.secondStep.mockReturnValue(response.promise);
     f.input.value = "123 456"; f.step.fire("submit"); f.step.fire("submit");
-    expect(f.secondStep).toHaveBeenCalledExactlyOnceWith(f.cfg, "123456");
-    expect(f.send.disabled && f.other.disabled && f.back.disabled).toBe(true);
+    expect(f.secondStep).toHaveBeenCalledExactlyOnceWith(f.cfg, "123456", expect.anything());
+    expect(f.send.disabled && f.other.disabled).toBe(true); expect(f.back.disabled).toBe(false);
     expect(f.cfg.token).toBeUndefined();
     const session = { token: randomUUID(), refreshToken: randomUUID() };
     response.resolve(session);
@@ -494,8 +496,16 @@ describe("the code at sign-in", () => {
     expect(f.cfg.token).toBeUndefined();
   });
 
-  it.each([["SECOND_STEP_TOO_MANY"], [undefined]])("too many tries (%s) offers the recovery code", async code => {
-    const f = await asked(); f.secondStep.mockRejectedValue(refused(429, code));
+  it("too many tries from this address: only wait, no recovery code, and what was typed stays", async () => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(429));
+    await f.enter("123456");
+    expect(f.stepError.textContent).toBe(f.t("login.errRateLimited"));
+    expect(Element.focused).toBe(f.input); expect(f.input.value).toBe("123456");
+    for (const locale of LOCALES) expect(makeT(locale)("login.errRateLimited")).not.toBe(makeT(locale)("login.codeTooMany"));
+  });
+
+  it("too many codes for this sign-in offers the recovery code", async () => {
+    const f = await asked(); f.secondStep.mockRejectedValue(refused(429, "SECOND_STEP_TOO_MANY"));
     await f.enter("123456");
     expect(f.stepError.textContent).toBe(f.t("login.codeTooMany")); expect(Element.focused).toBe(f.other);
     f.other.fire("click"); await f.enter(randomUUID());
@@ -520,6 +530,43 @@ describe("the code at sign-in", () => {
     expect(f.error.style.display).toBe("none"); expect(Element.focused).toBe(f.field("login-password"));
     f.login.mockResolvedValue({ token: randomUUID() }); f.submit();
     await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+  });
+
+  it("back works while a code is on its way: the request stops, a late refusal is not shown, a new sign-in works", async () => {
+    const f = await asked(); let signal!: AbortSignal;
+    f.secondStep.mockImplementation((_cfg, _code, o) => new Promise((_done, fail) => {
+      signal = o.signal; signal.addEventListener("abort", () => fail(refused(400, "SECOND_STEP_EXPIRED")));
+    }));
+    f.input.value = "123456"; f.step.fire("submit"); f.back.fire("click");
+    expect(signal.aborted).toBe(true); expect(f.dropSecondStep).toHaveBeenCalledOnce();
+    expect(f.wrap.children).toEqual([f.form]);
+    await vi.waitFor(() => expect(f.send.disabled).toBe(false));
+    expect(f.error.style.display).toBe("none"); expect(Element.focused).toBe(f.field("login-password"));
+    f.login.mockResolvedValue({ token: randomUUID() }); f.submit();
+    await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
+    expect(f.logout).not.toHaveBeenCalled();
+  });
+
+  it("a session that came just before back is taken out again, and the next sign-in waits for that", async () => {
+    const f = await asked(), response = delayed<object>(), out = delayed<void>();
+    f.secondStep.mockReturnValue(response.promise); f.logout.mockReturnValue(out.promise);
+    f.input.value = "123456"; f.step.fire("submit"); f.back.fire("click");
+    const session = { token: randomUUID(), refreshToken: randomUUID() };
+    response.resolve(session);
+    await vi.waitFor(() => expect(f.logout).toHaveBeenCalledExactlyOnceWith({ apiUrl: f.cfg.apiUrl, ...session }));
+    expect(f.cfg.token).toBeUndefined(); expect(f.persist).not.toHaveBeenCalled(); expect(f.renderWorkspace).not.toHaveBeenCalled();
+    f.login.mockClear(); f.submit(); expect(f.login).not.toHaveBeenCalled();
+    out.resolve(); await vi.waitFor(() => expect(f.send.disabled).toBe(false));
+    f.submit(); expect(f.login).toHaveBeenCalledOnce();
+  });
+
+  it("back rests once the server has given the session", async () => {
+    const f = await asked(), stored = delayed<void>();
+    f.secondStep.mockResolvedValue({ token: randomUUID() }); f.persist.mockReturnValue(stored.promise);
+    f.input.value = "123456"; f.step.fire("submit");
+    await vi.waitFor(() => expect(f.persist).toHaveBeenCalledOnce());
+    expect(f.back.disabled).toBe(true);
+    stored.resolve(); await vi.waitFor(() => expect(f.renderWorkspace).toHaveBeenCalledOnce());
   });
 
   it("an answer without a session, or one that cannot be stored, is no sign-in", async () => {
