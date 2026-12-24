@@ -98,7 +98,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
   const localAwake = { take: vi.fn((): symbol | undefined => undefined), start: vi.fn(() => releaseAwake), reset: vi.fn(), clearPending: vi.fn() };
   const awakeEnd = vi.fn(), keepAwake = { begin: vi.fn((_signal: AbortSignal) => awakeEnd) };
   const ui = runInNewContext(compiled, {
-    draftOwner: "A-label",
+    draftOwner: "A-label", usageReports: undefined, scopeStop: undefined,
     localAwake, keepAwake,
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
@@ -145,7 +145,7 @@ describe("what a person was writing when the session ended elsewhere", () => {
     const f = fixture(mode), response = delayed<any>();
     const work = mode === "cascade" ? f.cascade : f.startCompare;
     work.mockImplementation(() => response.promise);
-    expect(f.draft()).toEqual({ owner: "A-label", text: "A-prompt" });
+    expect(f.draft()).toEqual({ owner: "A-label", text: "A-prompt", usage: "", stop: "", files: [] });
     const pending = f.run(); await vi.waitFor(() => expect(work).toHaveBeenCalled());
     expect(f.ta.value).toBe("");
     expect(f.draft()?.text).toBe("A-prompt");
@@ -156,6 +156,26 @@ describe("what a person was writing when the session ended elsewhere", () => {
     expect(f.draft()?.text).toBe("next");
     f.ta.value = " ";
     expect(f.draft()).toBeNull();
+  });
+
+  it("the typed reasons and the waiting files count too", () => {
+    const view = (text: string) => ({ typed: () => text });
+    const f = fixture("cascade", () => ({ usageReports: view("read from the bill"), scopeStop: view(" ") }));
+    f.ta.value = "";
+    expect(f.draft()).toMatchObject({ text: "", usage: "read from the bill", stop: "" });
+    const g = fixture(); g.ta.value = "";
+    const file = { id: 1, name: "a.txt", size: 1, content: "a" };
+    g.attachTray.add(file);
+    expect(g.draft()).toMatchObject({ text: "", files: [file] });
+  });
+
+  it("the next workspace of the same account puts each back in its place", () => {
+    const code = workspace.getText(source);
+    expect(code).toContain("const returned = takeBack(draftOwner);");
+    expect(code).toContain("for (const file of returned?.files ?? []) attachTray.add(file);");
+    expect(code).toContain("mountUsageReports({ t, cfg, reason: returned?.usage,");
+    expect(code).toContain("mountScopeStop({ t, cfg, reason: returned?.stop,");
+    expect(code).toContain("ta.value = returned.text;");
   });
 });
 

@@ -12,7 +12,8 @@ type T = (key: string, vars?: Record<string, string | number>) => string;
 const SETTLED_PAGES = 10;
 const LISTS: ReportList[] = ["waiting", "known", "refused"];
 
-export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean; fetchImpl?: RequestOpts["fetchImpl"] }) {
+/** `reason`: what this account had typed there when its session ended elsewhere; shown at the first opening. */
+export function mountUsageReports(d: { t: T; cfg: Config; reason?: string; current: () => boolean; fetchImpl?: RequestOpts["fetchImpl"] }) {
   const { t } = d;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
@@ -23,11 +24,14 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
   const root = el("div", "sheet-sec usage-reports");
   root.hidden = true;
   let controller: AbortController | undefined;
+  let given = d.reason ?? "";
+  let field: HTMLInputElement | undefined;
 
   /** Leaving the page, sign-out or "Stop everything": late answers are dropped, nothing more is sent. */
   function close() {
     controller?.abort();
     controller = undefined;
+    field = undefined;
     root.hidden = true;
     root.replaceChildren();
   }
@@ -60,6 +64,7 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
     };
     const reason = el("input", "key-input usage-reports-reason"); reason.type = "text"; reason.maxLength = 500; reason.autocomplete = "off";
     reason.placeholder = t("usageReport.reason"); reason.setAttribute("aria-label", t("usageReport.reason"));
+    reason.value = given; given = ""; field = reason;
     const save = button(t("usageReport.save"), () => ask(), "set-btn primary");
     const again = button(t("scopeBudget.reload"), () => void load());
     const more = button(t("usageReport.more"), () => void load(next ?? undefined));
@@ -230,5 +235,6 @@ export function mountUsageReports(d: { t: T; cfg: Config; current: () => boolean
     void load();
   }
 
-  return { root, open, close };
+  /** What stands in the reason now, or still waits to be shown. */
+  return { root, open, close, typed: () => field?.value ?? given };
 }

@@ -85,6 +85,22 @@ it("is OFF in the shipped build and mounted only behind the flag", () => {
   expect(ui).toContain('if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();');
 });
 
+it("a reason typed before the session ended elsewhere waits for the next stop question, and is read back", async () => {
+  const v = mountScopeStop({ t: makeT("en"), cfg: cfg(), reason: "too many calls", current: () => true, fetchImpl: server().fetchImpl as never });
+  const root = v.root as unknown as El;
+  const press = async (label: string) => { root.find("button").find(b => b.text === label)!.fire("click"); await settle(); };
+  expect(v.typed()).toBe("too many calls");
+  v.open(); await settle(); v.close(); v.open(); await settle();
+  expect(v.typed()).toBe("too many calls");
+  await press("Stop");
+  const reason = root.find("input").find(i => i.attrs["aria-label"].startsWith("Reason"))!;
+  expect(reason.value).toBe("too many calls");
+  reason.value = "changed"; expect(v.typed()).toBe("changed");
+  await press("Cancel");
+  expect(v.typed()).toBe("");
+  expect((await view()).v.typed()).toBe("");
+});
+
 it("shows nothing while the server answers 404, also when it is switched off later", async () => {
   const s = server(); s.answer.list = { status: 404, body: { error: "Not found" } };
   const off = await view(s);

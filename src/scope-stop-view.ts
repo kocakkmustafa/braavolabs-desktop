@@ -13,7 +13,8 @@ const SLOW_MS = 8_000;
 type T = (key: string, vars?: Record<string, string | number>) => string;
 const WORDS: Record<StopScope, string> = { tenant: "Team", company: "Company", agent: "Agent" };
 
-export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; fetchImpl?: RequestOpts["fetchImpl"] }) {
+/** `reason`: what this account had typed for a stop when its session ended elsewhere; put into the next question. */
+export function mountScopeStop(d: { t: T; cfg: Config; reason?: string; current: () => boolean; fetchImpl?: RequestOpts["fetchImpl"] }) {
   const { t } = d;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
@@ -24,11 +25,15 @@ export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; f
   const root = el("div", "sheet-sec scope-stop");
   root.hidden = true;
   let controller: AbortController | undefined;
+  let given = d.reason ?? "";
+  const waiting = () => given;
+  let typed = waiting;
 
   /** Leaving the page or signing out: late answers are dropped. A stop already sent is not cut. */
   function close() {
     controller?.abort();
     controller = undefined;
+    typed = waiting;
     root.hidden = true;
     root.replaceChildren();
   }
@@ -104,7 +109,8 @@ export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; f
     function ask(kind?: "stop" | "release", target?: StopTarget, from: HTMLElement = stop) {
       asked = kind && target ? { kind, target } : undefined;
       question.hidden = !asked;
-      reason.value = "";
+      reason.value = asked?.kind === "stop" ? given : "";
+      if (asked?.kind === "stop") given = "";
       if (!asked) return;
       status.textContent = "";
       const title = t(`scopeStop.ask${asked.kind === "release" ? "Release" : ""}${WORDS[asked.target.scope]}`, { name: asked.target.name });
@@ -181,6 +187,7 @@ export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; f
       });
     });
     pickAgent.addEventListener("change", () => { ask(); status.textContent = ""; });
+    typed = () => asked?.kind === "stop" ? reason.value : given;
     draw(first);
     root.hidden = false;
     void api.companies().then(got => {
@@ -193,5 +200,6 @@ export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; f
     return (got: Latch[] | "unknown" | "off") => { if (!reads) show(got); };
   }
 
-  return { root, open, close };
+  /** What stands in the reason now, or still waits to be shown. */
+  return { root, open, close, typed: () => typed() };
 }

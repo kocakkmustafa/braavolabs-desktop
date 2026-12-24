@@ -74,6 +74,7 @@ import {
 } from "./client";
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
+import { sessionLeft, takeBack, type Draft } from "./ended-draft";
 import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
@@ -278,12 +279,8 @@ let renderGeneration = 0;
 let disposeWorkspace: (() => void) | null = null;
 let disposeMotionPreference: (() => void) | null = null;
 
-/**
- * What the person was writing when their session ended elsewhere. In memory only, and given back only to the
- * account that wrote it: the next workspace takes it or drops it.
- */
-let readDraft: (() => { owner: string; text: string } | null) | null = null;
-let keptDraft: { owner: string; text: string } | null = null;
+/** What is being written in the open workspace (ended-draft.ts keeps it when the session ends elsewhere). */
+let readDraft: (() => Draft | null) | null = null;
 
 function runWorkspaceTeardown(): void {
   renderGeneration++;
@@ -589,7 +586,7 @@ function themeSelector(deps: UiDeps): HTMLElement {
 export function renderLogin(deps: UiDeps, reason?: "closed" | "ended"): void {
   const { root, cfg, t } = deps;
   invalidateSession(cfg);
-  keptDraft = reason === "ended" ? readDraft?.() ?? null : null;
+  const ended = sessionLeft(reason, readDraft?.() ?? null);
   runWorkspaceTeardown();
   initReducedMotion();
   root.innerHTML = "";
@@ -605,7 +602,7 @@ export function renderLogin(deps: UiDeps, reason?: "closed" | "ended"): void {
   errBox.setAttribute("role", "alert");
   errBox.style.display = "none";
   const showError = (text: string) => { errBox.textContent = text; errBox.style.display = "block"; };
-  if (reason) showError(t(reason === "closed" ? "login.errClosed" : "login.errEnded"));
+  if (reason === "closed" || ended) showError(t(ended ? "login.errEnded" : "login.errClosed"));
 
   const emailInput = el("input");
   emailInput.type = "email";
@@ -1508,11 +1505,13 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // A message on its way to the server is not in the box any more, but it is still the person's text.
   let onItsWay = "";
   const draftOwner = sessionNamespace(cfg.apiUrl, cfg.token);
-  const draft = () => {
+  const draft = (): Draft | null => {
     const text = [onItsWay, ta.value].filter((part) => part.trim()).join("\n\n");
-    return draftOwner && text ? { owner: draftOwner, text } : null;
+    const usage = usageReports?.typed().trim() ?? "", stop = scopeStop?.typed().trim() ?? "", files = attachTray?.items() ?? [];
+    return draftOwner && (text || usage || stop || files.length) ? { owner: draftOwner, text, usage, stop, files } : null;
   };
   readDraft = draft;
+  const returned = takeBack(draftOwner);
   scroll.setAttribute("role", "log");
   scroll.setAttribute("aria-live", "polite");
   const sendBtn = el("button", "send-btn", t("chat.send"));
@@ -1681,6 +1680,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   if (isAttachmentsEnabled()) {
     attachTray = createTray();
     attachUi = createAttachUi({ t, tray: attachTray, locale: getLocale });
+    for (const file of returned?.files ?? []) attachTray.add(file);
   }
   bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
 
@@ -2098,12 +2098,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   activeBudgetAbort = scopeBudgets?.close;
   // MAL-01: reported calls without a known cost; build flag OFF, nothing mounts and nothing is sent.
   const usageReports = cfg.token && usageReportsEnabled()
-    ? mountUsageReports({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    ? mountUsageReports({ t, cfg, reason: returned?.usage, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   activeUsageAbort = usageReports?.close;
   // ONY-05: the server's Stop; build flag OFF, nothing mounts and nothing is sent. The local Stop does not close it.
   const scopeStop = cfg.token && scopeStopEnabled()
-    ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    ? mountScopeStop({ t, cfg, reason: returned?.stop, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   // EK1-06: which model each app may use. Native code decides whether this build has it; until then it stays hidden.
   const callerGrants = cfg.token && tauriInvoke
@@ -3615,11 +3615,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     else deps.gov = baseGov;
   };
 
-  if (keptDraft?.owner === draftOwner && keptDraft) {
-    ta.value = keptDraft.text;
+  if (returned?.text) {
+    ta.value = returned.text;
     ta.dispatchEvent(new Event("input"));
   }
-  keptDraft = null;
   void refreshSavings();
   updateStorageNotice();
   refreshSessionList();

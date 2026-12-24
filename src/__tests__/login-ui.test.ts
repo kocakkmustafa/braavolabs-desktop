@@ -59,11 +59,12 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
   const saveApiUrl = vi.fn(); const persist = vi.fn(); const renderWorkspace = vi.fn();
   const secondStep = vi.fn(); const dropSecondStep = vi.fn(async () => {}); const logout = vi.fn(async () => {});
   const accountStore = vi.fn(); const cfg: Config = { apiUrl: "https://api.braavolabs.com/api/v1" };
-  const ui = runInNewContext(`let readDraft=null, keptDraft=null;\n${compiled}\n({renderLogin,mapLoginErrorText});`, {
+  const sessionLeft = vi.fn((reason?: string, _draft?: unknown) => reason === "ended");
+  const ui = runInNewContext(`let readDraft=null;\n${compiled}\n({renderLogin,mapLoginErrorText,setDraft:(read)=>{readDraft=read}});`, {
     ...clientModule, ...sessionModule, el, document: { createTextNode: (text: string) => el("text", "", text) },
-    rememberHistoryIdentity, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, logout, secondStep, dropSecondStep, saveApiUrl, AbortController,
+    rememberHistoryIdentity, sessionLeft, runWorkspaceTeardown() {}, initReducedMotion() {}, languageSelector: () => el("select"), themeSelector: () => el("select"), login, logout, secondStep, dropSecondStep, saveApiUrl, AbortController,
     ApiError, toLoginError, renderWorkspace, localStorage: { setItem: accountStore },
-  }) as { renderLogin(deps: unknown, reason?: string): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
+  }) as { renderLogin(deps: unknown, reason?: string): void; setDraft(read: () => unknown): void; mapLoginErrorText: (t: ReturnType<typeof makeT>, view: ReturnType<typeof toLoginError>) => string };
   const deps = { root: el("div"), cfg, t: makeT(locale), persist };
   beforeRender?.(cfg);
   ui.renderLogin(deps);
@@ -77,7 +78,7 @@ function fixture(locale: Locale = "en", beforeRender?: (cfg: Config) => void) {
     expect(handler, "actual form owns the submit handler").toBeDefined();
     handler!(event); expect(event.preventDefault).toHaveBeenCalledOnce();
   };
-  return { ...ui, deps, nodes, form, button, error, field, submit, login, logout, secondStep, dropSecondStep, saveApiUrl, persist, renderWorkspace, cfg, accountStore };
+  return { ...ui, sessionLeft, deps, nodes, form, button, error, field, submit, login, logout, secondStep, dropSecondStep, saveApiUrl, persist, renderWorkspace, cfg, accountStore };
 }
 
 function delayed<T>() {
@@ -614,28 +615,12 @@ describe("a session that ended elsewhere", () => {
     expect(shown).toMatchObject({ textContent: makeT("en")("login.errEnded"), style: { display: "block" } });
   });
 
-  /** The two real pieces of ui.ts that keep the text and give it back, around one shared variable. */
-  function drafts() {
-    const workspace = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "mountWorkspace") as ts.FunctionDeclaration;
-    const giveBack = workspace.body!.statements.filter(node => node.getText(source).includes("keptDraft")).map(node => node.getText(source)).join("\n");
-    const keep = functions.split("\n").find(line => line.includes("keptDraft ="))!;
-    const code = ts.transpileModule(`let keptDraft = null;
-      ({ leave: (reason, readDraft) => { ${keep} }, open: (draftOwner) => { const ta = { value: "", dispatchEvent() {} }; ${giveBack}; return ta.value; } });`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    return runInNewContext(code, { Event }) as { leave(reason: string | undefined, read: () => unknown): void; open(owner: string | null): string };
-  }
-
-  it("gives the written text back to the same account once, and never to another", () => {
-    const written = () => ({ owner: "A", text: "half a sentence" });
-    const same = drafts(); same.leave("ended", written);
-    expect(same.open("A")).toBe("half a sentence"); expect(same.open("A")).toBe("");
-    const other = drafts(); other.leave("ended", written);
-    expect(other.open("B")).toBe(""); expect(other.open("A")).toBe("");
-    const unknown = drafts(); unknown.leave("ended", () => null);
-    expect(unknown.open(null)).toBe("");
-    for (const reason of [undefined, "closed"]) {
-      const left = drafts(); left.leave(reason, written);
-      expect(left.open("A")).toBe("");
-    }
+  it("takes what is being written before the workspace closes, and says so again when the page was loaded anew", () => {
+    const f = fixture(); const written = { owner: "A", text: "half a sentence" };
+    f.sessionLeft.mockClear(); f.sessionLeft.mockReturnValue(true);
+    f.setDraft(() => written);
+    const before = f.nodes.length; f.renderLogin(f.deps);
+    expect(f.sessionLeft).toHaveBeenCalledExactlyOnceWith(undefined, written);
+    expect(f.nodes.slice(before).find(node => node.className === "login-error")!.textContent).toBe(makeT("en")("login.errEnded"));
   });
 });
