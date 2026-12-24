@@ -95,7 +95,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     const connect = button(t("callerGrants.connect"), () => void code?.connect(), "set-btn primary");
     const forget = button(t("computer.work.forget"), () => void forgetHere());
     const mineRow = el("div", "scope-stop-row"); mineRow.append(here, connect, forget);
-    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); }, failed: () => { if (live()) void look(); } });
+    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); }, failed: () => { if (live()) void afterFailure(); } });
     function drawHere() {
       here.textContent = t(`callerGrants.${me === "unknown" ? "hereUnknown" : me.id ? "hereConnected" : "hereNot"}`);
       connect.hidden = me !== "unknown" && !!me.id;
@@ -111,6 +111,14 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
       return true;
     }
     async function changed() { if (await look()) await refresh(); }
+    /** A try without a clear answer can have connected this computer all the same: then that is what is said. */
+    async function afterFailure() {
+      if (!await look() || me === "unknown" || !me.id) return;
+      code?.reset();
+      await refresh();
+      const at = document.activeElement; // the button that was pressed is gone
+      if (live() && (!at || at === document.body || at === connect)) again.focus();
+    }
 
     // What the apps may use.
     const state = el("div", "scope-stop-list"); state.setAttribute("aria-live", "polite");
