@@ -1,6 +1,6 @@
 //! The one native function that decides what of a trial's window is seen, on macOS.
 
-use super::{cover, reading, Look, Node, Reading, Rect, MAX_NODES, MAX_TEXT};
+use super::{cover, mark_empty, reading, Look, Node, Reading, Rect, MAX_NODES, MAX_TEXT};
 use crate::computer::{self, WindowInfo};
 use core_foundation::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFType, CFTypeRef, TCFType};
@@ -130,22 +130,24 @@ fn read(win: &WindowInfo, title: &str) -> Clear<Reading> {
     if ours.len() != 1 {
         return Err(Unclear);
     }
-    let mut open: Vec<_> = ours.into_iter().map(|w| (w, false, false)).collect();
-    let (mut nodes, mut length) = (vec![], 0);
-    while let Some((el, bar, scrolls)) = open.pop() {
+    let mut open: Vec<_> = ours.into_iter().map(|w| (w, 0, false, false)).collect();
+    let (mut nodes, mut parents, mut length) = (vec![], vec![], 0);
+    while let Some((el, parent, bar, scrolls)) = open.pop() {
         if nodes.len() >= MAX_NODES || Instant::now() > until {
             return Err(Unclear);
         }
         let inside = elements(&el, "AXChildren", pid)?;
-        let node = Node { empty: inside.is_empty(), bar, scrolls, ..node(&el)? };
+        let node = Node { bar, scrolls, ..node(&el)? };
         length += node.texts.iter().map(String::len).sum::<usize>();
         if length > MAX_TEXT {
             return Err(Unclear);
         }
-        let (bar, scrolls) = (bar || node.role == "AXToolbar", scrolls || matches!(node.role.as_str(), "AXScrollArea" | "AXWebArea"));
-        open.extend(inside.into_iter().map(|el| (el, bar, scrolls)));
+        let (bar, scrolls) = (bar || matches!(node.role.as_str(), "AXToolbar" | "AXScrollBar"), scrolls || matches!(node.role.as_str(), "AXScrollArea" | "AXWebArea"));
+        open.extend(inside.into_iter().map(|el| (el, nodes.len(), bar, scrolls)));
         nodes.push(node);
+        parents.push(parent);
     }
+    mark_empty(&mut nodes, &parents);
     let out = reading(title, frame, &nodes).ok_or(Unclear);
     if Instant::now() > until { Err(Unclear) } else { out }
 }

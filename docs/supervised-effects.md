@@ -118,10 +118,10 @@ picture is taken. macOS only.
   nobody answers is only over. The next pictures are taken only while the list with Stop is on the screen. Opening the app is the trial's own
   file dialog and question; the app has to be the one the agent asked for.
 - Blacked out on the pixels, before the picture is made smaller, encoded or sent: marked password fields and texts the
-  app reports that have a known form of a key, a card number or an IBAN, in the digits of any script and with spaces, dashes, dots or slashes
+  app reports that have a known form of a key, a card number or an IBAN, in the digits of the common scripts and with spaces, dashes, dots or slashes
   between them, each 6 points wider on every side. A longer number that holds such a run by chance is covered too.
 - No picture at all when that is not certain: the app does not answer in 2 s, says something else half a second later,
-  has more than 200,000 characters of text, an element cannot be read, has no place or a wrong one, a part of the window
+  has more than 200,000 bytes of text, an element cannot be read, has no place or a wrong one, a part of the window
   tells nothing about what is in it (a web page, a drawing surface, a large empty box), two windows could be meant, title, place or content changed
   while it was taken, a password is being typed anywhere on this Mac.
 - Each picture is signed, sent once and never sent again after a lost answer. The log gets the app, the number, the
@@ -138,6 +138,7 @@ Limits with the switch on:
   drawings. The question says so.
 - It believes what the app says about itself. An app that draws a password without marking the field shows it. That is
   why only an app the user built and started as a trial can be seen.
+- A drawing that is no element at all cannot be noticed: beside other elements it is in the picture as it is.
 - An app that tells macOS nothing, or only empty boxes, gives no picture. Some web views and games are like that.
 - The agent can write what it read into its output, and the AI company keeps the picture under its own terms.
 - Nobody has looked at it on a real Mac yet.

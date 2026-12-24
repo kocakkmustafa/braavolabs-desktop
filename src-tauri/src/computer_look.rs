@@ -287,9 +287,9 @@ pub struct Node {
     pub texts: Vec<String>,
     /// On the screen. `None`: it names no place.
     pub at: Option<Rect>,
-    /// It has nothing in it.
+    /// Nothing in it tells what is drawn there, see [`mark_empty`].
     pub empty: bool,
-    /// It is part of the window's toolbar.
+    /// It is part of the window's toolbar or of a scroll bar.
     pub bar: bool,
     /// It is inside something that scrolls, so it can lie outside the window.
     pub scrolls: bool,
@@ -304,10 +304,28 @@ pub struct Reading {
 }
 
 pub const MAX_NODES: usize = 3000;
-/// Characters of all texts of a window. More is not read in the time there is.
+/// Bytes of all texts of a window. More is not read in the time there is.
 pub const MAX_TEXT: usize = 200_000;
 /// Wider than the element on every side.
 const MARGIN: f64 = 6.0;
+
+// Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.
+const BARE: &[&str] = &["", "AXWindow", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSplitter", "AXScrollArea", "AXScrollBar", "AXWebArea", "AXToolbar", "AXCanvas"];
+
+/// Which elements hold nothing but bars and boxes. `parents`: where in `nodes` the parent of each stands,
+/// always before it.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn mark_empty(nodes: &mut [Node], parents: &[usize]) {
+    let mut told = vec![false; nodes.len()];
+    for at in (0..nodes.len()).rev() {
+        nodes[at].empty = !told[at];
+        let n = &nodes[at];
+        let named = matches!(n.role.as_str(), "AXGroup" | "AXLayoutArea") && n.texts.iter().any(|t| !t.trim().is_empty());
+        if told[at] || (!n.bar && (named || !BARE.contains(&n.role.as_str()))) {
+            told[parents[at]] = true;
+        }
+    }
+}
 
 /// A part of the window that draws something without saying what.
 fn unknown(n: &Node, frame: Rect) -> bool {
@@ -332,8 +350,6 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
     if nodes.is_empty() || nodes.len() > MAX_NODES {
         return None;
     }
-    // Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.
-    const BARE: &[&str] = &["", "AXWindow", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSplitter", "AXScrollArea", "AXScrollBar", "AXWebArea", "AXToolbar", "AXCanvas"];
     const BAR: &[&str] = &["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton"];
     let says = |n: &Node| !n.bar && !BARE.contains(&n.role.as_str()) && !BAR.contains(&n.subrole.as_str()) && !(n.role == "AXStaticText" && n.texts.iter().any(|t| t == title));
     if !nodes[1..].iter().any(says) {

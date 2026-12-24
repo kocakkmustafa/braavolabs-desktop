@@ -94,6 +94,24 @@ describe("a pane that is not on the screen", () => {
   });
 });
 
+describe("a step that may have happened", () => {
+  it("stays on the screen while looks go on by themselves", async () => {
+    const f = screen();
+    await f.following();
+    f.native.start = async () => "unconfirmed";
+    f.native.offers = [row("act", { op: "key" })];
+    await f.work.refresh();
+    await f.press(f.starts()[0]);
+    const unsure = f.status();
+    expect(unsure).not.toBe("");
+    f.native.offers = [row("two")];
+    let during = "";
+    f.native.see = async () => { f.tell(2); during = f.status(); return "picture"; };
+    await f.tick();
+    expect(during).toBe(`${unsure} ${t("computer.look.looking", { used: "2", of: "12" })}`);
+  });
+});
+
 describe("an opening that is stopped", () => {
   it("says so and reads again whether an app runs", async () => {
     const f = screen(), answer = deferred<string>();

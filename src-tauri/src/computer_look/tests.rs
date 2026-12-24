@@ -97,6 +97,26 @@ fn one_button_does_not_make_an_unknown_surface_known() {
 }
 
 #[test]
+fn bars_and_boxes_do_not_tell_what_is_drawn_between_them() {
+    let of = |rows: &[(&str, &str, usize, bool)]| {
+        let mut nodes: Vec<Node> = rows.iter().map(|(role, text, _, bar)| Node { bar: *bar, ..node(role, text, Some(FRAME)) }).collect();
+        mark_empty(&mut nodes, &rows.iter().map(|r| r.2).collect::<Vec<_>>());
+        nodes
+    };
+    let window = ("AXWindow", "Draw", 0, false);
+    let save = ("AXButton", "Save", 0, false);
+    // A drawing without a word in a scroll area with its bars, and a page that holds only a box.
+    for rows in [vec![window, save, ("AXScrollArea", "", 0, false), ("AXScrollBar", "", 2, false), ("AXValueIndicator", "1", 3, true)], vec![window, save, ("AXWebArea", "", 0, false), ("AXGroup", "", 2, false)]] {
+        let nodes = of(&rows);
+        assert_eq!(nodes.iter().map(|n| n.empty).collect::<Vec<_>>()[..3], [false, true, true]);
+        assert_eq!(reading("Draw", FRAME, &nodes), None);
+    }
+    // Deep down there is a text: then it is known what is in it.
+    let nodes = of(&[window, ("AXScrollArea", "", 0, false), ("AXGroup", "", 1, false), ("AXStaticText", "Milk", 2, false)]);
+    assert!(!nodes[1].empty && !nodes[2].empty && reading("Draw", FRAME, &nodes).is_some());
+}
+
+#[test]
 fn numbers_are_found_however_they_are_written() {
     let card = "4242424242424242";
     let from = |zero: u32| card.chars().map(|c| char::from_u32(zero + c.to_digit(10).unwrap()).unwrap()).collect::<String>();
@@ -111,13 +131,22 @@ fn numbers_are_found_however_they_are_written() {
     assert!(!holds_secret(&["4242"; 4].join(" , ")) && !holds_secret(&["4242"; 4].join(&" ".repeat(GAP + 1))));
 }
 
+/// The work of this thread alone: other programs on the machine do not count.
+#[cfg(unix)]
 #[test]
 fn a_long_text_is_read_in_the_time_there_is() {
-    let began = Instant::now();
+    let spent = || {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the clock is written to a live value.
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    };
+    let began = spent();
     for text in ["-".repeat(MAX_TEXT), "a-".repeat(MAX_TEXT / 2), "eyJ-".repeat(MAX_TEXT / 4), "0".repeat(MAX_TEXT)] {
         assert!(!holds_secret(&text));
     }
-    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed()); // a debug build on a busy machine
+    let took = spent() - began;
+    assert!(took < Duration::from_secs(20), "{took:?}"); // a debug build
 }
 
 /// A picture of `w` x `h` where every pixel is the colour `of` gives.

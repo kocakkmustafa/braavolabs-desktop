@@ -125,6 +125,18 @@ fn a_picture_whose_yes_ended_stays_here() {
         }).await;
         assert_eq!(out, Ok("no_picture"));
         assert!(d.sent()[1].get("pngBase64").is_none());
+        // A Stop after an app was opened does not say that nothing happened.
+        let d = Desk::looking(Sight::Opened);
+        lock(&d.server.book).op = OPEN;
+        lock(&d.server.book).look = json!({ "runId": "run_0", "attempt": ATTEMPT, "window": null });
+        d.server.fault("seen", Status(409));
+        let (out, ()) = futures_util::future::join(d.see(OPEN, false), async {
+            while d.sent().is_empty() {
+                wait(10).await;
+            }
+            d.state.stop();
+        }).await;
+        assert_eq!(out, Err("the server did not answer"));
     });
 }
 

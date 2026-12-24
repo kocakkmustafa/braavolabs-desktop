@@ -133,6 +133,7 @@ mod host {
             WILL_SLEEP => {
                 (me.sleeps)();
                 tauri::async_runtime::block_on(me.executor.sleeping(&me.power));
+                (me.sleeps)(); // and what was allowed in the moment before the turn was stopped
                 allow(me.root, argument);
             }
             // Never a reason to keep the computer awake.

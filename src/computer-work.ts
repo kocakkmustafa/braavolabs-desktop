@@ -81,6 +81,8 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   let disposed = false;
   let seeing: AbortController | undefined; // a look the user started; then it is `running` too
   let follow: Follow | undefined;
+  let unsure = ""; // how a step ended that was not done: looks that go on by themselves do not wipe it off
+  const beside = (text: string) => (unsure ? `${unsure} ${text}` : text);
   let looking: Promise<unknown> | undefined; // a look that follows is on its way
   let watched: string | null = null; // the app of the look that is on its way
   let round = 0; // something else began: a list asked for before is old
@@ -138,6 +140,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     round++;
     steps = undefined; // an old list never stays startable beside an error
     offerFront();
+    unsure = "";
     say("");
     render();
     try {
@@ -170,6 +173,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     outside.textContent = source ? t("computer.outside.step", { name: source.label }) : "";
     code.reset();
     offerFront();
+    unsure = "";
     say(t("computer.work.waiting"));
     render();
     let result: StepResult = "failed";
@@ -212,6 +216,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
     else say(t("computer.work.unknown", { app }), true);
+    if (result !== "applied") unsure = status.textContent ?? "";
     if (none && why === "code") code.ask();
     if (result === "denied" && why === "notBehind" && !mine.signal.aborted && deps.inFront) offerFront(step);
     return ended;
@@ -223,7 +228,8 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     heard ??= (look?.listen ?? tauriListen)(LOOK_EVENT, ({ payload }) => {
       const now = lookNow(payload);
       if (disposed || !now || now.app !== watched || running !== seeing || seeing?.signal.aborted) return;
-      say(t("computer.look.looking", { used: String(now.used), of: String(now.of) }));
+      const at = t("computer.look.looking", { used: String(now.used), of: String(now.of) });
+      say(seeing ? at : beside(at), !seeing && !!unsure);
     }).catch(() => () => undefined);
     await heard;
     if (disposed || !wanted()) return "stopped";
@@ -258,7 +264,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     if (running) return;
     const held = document.activeElement === cancel;
     cancel.hidden = true;
-    say(why, true);
+    say(beside(why), true);
     render();
     if (held) check.focus();
   }
@@ -285,6 +291,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     mine.signal.addEventListener("abort", stopNative, { once: true });
     cancel.hidden = false;
     code.reset();
+    unsure = "";
     say(t(open ? "computer.look.opening" : "computer.look.asking", { app }));
     render();
     if (held) cancel.focus();
@@ -308,6 +315,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   /** The part of the window with this list is not on the screen. */
   function away(): boolean {
+    if (globalThis.document?.hidden) return true;
     for (let at: HTMLElement | null = root; at; at = at.parentElement) if (at.hidden || at.style.display === "none") return true;
     return false;
   }
@@ -331,7 +339,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     const since = round;
     const found = await offers().catch(() => null);
     if (disposed || mine !== follow) return;
-    if (!found || since !== round || look.control() !== mine.control) return later(mine);
+    if (!found || since !== round || away() || look.control() !== mine.control) return later(mine);
     const step = found.find(s => s.op === "picture" && s.app === mine.app);
     relist(found.filter(s => s !== step));
     if (!step) return later(mine);
@@ -342,7 +350,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     looking = undefined;
     if (disposed || mine !== follow) return; // stopped, or another yes
     if (end === "needsYes") steps = [step, ...(steps ?? [])];
-    if (end === "no_picture" || end === "not_shown") { if (!running) say(ending(end, false, app), true); }
+    if (end === "no_picture" || end === "not_shown") { if (!running) say(beside(ending(end, false, app)), true); }
     else if (end !== "picture" && end !== "gone" && end !== "busy" && end !== "unreachable" && end !== "notTaken") {
       leave(ending(end, false, app));
       if (end === "code" && !running) code.ask();

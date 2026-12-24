@@ -401,7 +401,8 @@ impl Turn {
     }
 
     /// Say how a look ended. The signature covers the hash, and the hash the picture.
-    async fn seen(&self, ask: &LookAsk, sight: &Sight) -> Option<(u16, Value)> {
+    /// `Err(true)`: it never left, because Stop came or the yes ended first. `Err(false)`: no answer.
+    async fn seen(&self, ask: &LookAsk, sight: &Sight) -> Result<(u16, Value), bool> {
         use base64::Engine;
         let assignment = self.assignment();
         let look = if let Sight::Picture(look) = sight { Some(look) } else { None };
@@ -412,9 +413,14 @@ impl Turn {
             body["pngBase64"] = json!(base64::engine::general_purpose::STANDARD.encode(&look.png));
         }
         let fields = [json!(assignment), json!(sight.word()), json!(w), json!(h), json!(pw), json!(ph), json!(hidden), json!(sha)];
-        let body = self.signed(&self.connection, "seen", &fields, body)?;
-        let wanted = || !self.over() && (look.is_none() || self.port.still(ask));
-        self.port.call_while("POST", format!("/assignments/{assignment}/seen"), Some(body), NORMAL, &wanted).await.filter(answered)
+        let body = self.signed(&self.connection, "seen", &fields, body).ok_or(true)?;
+        let held = AtomicBool::new(false);
+        let wanted = || {
+            let go = !self.over() && (look.is_none() || self.port.still(ask));
+            held.store(!go, SeqCst);
+            go
+        };
+        self.port.call_while("POST", format!("/assignments/{assignment}/seen"), Some(body), NORMAL, &wanted).await.filter(answered).ok_or_else(|| held.load(SeqCst))
     }
 
     /// One accepted report, or `false` when the lease is in doubt or lost.
@@ -771,24 +777,26 @@ impl ExecutorState {
         let mut sight = turn.port.sight(&ask, follow, &|| !turn.over()).await;
         for tries in 0..3 {
             if let Some(reason) = turn.blocked() {
-                return Err(reason);
+                // An app that was opened may run: that is not "nothing happened".
+                return Err(if sight == Sight::Opened { "the server did not answer" } else { reason });
             }
             // The app was closed or the time ran out since: what was seen stays here.
             if matches!(sight, Sight::Picture(_)) && !turn.port.still(&ask) {
                 sight = Sight::NoPicture;
             }
             match turn.seen(&ask, &sight).await {
-                Some((201, _)) => {
+                Ok((201, _)) => {
                     if let Sight::Picture(look) = &sight {
                         turn.port.keep(&ask, look, true);
                     }
                     return Ok(sight.word());
                 }
                 // Nothing was taken: it may only have met a report in the server's database.
-                Some((409, _)) if tries < 2 => tokio::time::sleep(RETRY).await,
-                Some(_) => return Err("the server refused the answer"),
+                Ok((409, _)) if tries < 2 => tokio::time::sleep(RETRY).await,
+                Ok(_) => return Err("the server refused the answer"),
+                Err(true) => {} // the next round says why, or sends the word without the picture
                 // It may have it: never sent again.
-                None => {
+                Err(false) => {
                     if let Sight::Picture(look) = &sight {
                         turn.port.keep(&ask, look, false);
                     }
