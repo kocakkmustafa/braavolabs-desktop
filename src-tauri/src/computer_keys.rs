@@ -418,7 +418,7 @@ mod tests {
     fn the_place_is_read_after_the_look_up_and_right_before_the_press() {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let native = lib.split_once("\nfn native_action(").unwrap().1.split_once("\nasync fn computer_dispatch(").unwrap().0;
-        let key = native.split_once("deliver.key(press, || { in_front()?; exact_place()?; still() })?;").unwrap().0;
+        let key = native.split_once("deliver.key(press, act.as_ref(), || { in_front()?; exact_place()?; still() })?;").unwrap().0;
         let order = ["host::bring_forward(", "computer_keys::look_up(worker_app, &combo, background)?", "exact_place()?;", "current()?;", "in_front()?;", "begun.store(true"].map(|s| key.rfind(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         // One way for every approval: no place of a key comes from anywhere else.

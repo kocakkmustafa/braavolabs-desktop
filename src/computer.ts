@@ -157,6 +157,14 @@ export interface ComputerDriver {
   dispatch(action: ComputerAction, app: TargetApp, sessionId: string, token: string | null, background?: boolean): Promise<ComputerResult>;
 }
 
+/** BIL-07: what the host does without bringing the app to the front (`works_behind` in computer_focus.rs).
+ * Everything else is refused there, so nobody is asked for it here. */
+export const worksBehind = (op: string, keys?: string): boolean =>
+  op === "key" ? keys === "cmd+a" : ["type", "screenshot", "look", "click", "scroll"].includes(op);
+export const NOT_BEHIND = "this step cannot be done in the background";
+/** It was sent, and the app showed no change (`UNSEEN` in computer_act.rs). Never "done", and never "nothing was done". */
+export const UNSEEN = "it was not seen whether this step changed anything";
+
 /**
  * Every computer action goes through here. Screenshots ask once per session (the host keeps
  * the grant); every other action asks every time. A deny or a reject never reaches the driver.
@@ -168,6 +176,7 @@ export async function governedComputer(
   const blocked = blockedReason(app);
   if (blocked) return { ok: false, reason: blocked };
   if (action.op === "key" && BLOCKED_KEYS.includes(normalizeKeys(action.keys))) return { ok: false, reason: `${normalizeKeys(action.keys)} is never sent` };
+  if (background && !worksBehind(action.op, action.op === "key" ? normalizeKeys(action.keys) : undefined)) return { ok: false, reason: NOT_BEHIND };
   if (action.op === "screenshot" && session.readGranted && !!session.readBehind === background) return { ok: true, result: await driver.dispatch(action, app, session.id, null, background) };
   const { kind, detail } = computerActionToGate(action, app, session.id, background);
   const g = await gate(kind, detail);

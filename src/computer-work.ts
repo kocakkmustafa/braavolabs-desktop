@@ -35,6 +35,8 @@ export interface WorkScreenDeps {
   forgotten?: () => void;
   /** Name to show for an app the user allowed in the running session. Null = it cannot be used now. */
   appName: (bundleId: string) => string | null;
+  /** BIL-07: from now on steps are done with the app in front. */
+  inFront?: () => void;
   start: (bundleId: string, step: StepRef, signal: AbortSignal, progress: StepProgress) => Promise<StepResult>;
 }
 
@@ -68,10 +70,21 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   const cancel = button(t("computer.work.cancel"), () => running?.abort());
   const forget = button(t("computer.work.forget"), () => void forgetKey(), "set-btn cc-delete");
   cancel.hidden = true;
+  // BIL-07: a step that does not work in the background was not claimed, so the same one can start in front.
+  let front: WaitingStep | undefined;
+  const startable = (step: WaitingStep) => !disposed && !working && !running && !!step.app && deps.appName(step.app) !== null;
+  const inFront = button(t("computer.work.inFront"), () => {
+    if (!front || !startable(front)) return; // nothing is changed for a step that cannot start
+    deps.inFront?.();
+    void run(front);
+  });
+  const offerFront = (step?: WaitingStep) => { front = step; inFront.hidden = !step; inFront.disabled = !step || !startable(step); };
+  offerFront();
   const code = createEnrollCode({ t, invoke, now: deps.now, connected: () => undefined }); // the user starts the step again
 
   function render() {
     check.disabled = forget.disabled = working || !!running;
+    offerFront(front);
     list.replaceChildren(...(steps ?? []).map(step => {
       const row = el("div", "cc-perm");
       row.append(el("div", "company-name", step.step), el("p", "cp-hint", step.task));
@@ -90,6 +103,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     if (disposed || working || running) return;
     working = true;
     steps = undefined; // an old list never stays startable beside an error
+    offerFront();
     say("");
     render();
     try {
@@ -120,6 +134,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     cancel.hidden = false;
     outside.textContent = source ? t("computer.outside.step", { name: source.label }) : "";
     code.reset();
+    offerFront();
     say(t("computer.work.waiting"));
     render();
     let result: StepResult = "failed";
@@ -162,6 +177,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
     else say(t("computer.work.unknown", { app }), true);
     if (none && why === "code") code.ask();
+    if (result === "denied" && why === "notBehind" && !mine.signal.aborted && deps.inFront) offerFront(step);
     return ended;
   }
 
@@ -197,7 +213,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   const actions = el("div", "cp-inline");
   actions.append(check, cancel, forget);
-  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, ...(deps.outside ? [outside] : []), reading, code.element, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
+  root.append(el("div", "rail-section-label", t("computer.work.title")), el("p", "cp-hint", t("computer.work.note")), list, status, inFront, ...(deps.outside ? [outside] : []), reading, code.element, actions, el("p", "cp-hint", t("computer.work.forgetNote")));
   render();
   return {
     element: root,

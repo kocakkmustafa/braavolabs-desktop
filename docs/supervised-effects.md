@@ -122,7 +122,7 @@ the server of the tests, and against the real platform code when the platform re
 1. here: `cargo test --lib --no-run` prints the path of the test program;
 2. in the platform repo, with its test databases: `DESKTOP_TEST_BINARY=<that path>` and
    `vitest run src/modules/run/__tests__/computer-whole-path.db.test.ts` and the same with
-   `computer-proposal.db.test.ts` (an agent's click with its picture and title, in front and in the background).
+   `computer-proposal.db.test.ts` (an agent's click with its picture and title, in front; a text also in the background).
 
 Run the second form after every change of the contract on either side. The CI of either repo alone skips it.
 

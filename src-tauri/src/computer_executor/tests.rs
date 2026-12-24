@@ -1725,23 +1725,61 @@ fn a_click_is_not_even_claimed_without_the_picture_on_the_phone() {
     }
 }
 
+/// BIL-07: nobody knows the keys of a shortcut before the claim, and nearly none works in the background.
+/// So the server and the phone hear nothing of it and no key is made: the step still waits and can be
+/// started in front. What can work there goes on.
+#[test]
+fn what_does_not_work_in_the_background_is_refused_before_anything_is_claimed_or_asked() {
+    for (op, value, point) in [("click", "", None), ("scroll", "0,300", Some(4)), ("key", "cmd+a", None), (LOOK, "", None)] {
+        run(|| async move {
+            let d = Desk::new();
+            if op == LOOK { lock(&d.server.book).op = LOOK } else if op != "click" { d.other_than_a_click(op, value, point) }
+            let step = |background| Chosen { op: op.into(), background, ..chosen() };
+            let pins = [d.server.key.pin()];
+            let look = |background| d.state.look(&pins, &d.store, owner(), d.server.clone(), Wanted { chosen: step(background), since: 0 });
+            let refused = if op == LOOK { look(true).await.map(drop) } else { d.start(step(true)).await.map(drop) };
+            if op != "key" {
+                assert_ne!(refused, Err(review::NOT_BEHIND), "{op}");
+                return;
+            }
+            assert_eq!(refused, Err(review::NOT_BEHIND), "{op}");
+            assert!(d.server.kinds().is_empty() && lock(&d.store.0).is_empty() && d.state.held().is_none(), "{op}");
+            {
+                let book = lock(&d.server.book);
+                assert_eq!((book.asks, book.pointed.len()), (0, 0), "{op}");
+            }
+            let front = if op == LOOK { look(false).await.map(drop) } else { d.start(step(false)).await.map(drop) };
+            assert_eq!((front, d.server.count("claim")), (Ok(()), 1), "{op}: the same step in front");
+        });
+    }
+}
+
+/// Should such a step get as far as the input all the same, the input path refuses it, and the server
+/// is told that it failed: never that it was done, and never nothing.
+#[test]
+fn a_refusal_in_the_background_is_settled_as_failed() {
+    for op in ["double_click", "right_click", "key"] {
+        run(|| async move {
+            let d = Desk::new();
+            d.next().await.unwrap();
+            d.begin().unwrap();
+            let native = crate::computer_focus::Deliver::begin("com.example.none", "s", true, op, Some("cmd+s")).err();
+            assert_eq!(native.as_deref(), Some(review::NOT_BEHIND), "{op}");
+            assert_eq!(native.as_deref().and_then(review::why), Some(review::NOT_BEHIND), "{op}");
+            assert_eq!(d.finish(dispatch::outcome(false, native.as_deref(), false)).await, Some(Settled::Confirmed));
+            assert_eq!(lock(&d.server.book).settled.clone().unwrap().0, "failed", "{op}");
+        });
+    }
+}
+
 #[test]
 fn what_the_phone_was_asked_for_decides_between_the_front_and_the_background() {
     for background in [true, false] {
         run(|| async move {
+            // The start screen says something else than the phone was asked: the yes counts.
             let d = Desk::new();
-            lock(&d.server.book).op = LOOK;
-            let want = Wanted { chosen: Chosen { op: LOOK.into(), background, ..chosen() }, since: 0 };
-            d.state.look(&[d.server.key.pin()], &d.store, owner(), d.server.clone(), want).await.unwrap();
-            assert_eq!(lock(&d.server.book).pointed[0].background, background);
-            wait(1_000).await;
-            {
-                let mut b = lock(&d.server.book);
-                (b.op, b.connection, b.sequence) = ("click", None, 0);
-                b.edit = Box::new(|w| w["step"]["input"]["approvalId"] = json!(LOOKED));
-            }
-            // The start screen says the opposite now: the yes counts.
-            d.start(Chosen { background: !background, ..chosen() }).await.unwrap();
+            d.state.phone_saw(RUN, APPROVED, background);
+            d.start(chosen()).await.unwrap();
             assert_eq!(d.state.held().unwrap().3, background);
 
             let d = Desk::new();
