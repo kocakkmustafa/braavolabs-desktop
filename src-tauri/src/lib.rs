@@ -6667,6 +6667,9 @@ pub fn run() {
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
             if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); }
+            // MOB-05: a step never outlives the computer's sleep. Off without a pinned key, like every step.
+            #[cfg(target_os = "macos")]
+            if !computer_dispatch::PINNED.is_empty() { computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone()); }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
@@ -6792,8 +6795,8 @@ pub fn run() {
             }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
-            // ExitRequested fires when the last window closes / quit is requested.
-            if let tauri::RunEvent::ExitRequested { .. } = event {
+            // Runs once for each of the two events; all of it can run twice.
+            if app_ends(&event) {
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();
                 }
@@ -6809,6 +6812,35 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// The app is about to end. ExitRequested comes when the last window closes or the app itself asks to
+/// quit. Quit in the menu of macOS, Cmd+Q, Quit in the Dock and logging out send only Exit.
+fn app_ends(event: &tauri::RunEvent) -> bool {
+    matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit)
+}
+
+#[cfg(test)]
+mod app_end_tests {
+    #[test]
+    fn quit_from_the_menu_cleans_up_too() {
+        assert!(super::app_ends(&tauri::RunEvent::Exit));
+        assert!(!super::app_ends(&tauri::RunEvent::Ready));
+        assert!(!super::app_ends(&tauri::RunEvent::MainEventsCleared));
+    }
+
+    #[test]
+    fn the_clean_up_can_run_twice() {
+        let browser = super::BrowserHostState::default();
+        browser.retire_owner();
+        browser.retire_owner();
+        let terminals = super::pty::PtyHostState::default();
+        terminals.kill_all();
+        terminals.kill_all();
+        let streams = super::daemon::DaemonStreams::default();
+        let _open = streams.register("one").unwrap();
+        assert_eq!((streams.cancel_all(), streams.cancel_all()), (1, 0));
+    }
 }
 
 #[cfg(test)]
