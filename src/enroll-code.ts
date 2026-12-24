@@ -20,6 +20,9 @@ const problemOf = (e: unknown): ConnectProblem => {
   return CONNECT_PROBLEMS.find(([native]) => native === words)?.[1] ?? "failed";
 };
 
+/** The text of `NOT_CONNECTED` in computer_executor/key.rs: connecting is asked natively, by itself. */
+export const NOT_CONNECTED = "this computer is not connected yet";
+export const notConnected = (e: unknown) => String(e instanceof Error ? e.message : e) === NOT_CONNECTED;
 /** Native refused because the server wants the code first. */
 export const wantsCode = (e: unknown) => problemOf(e) === "code";
 

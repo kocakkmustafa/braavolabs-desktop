@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { NOT_CONNECTED } from "../enroll-code";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
 import { createSitePermissionsPane, openSitePermissionsPane, siteOrigin, siteRun, type SitePermissions, type SitePermissionsPaneDeps } from "../site-permissions-pane";
 
@@ -178,6 +180,17 @@ describe("site permissions pane (BIL-03)", () => {
     await r.press(t("sites.askHere"));
     expect(r.text()).toContain(t("sites.granted", { origin: SITE }));
     expect(r.text()).not.toContain(t("enroll.done"));
+  });
+
+  it("a yes to a site does not connect this computer: that is asked natively, by itself", async () => {
+    const r = await make({ permissions: { decide: async () => { throw NOT_CONNECTED; } } });
+    r.site(SITE);
+    await r.press(t("sites.askHere"));
+    expect(r.calls.filter(([c]) => c === "computer_executor_connect")).toHaveLength(1);
+    expect(r.calls.find(([c]) => c === "computer_executor_connect")?.[1]).not.toHaveProperty("code");
+    expect(r.text()).toContain(t("enroll.done"));
+    expect(r.permissions.claim).not.toHaveBeenCalled();
+    expect(readFileSync("src-tauri/src/computer_executor/key.rs", "utf8")).toContain(`NOT_CONNECTED: &str = "${NOT_CONNECTED}"`);
   });
 
   it("stops waiting when the person cancels", async () => {
