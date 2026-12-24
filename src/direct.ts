@@ -151,7 +151,7 @@ export async function directChat(
     return await withinRequestBudget(async signal => {
       const res = await fetchImpl(spec.url, {
         method: "POST", redirect: "error", headers: spec.headers(apiKey),
-        body: JSON.stringify(spec.body(model, sent,o.maxOutputTokens)), signal,
+        body: JSON.stringify(spec.body(model, sent, o.maxOutputTokens)), signal,
       });
       // With a reservation the status of a refusal counts even when its body is no JSON (a proxy's page).
       // Not a 400: its text may say that tokens were made.
