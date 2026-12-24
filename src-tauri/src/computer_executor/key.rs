@@ -175,7 +175,8 @@ pub enum Forgotten {
     Removed,
     /// There was none.
     Nothing,
-    /// Never used again, but the server did not confirm that it is closed. Asking again finishes it,
+    /// Never used again, but the server did not confirm that it is closed, or its copy
+    /// here could not be removed. Asking again finishes it,
     /// and so does the next enrollment.
     Unconfirmed,
 }
@@ -199,7 +200,8 @@ pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port)
     }
     // 409 also means that the server never had it, or closed it before.
     match call(port, "DELETE", format!("/computers/{}", record.computer_id), None, NORMAL).await {
-        Some((200 | 409, _)) => remove(backend, owner).map(|()| (Forgotten::Removed, Some(record.computer_id))),
+        // The key is dead by now. If only its copy here stays, nothing may go on with it either.
+        Some((200 | 409, _)) => Ok((if remove(backend, owner).is_ok() { Forgotten::Removed } else { Forgotten::Unconfirmed }, Some(record.computer_id))),
         _ => Ok((Forgotten::Unconfirmed, Some(record.computer_id))),
     }
 }

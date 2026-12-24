@@ -32,7 +32,7 @@ it("EK1-04: the inspector does not call the chat total unknown beside a chat tha
     expect(said(false)).not.toContain(unknown);
     expect(said(false).length).toBe(said().length - 1);
   }
-  expect(text.match(/render(Cascade|Compare)Inspector\(inspectorBody, view, t, !isChatConversationsEnabled\(\)\)/g)).toHaveLength(2);
+  expect(text.match(/render(Cascade|Compare)Inspector\(inspectorBody, view, t, !chatConversation\.id\(\)\)/g)).toHaveLength(2);
 });
 
 it("a hidden element is hidden, whatever display its class sets", () => {
@@ -57,8 +57,9 @@ it("a schedule reads from left to right in a row that does not", () => {
 
 it("answers and messages run in their own direction", () => {
   const rule = /([^{}]*)\{\s*unicode-bidi:\s*plaintext;\s*text-align:\s*start;\s*\}/.exec(css)?.[1] ?? "";
-  for (const cls of [".msg-user", ".msg-final", ".model-answer", ".st-text"]) expect(rule.split(",").map(s => s.trim())).toContain(cls);
+  for (const cls of [".chip-list .chip", ".msg-user", ".msg-final", ".model-answer", ".st-text"]) expect(rule.split(",").map(s => s.trim())).toContain(cls);
   expect(isolated("no key.")).toBe("⁨no key.⁩");
+  expect(isolated("a\u2069b\u202e")).toBe("\u2068ab\u2069"); // it cannot end the isolate itself
   const said = /const daemonErrorText = [\s\S]*?\n {2}\};/.exec(text)![0];
   expect(said.match(/detail: /g)).toHaveLength(4);
   expect(said.match(/detail: isolated\(/g)).toHaveLength(4);

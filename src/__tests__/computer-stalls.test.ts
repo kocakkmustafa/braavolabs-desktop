@@ -194,13 +194,20 @@ describe("stuck steps on the screen", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(text().filter(x => x === said("run", "2b9a2c1e"))).toHaveLength(2);
     expect(fetched.sort()).toEqual(["/executor/v1/computers", "/runs/run"]); // once for both cards
-    named = true;
-    reply = answer([stall("a"), stall("c")]);
-    await s.poll();
+    named = true; // the list is the same as before: the names are still asked for
     const card = root.children[1].children[0];
+    await s.poll();
     await vi.advanceTimersByTimeAsync(0);
     expect(text().filter(x => x === said("Weekly report · Fill the form", "Office"))).toHaveLength(2);
     expect(root.children[1].children[0]).toBe(card);
+    s.dispose();
+  });
+
+  it("asks for a name that nobody knows a few times and then no more", async () => {
+    const names = vi.fn(async () => ({ job: null, computer: null }));
+    const s = createStallScreen({ t, locale: () => "en", read: async () => answer([stall("a")]), invoke: vi.fn(), active: () => true, names });
+    for (let i = 0; i < 9; i++) { await s.poll(); await vi.advanceTimersByTimeAsync(0); }
+    expect(names).toHaveBeenCalledTimes(5);
     s.dispose();
   });
 

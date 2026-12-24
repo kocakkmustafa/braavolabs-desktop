@@ -1441,6 +1441,35 @@ fn a_key_the_server_did_not_confirm_is_never_used_again_and_can_be_finished_late
     }
 }
 
+/// A store that keeps what it should delete.
+struct Stubborn<'a>(&'a Store);
+impl crate::SecretBackend for Stubborn<'_> {
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.0.set(account, secret)
+    }
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        self.0.get(account)
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Err("locked".into())
+    }
+    fn secure(&self) -> bool {
+        self.0.secure()
+    }
+}
+
+#[test]
+fn a_dead_key_whose_copy_stays_here_is_told_as_dead() {
+    run(|| async {
+        let d = Desk::new();
+        key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
+        let (left, _) = key::forget(&Stubborn(&d.store), &owner(), &*d.server).await.unwrap();
+        assert_eq!(left, key::Forgotten::Unconfirmed, "no failure: a session that signs with it has to end");
+        assert!(stored(&d).is_some() && key::enrolled(&d.store, &owner()).unwrap().is_none());
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+    });
+}
+
 #[test]
 fn a_crash_while_forgetting_leaves_no_usable_key() {
     run(|| async {

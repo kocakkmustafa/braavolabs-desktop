@@ -1746,7 +1746,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
     ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed, hostWords, () => void stopCompanion()) : undefined;
   // This computer's key was removed elsewhere on this page: a sealed session signs with it and has to end.
-  const keyForgotten = () => { if (sealedCompanion) void stopCompanion(); };
+  const keyForgotten = () => { if (sealedCompanion && !workspaceDisposed) void stopCompanion(); }; // the next page has its own session
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -3030,7 +3030,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
         if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
-        renderCascadeInspector(inspectorBody, view, t, !isChatConversationsEnabled());
+        renderCascadeInspector(inspectorBody, view, t, !chatConversation.id());
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
@@ -3236,7 +3236,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           : resultMotion === "error" ? view.error || t("chat.empty") : t("app.tagline"));
         renderCompareAnswer(scroll, view, t);
         if (view.hasResult && view.status === "COMPLETED") renderStatusCard(scroll, t, "", seeDetails);
-        renderCompareInspector(inspectorBody, view, t, !isChatConversationsEnabled());
+        renderCompareInspector(inspectorBody, view, t, !chatConversation.id());
         const succeeded = resultMotion === "success";
         recordRun(succeeded ? "assistant" : "error", succeeded
           ? view.finalAnswer || view.synthesis

@@ -107,6 +107,10 @@ describe("inbox panel", () => {
     await press();
     expect(now()?.textContent).toBe("Pay the bill"); // the next question, not its button
     expect(now()?.tag).toBe("span");
+    const read = now();
+    h.open(); await flush(); // the next look at the server draws it again
+    expect(now()?.textContent).toBe("Pay the bill");
+    expect(now()).not.toBe(read);
     at = approve();
     await press();
     expect(now()?.tag).toBe("h2"); // that was the last one

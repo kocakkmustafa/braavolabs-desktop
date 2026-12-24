@@ -251,8 +251,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       refocus?.();
       // The button that was pressed was off while the work ran, which takes the keyboard from it.
       const pressed = [askHere, askPhone, again, forget].find((b) => b === began);
-      const has = document.activeElement;
-      if (!disposed && pressed && !pressed.disabled && (!has?.isConnected || has === document.body)) pressed.focus();
+      const has = document.activeElement as HTMLElement | null;
+      if (!disposed && pressed && !pressed.disabled && (!has?.isConnected || has === document.body || has.hidden)) pressed.focus();
       began = null;
     }
   };

@@ -138,6 +138,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   let decisions = new Map<string, HTMLButtonElement>();
   /** What the waiting questions are called on the screen. */
   let questions: HTMLElement[] = [];
+  let questionCards: string[] = [];
   function reasonField() {
     const field = document.createElement("input");
     field.type = "text";
@@ -168,8 +169,11 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     notifier.feed(pending);
     const typing = [...reasonRows.values()].find(f => f === document.activeElement);
     const held = [...decisions].find(([, b]) => b === document.activeElement)?.[0];
+    const read = questions.findIndex(q => q === document.activeElement);
+    const readCard = questionCards[read];
     decisions = new Map();
     questions = [];
+    questionCards = [];
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextReasons: typeof reasonRows = new Map();
     const nextSpend = new Map<string, HTMLElement>();
@@ -235,9 +239,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           const label = document.createElement("span");
           label.textContent = a.description ?? a.id;
           label.tabIndex = -1;
-          questions.push(label);
-          row.append(label);
           const card = approvalFingerprint(a);
+          questions.push(label);
+          questionCards.push(card);
+          row.append(label);
           const reason = needsStopReason(a) ? reasonRows.get(a.id) ?? reasonField() : null;
           if (reason) { nextReasons.set(a.id, reason); row.append(reason); }
           if (isMakeReplay(a)) {
@@ -263,7 +268,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
               if (again) {
                 btn.disabled = false;
-                if (keyboard && !kept()) btn.focus();
+                if (keyboard && !kept()) decisions.get(JSON.stringify([card, d]))?.focus(); // perhaps drawn again meanwhile
               } else {
                 const keep = msg.textContent;
                 await refresh();
@@ -292,6 +297,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     reasonRows = nextReasons;
     if (typing && [...reasonRows.values()].includes(typing)) typing.focus();
     else if (held) decisions.get(held)?.focus();
+    else if (read >= 0) (questions[questionCards.indexOf(readCard)] ?? questions[0] ?? title).focus();
   }
 
   async function pickRun(cursor?: string) {

@@ -380,16 +380,18 @@ describe("site permissions pane (BIL-03)", () => {
     r.site(SITE);
     const ask = r.all("button").find((b) => b.textContent === t("sites.askHere"))!;
     let answer!: (yes: boolean) => void;
-    for (const other of [null, r.all("input")[0]]) {
+    const cancel = r.all("button").find((b) => b.textContent === t("sites.cancel"))!; // leaves the screen with the question
+    for (const other of [null, r.all("input")[0], cancel]) {
       r.permissions.decide.mockImplementationOnce(() => new Promise<boolean>((ok) => { answer = ok; }));
       ask.focus();
       await r.press(t("sites.askHere"));
       expect(ask.disabled).toBe(true);
+      if (other === cancel) cancel.hidden = true;
       El.focused = other; // as an engine that takes it from a disabled button
       if (other) Object.assign(other, { isConnected: true });
       answer(false);
       await settle();
-      expect(El.focused).toBe(other ?? ask);
+      expect(El.focused).toBe(other && other !== cancel ? other : ask);
     }
   });
 

@@ -27,6 +27,9 @@ export const STALL_IDLE_MS = 60_000;
 /** The server has it switched off. */
 export const STALL_OFF_MS = 5 * 60_000;
 
+/** A job may have no name, and a computer may be gone: not asked for ever. */
+const NAME_TRIES = 5;
+
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const idOf = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : null);
@@ -100,6 +103,7 @@ export function createStallScreen(deps: StallDeps) {
   root.hidden = true;
   const list = document.createElement("div");
   list.setAttribute("role", "alert");
+  list.setAttribute("aria-atomic", "false"); // a name that comes later is read alone, not with every card again
   const status = document.createElement("p");
   status.setAttribute("role", "status");
   const title = document.createElement("div");
@@ -115,8 +119,9 @@ export function createStallScreen(deps: StallDeps) {
   let flight: AbortController | undefined;
   let due = 0;
   let buttons: HTMLButtonElement[] = [];
-  /** By stall: the names that were found. Looked up once; what had no name is asked for again when the list changes. */
+  /** By stall: the names that were found. What has no name yet is asked for again with the next looks. */
   const names = new Map<string, StallNames>();
+  const tries = new Map<string, number>();
   const lines = new Map<string, HTMLElement>();
   const ended = new AbortController();
 
@@ -138,7 +143,9 @@ export function createStallScreen(deps: StallDeps) {
   };
   async function name(s: Stall) {
     const known = names.get(s.id);
-    if (!deps.names || (known?.job && known.computer)) return;
+    const tried = tries.get(s.id) ?? 0;
+    if (!deps.names || tried >= NAME_TRIES || (known?.job && known.computer)) return;
+    tries.set(s.id, tried + 1);
     const found = await deps.names(s, AbortSignal.any([ended.signal, AbortSignal.timeout(10_000)])).catch(() => null);
     if (!found || disposed) return;
     names.set(s.id, { job: found.job ?? known?.job ?? null, computer: found.computer ?? known?.computer ?? null });
@@ -152,6 +159,7 @@ export function createStallScreen(deps: StallDeps) {
     buttons = [];
     lines.clear();
     for (const id of [...names.keys()]) if (!shown.some(s => s.id === id)) names.delete(id);
+    for (const id of [...tries.keys()]) if (!shown.some(s => s.id === id)) tries.delete(id);
     list.replaceChildren(...shown.map(s => {
       const card = document.createElement("div");
       card.className = "cc-perm";
@@ -180,11 +188,12 @@ export function createStallScreen(deps: StallDeps) {
     // A cut answer clears nothing: what is not in it may only have been left out.
     const next = answer.truncated ? [...answer.stalls, ...shown.filter(s => !answer.stalls.some(a => a.id === s.id))] : answer.stalls;
     const same = more === answer.truncated && next.length === shown.length && next.every((s, i) => s.id === shown[i].id && s.abandonable === shown[i].abandonable);
-    if (same) return; // an alert that is drawn again would be read out again
-    if (!next.length) say("");
-    shown = next;
-    more = answer.truncated;
-    render();
+    if (!same) { // an alert that is drawn again would be read out again
+      if (!next.length) say("");
+      shown = next;
+      more = answer.truncated;
+      render();
+    }
     for (const s of shown) void name(s);
   }
 
