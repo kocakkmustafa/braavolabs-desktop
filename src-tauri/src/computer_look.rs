@@ -311,6 +311,7 @@ const MARGIN: f64 = 6.0;
 
 // Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.
 const BARE: &[&str] = &["", "AXWindow", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSplitter", "AXScrollArea", "AXScrollBar", "AXWebArea", "AXToolbar", "AXCanvas"];
+const BAR: &[&str] = &["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton"];
 
 /// Which elements hold nothing but bars and boxes. `parents`: where in `nodes` the parent of each stands,
 /// always before it.
@@ -321,7 +322,7 @@ pub fn mark_empty(nodes: &mut [Node], parents: &[usize]) {
         nodes[at].empty = !told[at];
         let n = &nodes[at];
         let named = matches!(n.role.as_str(), "AXGroup" | "AXLayoutArea") && n.texts.iter().any(|t| !t.trim().is_empty());
-        if told[at] || (!n.bar && (named || !BARE.contains(&n.role.as_str()))) {
+        if told[at] || (!n.bar && !BAR.contains(&n.subrole.as_str()) && (named || !BARE.contains(&n.role.as_str()))) {
             told[parents[at]] = true;
         }
     }
@@ -350,7 +351,6 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
     if nodes.is_empty() || nodes.len() > MAX_NODES {
         return None;
     }
-    const BAR: &[&str] = &["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton"];
     let says = |n: &Node| !n.bar && !BARE.contains(&n.role.as_str()) && !BAR.contains(&n.subrole.as_str()) && !(n.role == "AXStaticText" && n.texts.iter().any(|t| t == title));
     if !nodes[1..].iter().any(says) {
         return None;

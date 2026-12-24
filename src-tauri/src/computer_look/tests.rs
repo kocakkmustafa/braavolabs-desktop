@@ -111,6 +111,11 @@ fn bars_and_boxes_do_not_tell_what_is_drawn_between_them() {
         assert_eq!(nodes.iter().map(|n| n.empty).collect::<Vec<_>>()[..3], [false, true, true]);
         assert_eq!(reading("Draw", FRAME, &nodes), None);
     }
+    // The buttons of the title bar tell nothing about the box that holds them.
+    let mut nodes = vec![node("AXWindow", "Draw", Some(FRAME)), node("AXGroup", "", Some(FRAME)), node("AXButton", "close", Some(FRAME))];
+    nodes[2].subrole = "AXCloseButton".into();
+    mark_empty(&mut nodes, &[0, 0, 1]);
+    assert!(nodes[1].empty);
     // Deep down there is a text: then it is known what is in it.
     let nodes = of(&[window, ("AXScrollArea", "", 0, false), ("AXGroup", "", 1, false), ("AXStaticText", "Milk", 2, false)]);
     assert!(!nodes[1].empty && !nodes[2].empty && reading("Draw", FRAME, &nodes).is_some());
