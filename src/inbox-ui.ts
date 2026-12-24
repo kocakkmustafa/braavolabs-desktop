@@ -8,6 +8,7 @@ import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
 import { approvalFingerprint, createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
+import { isMakeReplay, needsStopReason } from "./external-automation";
 import { playbooksEnabled } from "./playbooks";
 import { mountPlaybooks } from "./playbooks-view";
 import { observedSources, runSourceEnabled } from "./run-attribution";
@@ -130,6 +131,17 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     return { control, forget() { reading += 1; detail.textContent = ""; button.disabled = false; } };
   }
 
+  // OTO-03: a stop needs written words. The field outlives the redraws of the poll for as long as the question waits.
+  let reasonRows = new Map<string, HTMLInputElement>();
+  function reasonField() {
+    const field = document.createElement("input");
+    field.type = "text";
+    field.maxLength = 500;
+    field.placeholder = t("inbox.stopReason");
+    field.setAttribute("aria-label", t("inbox.stopReason"));
+    return field;
+  }
+
   async function refresh(): Promise<void> {
     if (!decider || !notifier) return;
     if (disposed) return;
@@ -143,7 +155,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (disposed) return;
     if (!isCurrentSession(cfg, owner)) return disposeActiveInbox();
     notifier.feed(pending);
+    const typing = [...reasonRows.values()].find(f => f === document.activeElement);
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
+    const nextReasons: typeof reasonRows = new Map();
     const nextSpend = new Map<string, HTMLElement>();
     const nextRows = new Map<string, HTMLElement>();
     const nextAdvice: typeof adviceRows = new Map();
@@ -207,18 +221,28 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           const label = document.createElement("span");
           label.textContent = a.description ?? a.id;
           row.append(label);
+          const card = approvalFingerprint(a);
+          const reason = needsStopReason(a) ? reasonRows.get(a.id) ?? reasonField() : null;
+          if (reason) { nextReasons.set(a.id, reason); row.append(reason); }
+          if (isMakeReplay(a)) {
+            const hint = document.createElement("small");
+            hint.style.display = "block";
+            hint.textContent = t("inbox.makeReplay");
+            row.append(hint);
+          }
           for (const [text, d] of [[t("inbox.approve"), "APPROVED"], [t("inbox.reject"), "REJECTED"]] as const) {
             const btn = document.createElement("button");
             btn.textContent = text;
             btn.addEventListener("click", async () => {
               btn.disabled = true;
-              const o = await decider.decide(a, d);
+              const o = await decider.decide(a, d, d === "APPROVED" && reason ? reason.value : undefined);
               if (disposed) return;
               for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(`inbox.${o.reason}`);
-              const again = !o.ok && (o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
+              if (!o.ok && o.reason === "reasonNeeded") reason?.focus();
+              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
               if (again) btn.disabled = false;
               else {
                 const keep = msg.textContent;
@@ -228,9 +252,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             });
             row.append(btn);
           }
-          const seen = approvalFingerprint(a);
-          const advice = adviceRows.get(seen) ?? adviceControl(a.id);
-          nextAdvice.set(seen, advice);
+          const advice = adviceRows.get(card) ?? adviceControl(a.id);
+          nextAdvice.set(card, advice);
           row.append(advice.control);
           sec.append(row);
         }
@@ -244,6 +267,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     spendRows = nextSpend;
     evidenceRows = nextRows;
     adviceRows = nextAdvice;
+    reasonRows = nextReasons;
+    if (typing && [...reasonRows.values()].includes(typing)) typing.focus();
   }
 
   async function pickRun(cursor?: string) {
@@ -295,6 +320,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       readers.clear();
       evidenceRows.clear();
       adviceRows.clear();
+      reasonRows.clear();
       if (timer) clearInterval(timer);
       timer = undefined;
       panel.remove();

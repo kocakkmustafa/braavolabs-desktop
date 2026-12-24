@@ -1,25 +1,18 @@
-// MOB-05 (BRA-429): host sleep signal for the phone, bound to trusted state.
+// MOB-05 (BRA-429): a step does not go on after this computer slept. OFF by default
+// (flag `bv.flags.sleepSignal`).
 //
-// OFF by default (flag `bv.flags.sleepSignal`) and inert without an injected
-// sink. Two facts are kept apart on purpose:
-//  1. OS state: the webview has no suspend notification. A suspended host
-//     freezes timers, so a tick that arrives much later than scheduled is the
-//     evidence "the page was not running for at least B-A-tick". It is inferred,
-//     never a live "going to sleep" notice, and it cannot tell a suspend from a
-//     forward wall-clock step (manual change, NTP) or a long frozen main thread.
-//     Hidden or minimised webviews throttle timers, so a gap seen while the
-//     page is hidden is dropped (a missed signal only leaves the phone at
-//     "unknown", a false one would say the host was gone). Page visibility and
-//     a released screen wake lock are NOT evidence of sleep (see local-awake.ts).
-//  2. Trusted transport: a signal may only name an assignment that the
-//     authenticated server gave this computer (MOB-04 executor contract,
-//     platform #742). The binding comes from the caller's server state, never
-//     from the page, the phone or the signal itself. The platform has no
-//     sleep event and no mounted route yet (#754 pending), so delivery is an
-//     injected sink: nothing is sent unless trusted code supplies one.
+// The signed word to the server comes from native alone (src-tauri/src/computer_executor/sleep.rs):
+// it holds the computer's key and the assignment, and macOS tells it before the sleep. This file is
+// the second net, for a system that says nothing. The webview has no suspend notification, but a
+// suspended host freezes timers, so a tick that arrives much later than scheduled is the evidence
+// "the page was not running for at least B-A-tick". It is inferred, never a live "going to sleep"
+// notice, and it cannot tell a suspend from a forward wall-clock step (manual change, NTP) or a long
+// frozen main thread. So it is good for one thing: to stop the step here, which is always safe. It
+// is never sent anywhere. Hidden or minimised webviews throttle timers, so a gap seen while the page
+// is hidden is dropped. Page visibility and a released screen wake lock are NOT evidence of sleep
+// (see local-awake.ts).
 
 export const SLEEP_SIGNAL_FLAG_KEY = "bv.flags.sleepSignal";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface HostGap { suspendedAtMs: number; resumedAtMs: number; gapMs: number }
 
@@ -48,41 +41,22 @@ export function watchHostClock(opts: HostClockOptions): () => void {
   const threshold = Math.max(tickMs * 2, MIN_GAP_MS, finite(opts.gapMs, MIN_GAP_MS));
   const hidden = opts.hidden ?? pageHidden;
   let last = now();
+  // Hidden at any time since the last tick: the lateness proves nothing.
+  let wasHidden = hidden();
+  const seen = () => { wasHidden ||= hidden(); };
+  globalThis.document?.addEventListener?.("visibilitychange", seen);
   const id = set(() => {
     const at = now();
     const late = at - last - tickMs;
     const before = last;
     last = at;
+    const covered = wasHidden || hidden();
+    wasHidden = hidden();
     // A backwards wall clock (manual change, NTP step) is not a sleep.
-    if (!Number.isFinite(late) || late < threshold || hidden()) return;
+    if (!Number.isFinite(late) || late < threshold || covered) return;
     opts.onGap({ suspendedAtMs: before, resumedAtMs: at, gapMs: at - before });
   }, tickMs);
-  return () => clear(id);
-}
-
-// What the authenticated server said about this computer's live assignment.
-export interface TrustedAssignment { assignmentId: string; computerId: string }
-
-export interface SleepSignal {
-  v: 1;
-  kind: "host-was-unreachable";
-  assignmentId: string;
-  computerId: string;
-  suspendedAtMs: number;
-  resumedAtMs: number;
-  gapMs: number;
-  // The only basis there is: a late timer tick. Never "asleep now".
-  basis: "clock-gap";
-}
-
-export type SleepSink = (signal: SleepSignal) => Promise<void> | void;
-export type SleepOutcome = "sent" | "ignored" | "failed";
-
-export interface SleepSignalOptions {
-  // Resolved at the moment of the gap, from server state only.
-  assignment: () => TrustedAssignment | null;
-  sink?: SleepSink;
-  flag?: () => boolean;
+  return () => { globalThis.document?.removeEventListener?.("visibilitychange", seen); clear(id); };
 }
 
 function flagOn(): boolean {
@@ -90,40 +64,7 @@ function flagOn(): boolean {
   catch { return false; }
 }
 
-export function createSleepSignal(opts: SleepSignalOptions) {
-  const enabled = opts.flag ?? flagOn;
-  let reported = 0;
-  let inFlight = false;
-  // One signal per gap, never retried and never persisted: a lost send is
-  // simply lost, and the phone keeps treating the host as unknown.
-  async function onGap(gap: HostGap): Promise<SleepOutcome> {
-    try { if (!opts.sink || !enabled()) return "ignored"; } catch { return "ignored"; }
-    if (!Number.isFinite(gap.gapMs) || gap.gapMs < MIN_GAP_MS || gap.resumedAtMs - gap.suspendedAtMs !== gap.gapMs) return "ignored";
-    if (inFlight) return "ignored";
-    let bound: TrustedAssignment | null;
-    try { bound = opts.assignment(); } catch { return "ignored"; }
-    if (!bound || !UUID.test(bound.assignmentId) || !UUID.test(bound.computerId)) return "ignored";
-    reported += 1;
-    inFlight = true;
-    try {
-      await opts.sink({
-        v: 1, kind: "host-was-unreachable", basis: "clock-gap",
-        assignmentId: bound.assignmentId, computerId: bound.computerId,
-        suspendedAtMs: gap.suspendedAtMs, resumedAtMs: gap.resumedAtMs, gapMs: gap.gapMs,
-      });
-      return "sent";
-    } catch { return "failed"; }
-    finally { inFlight = false; }
-  }
-  return { onGap, count: () => reported };
-}
-
-// Convenience: wire the clock watcher to the signal. Returns a stopper, or
-// null when the flag or the sink is missing (nothing is watched then).
-export function mountSleepSignal(opts: SleepSignalOptions & Partial<Pick<HostClockOptions, "now" | "setInterval" | "clearInterval" | "tickMs" | "gapMs" | "hidden">>) {
-  try { if (!opts.sink || !(opts.flag ?? flagOn)()) return null; } catch { return null; }
-  const signal = createSleepSignal(opts);
-  // The signal object stays private: page code cannot feed it invented gaps.
-  const stop = watchHostClock({ ...opts, onGap: gap => { void signal.onGap(gap); } });
-  return { stop };
+// Stop the step in progress after such a gap. Returns the stopper; with the flag off nothing is watched.
+export function stopAfterSleep(stop: () => void, opts: Omit<HostClockOptions, "onGap"> = {}): () => void {
+  return flagOn() ? watchHostClock({ ...opts, onGap: stop }) : () => undefined;
 }
