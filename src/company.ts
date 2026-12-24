@@ -30,6 +30,8 @@ export interface CompanyView {
 
 export interface JobView {
   serverDispatch?: boolean;
+  /** OTO-06: the newest run of this job, when it uses this person's own computer. */
+  computerRun?: string;
   id: string;
   name: string;
   companyId: string | null;
@@ -108,6 +110,7 @@ export function toJobViews(raw: unknown): JobView[] {
       companyId: str(j.companyId) || null,
       schedule: str(j.schedule),
       serverDispatch: serverSchedule(j),
+      ...(typeof j.computerRun === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(j.computerRun) ? { computerRun: j.computerRun } : {}),
       enabled,
       nextRunAt,
       lastRunAt: str(j.lastRunAt) || null,
