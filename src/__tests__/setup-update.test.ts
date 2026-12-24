@@ -606,6 +606,17 @@ describe("setup flow (flag on)", () => {
     expect(el.text()).not.toContain(t("setup.perm.footWait"));
     expect(el.text()).toContain(t("setup.sum.keyLater"));
   });
+  it("a supported Windows or Linux host has no permission step and no line that says macOS only", async () => {
+    stubDom();
+    const ui = mountSetup({ t, invoke: async () => ({ ...status({}), platform: { os: "windows" } }), vault: createMemoryKeyVault(), providers: ["anthropic"], storage: mem() });
+    await ui.ready; await flush();
+    const el = ui.element as unknown as El;
+    expect(el.text()).not.toContain("Permissions");
+    el.button("Add later").click();
+    expect(el.text()).not.toContain(t("setup.sum.macOnly"));
+    expect(el.text()).not.toContain(t("setup.perm.footWait"));
+    expect(el.text()).toContain(t("setup.sum.keyLater"));
+  });
   it("retries a failed save on the submitted provider with a cleared, focused input", async () => {
     stubDom();
     const add = vi.fn(async (_provider: string, _value: string) => {}).mockRejectedValueOnce(new Error("synthetic"));

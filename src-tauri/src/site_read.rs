@@ -7,20 +7,24 @@
 //! refuses. A revocation is a file on disk, so it also holds after a restart and in a second
 //! running copy of the app. Audit lines never hold page content or the page's path.
 //!
-//! OFF twice: `ENABLED` is false, and the only server check in this build (`NoServerCheck`)
-//! refuses. The webview is not trusted with the answer, so the check must run in this process
-//! (platform `POST /api/v1/site-permissions/v1/check`) before the switch may change.
+//! OFF: `ENABLED` is false in every build that does not ask for it, and the server answers 404
+//! while its own switches are off. The webview is not trusted with an answer: the check runs in
+//! this process with the person's own session (`site_read/server.rs`).
 use std::{collections::BTreeSet, fs, io::{ErrorKind, Write}, path::PathBuf, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
-use crate::{browser::{self, CdpConnection, PageGate}, BrowserHostState, Governance};
+use crate::{api_proxy, browser::{self, CdpConnection, PageGate}, computer_executor::key::Owner, BrowserHostState, Governance};
 
-/// The switch of every command here. Must stay false while the server check is `NoServerCheck`.
-const ENABLED: bool = false;
+pub(crate) mod server;
+pub(crate) mod session;
+use server::{Asks, Grant, Live, Server, Use};
+
+/// The switch of every command here: only a build made with `BRAAVO_SITE_READ=1` has it on.
+pub(crate) const ENABLED: bool = matches!(option_env!("BRAAVO_SITE_READ"), Some(v) if matches!(v.as_bytes(), b"1"));
 const OFF: &str = "site reading is off";
 const REFUSED: &str = "site read refused";
 /// Longest page text handed out (UTF-16 units). A longer page is refused, never cut silently.
@@ -71,21 +75,29 @@ pub struct Target {
     origin: String,
     expires_at: u64,
     what: What,
-    document_id: String,
+    /// None only for `site_read_document`, which answers it.
+    #[serde(default)]
+    document_id: Option<String>,
+    /// None for "once": there is nothing saved that `/check` could compare.
+    #[serde(default)]
+    grant: Option<Grant>,
+}
+
+fn hash_ok(hash: &str) -> bool {
+    hash.strip_prefix("v1:").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 impl Target {
     fn valid(&self) -> bool {
         let ids = [
             &self.decision_id, &self.tenant_id, &self.user_id, &self.company_id, &self.agent_id, &self.run_id,
-            &self.authorization_revision, &self.policy_revision, &self.document_id,
+            &self.authorization_revision, &self.policy_revision,
         ];
-        let hash = self.action_hash.strip_prefix("v1:").unwrap_or("");
-        ids.into_iter().all(|s| id_ok(s))
+        ids.into_iter().chain(&self.document_id).all(|s| id_ok(s))
+            && self.grant.as_ref().map_or(true, Grant::valid)
             && (1..=i32::MAX as u32).contains(&self.plan_version)
             && matches!(self.role.as_str(), "OWNER" | "ADMIN" | "MEMBER")
-            && hash.len() == 64
-            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && hash_ok(&self.action_hash)
             && self.tool_name == "browser.read"
             && origin_ok(&self.origin)
     }
@@ -252,7 +264,7 @@ const READ_JS: &str = r#"((origin, what, max) => {
 /// look after the script refuses an answer that may come from the next document.
 async fn read_pinned(conn: &mut CdpConnection, target: &Target) -> PageAnswer<String> {
     let Some((frame, before)) = top_document(conn, &target.origin).await? else { return Ok(None) };
-    if before != target.document_id {
+    if Some(&before) != target.document_id.as_ref() {
         return Ok(None);
     }
     let world = ask(conn, "Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "braavo-site-read" })).await?;
@@ -267,7 +279,7 @@ async fn read_pinned(conn: &mut CdpConnection, target: &Target) -> PageAnswer<St
         return Ok(None);
     }
     let Some(value) = out["result"]["value"].as_str() else { return Ok(None) };
-    if top_document(conn, &target.origin).await?.map(|d| d.1).as_ref() != Some(&target.document_id) {
+    if top_document(conn, &target.origin).await?.map(|d| d.1) != target.document_id {
         return Ok(None);
     }
     if target.what == What::Url && origin_of(value).as_deref() != Some(&target.origin) {
@@ -320,15 +332,7 @@ async fn on_page(browser: &BrowserHostState, step: Step<'_>) -> (PageAnswer<Stri
 
 /// The server's word on this exact permission, asked for every read with the user's own session.
 trait ServerCheck {
-    async fn allowed(&self, target: &Target) -> bool;
-}
-
-/// Nothing is wired in this build, so nothing is allowed.
-struct NoServerCheck;
-impl ServerCheck for NoServerCheck {
-    async fn allowed(&self, _: &Target) -> bool {
-        false
-    }
+    async fn allowed(&self, target: &Target, how: Use) -> bool;
 }
 
 struct Deps<'a, C> {
@@ -341,12 +345,29 @@ struct Deps<'a, C> {
 }
 
 async fn read_page<C: ServerCheck>(deps: &Deps<'_, C>, target: &Target) -> Result<String, String> {
+    if target.document_id.is_none() {
+        return Err(REFUSED.into());
+    }
+    use_page(deps, target, Use::Read).await?.ok_or_else(|| REFUSED.into())
+}
+
+/// The id of the page's top document, `None` when the page is not on the permitted origin. It says
+/// which site is open, so it needs the same permission and the same ledger lines as a read.
+async fn look<C: ServerCheck>(deps: &Deps<'_, C>, target: &Target) -> Result<Option<String>, String> {
+    if target.document_id.is_some() {
+        return Err(REFUSED.into());
+    }
+    use_page(deps, target, Use::Look).await
+}
+
+async fn use_page<C: ServerCheck>(deps: &Deps<'_, C>, target: &Target, how: Use) -> Result<Option<String>, String> {
     if !target.valid() {
         return Err(REFUSED.into());
     }
-    let line = summary(&target.decision_id, Some(target.what), Some(&target.origin));
+    let what = (how == Use::Read).then_some(target.what);
+    let line = summary(&target.decision_id, what, Some(&target.origin));
     let note = |outcome: &str| (deps.audit)(outcome, &line);
-    let refuse = |outcome: &str| -> Result<String, String> {
+    let refuse = |outcome: &str| -> Result<Option<String>, String> {
         let _ = note(outcome);
         Err(REFUSED.into())
     };
@@ -366,24 +387,71 @@ async fn read_page<C: ServerCheck>(deps: &Deps<'_, C>, target: &Target) -> Resul
     if let Some(why) = ended() {
         return refuse(why);
     }
-    if !deps.check.allowed(target).await {
+    if !deps.check.allowed(target, how).await {
         return refuse("server-denied");
     }
     if let Some(why) = ended() {
         return refuse(why);
     }
     // No ledger line, no read.
-    note("started").map_err(|_| REFUSED)?;
-    let (answer, errors) = on_page(deps.browser, Step::Read(target)).await;
+    let (first, last, step) = match how {
+        Use::Read => ("started", "read", Step::Read(target)),
+        Use::Look => ("look", "looked", Step::Document(&target.origin)),
+    };
+    note(first).map_err(|_| REFUSED)?;
+    let (answer, errors) = on_page(deps.browser, step).await;
     if errors > 0 {
         let _ = note("interception-error");
     }
     if let Some(why) = ended() {
         return refuse(why);
     }
-    let Ok(Some(value)) = answer else { return refuse("failed") };
-    note("read").map_err(|_| REFUSED)?;
+    let value = match answer {
+        Ok(Some(value)) => Some(value),
+        // Another page is open: an answer about it, and not one word more.
+        Ok(None) if how == Use::Look => None,
+        _ => return refuse("failed"),
+    };
+    note(last).map_err(|_| REFUSED)?;
     Ok(value)
+}
+
+// ── the signed-in session ────────────────────────────────────────────────────
+
+/// The session that was signed in when the command began. Every request goes through the API gate
+/// and is refused once this session has ended.
+pub(crate) struct Session {
+    app: AppHandle,
+    pub(crate) owner: Owner,
+    session: api_proxy::NativeSession,
+}
+
+impl Session {
+    pub(crate) fn open(app: &AppHandle) -> Result<Session, String> {
+        let dir = crate::config_dir(app)?;
+        let backend = crate::make_backend(&dir);
+        let (owner, session) = api_proxy::native_session(&app.state(), &dir, backend.as_ref()).ok_or("not signed in")?;
+        Ok(Session { app: app.clone(), owner, session })
+    }
+}
+
+impl Server for Session {
+    fn tenant_id(&self) -> &str {
+        &self.owner.tenant_id
+    }
+    fn user_id(&self) -> &str {
+        &self.owner.user_id
+    }
+    async fn post(&self, route: &str, body: &Value, limit: std::time::Duration) -> Option<(u16, Value)> {
+        let dir = crate::config_dir(&self.app).ok()?;
+        let backend = crate::make_backend(&dir);
+        api_proxy::native_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, "POST", route, Some(body), limit).await
+    }
+    async fn ask_phone(&self, question: Value) -> Result<Value, bool> {
+        let dir = crate::config_dir(&self.app).map_err(|_| true)?;
+        let backend = crate::make_backend(&dir);
+        api_proxy::site_ask_phone(&self.app.state(), &dir, backend.as_ref(), &self.session, question).await
+    }
 }
 
 // ── commands ─────────────────────────────────────────────────────────────────
@@ -407,28 +475,101 @@ fn revocations(app: &AppHandle) -> Result<Revocations, String> {
     Ok(Revocations(crate::config_dir(app)?.join("site-revocations")))
 }
 
-/// Id of the page's top document when it is on `origin`, else null.
+/// Ask the person for a permission, here or on the paired phone. `{ asked: null }`: nobody was asked.
 #[tauri::command]
-pub async fn site_read_document(window: tauri::WebviewWindow, browser: State<'_, BrowserHostState>, origin: String) -> Result<Option<String>, String> {
+pub async fn site_read_ask(app: AppHandle, window: tauri::WebviewWindow, asks: State<'_, Asks>, question: server::Question) -> Result<Value, String> {
     admit(&window)?;
-    if !origin_ok(&origin) {
-        return Err(REFUSED.into());
+    asks.ask(&Session::open(&app)?, question, crate::now_ms()).await.map_err(String::from)
+}
+
+/// The answer to a question asked with `site_read_ask`.
+#[tauri::command]
+pub async fn site_read_claim(app: AppHandle, window: tauri::WebviewWindow, asks: State<'_, Asks>, decision_id: String) -> Result<Value, String> {
+    admit(&window)?;
+    asks.claim(&Session::open(&app)?, &decision_id).await.map_err(String::from)
+}
+
+/// The person decides here about a question asked here. The dialog is native and names the site and
+/// how long it lasts; an approval is signed with this computer's key. False: refused or no answer.
+#[tauri::command]
+pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, executor: State<'_, crate::computer_executor::ExecutorState>, decision_id: String) -> Result<bool, String> {
+    admit(&window)?;
+    let epoch = browser.stop_epoch()?;
+    let session = Session::open(&app)?;
+    let open = asks.open(&session, &decision_id, crate::now_ms()).ok_or("not asked here")?;
+    let yes = crate::native_confirm(&app, Some(&window), &dialog(&open)).await;
+    // Stop, or a site browser that closed meanwhile: not taken, and not told as a refusal either.
+    let stopped = || {
+        let _ = ledger(&app, &gov, "site.permission", "stopped", &summary(&decision_id, None, Some(&open.origin)));
+        Err("stopped while the question was open".into())
+    };
+    if yes && browser.stop_epoch() != Ok(epoch) {
+        return stopped();
     }
-    on_page(&browser, Step::Document(&origin)).await.0.map_err(|_| REFUSED.into())
+    // It may have ended while the dialog was open.
+    let yes = yes && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
+    let client = if yes {
+        let dir = crate::config_dir(&app)?;
+        let backend = crate::make_backend(&dir);
+        let (owner, port) = crate::executor_port(&app, &dir, backend.as_ref(), None)?;
+        if owner != session.owner {
+            return Err("the account changed".into());
+        }
+        let me = executor.identity(backend.as_ref(), &owner, &*port).await?;
+        Some(me.decision_client(&decision_id, &open.action_hash, crate::now_ms()).ok_or("signing failed")?)
+    } else {
+        None
+    };
+    // Signing took time: Stop still wins.
+    if yes && browser.stop_epoch() != Ok(epoch) {
+        return stopped();
+    }
+    let done = server::decide(&session, &decision_id, client).await;
+    let outcome = match (done, yes) {
+        (true, true) => "allowed",
+        (true, false) => "refused",
+        (false, _) => "decision-not-taken",
+    };
+    let _ = ledger(&app, &gov, "site.permission", outcome, &summary(&decision_id, None, Some(&open.origin)));
+    if yes && !done {
+        return Err("the server did not take the decision".into());
+    }
+    Ok(yes)
+}
+
+/// The dialog text. The site is JSON-quoted like every effective value.
+fn dialog(open: &server::Open) -> String {
+    format!("{}\nSite: {}\n{}", crate::native_presentation::message("en", "site_permission"), json!(open.origin), crate::native_presentation::message("en", open.lasts))
+}
+
+/// Id of the page's top document when it is on the permitted origin, else null.
+#[tauri::command]
+pub async fn site_read_document(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, target: Target) -> Result<Option<String>, String> {
+    admit(&window)?;
+    let audit = |outcome: &str, summary: &str| ledger(&app, &gov, "site.read", outcome, summary);
+    let session = Session::open(&app)?;
+    let check = Live { server: &session, asks: &asks, now: &crate::now_ms };
+    look(&Deps { browser: &browser, revocations: &revocations(&app)?, check, audit: &audit, now: &crate::now_ms }, &target).await
 }
 
 #[tauri::command]
-pub async fn site_read_page(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, target: Target) -> Result<String, String> {
+pub async fn site_read_page(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, target: Target) -> Result<String, String> {
     admit(&window)?;
     let audit = |outcome: &str, summary: &str| ledger(&app, &gov, "site.read", outcome, summary);
-    read_page(&Deps { browser: &browser, revocations: &revocations(&app)?, check: NoServerCheck, audit: &audit, now: &crate::now_ms }, &target).await
+    let session = Session::open(&app)?;
+    let check = Live { server: &session, asks: &asks, now: &crate::now_ms };
+    read_page(&Deps { browser: &browser, revocations: &revocations(&app)?, check, audit: &audit, now: &crate::now_ms }, &target).await
 }
 
 /// Saves a revocation. The ledger line is best effort: it must never hold a revocation back.
 #[tauri::command]
-pub async fn site_read_revoke(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, actor: Actor) -> Result<(), String> {
+pub async fn site_read_revoke(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, asks: State<'_, Asks>, browser: State<'_, BrowserHostState>, actor: Actor) -> Result<(), String> {
     admit(&window)?;
-    let saved = revocations(&app)?.add(&actor);
+    asks.end(&actor.decision_id);
+    let saved = revocations(&app).and_then(|all| all.add(&actor));
+    // After it is saved: a browser that is just being opened looks there. One end ends every
+    // permission of the person on the server, so whatever is open ends here too.
+    session::end_all(&browser);
     let outcome = if saved.is_ok() { "revoked-local" } else { "revoke-not-saved" };
     let _ = ledger(&app, &gov, "site.read", outcome, &summary(&actor.decision_id, None, None));
     saved
@@ -484,4 +625,4 @@ pub async fn site_read_report(app: AppHandle, window: tauri::WebviewWindow, gov:
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

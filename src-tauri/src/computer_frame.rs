@@ -26,10 +26,10 @@ impl std::fmt::Debug for Picture {
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, native_computer))]
 pub use make::redacted;
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, native_computer))]
 mod make {
     use super::Picture;
     use base64::Engine;

@@ -10,6 +10,7 @@ use crate::computer_dispatch::tests::{effect, signed, TestKey, EFFECT, NOW};
 use crate::computer_review::{self as review, tests::note};
 use key::Owner;
 
+mod sleep;
 mod whole_path;
 
 #[derive(Default)]
@@ -63,6 +64,7 @@ struct Book {
     connection: Option<String>,
     sequence: u64,
     lease: u64,
+    slept: bool,
     granted: bool,
     /// When the released work was first read: the server repeats it for 15 s.
     consumed: Option<u64>,
@@ -209,6 +211,17 @@ impl Server {
                 b.lease = now + LEASE_MS;
                 (200, json!({}))
             }
+            // The rule of the platform: a sleep needs the live lease and ends it, a wake needs that sleep.
+            "power" => {
+                let slept = b.slept;
+                let live = v["event"] == json!("sleep") && b.sequence > 0 && now <= b.lease;
+                if !(live || v["event"] == json!("wake") && slept) || !self.checks(b, "power", &[json!(b.connection), json!(1), json!(ASSIGNMENT), v["event"].clone()], v) {
+                    return no;
+                }
+                b.slept = true;
+                b.lease = b.lease.min(now);
+                (200, json!({ "ok": true }))
+            }
             "fetch" => {
                 if b.sequence == 0 || now > b.lease || !self.checks(b, "fetch", &[json!(b.connection), json!(ASSIGNMENT)], v) || !b.granted {
                     return (204, Value::Null); // the real server names no reason either
@@ -256,6 +269,7 @@ impl Port for Server {
                 ("POST", "/claims") => "claim",
                 ("POST", "/reports") => "report",
                 ("POST", "/settlements") => "settle",
+                ("POST", "/power") => "power",
                 ("DELETE", r) => {
                     v["computerId"] = json!(r.strip_prefix("/computers/").unwrap());
                     "close"
@@ -276,6 +290,7 @@ impl Port for Server {
                 "code" => &["computerId", "publicKey"],
                 "claim" => &["computerId", "connectionId", "issuedAtMs", "keyId", "runId", "signature", "stepId"],
                 "report" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "sequence", "signature"],
+                "power" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "signature", "v"],
                 "fetch" => &["computerId", "connectionId", "issuedAtMs", "keyId", "signature"],
                 "settle" => &["computerId", "connectionId", "effectId", "issuedAtMs", "keyId", "outcome", "resultHash", "signature"],
                 "offers" if v.get("runId").is_none() => &[], // the list for the start screen
@@ -428,7 +443,7 @@ struct Desk {
 impl Desk {
     fn new() -> Self {
         let book = Book {
-            calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, granted: false, consumed: None, yes: true,
+            calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, slept: false, granted: false, consumed: None, yes: true,
             place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
             op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0, code: None, changed: 0,
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
@@ -1250,6 +1265,29 @@ fn a_lost_reply_to_the_code_closes_the_key_and_the_code_goes_with_it() {
         d.server.fault("enroll", Status(409));
         assert!(d.connect(Some(&digits(7))).await.is_err());
         assert!(stored(&d).is_none());
+    });
+}
+
+/// BIL-03: the text is the platform's `decisionClientStatement`, byte for byte.
+#[test]
+fn a_decision_made_here_is_signed_with_the_enrolled_key_under_its_own_domain() {
+    run(|| async {
+        let d = Desk::new();
+        let me = d.state.identity(&d.store, &owner(), &*d.server).await.unwrap();
+        let hash = format!("v1:{}", "a".repeat(64));
+        let proof = me.decision_client("ap_1", &hash, 1_766_361_600_000).unwrap();
+        let text = format!(r#"["braavo.decision-client",1,"ES256","decide","{}","{}","ap_1","{hash}","APPROVED","desktop","{}","{}",1766361600000]"#, me.owner.tenant_id, me.owner.user_id, me.computer_id, me.key_id);
+        let public = lock(&d.server.book).enrolled.clone().unwrap().2;
+        let public: Vec<u8> = (0..public.len()).step_by(2).map(|i| u8::from_str_radix(&public[i..i + 2], 16).unwrap()).collect();
+        let signature = URL_SAFE_NO_PAD.decode(proof["signature"].as_str().unwrap()).unwrap();
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, &public).verify(text.as_bytes(), &signature).unwrap();
+        assert_eq!((&proof["channel"], &proof["computerId"], &proof["keyId"]), (&json!("desktop"), &json!(me.computer_id), &json!(me.key_id)));
+        assert_eq!(proof.as_object().unwrap().len(), 5);
+        // The same key the next time, and never beside a step that is in progress.
+        assert_eq!(d.state.identity(&d.store, &owner(), &*d.server).await.unwrap().key_id, me.key_id);
+        assert_eq!(d.server.count("enroll"), 1);
+        let _turn = d.state.busy.try_lock().unwrap();
+        assert!(d.state.identity(&d.store, &owner(), &*d.server).await.is_err());
     });
 }
 

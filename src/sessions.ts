@@ -133,6 +133,13 @@ export function sessionNamespace(apiUrl: string, accessToken?: string): string |
     return namespaceFromIdentity(apiUrl, claims.userId, claims.tenantId);
   } catch { return null; }
 }
+/** The two ids of that label. Like it no proof: the server answers only for the token's own person. */
+export function sessionUser(apiUrl: string, accessToken?: string): { tenantId: string; userId: string } | null {
+  const label = sessionNamespace(apiUrl, accessToken)?.slice("bv.sessions.v2:".length);
+  if (!label) return null;
+  const [, tenantId, userId] = JSON.parse(decodeURIComponent(label)) as string[];
+  return { tenantId, userId };
+}
 type HistoryConfig = { apiUrl: string; token?: string };
 const verifiedOwners = new WeakMap<HistoryConfig, { apiUrl: string; token: string; key: string; email?: string }>();
 export function rememberHistoryIdentity(cfg: HistoryConfig, authenticatedReply: { user?: { id?: string }; tenant?: { id?: string } }, email?: unknown): boolean {

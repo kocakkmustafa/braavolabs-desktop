@@ -568,12 +568,14 @@ export interface CascadeParams {
   budgetUsdCap?: number;
   /** EK1-04 c (flag OFF): a server-issued chat conversation id. */
   conversationId?: string;
+  /** MAL-01 (flag OFF): the company whose budget the call counts against. */
+  companyId?: string;
 }
 
 /**
- * POST /research/cascade — SYNCHRONOUS. Deliberately sends NO companyId: the
- * endpoint is a direct tenant-scoped prompt cascade (tenant derived from JWT),
- * unlike /research/compare which is company-scoped and 404s on a foreign id.
+ * POST /research/cascade — SYNCHRONOUS. A direct tenant-scoped prompt cascade
+ * (tenant derived from JWT). Sends a companyId only when the person named one
+ * (MAL-01, flag OFF): with a company budget the server must know the company.
  */
 export async function cascade(
   cfg: Config,
@@ -585,6 +587,7 @@ export async function cascade(
   if (p.secondOpinion !== undefined) body.secondOpinion = p.secondOpinion;
   if (p.budgetUsdCap !== undefined) body.budgetUsdCap = p.budgetUsdCap;
   if (p.conversationId !== undefined) body.conversationId = p.conversationId;
+  if (p.companyId !== undefined) body.companyId = p.companyId;
   return withinRequestBudget(signal => apiFetch("/research/cascade", { method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), o);
 }
 

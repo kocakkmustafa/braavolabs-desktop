@@ -45,6 +45,44 @@ export const BROWSER_PREFIXES: readonly string[] = [
   "company.thebrowser.", "com.operasoftware.", "com.vivaldi.", "org.chromium.", "app.zen-browser.",
 ];
 
+/** Windows and Linux have no bundle ids: native names a program "win.<file>.<hash>" or "linux.<file>.<hash>".
+ * Programs that are never controlled, by that file name without ".exe". Mirrored from computer_platform.rs. */
+export const BLOCKED_PROGRAMS: readonly string[] = [
+  "applicationframehost", "cmd", "conhost", "consent", "control", "credentialuibroker", "dllhost", "explorer", "lockapp", "logonui", "mmc",
+  "msconfig", "mshta", "msiexec", "openconsole", "powershell", "powershell_ise", "pwsh", "regedit", "rundll32", "searchhost", "securityhealthsystray",
+  "shellexperiencehost", "startmenuexperiencehost", "systemsettings", "taskmgr", "windowsterminal", "wscript", "cscript", "wt", "bash", "wsl", "java",
+  "javaw", "node", "mintty", "git-bash", "conemu", "conemu64", "cmder", "putty", "kitty_portable", "mobaxterm", "securecrt", "ttermpro", "nu",
+  "ubuntu", "debian", "regedt32", "mstsc", "vmconnect", "anydesk", "teamviewer", "rustdesk", "autohotkey", "autohotkey64", "autohotkey32",
+  "autohotkeyu64", "procexp", "procexp64", "processhacker", "systeminformer", "rofi", "dmenu", "krunner", "xfce4-appfinder", "lxpolkit", "busybox",
+  "remmina", "sh", "zsh", "fish", "dash", "xterm", "urxvt", "konsole", "gnome-terminal", "gnome-terminal-server", "ptyxis", "kgx", "gnome-console",
+  "xfce4-terminal", "mate-terminal", "lxterminal", "qterminal", "terminator", "tilix", "guake", "yakuake", "foot", "st", "gnome-control-center",
+  "gnome-shell", "plasmashell", "kwin_x11", "gnome-software", "plasma-discover", "synaptic", "seahorse", "kwalletmanager", "gnome-system-monitor",
+  "plasma-systemmonitor", "gnome-disks", "gparted", "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "pinentry",
+  "pinentry-gtk-2", "pinentry-qt", "pinentry-gnome3", "gcr-prompter", "gjs", "gjs-console", "perl", "ruby", "alacritty", "kitty", "wezterm",
+  "wezterm-gui", "ghostty", "hyper", "warp", "tabby", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keepassxc", "keeper",
+  "keeperpasswordmanager", "nordpass", "enpass", "roboform", "protonpass", "proton_pass", "yubioath-desktop", "authenticator", "braavolabs",
+  "braavolabs-desktop", "electron", "dotnet", "mono", "wine", "wine-preloader", "wine64", "wine64-preloader", "ssh", "sshd", "xpra", "sudo", "su",
+  "pkexec", "tmux", "screen",
+];
+export const BROWSER_PROGRAMS: readonly string[] = [
+  "chrome", "google-chrome", "chromium", "chromium-browser", "firefox", "firefox-bin", "firefox-esr", "msedge", "microsoft-edge", "iexplore", "brave",
+  "brave-browser", "opera", "vivaldi", "vivaldi-bin", "zen", "zen-bin", "librewolf", "waterfox", "tor", "epiphany", "falkon", "arc", "browser",
+  "yandex-browser", "duckduckgo", "floorp", "mullvadbrowser", "mullvad-browser", "seamonkey", "palemoon", "maxthon", "thorium", "thorium-browser",
+];
+
+/** Families whose names carry a version or a letter behind them ("python3.13t"). */
+export const BLOCKED_FAMILIES: readonly string[] = ["python", "qemu-", "ld-linux", "ld-musl"];
+
+/** "browser", "blocked", or null for a program that may be asked for. The version at the end of a name does not hide it. */
+function programKind(id: string): "browser" | "blocked" | null {
+  const file = /^(?:win|linux)\.(.+)$/.exec(id.toLowerCase())?.[1];
+  if (!file) return null;
+  const name = file.replace(/\.[^.]*$/, "").replace(/\.exe$/, "");
+  const names = [name, name.replace(/[\d.-]+$/, "")];
+  if (names.some(n => BROWSER_PROGRAMS.includes(n))) return "browser";
+  return names.some(n => BLOCKED_PROGRAMS.includes(n)) || BLOCKED_FAMILIES.some(f => name.startsWith(f)) ? "blocked" : null;
+}
+
 /** Finance and identity apps by name or bundle id (English and Turkish words). */
 export const FINANCE_IDENTITY = /bank|banka|wallet|cüzdan|cuzdan|crypto|kripto|coin|paypal|revolut|\bwise\b|ledger|trezor|exodus|kraken|robinhood|broker|borsa|trading|e-?devlet|\bgov\b|devlet|identity|kimlik|passport|pasaport|authenticator/i;
 
@@ -57,8 +95,9 @@ export interface TargetApp { bundleId: string; name?: string }
 export function blockedReason(app: TargetApp | undefined): string | null {
   if (!app?.bundleId) return "computer control needs the target app";
   const id = app.bundleId;
-  if (BLOCKED_APPS.some(b => b.toLowerCase() === id.toLowerCase())) return `${app.name || id} cannot be controlled (system, security or Braavolabs itself)`;
-  if (BROWSER_PREFIXES.some(p => id.startsWith(p))) return "web pages are driven only through the Braavo browser, whose URL policy blocks banking, payment and government sites";
+  const program = programKind(id);
+  if (program === "blocked" || BLOCKED_APPS.some(b => b.toLowerCase() === id.toLowerCase())) return `${app.name || id} cannot be controlled (system, security or Braavolabs itself)`;
+  if (program === "browser" || BROWSER_PREFIXES.some(p => id.startsWith(p))) return "web pages are driven only through the Braavo browser, whose URL policy blocks banking, payment and government sites";
   if (FINANCE_IDENTITY.test(id) || FINANCE_IDENTITY.test(app.name ?? "")) return `${app.name || id} looks like a finance or identity app and cannot be controlled`;
   return null;
 }

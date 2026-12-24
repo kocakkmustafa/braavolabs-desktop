@@ -1,43 +1,69 @@
 # macOS app trial: permission and isolation scope (BRA-457, BIL-04)
 
-The agent tests the app it is building. This page is the scope; `src-tauri/src/trial.rs` is the code.
-Driving the app (screenshots, clicks, typing) stays on the governed `computer_*` path of BIL-02, where
-every effect needs a one-use `EffectPermit`. The trial module only decides what may be launched, with
-what environment, and for how long.
+The agent tests the app it is building. This page is the scope; `src-tauri/src/trial.rs`, `trial/run.rs`
+and `trial/host.rs` are the code, `src/computer-trial.ts` is the screen.
 
-## Permission scope (enforced in `trial.rs`)
-- One `.app` bundle the user names. Absolute path, inside the user's home, not under `~/Library`,
-  `~/Applications`, `~/Public`, no hidden component, no `..`, no symlink on the bundle path, `Contents`,
-  `Contents/MacOS` or the executable (checked again right before the spawn; a swap between that
-  check and the exec is narrowed, not closed). Name checks are case-insensitive.
-- Bundle id must be valid and pass the existing `computer::blocked_reason` (system and security apps,
-  terminals, browsers, password managers, finance/identity apps, Braavolabs itself are refused).
-- The agent supplies no arguments and no environment. The launch runs the bundle's own executable
-  (read from Info.plist). The bundle itself is built by the agent, so its code is the agent's code:
-  the bundle id and blocked-app rules bind the declared identity and what is launched, not what
-  that code then does (it can start other programs). Treat the trial app as agent-authored code.
-- One run at a time (the slot is held until the process is really gone), at most 10 minutes: a
-  watchdog kills the whole process group at the limit; stop or drop kills the group too.
-  If Braavolabs itself crashes, the run dir and process are not cleaned up (the watchdog dies with it).
+Starting the app is the user's own act: they choose it in a native file dialog and confirm it in a native
+question. The page can only ask for that. The agent cannot start an app, and there is no "launch" effect
+that the platform signs. Driving the app (screenshots, clicks, typing) stays on the governed
+`computer_*` path, with the approvals that path has for every app.
 
-## Isolation scope (enforced)
-- Empty environment: no inherited tokens, `PATH` tools or `HOME`. Only `HOME`/`CFFIXED_USER_HOME`/`TMPDIR`
-  pointing into a private 0700 directory, `PATH=/usr/bin:/bin`, and an allow-listed `LANG`.
-- The private directory is removed when the run ends normally; the app can still reach the real user
-  home via the system account database, cfprefsd preferences, the pasteboard and session services.
+## Switches (all off)
+- `BRAAVO_BIL04_TRIAL=1` when the app is built. This is the barrier: without it every start is refused.
+- `bv.flags.appTrial` shows the screen in the computer-control pane. It protects nothing.
+- The network setting of the user, see below.
+
+## What may be started
+- One `.app` below `~/Developer`: no hidden folder, no `..`, no symbolic link on the way to the bundle, its
+  `Info.plist` or its executable. Checked again right before the start; a swap between that check and the
+  start is narrowed, not closed.
+- A valid bundle id that passes `computer::blocked_reason` (system and security apps, terminals, browsers,
+  password managers, finance and identity apps and Braavolabs itself are refused). The id is what the app
+  says of itself, so an app that is already open under the same id must be closed first. While another copy
+  with that id is open, the trial does not allow it to be driven; a tick the user set themselves still counts.
+- One run at a time, at most 10 minutes. It belongs to the control session: Stop, a sign-out or a new
+  session ends it, a takeover does not. The end kills the process group and then removes the private folders.
+- The app may be driven while it runs. It is not added to the user's own list of allowed apps.
+- An app that was tried once is never opened by Braavolabs afterwards, also not when the user ticked it: an
+  action brings only an open process of it to the front and otherwise fails. Its id is kept in `app-trial.json`;
+  without that entry the app is not started. A build without the switch does not read the file.
+
+## What is isolated (enforced, with tests on a real bundle)
+- Environment: nothing is inherited. `HOME`, `TMPDIR` and the temporary and cache folders of macOS lead into
+  private folders (0700) that are removed at the end; those of a killed Braavolabs at the next app start.
+- Files: it reads no contents below the home folder, `/Users`, `/Volumes`, `/Network` and the shared
+  temporary folders, apart from its own bundle, and writes only into its private folders.
+- Network: closed. The user can open it for the next start; turning it on is a native question.
+- Local sockets (Docker, an ssh agent): closed, also with the network open. While it is open, only the
+  sockets the app makes itself work, and the one through which macOS looks up names.
+- Other processes, Braavolabs too: it can send them no signal that ends or stops them, change no priority and learn nothing about their
+  arguments, environment, open files or folders.
+- Programs: it starts no second program. It can replace itself with another one, which stays in the same sandbox.
+- macOS permissions: it answers for itself, so it does not use the Screen Recording and Accessibility
+  permission of Braavolabs. Where macOS cannot do that, the app is not started.
+
+## Set in the profile, not covered by a test in this repository
+launchd refuses a caller in a sandbox, so it sends no signals for the app either (tried by hand).
+Helpers that macOS runs outside the profile: XPC services, also one inside the bundle, and the system's
+background downloads. So a web view stays empty in a trial, also with the network on. (Looked at once by hand
+with a small AppKit program: without these two rules a background download got out with the network closed.)
+Clipboard, keychain, opening things through the system, Apple Events to other apps, and the user's own
+settings (`cfprefsd`).
 
 ## Not isolated (stated, not claimed)
-- Network: an unsigned child has no sandbox profile here; the app can reach the network.
-- The user's files: a native app can still use absolute paths. `HOME` is private, the filesystem is not.
-- Keychain, other apps' Apple Events, and Accessibility/Screen Recording grants stay with the OS and Braavolabs.
+- Names, sizes and dates of the user's files can be seen, not what is in them.
+- Files outside the folders above can be read: the system, `/Applications`, `/Library`, `/opt`.
+- With the network open it also reaches programs on this Mac that listen on a network port (`localhost`).
+- Which apps are open can be seen through the window system and Launch Services.
+- A program of macOS that takes the app's place brings rights of its own. The known way through one of them
+  (`pgrep`, which asks `sysmond` for the arguments of all processes) is closed; others were not all tried.
+- That another process exists, its signing identity and its priority can be seen. SIGIO, which macOS ignores
+  unless a program asks for it, can still be sent.
+- The app cannot change its own priority.
+- Other system services can still be reached, and there is no limit on memory or processor time.
+- An app that needs a helper process, its own keychain entry or stored settings may not work in a trial.
+- Quitting Braavolabs ends the trial. If Braavolabs is killed or crashes, the app keeps running until the user closes it: the watching thread died with it.
+- `sandbox-exec` is marked as deprecated by Apple. If a macOS stops accepting the profile, nothing starts.
 
-## Not wired yet
-The launch is not exposed as a command. It must be armed through `EffectPermit`, whose trusted
-signed-spend verifier is not installed (BIL-02 remaining gap), so nothing in the webview can start a trial.
-
-## Device stage (separate, for the founder, not done here)
-1. Run the desktop app on the Mac and start a trial on a real build of a Yula Lab app; confirm the app
-   starts, appears in the governed window checks and is killed at the end.
-2. Confirm Screen Recording and Accessibility grants for the desktop app in System Settings.
-3. Decide whether a network sandbox (App Sandbox / `sandbox-exec` profile) is required for the trial.
-4. Decide whether trial apps outside `~/Developer` (e.g. downloaded builds) are acceptable.
+## Device stage (not done here)
+Start a real build of an app on a Mac, drive it, and look at the screen in light, dark and right-to-left.

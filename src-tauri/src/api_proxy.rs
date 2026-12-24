@@ -1376,11 +1376,19 @@ impl ApiState {
 /// other call. `None` = no answer. A 204 has a null body; so does an unreadable one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
+    native_call(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit).await
+}
+
+/// One request of the native process itself to `route` below the API base, in the name of the
+/// signed-in person. The same rules as [`executor_call`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
     let method = Method::from_bytes(method.as_bytes()).ok()?;
-    let url = resolve_url(&session.base, &format!("{EXECUTOR}{path}")).ok()?;
+    let url = resolve_url(&session.base, route).ok()?;
     let norm = normalized_api_path(&session.base, &url);
     let p = Prepared { pairing_id: None, dir: dir.to_owned(), base: session.base.clone(), url, method, norm, epoch: session.epoch };
-    let out = || Outgoing { pairing: None, caller: None, method: p.method.clone(), url: p.url.clone(), body, sse: false, timeout: limit };
+    // The gate knows the routes that want no proof, `/executor/v1` among them.
+    let out = || Outgoing { pairing: None, caller: Some(backend), method: p.method.clone(), url: p.url.clone(), body, sse: false, timeout: limit };
     let before = Masker::snapshot(dir, backend).ok()?;
     let access = gate::credential_for_send(state, &p, backend, Which::Access).ok()??;
     let mut resp = gate::send(state, dir, out(), Some(&access), None).await.ok()?;
@@ -1420,6 +1428,11 @@ pub(crate) async fn executor_deposit(state: &ApiState, dir: &Path, backend: &dyn
 
 pub(crate) async fn executor_revoke(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, approval: &str) -> bool {
     owner::enroll::revoke(state, dir, backend, session, approval).await
+}
+
+/// BIL-03: ask this owner session's one verified phone for a site permission. `Err(true)`: nothing was sent.
+pub(crate) async fn site_ask_phone(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, session: &NativeSession, question: Value) -> Result<Value, bool> {
+    owner::enroll::ask_site(state, dir, backend, session, question).await
 }
 
 /// A freshness fence, never a role, bearer or authorization grant.
@@ -1866,6 +1879,7 @@ pub async fn api_stream(
 #[cfg(test)]
 mod tests {
     mod executor;
+    mod site;
     pub(super) mod owner_transport;
     use super::*;
 
@@ -4068,8 +4082,8 @@ mod exposure_audit {
             never += text.matches("caller:None").count();
         }
         assert_eq!((named, asked, signed), (1, 1, 1));
-        // The webview's requests and the paired review; a native executor call and the refresh.
-        assert_eq!((may, never), (2, 2));
+        // The webview's requests, the native process's own and the paired review; the refresh.
+        assert_eq!((may, never), (3, 1));
         let prod = production(include_str!("api_proxy.rs"));
         let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
         let (rs, re) = block(&lines, "pub struct ApiRequest {", "}");

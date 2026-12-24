@@ -55,7 +55,7 @@ struct Rig {
 
 struct Check<'a>(&'a (dyn Fn() -> bool + Sync));
 impl ServerCheck for Check<'_> {
-    async fn allowed(&self, _: &Target) -> bool {
+    async fn allowed(&self, _: &Target, _: Use) -> bool {
         (self.0)()
     }
 }
@@ -104,6 +104,14 @@ impl Rig {
     }
 
     async fn read(&self, check: &(dyn Fn() -> bool + Sync), target: &Target) -> Result<String, String> {
+        self.used(Check(check), target, Use::Read).await.map(Option::unwrap)
+    }
+
+    async fn look(&self, check: &(dyn Fn() -> bool + Sync), target: &Target) -> Result<Option<String>, String> {
+        self.used(Check(check), target, Use::Look).await
+    }
+
+    async fn used<C: ServerCheck>(&self, check: C, target: &Target, how: Use) -> Result<Option<String>, String> {
         let audit = |outcome: &str, summary: &str| {
             if self.broken.lock().unwrap().contains(&outcome) {
                 return Err("disk full".to_string());
@@ -112,7 +120,11 @@ impl Rig {
             Ok(())
         };
         let now = || *self.clock.lock().unwrap();
-        read_page(&Deps { browser: &self.browser, revocations: &self.store(), check: Check(check), audit: &audit, now: &now }, target).await
+        let deps = Deps { browser: &self.browser, revocations: &self.store(), check, audit: &audit, now: &now };
+        match how {
+            Use::Read => read_page(&deps, target).await.map(Some),
+            Use::Look => look(&deps, target).await,
+        }
     }
 
     fn outcomes(&self) -> Vec<String> {
@@ -246,9 +258,10 @@ fn a_server_no_and_an_expired_permission_never_touch_the_page() {
         assert!(rig.read(&|| true, &target(|_| {})).await.is_err());
         assert!(rig.untouched());
         assert_eq!(rig.outcomes(), ["server-denied", "expired", "expired", "expired"]);
-        // The check this build ships with allows nothing.
-        assert!(!NoServerCheck.allowed(&target(|_| {})).await);
-        const { assert!(!ENABLED) };
+        // An ordinary build has the commands off.
+        if option_env!("BRAAVO_SITE_READ").is_none() {
+            const { assert!(!ENABLED || option_env!("BRAAVO_SITE_READ").is_some()) };
+        }
     });
 }
 
@@ -335,10 +348,31 @@ fn the_document_id_is_given_only_for_the_wanted_origin() {
 }
 
 #[test]
+fn the_document_id_needs_the_permission_and_leaves_a_ledger_line() {
+    let place = |v: &mut Value| v["documentId"] = Value::Null;
+    run(async {
+        let rig = Rig::new(Page::default()).await;
+        assert!(rig.look(&|| false, &target(place)).await.is_err());
+        assert!(rig.look(&|| true, &target(|_| {})).await.is_err(), "a target that already names a document");
+        rig.store().add(&actor("d2")).unwrap();
+        assert!(rig.look(&|| true, &target(|v| { place(v); v["decisionId"] = json!("d2"); })).await.is_err());
+        assert!(rig.untouched());
+        assert_eq!(rig.outcomes(), ["server-denied", "revoked-local"]);
+        assert_eq!(rig.look(&|| true, &target(place)).await, Ok(Some("TOP:L1".into())));
+        assert_eq!(rig.look(&|| true, &target(|v| { place(v); v["origin"] = json!("https://example.com"); })).await, Ok(None));
+        assert_eq!(rig.outcomes()[2..], ["look", "looked", "look", "looked"]);
+        *rig.broken.lock().unwrap() = vec!["look"];
+        rig.seen.lock().unwrap().clear();
+        assert!(rig.look(&|| true, &target(place)).await.is_err() && rig.untouched());
+    });
+}
+
+#[test]
 fn a_malformed_target_is_refused_and_unknown_fields_do_not_parse() {
     run(async {
         let rig = Rig::new(Page::default()).await;
-        let edits: [(&str, Value); 9] = [
+        let edits: [(&str, Value); 11] = [
+            ("documentId", Value::Null), ("grant", json!({ "baseline": "a b", "restriction": "ask", "mode": "ask", "costMicros": 0, "thresholdMicros": 0 })),
             ("decisionId", json!("../x")), ("documentId", json!("")), ("planVersion", json!(0)), ("role", json!("GUEST")), ("actionHash", json!("v1:A")),
             ("toolName", json!("browser.eval")), ("origin", json!("https://app.example.com/")), ("origin", json!("http://app.example.com")), ("origin", json!("https://*.example.com")),
         ];
@@ -434,3 +468,6 @@ fn a_ledger_line_that_cannot_be_written_is_reported() {
     crate::audit_write_line(&log, &entry).unwrap();
     assert_eq!(crate::max_seq_in_log(&crate::read_ledger(&log).unwrap()), 1);
 }
+
+mod live;
+pub(crate) use live::whole_path;

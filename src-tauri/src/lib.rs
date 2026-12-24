@@ -71,8 +71,8 @@ mod pty;
 // (`is_safe_http_url`) the host mirrors from governance.ts. The `#[tauri::command]`
 // wiring (token spend + connection registry + audit) lives below. See browser.rs.
 mod browser;
-// BIL-09: unwired until the server consent route lands; see site_session.rs
-#[allow(dead_code)]
+// BIL-09: a browser for one consented site: its grant and its only way out. Switched off with site_read
+mod site_proxy;
 mod site_session;
 // BIL-03 b: permitted site reads (pinned document, durable revocations); switched off, see site_read.rs
 mod site_read;
@@ -89,13 +89,16 @@ mod computer_dispatch;
 mod computer_executor;
 mod computer_external; // BIL-11: programs outside this app; nothing listens without the switch of the build
 mod computer_focus;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, native_computer))]
 mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
+#[cfg(target_os = "linux")]
+mod computer_atspi; // BIL-10: the focused field of an app on a Linux desktop
+#[cfg(any(test, target_os = "linux"))]
+mod computer_board; // BIL-10: the keys that give a character in the active X11 layout
 mod computer_platform;
-// BRA-457: scope of the macOS app trial (permission + isolation policy, not wired to a command).
-mod trial;
+mod trial; // BIL-04: the app the agent builds, started isolated by the user; nothing starts without the switch of the build
 mod session_menu;
 mod service;
 // BRA-UI-10: "Yayına hazırla" — fixed-argv commit/push and the PR call; see publish.rs.
@@ -107,6 +110,7 @@ mod external;
 
 // ── Secret backend abstraction ───────────────────────────────────────────────
 
+#[cfg(any(target_os = "macos", target_os = "windows"))] // the key stores that take one
 const VAULT_SERVICE: &str = "braavolabs-desktop";
 // The stored-session account names live inside `api_proxy::gate` (YENI-17 r7).
 #[cfg(test)]
@@ -2689,6 +2693,10 @@ struct BrowserSession {
     conn: Option<browser::CdpConnection>,
     /// A dispatch currently holds `conn` OUT (so `conn` is None but a session lives).
     in_flight: Option<tokio::sync::watch::Sender<()>>,
+    /// BIL-09: `process` and `profile` are the site session's own browser; the ordinary one waits in it.
+    site: Option<site_read::session::Site>,
+    /// Rises when site permissions end here. A site browser that was being opened then stays closed.
+    site_ends: u64,
 }
 
 impl BrowserSession {
@@ -2787,17 +2795,21 @@ impl BrowserHostState {
     /// fresh connection.
     fn request_disconnect(&self) -> Result<DisconnectOutcome, String> {
         let mut s = self.0.lock().map_err(|_| "browser state poisoned")?;
-        Ok(Self::disconnect(&mut s))
+        let outcome = Self::disconnect(&mut s);
+        let gone = site_read::session::close(&mut s);
+        drop(s);
+        Ok(if gone.is_some() && outcome == DisconnectOutcome::Nothing { DisconnectOutcome::Dropped } else { outcome })
     }
 
     // Retire the socket, queued opens and process ownership atomically. Stop
     // alone keeps the same login's browser profile available for reconnect.
     fn retire_owner(&self) {
-        let (child, profile) = {
+        let (site, child, profile) = {
             let mut s = self.0.lock().unwrap_or_else(|err| err.into_inner());
             Self::disconnect(&mut s);
-            (s.process.take(), s.profile.take())
+            (site_read::session::close(&mut s), s.process.take(), s.profile.take())
         };
+        drop(site);
         drop(child);
         drop(profile);
     }
@@ -2959,7 +2971,7 @@ impl BrowserHostState {
 
     fn check_target(&self, epoch: u64, url: &str) -> Result<(), String> {
         self.with_live_browser(|s| {
-            if epoch == s.stop_epoch && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
+            if epoch == s.stop_epoch && s.site.is_none() && s.target.as_ref().is_some_and(|(_, issued)| issued == url) {
                 return Ok(());
             }
             Err("invalid browser launch".into())
@@ -2968,7 +2980,7 @@ impl BrowserHostState {
 
     fn current_target(&self, port: u16) -> Result<String, String> {
         self.with_live_browser(|s| {
-            s.target.as_ref().filter(|(issued, _)| *issued == port)
+            s.target.as_ref().filter(|(issued, _)| *issued == port && s.site.is_none())
                 .map(|(_, url)| url.clone()).ok_or_else(|| "no managed page for this port".into())
         })
     }
@@ -2983,23 +2995,13 @@ impl BrowserHostState {
         if epoch != s.stop_epoch {
             return Err("browser launch cancelled".into());
         }
+        if s.site.is_some() {
+            return Err("a site session is open".into());
+        }
         if s.profile.is_none() {
             // Never adopt the old unscoped config profile or reuse a directory
             // after restart. The host owns selection, independent of JWT claims.
-            let parent = root.join("browser-profile");
-            std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
-            let mut builder = tempfile::Builder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(std::fs::Permissions::from_mode(0o700));
-            }
-            let profile = builder.prefix("session-").tempdir_in(parent)
-                .map_err(|_| "cannot create private browser profile")?;
-            if profile.path().to_str().is_none() {
-                return Err("unsupported browser profile path".into());
-            }
-            s.profile = Some(profile);
+            s.profile = Some(private_profile(root, "session-")?);
         }
         let profile = s.profile.as_ref().ok_or("browser profile unavailable")?.path().to_owned();
         let running = match &mut s.process {
@@ -3020,6 +3022,23 @@ impl BrowserHostState {
         }
         Ok((profile, running, s.stop_epoch))
     }
+}
+
+fn private_profile(root: &std::path::Path, prefix: &str) -> Result<tempfile::TempDir, String> {
+    let parent = root.join("browser-profile");
+    std::fs::create_dir_all(&parent).map_err(|_| "cannot create browser profile root")?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let profile = builder.prefix(prefix).tempdir_in(parent)
+        .map_err(|_| "cannot create private browser profile")?;
+    if profile.path().to_str().is_none() {
+        return Err("unsupported browser profile path".into());
+    }
+    Ok(profile)
 }
 
 #[derive(serde::Serialize)]
@@ -3096,6 +3115,14 @@ fn startup_discovery_closes_unresponsive_loopback_on_logout() {
     });
 }
 
+fn spawn_browser(profile: &std::path::Path, more: &[String]) -> Result<std::process::Child, String> {
+    let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
+        .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
+    std::process::Command::new(exe).args(more).args(browser::launch_args(profile))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().map_err(|e| format!("could not start the browser: {e}"))
+}
+
 /// Start or reuse a Chromium-family browser for the current login only.
 /// Return its loopback page-target WebSocket URL for
 /// `browser_connect`. Not gated (it opens a blank page and drives nothing); audited.
@@ -3109,13 +3136,7 @@ async fn browser_launch(
     let epoch = state.stop_epoch()?;
     let ts = ts.unwrap_or(0);
     let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| {
-        let exe = browser::chromium_candidates().into_iter().find(|p| p.exists())
-            .ok_or_else(|| "no Chrome, Chromium, Edge or Brave found; install one to use the Braavo browser".to_string())?;
-        std::process::Command::new(exe).args(browser::launch_args(profile))
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .spawn().map_err(|e| format!("could not start the browser: {e}"))
-    })?;
+    let (profile, running, epoch) = state.launch_profile(&root, epoch, |profile| spawn_browser(profile, &[]))?;
     let ws = discover_launch_target(&state, epoch, &profile).await?;
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "browser.connect", "-", "success", if running { "braavo browser reused" } else { "braavo browser started (own profile)" }, ts);
@@ -5275,6 +5296,9 @@ struct ComputerStatus {
     screen_recording: bool,
     apps: Vec<ComputerApp>,
     allow_apps: Vec<String>,
+    /// BIL-04: in the list only while its trial runs. The page must not send it back as the user's choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trial_app: Option<String>,
     session: Option<computer::SessionView>,
     /// BRA-459: what the driver can do on this OS, judged per OS.
     platform: computer_platform::Report,
@@ -5287,7 +5311,18 @@ fn computer_policy_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn computer_allow(app: &AppHandle) -> Vec<String> {
+    with_trial(computer_allow_stored(app), app.state::<trial::TrialState>().driven())
+}
+
+/// The user's own list.
+fn computer_allow_stored(app: &AppHandle) -> Vec<String> {
     computer::parse_allow(computer_policy_path(app).and_then(|p| fs::read_to_string(p).ok()).as_deref())
+}
+
+/// BIL-04: the user started this app for a trial, so it may be driven, only while it runs.
+fn with_trial(mut allowed: Vec<String>, trial: Option<String>) -> Vec<String> {
+    allowed.extend(trial.filter(|t| !allowed.contains(t)));
+    allowed
 }
 
 /// Permissions, running apps (with why some can never be controlled), the allow list and the session.
@@ -5296,9 +5331,11 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
     let (generation, session) = state.0.lock().map(|slot| {
         (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
     }).unwrap_or_default();
-    let allow_apps = computer_allow(&app);
-    #[cfg(target_os = "macos")]
-    {
+    let (stored, driven) = (computer_allow_stored(&app), app.state::<trial::TrialState>().driven());
+    let trial_app = driven.filter(|t| !stored.contains(t));
+    let allow_apps = with_trial(stored, trial_app.clone());
+    #[cfg(native_computer)]
+    if computer_platform::enabled() {
         let apps = computer::host::running_apps()
             .into_iter()
             .map(|(bundle_id, name)| {
@@ -5306,26 +5343,20 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, session, platform: computer_platform::report(), external_source: true }
+        return ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, trial_app, session, platform: computer_platform::report(), external_source: cfg!(target_os = "macos") };
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, session, platform: computer_platform::report(), external_source: false }
-    }
+    ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, trial_app, session, platform: computer_platform::report(), external_source: false }
 }
 
 /// Ask macOS to list Braavolabs under Accessibility or Screen Recording (its own prompt).
 #[tauri::command]
 fn computer_request_access(kind: String) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(if kind == "screen" { computer::host::request_screen() } else { computer::host::request_accessibility() })
+    #[cfg(native_computer)]
+    if computer_platform::enabled() {
+        return Ok(if kind == "screen" { computer::host::request_screen() } else { computer::host::request_accessibility() });
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = kind;
-        Err(computer_platform::unsupported_message(computer_platform::current_os()))
-    }
+    let _ = kind;
+    Err(computer_platform::unsupported_message(computer_platform::current_os()))
 }
 
 /// BRA-UI-11: the new-version banner's "Download" button. Only https links under the project's own
@@ -5334,6 +5365,16 @@ fn computer_request_access(kind: String) -> Result<bool, String> {
 fn open_release_page(url: String) -> Result<(), String> {
     external::open_in_browser(&url)
 }
+
+// Only macOS has permissions of its own; elsewhere these are the answers for a locked screen.
+#[cfg(target_os = "macos")]
+const NO_CAPTURE: &str = "Screen Recording is not allowed for Braavolabs yet (System Settings → Privacy & Security)";
+#[cfg(target_os = "macos")]
+const NO_INPUT: &str = "Accessibility is not allowed for Braavolabs yet (System Settings → Privacy & Security)";
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const NO_CAPTURE: &str = "the screen is locked or another program holds it; nothing was done";
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const NO_INPUT: &str = NO_CAPTURE;
 
 #[tauri::command]
 fn computer_open_settings(pane: String) -> Result<(), String> {
@@ -5351,10 +5392,13 @@ fn computer_open_settings(pane: String) -> Result<(), String> {
 /// Replace the allow list. Never-controllable apps and malformed ids are dropped.
 #[tauri::command]
 fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, String> {
+    // The page sends back the list it was shown. A trial app is in it for as long as it runs, not for good.
+    let (stored, trial) = (computer_allow_stored(&app), app.state::<trial::TrialState>().bundle_id());
+    let only_trial = |a: &String| trial.as_ref().is_some_and(|t| t.eq_ignore_ascii_case(a)) && !stored.contains(a);
     let clean: Vec<String> = apps
         .into_iter()
         .map(|a| a.trim().to_string())
-        .filter(|a| computer::is_bundle_id(a) && computer::blocked_reason(Some(a), None).is_none())
+        .filter(|a| computer::is_bundle_id(a) && computer::blocked_reason(Some(a), None).is_none() && !only_trial(a))
         .take(100)
         .collect();
     let path = computer_policy_path(&app).ok_or("no home folder")?;
@@ -5367,7 +5411,7 @@ fn computer_set_allow(app: AppHandle, apps: Vec<String>) -> Result<Vec<String>, 
     }
     existing["allowApps"] = serde_json::json!(clean);
     write_owner_only(&path, &serde_json::to_string_pretty(&existing).map_err(|e| e.to_string())?)?;
-    Ok(clean)
+    Ok(with_trial(clean, trial))
 }
 
 fn write_owner_only(path: &Path, text: &str) -> Result<(), String> {
@@ -5498,11 +5542,11 @@ fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: Stat
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComputerInput {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     #[serde(default)]
     supervised: bool,
     /// BIL-07: act without taking the user's focus (see computer_focus.rs). Default off.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     #[serde(default)]
     background: bool,
     op: String,
@@ -5568,7 +5612,7 @@ fn outside_place(state: &ComputerState, kind: &str, detail: &ActionDetail) -> Re
 }
 
 /// The outside program an input is for, its open request, and the picture the input was chosen on.
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 struct Outside {
     source: computer::ExternalSource,
     call: String,
@@ -5586,15 +5630,15 @@ struct ComputerOut {
     points_height: Option<f64>,
     revision: Option<u64>,
     #[serde(skip)]
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(native_computer), allow(dead_code))]
     frame: Option<computer::Preview>,
     /// Window the screenshot showed; kept in the session, not sent to the webview.
     #[serde(skip)]
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only by the macOS path
+    #[cfg_attr(not(native_computer), allow(dead_code))] // read only by the macOS path
     window_id: Option<u32>,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(native_computer, test))]
 impl ComputerState {
     fn in_session<R>(&self, id: &str, f: impl FnOnce(&mut computer::Session) -> R) -> Result<R, String> {
         let mut cur = self.0.lock().map_err(|_| "computer state poisoned")?;
@@ -5878,7 +5922,7 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 
 /// The native action itself, shared by the token path (`computer_dispatch`) and the supervised
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 #[allow(clippy::too_many_arguments)]
 fn native_action(worker_app: &AppHandle, target: String, session_id: String, outside: Option<&Outside>, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
@@ -5909,14 +5953,28 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
                     return Err("preview changed".into());
                 }
+                // Off macOS no permission stands behind an input: the screen can be locked, or show another session.
+                if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err("the screen is locked or in use by another session".into()); }
                 if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && begun.load(SeqCst)))) { return Err("preview changed".into()); }
+                // There the questions above can take seconds, so the time is read once more behind them.
+                if !cfg!(target_os = "macos") && op_owned != "type" { computer_dispatch::in_time(until)?; }
                 Ok(())
             };
+            // What the drivers for Windows and Linux ask last before a key or a scroll; macOS has asked it already.
+            let still = || if cfg!(target_os = "macos") { Ok(()) } else { current() };
             current()?;
             // BIL-07: background mode never raises the app; a guard watches the frontmost app instead.
             let stable_id = state.in_session(&session_id, |s| s.id.clone())?;
             let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
-            if !background && !host::bring_forward(&target) {
+            // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
+            #[cfg(target_os = "macos")]
+            let forward = || Ok::<_, String>(match trial::tried_process(worker_app, &target)? {
+                Some(open) => open.is_some_and(host::bring_forward_pid),
+                None => host::bring_forward(&target),
+            });
+            #[cfg(not(target_os = "macos"))]
+            let forward = || Ok::<_, String>(host::bring_forward(&target));
+            if !background && !forward()? {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
             // Keys go to whatever has the focus, so the approved app must still have it: before the first
@@ -5927,8 +5985,10 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             let in_front = || -> Result<(), String> {
                 if background { return Ok(()); } // computer_focus has its own guard
                 if host::frontmost().map_or(true, |(id, _)| id != target) { return Err(format!("{target} is no longer in front")); }
-                if op_owned == "type" && host::focused_secure().unwrap_or(signed) { return Err("typing into a password field is refused".into()); }
-                if op_owned == "key" && signed && host::focused_secure() == Some(true) { return Err("a key in a password field is refused".into()); }
+                if op_owned == "type" && host::focused_secure().unwrap_or(signed || !cfg!(target_os = "macos")) { return Err("typing into a password field is refused".into()); }
+                // A single character is text too; off macOS a tree often names no field at all.
+                let writes = !cfg!(target_os = "macos") && value.as_deref().and_then(computer_keys::spelling).is_some_and(|v| v.strip_prefix("shift+").unwrap_or(&v).chars().count() == 1);
+                if op_owned == "key" && signed && host::focused_secure().unwrap_or(writes) { return Err("a key in a password field is refused".into()); }
                 Ok(())
             };
             // A signed text, keys or a scroll go only where the person was shown: all of it before the
@@ -5986,6 +6046,19 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 Ok(())
             };
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
+            // An input method (Japanese, Chinese) could change the approved text. The question
+            // waits for the main thread, so everything else is read after it.
+            let no_method = || if signed { computer_keys::no_input_method(worker_app) } else { Ok(()) };
+            let between = computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() });
+            // On Windows and Linux the driver notes the window it sends to, so all of it is asked once
+            // more behind that: a focus that moved in between would be noted as the right one.
+            let first = std::cell::Cell::new(true);
+            let first_again = || -> Result<(), String> {
+                if cfg!(target_os = "macos") || !first.take() { return Ok(()); }
+                no_method()?; exact_place()?; current()?; in_front()?;
+                computer_dispatch::in_time(until)?; // all of that can take seconds
+                Ok(())
+            };
             match op_owned.as_str() {
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
@@ -6046,9 +6119,6 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }
-                    // An input method (Japanese, Chinese) could change the approved text. The question
-                    // waits for the main thread, so everything else is read after it.
-                    let no_method = || if signed { computer_keys::no_input_method(worker_app) } else { Ok(()) };
                     no_method()?;
                     same_picture()?;
                     exact_place()?;
@@ -6056,7 +6126,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     in_front()?;
                     computer_dispatch::in_time(until)?;
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.type_text(value.as_deref().unwrap_or(""), computer_keys::between_parts(|| { no_method()?; current()?; in_front()?; same_place() }))?;
+                    deliver.type_text(value.as_deref().unwrap_or(""), || { first_again()?; between() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
@@ -6069,7 +6139,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                     in_front()?;
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.key(press)?;
+                    // On Windows and Linux the driver asks this again, bound to the window it sends to.
+                    deliver.key(press, || { in_front()?; exact_place()?; still() })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
@@ -6088,7 +6159,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
                     may_begin()?; begun.store(true, SeqCst);
-                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000))?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), || { in_front()?; still()?; if locate()? == (px, py) { Ok(()) } else { Err("target moved".into()) } })?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }
@@ -6099,7 +6170,7 @@ const BEHIND: &str = " in the background";
 
 /// Nobody sees a step in the background happen, so its line is written before it is done. No line, no
 /// step. The outcome is a second line.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
+#[cfg_attr(not(native_computer), allow(dead_code))] // only macOS acts in the background
 fn background_line(app: &AppHandle, gov: &Governance, kind: &str, summary: &str, ts: u64) -> Result<(), String> {
     let saved = gov.0.lock().map(|mut gate| audit_append_saved(app, &mut gate, kind, "-", "started", summary, ts, "").1);
     if matches!(saved, Ok(Ok(()))) { Ok(()) } else { Err(computer_review::NO_LINE.into()) }
@@ -6122,7 +6193,7 @@ async fn computer_dispatch(
 }
 
 /// Everything between a request to act and the act. `begun` is set right before the first input.
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+#[cfg_attr(not(native_computer), allow(unused_variables))]
 async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerState, token: Option<String>, input: ComputerInput, ts: Option<u64>, begun: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<ComputerOut, String> {
     let ts = ts.unwrap_or(0);
     let op = input.op.as_str();
@@ -6149,8 +6220,8 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
             audit_append(&app, &mut gate, kind, "-", outcome, &format!("{summary}{}{note}", if note.is_empty() { "" } else { " · " }), ts);
         }
     };
-    if !cfg!(target_os = "macos") {
-        return Err("computer control is available on macOS for now".into());
+    if !computer_platform::enabled() {
+        return Err(computer_platform::unsupported_message(computer_platform::current_os()));
     }
 
     // 1. Session.
@@ -6177,13 +6248,13 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         audit("denied", "not in the allowed apps");
         return Err(format!("{} is not in the allowed apps (Computer control → Allowed apps)", input.app));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     {
         if kind == "computer.read" && !computer::host::screen_granted() {
-            return Err("Screen Recording is not allowed for Braavolabs yet (System Settings → Privacy & Security)".into());
+            return Err(NO_CAPTURE.into());
         }
         if kind == "computer.interact" && !computer::host::accessibility_granted() {
-            return Err("Accessibility is not allowed for Braavolabs yet (System Settings → Privacy & Security)".into());
+            return Err(NO_INPUT.into());
         }
     }
     // 3. Token, bound exactly as computerActionToGate minted it.
@@ -6198,7 +6269,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         }
     }
     // 4. Act, off the main thread: bring the app forward, re-check, then the event.
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     {
         // The next outside input is compared with this capture, so the host always keeps it.
         let supervised = input.supervised || source.is_some();
@@ -6230,7 +6301,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         return result;
     }
     #[allow(unreachable_code)]
-    Err("computer control is available on macOS for now".into())
+    Err(computer_platform::unsupported_message(computer_platform::current_os()))
 }
 
 // ── BIL-02: supervised native effect ────────────────────────────────────────
@@ -6324,7 +6395,7 @@ impl ComputerState {
         }).map_err(String::from)
     }
 
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
     fn take_effect(&self, input: &EffectInput) -> Result<computer::EffectPermit, String> {
         let mut slot = self.0.lock().map_err(|_| "computer state poisoned")?;
         let live = slot.session.as_ref().is_some_and(|s| !s.manual && s.control_id == input.control_id && s.exhausted().is_none());
@@ -6424,7 +6495,18 @@ impl computer_executor::Port for ExecutorPort {
         let _ = self.app.emit_to(MAIN_WINDOW_LABEL, "computer-picture-sent", ());
     }
     fn place(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
-        computer_review::place(app, op)
+        // Windows and Linux know a focus only for the app in front, so the app the person starts a step for
+        // comes forward before its field is read. macOS reads it where it is.
+        // It waits for that app and for its answer about the field; other work goes on meanwhile.
+        if cfg!(target_os = "macos") {
+            return computer_review::place(app, op);
+        }
+        tokio::task::block_in_place(|| {
+            if op != "scroll" && !computer::host::bring_forward(app) {
+                return Err(computer_review::NO_WINDOW);
+            }
+            computer_review::place(app, op)
+        })
     }
     // Private text: to the main window only, never to the menu bar window or the log.
     fn show(&self, review: &computer_review::Review) -> bool {
@@ -6527,9 +6609,9 @@ fn executor_start(app: &AppHandle, window: &tauri::WebviewWindow, state: &Comput
     // First of all: without a pinned key no secret is read and nothing is sent.
     if computer_dispatch::PINNED.is_empty() { return Err(computer_dispatch::NO_PIN.into()); }
     // Never take an attempt this computer could not carry out.
-    #[cfg(target_os = "macos")]
-    let able = computer::host::accessibility_granted() && computer::host::screen_granted();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(native_computer)]
+    let able = computer_platform::enabled() && computer::host::accessibility_granted() && computer::host::screen_granted();
+    #[cfg(not(native_computer))]
     let able = false;
     if !able { return Err("computer permissions are not granted".into()); }
     if !state.in_control(&control_id) { return Err("computer control changed or expired".into()); }
@@ -6561,7 +6643,7 @@ async fn computer_executor_forget(app: AppHandle, window: tauri::WebviewWindow, 
     // The account is the one signed in when the question was asked: a change since then ends it.
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
-    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "forget_computer")).await { return Ok(None); }
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, native_presentation::FORGET)).await { return Ok(None); }
     let out = executor.forget(computer_dispatch::PINNED, backend.as_ref(), owner, port, &dir).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match &out { Ok(left) => ("success", format!("{left:?}")), Err(e) => ("error", (*e).to_string()) };
@@ -6601,7 +6683,7 @@ async fn computer_executor_connect(app: AppHandle, window: tauri::WebviewWindow,
     let backend = make_backend(&dir);
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
-    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, "connect_computer")).await { return Ok(false); }
+    if !native_confirm(&app, Some(&window), native_presentation::message(&locale, native_presentation::CONNECT)).await { return Ok(false); }
     let out = executor.connect(computer_dispatch::PINNED, backend.as_ref(), owner, port, code.as_deref()).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match out { Ok(()) => ("success", "connected"), Err(e) => ("error", e) };
@@ -6661,8 +6743,8 @@ async fn computer_effect_apply(
             audit_append(&app, &mut gate, "computer.effect", "-", s.outcome, &format!("{}{}{}", line(behind.load(std::sync::atomic::Ordering::SeqCst)), if note.is_empty() { "" } else { " · " }, note), ts);
         }
     };
-    if !cfg!(target_os = "macos") {
-        return Err("computer control is available on macOS for now".into());
+    if !computer_platform::enabled() {
+        return Err(computer_platform::unsupported_message(computer_platform::current_os()));
     }
     // Refusals that need no permit come first: they end it without spending the effect id on disk.
     let refuse = |note: &str, reason: &str| {
@@ -6676,7 +6758,7 @@ async fn computer_effect_apply(
     if !computer_allow(&app).contains(&input.app) {
         return refuse("not in the allowed apps", "app no longer allowed");
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     if !computer::host::accessibility_granted() || !computer::host::screen_granted() {
         return refuse("permissions", "computer permissions are not granted");
     }
@@ -6688,7 +6770,7 @@ async fn computer_effect_apply(
             return Err(e);
         }
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(native_computer)]
     {
         let (target, worker_app, control) = (input.app.clone(), app.clone(), input.control_id.clone());
         let (op, x, y, value) = (input.op.clone(), input.x, input.y, input.value.clone());
@@ -6716,10 +6798,10 @@ async fn computer_effect_apply(
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
         return Ok(s);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(native_computer))]
     let _ = permit;
     #[allow(unreachable_code)]
-    Err("computer control is available on macOS for now".into())
+    Err(computer_platform::unsupported_message(computer_platform::current_os()))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -6728,7 +6810,10 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // A crashed push may have left its auth include (token header) or hooks dir behind: remove them now.
-            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); }
+            if let Ok(dir) = config_dir(app.handle()) { publish::sweep_stale(&dir.join("tmp"), std::time::Duration::ZERO); trial::clean_up(&dir); }
+            // MOB-05: a step never outlives the computer's sleep. Off without a pinned key, like every step.
+            #[cfg(target_os = "macos")]
+            if !computer_dispatch::PINNED.is_empty() { computer_executor::sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone()); }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init()) // S-012 native approval dialog
@@ -6741,8 +6826,10 @@ pub fn run() {
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
         .manage(api.computer.clone())
+        .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
         .manage(pty::PtyHostState::default()) // R6 Lane-B real-PTY session registry
@@ -6789,11 +6876,17 @@ pub fn run() {
             browser_disconnect,
             browser_dispatch,
             browser_launch,
+            site_read::site_read_ask,
+            site_read::site_read_claim,
+            site_read::site_read_decide,
             site_read::site_read_document,
             site_read::site_read_page,
             site_read::site_read_revoke,
             site_read::site_read_revocations,
             site_read::site_read_report,
+            site_read::session::site_session_start,
+            site_read::session::site_session_state,
+            site_read::session::site_session_end,
             computer_status,
             computer_request_access,
             computer_open_settings,
@@ -6820,6 +6913,10 @@ pub fn run() {
             computer_external::computer_external_listen,
             computer_external::computer_external_reply,
             computer_external_step,
+            trial::app_trial_status,
+            trial::app_trial_network,
+            trial::app_trial_start,
+            trial::app_trial_stop,
             git_changed_files,
             hunks::git_hunks,
             hunks::git_stage_hunk,
@@ -6855,10 +6952,17 @@ pub fn run() {
             if let tauri::RunEvent::MenuEvent(ref menu) = event {
                 session_menu::dispatch(app_handle, &menu.id().0);
             }
+            // The quit command of macOS ends the app without an exit request.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<BrowserHostState>() {
+                    site_read::session::end_all(&state);
+                }
+            }
             // App-shutdown hook: kill any live PTY sessions so a vendor CLI child
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
-            // ExitRequested fires when the last window closes / quit is requested.
-            if let tauri::RunEvent::ExitRequested { .. } = event {
+            // Runs once for each of the two events; all of it can run twice.
+            if app_ends(&event) {
+                if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.close(); }
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();
                 }
@@ -6874,6 +6978,35 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// The app is about to end. ExitRequested comes when the last window closes or the app itself asks to
+/// quit. Quit in the menu of macOS, Cmd+Q, Quit in the Dock and logging out send only Exit.
+fn app_ends(event: &tauri::RunEvent) -> bool {
+    matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit)
+}
+
+#[cfg(test)]
+mod app_end_tests {
+    #[test]
+    fn quit_from_the_menu_cleans_up_too() {
+        assert!(super::app_ends(&tauri::RunEvent::Exit));
+        assert!(!super::app_ends(&tauri::RunEvent::Ready));
+        assert!(!super::app_ends(&tauri::RunEvent::MainEventsCleared));
+    }
+
+    #[test]
+    fn the_clean_up_can_run_twice() {
+        let browser = super::BrowserHostState::default();
+        browser.retire_owner();
+        browser.retire_owner();
+        let terminals = super::pty::PtyHostState::default();
+        terminals.kill_all();
+        terminals.kill_all();
+        let streams = super::daemon::DaemonStreams::default();
+        let _open = streams.register("one").unwrap();
+        assert_eq!((streams.cancel_all(), streams.cancel_all()), (1, 0));
+    }
 }
 
 #[cfg(test)]

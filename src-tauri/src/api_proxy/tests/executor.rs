@@ -216,6 +216,31 @@ fn every_covered_request_of_an_enrolled_app_carries_its_own_proof() {
     assert_eq!((app.reads(), app.be.inner.store.lock().unwrap().keys().filter(|k| k.starts_with("executor.key.")).count()), (2, 1));
 }
 
+/// BIL-03: a decision of this process is a changing request like any other. An executor request proves
+/// itself with its own signature.
+#[test]
+fn a_native_decision_carries_a_proof_and_an_executor_request_none() {
+    for on in [false, true] {
+        let app = App::new(on, |_| json("{}"));
+        let key = app.enroll();
+        let (_, session) = native_session(&app.state, &app.dir, &app.be).unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        app.be.reads.store(0, SeqCst);
+        run(async {
+            let body = value!({ "n": 1, "a": "x" });
+            assert_eq!(native_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/approvals/ap_1/decide", Some(&body), limit).await.unwrap().0, 200);
+            assert_eq!(executor_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/claim", Some(&body), limit).await.unwrap().0, 200);
+        });
+        let hits = app.server.hits();
+        assert!(hits.len() == 2 && proof(&hits[1]).is_none());
+        if on {
+            checked(&hits[0], &key, "POST /approvals/ap_1/decide", SMALL);
+        } else {
+            assert!(proof(&hits[0]).is_none() && app.reads() == 0);
+        }
+    }
+}
+
 #[test]
 fn the_retry_after_a_renewed_login_is_a_new_attempt_and_a_refusal_is_final() {
     let fresh = access("user_1", "tenant_1", "second");

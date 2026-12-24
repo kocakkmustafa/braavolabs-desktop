@@ -32,7 +32,7 @@ serde_json = "1"
 # await (see native_confirm); plus the async I/O the R6 Lane-C CDP browser host
 # drives (net = the TcpStream under tokio-tungstenite + the DevTools /json fetch,
 # io-util = read/write, rt = the smoke test's single-thread runtime).
-tokio = { version = "1", features = ["sync", "time", "net", "io-util", "rt"] }
+tokio = { version = "1", features = ["sync", "time", "net", "io-util", "rt", "rt-multi-thread"] }
 # R6 Lane-B real-PTY host: a genuine pseudo-terminal for governed, interactive
 # vendor-CLI sessions (claude/codex) inside the app. Cross-platform (openpty on
 # unix, ConPTY on Windows) so the one host path serves every shipping target.
@@ -80,6 +80,22 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 core-graphics = { version = "0.25", features = ["highsierra", "elcapitan"] }
 core-foundation = "0.10"
+
+# BIL-10: the Windows driver of computer control (capture, input, UI Automation). Already locked by tauri.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Ole",
+    "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging",
+] }
+
+# BIL-10: the Linux (X11) driver of computer control. x11rb speaks the X protocol itself, without C code and
+# without Xlib's process-wide error handler, which would end the app when a window closes at the wrong moment.
+# gio (D-Bus, for the accessibility tree) and gdk (names of keys) are already locked by tauri.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["composite", "randr", "res", "screensaver", "xkb", "xtest"] }
+gio = "0.18"
+gdk = "0.18"
 
 [profile.release]
 panic = "abort"

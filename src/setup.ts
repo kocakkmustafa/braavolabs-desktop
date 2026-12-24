@@ -6,6 +6,8 @@
  * microphone, what the webview reports. A key value is only ever handed to the existing key vault.
  */
 
+import { isMacHost } from "./computer-words";
+
 export const SETUP_FLAG_KEY = "bv.flags.setup";
 export const SETUP_DONE_KEY = "bv.prefs.setupDone";
 
@@ -29,7 +31,7 @@ export function markSetupDone(storage?: Storage2): boolean {
 // ── steps ───────────────────────────────────────────────────────────────────
 export type StepId = "permissions" | "key" | "ready";
 
-/** Permissions only where the host can report them (macOS); the key step only while no key is stored. */
+/** Permissions only where the system asks for them (macOS); the key step only while no key is stored. */
 export function planSteps(opts: { supported: boolean; hasKey: boolean }): StepId[] {
   return [...(opts.supported ? ["permissions" as const] : []), ...(opts.hasKey ? [] : ["key" as const]), "ready"];
 }
@@ -41,20 +43,23 @@ export const PERM_IDS: readonly PermId[] = ["screen", "accessibility", "micropho
 export type PermState = "granted" | "needed" | "pending" | "notGranted" | "later";
 export type MicReport = "granted" | "denied" | "prompt" | "unknown";
 
-export interface HostStatus { supported: boolean; accessibility: boolean; screenRecording: boolean }
+export interface HostStatus { supported: boolean; accessibility: boolean; screenRecording: boolean; /** Not macOS: this system has no such permissions, the two answers above mean nothing. */ noPermissions?: true }
 export interface PermRow { id: PermId; state: PermState }
+
+/** Whether there is anything to allow here. */
+export const hasPermissions = (host: HostStatus | null): boolean => !!host?.supported && !host.noPermissions;
 
 /** Reads a host status of unknown shape; anything off-contract is null. */
 export function readHostStatus(raw: unknown): HostStatus | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.supported !== "boolean") return null;
-  return { supported: r.supported, accessibility: r.accessibility === true, screenRecording: r.screenRecording === true };
+  return { supported: r.supported, accessibility: r.accessibility === true, screenRecording: r.screenRecording === true, ...(isMacHost(r.platform && typeof r.platform === "object" ? r.platform : undefined) ? {} : { noPermissions: true as const }) };
 }
 
 /** The three rows from real reports. `asked` = rows the user pressed "Allow" on; `later` = rows postponed. */
 export function mapPermissions(host: HostStatus, mic: MicReport, asked: ReadonlySet<PermId>, later: ReadonlySet<PermId>): PermRow[] {
-  if (!host.supported) return [];
+  if (!hasPermissions(host)) return [];
   const granted: Record<PermId, boolean> = { screen: host.screenRecording, accessibility: host.accessibility, microphone: mic === "granted" };
   return PERM_IDS.map(id => {
     if (granted[id]) return { id, state: "granted" as const };
@@ -100,12 +105,13 @@ export interface SummaryRow { id: "permissions" | "key"; tone: SummaryTone; text
 
 /** One line of the summary per planned/known step; the words come from the catalogue through `t`. */
 export function summarize(opts: {
-  supported: boolean | null; rows: readonly PermRow[];
+  supported: boolean | null; noPermissions?: boolean; rows: readonly PermRow[];
   /** Known provider, null for an empty list, undefined for an unknown result. */
   keyProvider: string | null | undefined;
 }, t: (key: string, vars?: Record<string, string | number>) => string): SummaryRow[] {
   const out: SummaryRow[] = [];
-  if (opts.supported === null || (opts.supported && opts.rows.length === 0)) {
+  if (opts.supported && opts.noPermissions) { /* nothing to allow here */ }
+  else if (opts.supported === null || (opts.supported && opts.rows.length === 0)) {
     out.push({ id: "permissions", tone: "wait", text: t("common.unknown") });
   } else if (!opts.supported) out.push({ id: "permissions", tone: "wait", text: t("setup.sum.macOnly") });
   else {
