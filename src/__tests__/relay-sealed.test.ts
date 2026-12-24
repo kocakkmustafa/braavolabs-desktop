@@ -45,6 +45,7 @@ class Relay {
   registered: any[] = [];
   sealing = true;
   peersStatus = 200;
+  failEvents = 0;
   onEvent: ((e: any) => void) | undefined;
   private readers = new Set<(chunk: string) => void>();
   constructor(readonly hostKid: string) {}
@@ -57,6 +58,7 @@ class Relay {
       return json(201, { sessionId: this.sessionId, ...(this.sealing ? { sealed: true } : {}) });
     }
     if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones });
+    if (at.pathname.endsWith("/events") && this.failEvents > 0) { this.failEvents--; return json(503, { error: "busy" }); }
     if (at.pathname.endsWith("/events")) { this.push(JSON.parse(init.body)); return json(202, { success: true }); }
     if (at.pathname.endsWith("/commands") && !init.method?.match(/POST/)) {
       expect(at.searchParams.get("include")).toBe("sealed");
@@ -194,6 +196,18 @@ describe("a sealed session of the desktop", () => {
     await phoneOn(relay, phone, host).read();
     await bridge.emitAgentTurn("not for this phone");
     expect(relay.events.filter(e => e.type === "sealed-key").every(e => e.wraps.length === 0)).toBe(true);
+  });
+
+  it("Stop arrives while the first key frame cannot be posted, and after the computer's key was refused", async () => {
+    relay.failEvents = 1;
+    await bridge.start({ surface: "desktop" });
+    relay.command({ type: "kill" });
+    await wait(() => handlers.onKill.mock.calls.length === 1);
+    expect(relay.events).toEqual([]);
+    await wait(() => relay.events.some(e => e.type === "sealed-key"));
+    relay.peersStatus = 409;
+    relay.command({ type: "reject", actionId: "act-1" });
+    await wait(() => handlers.onReject.mock.calls.length === 1);
   });
 
   it("a server without sealing gets nothing and the start fails", async () => {
