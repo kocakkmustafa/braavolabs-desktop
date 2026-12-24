@@ -50,12 +50,16 @@ export class DesktopPhones {
   private save(rows: PhoneRow[]) { this.store.setItem(this.at, JSON.stringify(rows)); this.changed(); }
   allowed(kid: string): string | undefined { return this.list().find(r => r.kid === kid && r.state === "allowed")?.publicKey; }
   /** A new key of a known phone asks again; the allowed key stays as it was. */
-  ask(peer: SealedPeer): void {
+  ask(peer: SealedPeer, live: ReadonlySet<string> = new Set()): void {
     if (!isPhoneKid(peer.kid)) return;
     const rows = this.list();
     if (rows.some(r => r.kid === peer.kid && r.publicKey === peer.publicKey)) return;
-    // The oldest question goes first, then the oldest phone: every new sign-in of a phone is a new entry, and a dropped one asks again.
-    while (rows.length >= MAX_ROWS) rows.splice(Math.max(0, rows.findIndex(r => r.state === "asking")), 1);
+    // The oldest question goes first, then the oldest phone, never one that is in use (the server names at most eight):
+    // every new sign-in of a phone is a new entry, and a dropped one asks again.
+    while (rows.length >= MAX_ROWS) {
+      const question = rows.findIndex(r => r.state === "asking" && !live.has(r.kid));
+      rows.splice(Math.max(0, question >= 0 ? question : rows.findIndex(r => !live.has(r.kid))), 1);
+    }
     this.save([...rows, { kid: peer.kid, publicKey: peer.publicKey, state: "asking" }]);
   }
   allow(row: SealedPeer): void { this.save([...this.list().filter(r => r.kid !== row.kid), { kid: row.kid, publicKey: row.publicKey, state: "allowed" }]); }
@@ -131,7 +135,7 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
         },
       },
       allowed: id => o.phones.allowed(id),
-      onUnknownPhone: peer => o.phones.ask(peer),
+      onUnknownPhone: (peer, live) => o.phones.ask(peer, live),
       async post(frame) { await api(path(sessionId, "events"), { method: "POST", body: frame }); },
       async peers() {
         const res = await api(path(sessionId, "sealed-peers"));

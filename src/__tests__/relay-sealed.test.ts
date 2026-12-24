@@ -309,6 +309,12 @@ describe("the phones allowed on this computer", () => {
     list.ask(later);
     expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
     expect(list.list().filter(r => r.state === "asking").map(r => r.kid)).toEqual([later.kid]);
+    // One that is in use stays, however old it is, and so does a question of a phone that is there.
+    const last = identity(phoneKid());
+    list.ask(last, new Set([phones[1]!.kid, later.kid, last.kid]));
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.allowed(phones[2]!.kid)).toBeUndefined();
+    expect(list.list().filter(r => r.state === "asking").map(r => r.kid)).toEqual([later.kid, last.kid]);
   });
 
   it("has every text in every language", () => {
