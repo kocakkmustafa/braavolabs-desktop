@@ -108,9 +108,10 @@ export interface SessionSnapshot {
   refreshToken?: string;
 }
 const sessions = new WeakMap<Config, SessionSnapshot>();
-/** What the app does when the server says that the signed-in account was closed. */
-const closedAccountHandlers = new WeakMap<Config, () => void>();
-export function onAccountClosed(cfg: Config, handler: () => void): void {
+/** What the app does when the server says that the signed-in account was closed. `refused`: it said so when
+ * the session was to be renewed, so there is nothing left to revoke. */
+const closedAccountHandlers = new WeakMap<Config, (refused?: boolean) => void>();
+export function onAccountClosed(cfg: Config, handler: (refused?: boolean) => void): void {
   closedAccountHandlers.set(cfg, handler);
 }
 /** What the app does when the server ended the session, on another device or by its age. */
@@ -188,6 +189,11 @@ async function refreshSession(
         }
         // A refused pair is dead: leave now, so it is not sent again.
         if (r.status === 400 || r.status === 401) leaveEndedSession(cfg, owner);
+        if (r.status === 403 && (await r.json().catch(() => null))?.code === "ACCOUNT_CLOSED") {
+          assertSession(cfg, owner);
+          closedAccountHandlers.get(cfg)?.(true);
+          assertSession(cfg, owner);
+        }
         return undefined;
       }
       let d: { token?: string; refreshToken?: string };

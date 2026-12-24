@@ -139,6 +139,27 @@ describe("actual desktop sign-out with API refresh", () => {
     expect(f.clearAllSessions).toHaveBeenCalledOnce();
   });
 
+  it("an account closed elsewhere (refresh answers ACCOUNT_CLOSED) says that, and its pair is not sent again", async () => {
+    const f = await bootFixture();
+    const fetchImpl = vi.fn(async (url: string) => url.endsWith("/auth/refresh")
+      ? resp(403, { error: "server sentence", code: "ACCOUNT_CLOSED" }) : resp(401, {}));
+    const outcomes = await Promise.all(["/runs", "/billing/savings"].map(path =>
+      apiFetch(path, { cfg: f.deps.cfg, fetchImpl }).catch(error => error)));
+    for (const outcome of outcomes) expect(outcome).toMatchObject({ name: "SessionChangedError" });
+    expect(f.renderLogin).toHaveBeenCalledOnce();
+    expect(f.renderLogin.mock.calls[0][1]).toBe("closed");
+    expect(f.revoke).not.toHaveBeenCalled();
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith("/auth/refresh"))).toHaveLength(1);
+    expect(f.deps.cfg.token).toBeUndefined(); expect(f.deps.cfg.refreshToken).toBeUndefined();
+  });
+
+  it("another 403 at the renewal signs nobody out", async () => {
+    const f = await bootFixture();
+    const fetchImpl = vi.fn(async (url: string) => resp(url.endsWith("/auth/refresh") ? 403 : 401, { code: "OTHER" }));
+    expect(await apiFetch("/runs", { cfg: f.deps.cfg, fetchImpl }).catch(error => error)).toMatchObject({ status: 401 });
+    expect(f.renderLogin).not.toHaveBeenCalled(); expect(f.deps.cfg.token).toBe("A-old");
+  });
+
   it.each([408, 429, 500, 503])("a renewal that fails for now (%s) signs nobody out", async (status) => {
     const f = await bootFixture();
     const fetchImpl = vi.fn(async (url: string) => resp(url.endsWith("/auth/refresh") ? status : 401, {}));

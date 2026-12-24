@@ -82,9 +82,9 @@ async function boot(): Promise<void> {
     },
   };
   let left = false; // shown the sign-in already, with the reason
-  onAccountClosed(cfg, () => {
+  onAccountClosed(cfg, (refused) => {
     left = true;
-    performSignOut(cfg, { ...deps, onSignedOut: () => deps.onSignedOut("closed") });
+    performSignOut(cfg, { ...deps, onSignedOut: () => deps.onSignedOut("closed") }, refused ? async () => {} : undefined);
   });
   onSessionEnded(cfg, () => {
     left = true;
