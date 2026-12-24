@@ -2440,6 +2440,20 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 }
 .sheet .scope-budgets-row select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .sheet .scope-budgets-row .key-input { width: 9rem; }
+/* ONY-05: the server's Stop */
+.sheet .scope-stop, .sheet .scope-stop-list, .sheet .scope-stop-ask { display: flex; flex-direction: column; gap: var(--space-2); }
+.sheet .scope-stop-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.sheet .scope-stop[hidden], .sheet .scope-stop [hidden] { display: none; }
+.sheet .scope-stop-list .scope-stop-row { justify-content: space-between; background: var(--surface-card); border-radius: var(--r-ctl); padding: var(--space-2) var(--space-3); }
+.sheet .scope-stop .set-meta { min-width: 0; overflow-wrap: anywhere; }
+.sheet .scope-stop .set-meta > * { display: block; }
+.sheet .scope-stop select {
+  max-width: 100%; min-width: 0; border: 0; border-radius: var(--r-ctl); height: var(--h-ctl);
+  background: var(--surface-2); color: var(--text-1); padding: 0 var(--space-3); font-size: var(--fs-small);
+}
+.sheet .scope-stop select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.sheet .scope-stop-ask { background: var(--surface-card); border-radius: var(--r-ctl); padding: var(--space-3); overflow-wrap: anywhere; }
+.sheet .scope-stop-ask .key-input { flex: 1 1 12rem; min-width: 0; direction: inherit; unicode-bidi: plaintext; }
 .sheet .key-row, .sheet .mcp-row, .sheet .mcp-tool-row, .sheet .keys-sec, .sheet .mcp-sec { border: 0; background: var(--surface-card); border-radius: var(--r-card); }
 .sheet .keys-sec, .sheet .mcp-sec { background: transparent; }
 .sheet .mcp-call-btn, .sheet .key-remove { border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); }

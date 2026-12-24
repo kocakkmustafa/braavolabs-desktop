@@ -341,6 +341,17 @@ async fn ask_phone(
         body.extend(extra);
     }
     let route = format!("{EXECUTOR}/assignments/{assignment}/{question}");
+    as_owner(state, dir, backend, session, (id, route), body).await
+}
+/// One request in the name of this owner session, on the one route the permit names.
+async fn as_owner(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    (id, route): (Arc<()>, String),
+    body: Value,
+) -> Result<reqwest::Response, bool> {
     let permit = Permit {
         id,
         issue: false,
@@ -399,16 +410,67 @@ pub(in crate::api_proxy) async fn ask_click(
     assignment: &str,
     request: &str,
     shown: &crate::computer_executor::Shown,
-) -> Result<crate::computer_executor::Point, bool> {
+) -> Result<crate::computer_executor::Asked, bool> {
     let body = json!({"requestId":request,"preview":shown});
     let r = ask_phone(state, dir, backend, session, (assignment, "click"), body).await?;
     if !r.status().is_success() {
         return Err(true);
     }
-    part(r, "click").await.ok_or(false)
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Answer {
+        approval_id: String,
+        click: crate::computer_executor::Point,
+    }
+    let a: Answer = answer(r).await.ok_or(false)?;
+    Ok(crate::computer_executor::Asked { approval_id: a.approval_id, point: a.click })
+}
+const FRAMES: &str = "/approval-frames/v1";
+/// BIL-05: give the phone of this owner session the picture its question is about (contract
+/// `approval-frame.md`). The server takes it only for a question that this phone has opened and whose
+/// signed text names this very picture. `None`: nobody knows whether it was taken.
+pub(in crate::api_proxy) async fn deposit(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    approval: &str,
+    picture: &crate::computer_frame::Picture,
+) -> Option<bool> {
+    let Some((id, _)) = bound_phone(state, session) else {
+        return Some(false);
+    };
+    let body = json!({"approvalId":approval,"mediaType":"image/png","redacted":true,"pngBase64":picture.png_base64});
+    match as_owner(state, dir, backend, session, (id, format!("{FRAMES}/deposit")), body).await {
+        Ok(r) if r.status().is_success() => {
+            (part::<String>(r, "pngSha256").await? == picture.sha256).then_some(true)
+        }
+        Ok(_) | Err(true) => Some(false),
+        Err(false) => None,
+    }
+}
+/// Take that picture back. True: the server has none of this question any more.
+pub(in crate::api_proxy) async fn revoke(
+    state: &ApiState,
+    dir: &Path,
+    backend: &dyn SecretBackend,
+    session: &NativeSession,
+    approval: &str,
+) -> bool {
+    let Some((id, _)) = bound_phone(state, session) else {
+        return false;
+    };
+    let body = json!({"approvalId":approval});
+    as_owner(state, dir, backend, session, (id, format!("{FRAMES}/revoke")), body)
+        .await
+        .is_ok_and(|r| r.status().is_success())
 }
 /// One part of the server's answer. A review is private text: it is shown, never logged.
-async fn part<T: serde::de::DeserializeOwned>(mut response: reqwest::Response, name: &str) -> Option<T> {
+async fn part<T: serde::de::DeserializeOwned>(response: reqwest::Response, name: &str) -> Option<T> {
+    let mut whole: Value = answer(response).await?;
+    serde_json::from_value(whole.get_mut(name)?.take()).ok()
+}
+async fn answer<T: serde::de::DeserializeOwned>(mut response: reqwest::Response) -> Option<T> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if bytes.len() + chunk.len() > 65536 {
@@ -416,8 +478,7 @@ async fn part<T: serde::de::DeserializeOwned>(mut response: reqwest::Response, n
         }
         bytes.extend_from_slice(&chunk);
     }
-    let mut answer: Value = serde_json::from_slice(&bytes).ok()?;
-    serde_json::from_value(answer.get_mut(name)?.take()).ok()
+    serde_json::from_slice(&bytes).ok()
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
