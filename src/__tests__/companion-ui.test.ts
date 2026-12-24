@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureSession, invalidateSession, isCurrentSession } from "../client";
 import type { Config } from "../config";
 import { NOT_CONNECTED } from "../enroll-code";
-import { makeT } from "../i18n";
+import { LOCALES, makeT } from "../i18n";
 import { mountSealedRelay } from "../relay-sealed-desktop";
+import { sealedTexts } from "../relay-sealed-texts";
 
 // Execute the actual settings handlers; transport/native effects are synthetic.
 const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -180,7 +181,7 @@ describe("a sealed Companion on a computer that is not connected", () => {
   const t = makeT("en");
   const wants = "the server asks for the code from the e-mail";
   /** Native: the key exists only after a yes to `computer_executor_connect`. */
-  function sealed(answer: (args: Record<string, unknown>) => unknown) {
+  function sealed(answer: (args: Record<string, unknown>) => unknown, forget: () => unknown = () => null) {
     const f = fixture();
     let open = true;
     const native = { connected: false };
@@ -190,11 +191,16 @@ describe("a sealed Companion on a computer that is not connected", () => {
         if (yes) native.connected = true;
         return yes;
       }
+      if (cmd === "computer_executor_forget") {
+        const left = await forget();
+        if (left === "removed" || left === "unconfirmed") native.connected = false;
+        return left;
+      }
       if (cmd !== "relay_sealed_identity") return undefined;
       if (!native.connected) throw NOT_CONNECTED;
       return { computerId: "c1", keyId: "k1", publicKey: "04" + "ab".repeat(64) };
     });
-    const part = mountSealedRelay(invoke, () => "en", { getItem: () => null, setItem: () => {} }, () => open, t);
+    const part = mountSealedRelay(invoke, () => "en", { getItem: () => null, setItem: () => {} }, () => open, t, () => void f.stop());
     f.sandbox.sealedCompanion = part;
     const root = part.element as unknown as El;
     return { ...f, native, asked: () => invoke.mock.calls.filter(([cmd]) => cmd === "computer_executor_connect"), text: () => root.textContent, root,
@@ -210,8 +216,68 @@ describe("a sealed Companion on a computer that is not connected", () => {
     expect(f.bridge()).toBe(f.bridges[0]);
     expect(f.status.textContent).toBe("settings.companionOn");
     expect(f.text()).not.toContain(t("callerGrants.hereNot"));
+    expect(f.text()).not.toContain(sealedTexts("en").again); // it started with this very press
     await f.stop(); await f.start();
     expect(f.asked()).toHaveLength(1);
+  });
+
+  const forgetButton = (f: { root: El }) => f.root.all().find(n => n.own === t("computer.work.forget"));
+  it("forget this computer: a no changes nothing, a yes ends the session and the next start asks natively again", async () => {
+    let left: string | null = null;
+    const f = sealed(() => true, () => left);
+    await f.start();
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.bridge()).toBe(f.bridges[0]);
+    left = "removed";
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.bridge()).toBeNull();
+    expect(f.bridges[0].stop).toHaveBeenCalledTimes(1);
+    expect(f.text()).toContain(t("computer.work.forgotten"));
+    expect(f.text()).toContain(t("callerGrants.hereNot"));
+    expect(forgetButton(f)).toBeUndefined();
+    await f.start();
+    expect(f.asked()).toHaveLength(2);
+    expect(f.text()).not.toContain(t("computer.work.forgotten"));
+  });
+
+  it("forget this computer: it is there before a start, and says what the server did not confirm or native refused", async () => {
+    let left: () => unknown = () => "nothing";
+    const f = sealed(() => true, () => left());
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.noKey"));
+    await f.start();
+    left = () => { throw "another step is in progress on this computer"; };
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.busy"));
+    expect(f.bridge()).toBe(f.bridges[0]);
+    left = () => { throw "no safe credential store on this computer"; };
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.forgetFailed"));
+    left = () => "unconfirmed";
+    forgetButton(f)!.handlers.click(); await settle();
+    expect(f.text()).toContain(t("computer.work.forgetLater"));
+    expect(f.bridge()).toBeNull();
+    expect(forgetButton(f)).toBeDefined(); // asking again finishes it
+  });
+
+  it("forgetting and starting never overlap", async () => {
+    const answer = delayed<string>();
+    const question = delayed<boolean>();
+    const f = sealed(() => question.promise, () => answer.promise);
+    const button = forgetButton(f)!;
+    button.handlers.click();
+    await f.start();
+    expect(f.asked()).toHaveLength(0);
+    answer.resolve("removed"); await settle();
+    const pending = f.start(); await settle();
+    button.handlers.click(); await settle();
+    expect(f.invoke.mock.calls.filter(([cmd]) => cmd === "computer_executor_forget")).toHaveLength(1);
+    question.resolve(true); await pending;
+    expect(f.bridge()).toBe(f.bridges[0]);
+  });
+
+  it("the hint for the second press is written in every language", () => {
+    expect(new Set(LOCALES.map(l => sealedTexts(l).again)).size).toBe(LOCALES.length);
   });
 
   it("no: nothing is connected or started, the screen says why, and the next press asks again", async () => {
@@ -265,8 +331,10 @@ describe("a sealed Companion on a computer that is not connected", () => {
     expect(f.asked().at(-1)?.[1]).toMatchObject({ code: digits });
     expect(f.text()).toContain(t("enroll.done"));
     expect(f.text()).not.toContain(t("callerGrants.hereNot"));
+    expect(f.text()).toContain(sealedTexts("en").again); // nothing started, and the screen says what is missing
     expect(f.bridges).toHaveLength(0);
     await f.start();
+    expect(f.text()).not.toContain(sealedTexts("en").again);
     expect(f.status.textContent).toBe("settings.companionOn");
     expect(f.text()).not.toContain(t("enroll.done"));
   });

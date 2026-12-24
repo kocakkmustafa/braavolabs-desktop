@@ -28,6 +28,7 @@ import { createPaletteController, isPaletteShortcut, paletteBlocked, type Palett
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
 import { mountCallerGrants } from "./caller-grants-view";
+import { wordsFor } from "./computer-words";
 import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
@@ -1738,9 +1739,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const pairing = tauriInvoke && ownerPairingEnabled
     ? mountOwnerEnrollment(t, tauriInvoke, () => compBridge?.getSessionId() ?? null)
     : undefined;
+  // BIL-10: outside the computer pane too, a computer that is no Mac is not called one.
+  const hostWords = wordsFor(t, () => undefined);
   // ONY-15, OFF: with the switch of the build a session is sealed or it is not started.
   const sealedCompanion = tauriInvoke && import.meta.env.VITE_BRAAVO_SEALED_RELAY === "1"
-    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed, t) : undefined;
+    ? mountSealedRelay(tauriInvoke, getLocale, globalThis.localStorage, () => !workspaceDisposed, hostWords, () => void stopCompanion()) : undefined;
   const syncComp = () => { pairing?.reset(); compToggle.classList.toggle("on", !!compBridge); compToggle.setAttribute?.("aria-pressed", String(!!compBridge)); };
   syncComp();
   const activityEnabled = tauriInvoke && import.meta.env.VITE_BRAAVO_NOTIFICATION_ACTIVITY === "1";
@@ -1924,7 +1927,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     : undefined;
   // EK1-06: which model each app may use. Native code decides whether this build has it; until then it stays hidden.
   const callerGrants = cfg.token && tauriInvoke
-    ? mountCallerGrants({ t, cfg, invoke: tauriInvoke, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    ? mountCallerGrants({ t: hostWords, cfg, invoke: tauriInvoke, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   secGov.append(
     setRow(t("settings.policyTitle"), t("settings.policySub")),

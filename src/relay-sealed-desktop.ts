@@ -186,8 +186,11 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
   };
 }
 
-/** Settings part: this computer's letters and the phones that ask. `open` is called when the owner starts a session. */
-export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: Store, alive: () => boolean, t: Parameters<typeof createEnrollCode>[0]["t"]) {
+/**
+ * Settings part: this computer's letters, the phones that ask, and the way to forget this computer. `forgotten`: its key
+ * signs nothing any more, so a running session has to end.
+ */
+export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: Store, alive: () => boolean, t: Parameters<typeof createEnrollCode>[0]["t"], forgotten: () => void) {
   const element = document.createElement("div");
   element.className = "sealed-relay";
   const line = (text: string) => {
@@ -201,6 +204,17 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
   /** Connecting this computer: there while a start needs it, and gone with the next start. */
   let code: ReturnType<typeof createEnrollCode> | undefined;
   let connected = true;
+  /** The right code came after the start had ended: Companion starts only with a new press, so the screen says so. */
+  let pressAgain = false;
+  let starting = false;
+  let forgetting = false;
+  /** What became of the last wish to forget this computer. */
+  let said = "";
+  const forget = document.createElement("button");
+  forget.type = "button";
+  forget.className = "set-btn";
+  forget.textContent = t("computer.work.forget");
+  forget.addEventListener("click", () => void forgetHere());
   const draw = () => {
     if (!alive()) return;
     const text = sealedTexts(locale());
@@ -208,6 +222,12 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     line(text.on);
     if (!connected) line(t("callerGrants.hereNot")).setAttribute("role", "status");
     if (code) element.append(code.element);
+    if (pressAgain) line(text.again).setAttribute("role", "status");
+    if (said) line(said).setAttribute("role", "status");
+    phoneRows(text);
+    if (connected) element.append(forget); // without a key there is nothing to forget
+  };
+  const phoneRows = (text: ReturnType<typeof sealedTexts>) => {
     if (!shown) return;
     line(`${text.computer}: ${markOf(shown.computer)}`);
     const { phones } = shown;
@@ -228,6 +248,25 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     if (phones.list().some(r => r.state === "asking")) line(text.compare);
   };
   draw();
+  /** Asks natively. Not while a start or a code is on its way: that could make the key again. */
+  async function forgetHere() {
+    if (forgetting || starting || code?.busy() || !alive()) return;
+    forgetting = forget.disabled = true;
+    let left: unknown;
+    try { left = await invoke("computer_executor_forget", { ts: Date.now() }); }
+    catch (e) { left = /in progress/.test(String(e)) ? "busy" : "failed"; }
+    forgetting = forget.disabled = false;
+    if (left === null || !alive()) return; // null: the user said no
+    said = t(`computer.work.${{ removed: "forgotten", nothing: "noKey", unconfirmed: "forgetLater", busy: "busy" }[String(left)] ?? "forgetFailed"}`);
+    if (left === "removed" || left === "nothing" || left === "unconfirmed") {
+      code?.dispose();
+      code = shown = undefined;
+      pressAgain = false;
+      connected = left === "unconfirmed"; // asking again finishes it, so the button stays
+      forgotten();
+    }
+    draw();
+  }
   /** This computer's key, or null while it is not connected. */
   const identity = async () => {
     try { return { got: await invoke("relay_sealed_identity") as SealedComputer | null }; }
@@ -236,13 +275,38 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
   /** Connects only by a yes to the native question. False: nothing was connected, or the server wants the code first. */
   const connect = async () => {
     let yes = false;
+    let late = false;
     shown = undefined; // the key of before no longer counts
     connected = false;
-    code = createEnrollCode({ t, invoke, now: Date.now, connected: () => { yes = connected = true; draw(); } });
+    code = createEnrollCode({ t, invoke, now: Date.now, connected: () => { yes = connected = true; pressAgain = late; draw(); } });
     draw();
     await code.connect();
+    late = true;
     return yes;
   };
+  async function begin(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
+    code?.dispose();
+    code = undefined;
+    pressAgain = false;
+    said = "";
+    draw();
+    let found = await identity();
+    if (!found) {
+      if (!current() || !await connect() || !current()) return null;
+      found = await identity();
+      if (!found) return null;
+    }
+    connected = true;
+    const { got } = found;
+    if (!got || !isPublicKey(got.publicKey)) throw new Error("this computer has no key");
+    const phones = new DesktopPhones(store, got.computerId, draw);
+    shown = { computer: got, phones };
+    draw();
+    return sealTransport(plain, {
+      cfg, computer: got, phones,
+      sign: async input => await invoke("relay_sealed_sign", { computerId: got.computerId, ...input }) as string,
+    });
+  }
   return {
     element,
     /**
@@ -250,26 +314,9 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
      * and null means that nothing was started. `current` ends with the window, the account that asked or a Stop.
      */
     async seal(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
-      if (code?.busy()) return null; // its answer is still on the way
-      code?.dispose();
-      code = undefined;
-      draw();
-      let found = await identity();
-      if (!found) {
-        if (!current() || !await connect() || !current()) return null;
-        found = await identity();
-        if (!found) return null;
-      }
-      connected = true;
-      const { got } = found;
-      if (!got || !isPublicKey(got.publicKey)) throw new Error("this computer has no key");
-      const phones = new DesktopPhones(store, got.computerId, draw);
-      shown = { computer: got, phones };
-      draw();
-      return sealTransport(plain, {
-        cfg, computer: got, phones,
-        sign: async input => await invoke("relay_sealed_sign", { computerId: got.computerId, ...input }) as string,
-      });
+      if (forgetting || code?.busy()) return null; // an answer is still on the way
+      starting = true;
+      try { return await begin(plain, cfg, current); } finally { starting = false; }
     },
   };
 }
