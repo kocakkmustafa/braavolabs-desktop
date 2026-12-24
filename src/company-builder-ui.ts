@@ -49,10 +49,10 @@ export function mountBuilder(host: HTMLElement, t: Translator, transport: Transp
     if (ready) {
       const spec = draft.companySpec;
       add("h3", "company-name", spec.name);
-      add("p", "company-name", spec.description);
+      add("p", "company-name", spec.description).dir = "auto";
       for (const agent of spec.agents) {
         add("div", "company-name", [agent.name, agent.role, ...agent.tools].join(" · "));
-        add("p", "set-sub", agent.systemPrompt);
+        add("p", "set-sub", agent.systemPrompt).dir = "auto";
       }
       for (const pipeline of spec.pipelines) {
         add("h4", "company-name", pipeline.name + " · " + pipeline.trigger);
@@ -69,7 +69,7 @@ export function mountBuilder(host: HTMLElement, t: Translator, transport: Transp
       }
     } else {
       const prompt = draft?.message ?? t("builder.prompt");
-      add("p", "company-name", prompt);
+      add("p", "company-name", prompt).dir = "auto";
       input = add("textarea", "company-input", "");
       input.style.cssText = "display:block;width:100%;border-radius:8px;margin-bottom:8px";
       input.setAttribute("aria-label", prompt);

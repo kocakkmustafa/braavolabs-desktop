@@ -2,6 +2,7 @@
 // stays hidden until the server answers, and for good while the server answers
 // 404. A list that cannot be read is shown as unknown, never as "nothing is
 // stopped", and the stop itself stays usable then.
+import { isolated } from "./bidi";
 import type { RequestOpts } from "./client";
 import type { Config } from "./config";
 import { getLocale } from "./i18n";
@@ -126,7 +127,7 @@ export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; f
         const about = el("div", "set-meta");
         about.append(el("b", "set-title", t(`scopeStop.is${WORDS[l.scope]}`, { name })),
           el("span", "set-sub", t("scopeStop.by", { who: l.engagedByName ?? l.engagedBy, when: when(l.engagedAt) })));
-        if (l.reason) about.append(el("span", "set-sub", t("scopeStop.why", { reason: l.reason })));
+        if (l.reason) about.append(el("span", "set-sub", t("scopeStop.why", { reason: isolated(l.reason) })));
         const free = button(t("scopeStop.release"), b => ask("release", { scope: l.scope, id: l.targetId, name }, b));
         free.setAttribute("aria-label", `${t("scopeStop.release")}: ${l.scope === "tenant" ? t("scopeStop.team") : name}`);
         line.append(about, free);
@@ -147,7 +148,7 @@ export function mountScopeStop(d: { t: T; cfg: Config; current: () => boolean; f
     const said = (r: ChangeResult): string =>
       r.kind === "stopped" ? [t("scopeStop.done", { count: r.stopped }), ...(r.failed ? [t("scopeStop.partial", { count: r.failed })] : [])].join(" ")
         : r.kind === "released" ? t(r.count ? "scopeStop.released" : "scopeStop.nothing")
-          : r.kind === "refused" ? t("scopeStop.refused", { reason: r.reason }) : t("scopeStop.unclear");
+          : r.kind === "refused" ? t("scopeStop.refused", { reason: isolated(r.reason) }) : t("scopeStop.unclear");
     async function send() {
       if (!asked) return;
       const { kind, target } = asked;

@@ -95,19 +95,29 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     const connect = button(t("callerGrants.connect"), () => void code?.connect(), "set-btn primary");
     const forget = button(t("computer.work.forget"), () => void forgetHere());
     const mineRow = el("div", "scope-stop-row"); mineRow.append(here, connect, forget);
-    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); } });
+    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); }, failed: () => { if (live()) void afterFailure(); } });
     function drawHere() {
       here.textContent = t(`callerGrants.${me === "unknown" ? "hereUnknown" : me.id ? "hereConnected" : "hereNot"}`);
       connect.hidden = me !== "unknown" && !!me.id;
       forget.hidden = me !== "unknown" && !me.id && !me.unfinished;
     }
-    async function changed() {
+    /** Asks native again what this computer has, and draws it. False: the page is gone. */
+    async function look(): Promise<boolean> {
       const got = await thisComputer();
-      if (!live()) return;
-      if (!got) { close(); return; }
+      if (!live()) return false;
+      if (!got) { close(); return false; }
       me = got;
       drawHere();
+      return true;
+    }
+    async function changed() { if (await look()) await refresh(); }
+    /** A try without a clear answer can have connected this computer all the same: then that is what is said. */
+    async function afterFailure() {
+      if (!await look() || me === "unknown" || !me.id) return;
+      code?.reset();
       await refresh();
+      const at = document.activeElement; // the button that was pressed is gone
+      if (live() && (!at || at === document.body || at === connect)) again.focus();
     }
 
     // What the apps may use.

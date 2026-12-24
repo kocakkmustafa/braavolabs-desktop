@@ -58,6 +58,8 @@ export interface JobReceipt {
 /** Row of GET /runs `runs[]` (narrow select + computed bucket). */
 export interface JobRunRow {
   costAttribution?: unknown;
+  /** MOB-04: only on a running row and only while the switch of the server is on. */
+  executionHost?: unknown;
   id: string;
   pipelineId: string;
   status: string;

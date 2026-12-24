@@ -721,14 +721,16 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
         return Err(NO_KEY.into());
     }
     let mut field = Some(tree::Watch::on(front.1)?);
-    let mut sent = false;
-    super::type_chunks(text, &current, |part| {
+    let sent = std::cell::Cell::new(false);
+    // Also between two parts: what is in the field by then is said.
+    let current = || current().map_err(|why| rest_refused(sent.get(), &why));
+    super::type_chunks(text, current, |part| {
         let mut asked = Instant::now();
         // A tab or a line end may move the focus: the field after it is noted, and judged again.
         let here = match &mut field {
             Some(here) => here,
             none => {
-                let here = none.insert(tree::Watch::on(front.1).map_err(|why| rest_refused(sent, why))?);
+                let here = none.insert(tree::Watch::on(front.1).map_err(|why| rest_refused(sent.get(), why))?);
                 current()?;
                 here
             }
@@ -739,7 +741,7 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
                 current()?;
                 asked = Instant::now();
             }
-            here.still().map_err(|why| rest_refused(sent, why))?;
+            here.still().map_err(|why| rest_refused(sent.get(), why))?;
             let answered = Instant::now();
             x.alone(|| {
                 // Another program had the server meanwhile.
@@ -753,8 +755,8 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
                 // The layout can change between two characters.
                 x.press(&agreed(&x.boards().ok_or(NO_KEY)?, |b| keys_of(b, c)).ok_or(NO_KEY)?)
             })
-            .map_err(|why| rest_refused(sent, &why))?;
-            sent = true;
+            .map_err(|why| rest_refused(sent.get(), &why))?;
+            sent.set(true);
             std::thread::sleep(Duration::from_millis(if c.is_control() { 60 } else { 12 }));
         }
         if part.chars().any(char::is_control) {

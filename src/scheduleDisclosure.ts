@@ -30,13 +30,32 @@ const copy: Record<string, string> = {
   "zh-Hans": "服务器启动任务。关闭应用后，服务器步骤仍可运行。本地步骤需要已连接的电脑。分配的电脑未知。",
 };
 
+// The words of the phone.
+const place: Record<string, string[]> = {
+  en: ["Next scheduled start", "Check run location", "Run location unknown", "Offline mode on this device", "Last checked", "Server", "Computer"],
+  tr: ["Sonraki zamanlama", "Çalışma yerini kontrol et", "Çalışma yeri bilinmiyor", "Bu cihazda çevrimdışı mod açık", "Son kontrolde", "Sunucu", "Bilgisayar"],
+  "es-419": ["Próximo inicio programado", "Comprobar dónde se ejecuta", "Lugar de ejecución desconocido", "Modo sin conexión en este dispositivo", "Última comprobación", "Servidor", "Computadora"],
+  "pt-BR": ["Próximo início agendado", "Verificar onde está rodando", "Local de execução desconhecido", "Modo offline neste dispositivo", "Última verificação", "Servidor", "Computador"],
+  de: ["Nächster geplanter Start", "Ausführungsort prüfen", "Ausführungsort unbekannt", "Offline-Modus auf diesem Gerät", "Zuletzt geprüft", "Server", "Computer"],
+  fr: ["Prochain lancement prévu", "Vérifier le lieu d’exécution", "Lieu d’exécution inconnu", "Mode hors ligne sur cet appareil", "Dernière vérification", "Serveur", "Ordinateur"],
+  ja: ["次回の開始予定", "実行場所を確認", "実行場所は不明", "この端末はオフラインモードです", "最終確認", "サーバー", "パソコン"],
+  ar: ["موعد البدء المجدول التالي", "التحقق من مكان التشغيل", "مكان التشغيل غير معروف", "وضع عدم الاتصال مفعّل على هذا الجهاز", "آخر تحقق", "الخادم", "الحاسوب"],
+  it: ["Prossimo avvio programmato", "Verifica dove è in esecuzione", "Luogo di esecuzione sconosciuto", "Modalità offline su questo dispositivo", "Ultima verifica", "Server", "Computer"],
+  ko: ["다음 예약 시작", "실행 위치 확인", "실행 위치를 알 수 없음", "이 기기에서 오프라인 모드 사용 중", "마지막 확인", "서버", "컴퓨터"],
+  id: ["Jadwal mulai berikutnya", "Periksa lokasi eksekusi", "Lokasi eksekusi tidak diketahui", "Mode offline di perangkat ini", "Terakhir diperiksa", "Server", "Komputer"],
+  pl: ["Następne zaplanowane uruchomienie", "Sprawdź miejsce wykonywania", "Miejsce wykonywania nieznane", "Tryb offline na tym urządzeniu", "Ostatnio sprawdzono", "Serwer", "Komputer"],
+  hi: ["अगली निर्धारित शुरुआत", "काम कहाँ चल रहा है, जाँचें", "काम कहाँ चल रहा है, यह अज्ञात है", "इस डिवाइस पर ऑफ़लाइन मोड चालू है", "पिछली जाँच", "सर्वर", "कंप्यूटर"],
+  "zh-Hans": ["下次计划启动", "查看运行位置", "运行位置未知", "此设备处于离线模式", "上次检查", "服务器", "电脑"],
+};
+const words = (locale: string) => place[locale] ?? place.en!;
+export const checkLocationLabel = (locale: string) => words(locale)[1]!;
+
 export function scheduleDisclosure(locale: string): string {
-  const next = locale === "tr" ? "Sonraki zamanlama · " : "Next scheduled start · ";
-  return (SCHEDULE_LOCATION ? next : "") + (copy[locale] ?? copy.en);
+  return (SCHEDULE_LOCATION ? words(locale)[0] + " · " : "") + (copy[locale] ?? copy.en);
 }
 
-// Separate opt-in until the trusted executor is deployed.
-export const SCHEDULE_LOCATION = false;
+// MOB-04: where a job runs, on scheduled jobs and on the rows of the inbox. Build switch, OFF without a value.
+export const SCHEDULE_LOCATION = import.meta.env.VITE_BRAAVO_RUN_LOCATION === "1";
 type Job = { id: string; companyId: string | null };
 type Observation = { host: "computer" | "server"; runId: string; suffix?: string; until: number };
 function object(value: unknown): value is Record<string, unknown> {
@@ -76,10 +95,9 @@ export async function inspectSchedule(job: Job, read: (path: string) => Promise<
 }
 
 export function locationLabel(locale: string, result: Observation | null, offline: boolean) {
-  const tr = locale === "tr";
-  if (offline) return tr ? "Bu cihaz çevrimdışı · Çalışma yeri bilinmiyor" : "This device is offline · Run location unknown";
-  if (!result || result.until <= Date.now()) return tr ? "Çalışma yeri bilinmiyor" : "Run location unknown";
-  const host = result.host === "server" ? (tr ? "Sunucu" : "Server")
-    : (tr ? "Bilgisayar " : "Computer ") + result.suffix;
-  return (tr ? "Son kontrolde " : "Last checked ") + "…" + result.runId.slice(-6) + " · " + host;
+  const [, , unknown, off, checked, server, computer] = words(locale);
+  if (offline) return off + " · " + unknown;
+  if (!result || result.until <= Date.now()) return unknown!;
+  const host = result.host === "server" ? server : computer + " " + result.suffix;
+  return checked + " …" + result.runId.slice(-6) + " · " + host;
 }
