@@ -94,8 +94,9 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
   const computerPane = { discardPreview: vi.fn() };
   const releaseAwake = vi.fn();
   const localAwake = { take: vi.fn((): symbol | undefined => undefined), start: vi.fn(() => releaseAwake), reset: vi.fn(), clearPending: vi.fn() };
+  const awakeEnd = vi.fn(), keepAwake = { begin: vi.fn((_signal: AbortSignal) => awakeEnd) };
   const ui = runInNewContext(compiled, {
-    localAwake,
+    localAwake, keepAwake,
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
     stopsRunning: 0, stopEpoch: 0, setupUi: null, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() }, builder: { reset: vi.fn() },
@@ -133,7 +134,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
       void persist(cfg);
     }
   };
-  return { ...ui, localAwake, releaseAwake, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
+  return { ...ui, localAwake, releaseAwake, keepAwake, awakeEnd, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
 }
 
 describe("actual workspace operation ownership", () => {
@@ -148,6 +149,22 @@ describe("actual workspace operation ownership", () => {
     response.resolve(mode === "compare" ? { id: "late", status: "PENDING" } : { content: "late", answer: "late", model: "test" });
     await pending; expect(f.sessionStore.list()[0]?.entries.map(entry => entry.role)).toEqual(["user"]);
     expect(f.sendBtn.disabled).toBe(false);
+  });
+  // MOB-05
+  it.each(["cascade", "local", "direct", "compare"])("counts %s as work only after the question to the person, and until it ends", async mode => {
+    const f = fixture(mode), gate = delayed<any>(), response = delayed<any>();
+    const work = mode === "cascade" ? f.cascade : mode === "local" ? f.ollamaChat : mode === "direct" ? f.directChat : f.startCompare;
+    work.mockImplementation(() => response.promise);
+    f.native.mockImplementation(async command => command === "request_action" ? gate.promise : true);
+    const pending = f.run(); await vi.waitFor(() => expect(f.native).toHaveBeenCalled());
+    expect(f.keepAwake.begin).not.toHaveBeenCalled();
+    gate.resolve(f.grant); await vi.waitFor(() => expect(work).toHaveBeenCalled());
+    expect(f.keepAwake.begin).toHaveBeenCalledOnce(); expect(f.awakeEnd).not.toHaveBeenCalled();
+    // Stop ends it through this signal, before the late answer.
+    const signal = f.keepAwake.begin.mock.calls[0]![0];
+    f.stop(); expect(signal.aborted).toBe(true);
+    response.reject(new Error("synthetic")); await pending;
+    expect(f.awakeEnd).toHaveBeenCalledOnce();
   });
   it("captures company/model/effort before confirmation and forwards the exact selection", async () => {
     const f = fixture("compare"), gate = delayed<any>();

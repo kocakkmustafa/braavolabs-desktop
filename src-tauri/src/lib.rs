@@ -6881,7 +6881,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init()) // BRA-UI-11c: restart after an update (only process:allow-restart is granted)
         // BIL-11: a page that is loaded anew opens the way for outside programs itself, or it stays closed.
         .on_page_load(|webview, load| {
-            if webview.label() == MAIN_WINDOW_LABEL && load.event() == tauri::webview::PageLoadEvent::Started { webview.state::<computer_external::ExternalState>().close(); }
+            if webview.label() == MAIN_WINDOW_LABEL && load.event() == tauri::webview::PageLoadEvent::Started { webview.state::<computer_external::ExternalState>().close(); webview.state::<computer_executor::awake::Awake>().page_gone(); }
         })
         .manage(Governance(Mutex::new(GateState::default())))
         .manage(api.browser.clone())
@@ -6889,6 +6889,7 @@ pub fn run() {
         .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
+        .manage(computer_executor::awake::Awake::default()) // MOB-05: holds nothing until the person turns the setting on
         .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
         .manage(api) // YENI-17: host-side API client; tokens never reach the webview
@@ -6968,6 +6969,8 @@ pub fn run() {
             computer_effect_give_up,
             computer_executor_stop,
             computer_executor_recover,
+            computer_executor::awake::keep_awake,
+            computer_executor::awake::keep_awake_page,
             relay_sealed::relay_sealed_identity,
             relay_sealed::relay_sealed_sign,
             computer_external::computer_external_sources,
@@ -7025,6 +7028,7 @@ pub fn run() {
             // can't outlive the app (macOS sandbox-exec has no --die-with-parent).
             // Runs once for each of the two events; all of it can run twice.
             if app_ends(&event) {
+                if let Some(awake) = app_handle.try_state::<computer_executor::awake::Awake>() { awake.close(); }
                 if let Some(trial) = app_handle.try_state::<trial::TrialState>() { trial.close(); }
                 if let Some(state) = app_handle.try_state::<BrowserHostState>() {
                     state.retire_owner();

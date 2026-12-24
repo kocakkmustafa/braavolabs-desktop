@@ -62,6 +62,8 @@ pub struct Session {
     cwd: String,
     bytes_in: u64,
     bytes_out: u64,
+    /// When it last printed.
+    printed: Option<std::time::Instant>,
     state: PtyState,
     exit_code: Option<i32>,
 }
@@ -85,6 +87,7 @@ impl Session {
             cwd,
             bytes_in: 0,
             bytes_out: 0,
+            printed: None,
             state: PtyState::Running,
             exit_code: None,
         }
@@ -524,9 +527,15 @@ impl PtyHostState {
             if let Some(s) = map.get_mut(id) {
                 if s.state == PtyState::Running {
                     s.bytes_out += byte_len as u64;
+                    s.printed = Some(std::time::Instant::now());
                 }
             }
         }
+    }
+
+    /// MOB-05: a running session printed something within `span`. One that is quiet waits for the person.
+    pub fn printed_within(&self, span: std::time::Duration) -> bool {
+        self.0.lock().is_ok_and(|map| map.values().any(|s| s.state == PtyState::Running && s.printed.is_some_and(|at| at.elapsed() < span)))
     }
 
     /// Write user keystrokes into a running session + count INPUT bytes. Content

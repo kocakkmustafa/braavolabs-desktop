@@ -13,6 +13,8 @@ import { mountService } from "./background-service";
 import { mountOwnerEnrollment } from "./owner-enrollment";
 import { agentInventory } from "./agent-inventory";
 import { mountSessionMenu } from "./session-menu";
+import { mountKeepAwake } from "./keep-awake";
+import { tauriListen } from "./computer-step-review";
 import { mountLocalAwake } from "./local-awake";
 import { mountLocalModels } from "./local-models";
 /**
@@ -1250,6 +1252,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   localModelInput.setAttribute("aria-label", t("chat.localModel"));
   localModelInput.style.display = "none";
   const localAwake = mountLocalAwake(t);
+  const keepAwake = mountKeepAwake(t, tauriInvoke, tauriListen, () => globalThis.localStorage, () => workspaceDisposed);
+  if (keepAwake) titlebar.insertBefore(keepAwake.chip, nowWrap);
   const localModels = mountLocalModels(t, localModelInput, () =>
     !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) && mode === "local" && !stopsRunning,
     undefined, tauriInvoke ? () => tauriInvoke("model_free_bytes") : undefined);
@@ -1961,6 +1965,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     setRow(t("settings.reducedMotion"), t("settings.reducedMotionSub"), rmToggle),
     rmNotice,
   );
+  if (keepAwake) {
+    keepAwake.root.append(setRow(t("keepAwake.title"), t("keepAwake.note"), keepAwake.toggle), keepAwake.status, keepAwake.unsaved);
+    secAppearance.append(keepAwake.root);
+  }
   const sessionMenu = mountSessionMenu(t, tauriInvoke, () => workspaceDisposed);
   if (sessionMenu) {
     secAppearance.append(setRow(t("sessionMenu.title"), t("sessionMenu.note"), sessionMenu.button), sessionMenu.status);
@@ -2954,6 +2962,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       const state = answerMotion(answer);
       setRunMotion(state, t(state === "success" ? "chat.finalAnswer" : "chat.empty"));
     };
+    // MOB-05: only from here on does this answer count as work; the question to the person before it does not.
+    let awakeEnd: (() => void) | undefined;
+    const working = () => { awakeEnd ??= keepAwake?.begin(controller.signal); };
     const runThinkingRows: HTMLElement[] = [];
     const thinkingRow = (label: string | Text, state: MotionState = "thinking") => {
       const row = el("div", "thinking");
@@ -3009,6 +3020,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const conversationId = isChatConversationsEnabled() ? await chatConversation.ensure() : null;
         if (!ownsRun()) return;
         let raw;
+        working();
         try {
           const request = conversationId ? { prompt: wire, conversationId } : { prompt: wire };
           raw = await cascade(cfg, budgetCompany && runCompanyId ? { ...request, companyId: runCompanyId } : request, { signal: controller.signal });
@@ -3048,6 +3060,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         } else {
           const host = resolveOllamaHost();
           const thinking = thinkingRow(t("chat.localThinking"));
+          working();
           scroll.append(thinking);
           scrollToEnd();
           try {
@@ -3116,6 +3129,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             } else {
               const model = resolveDirectModel(provider, directModelInput.value.trim() || undefined);
               const thinking = thinkingRow(t("chat.directThinking", { provider }));
+              working();
               scroll.append(thinking);
               scrollToEnd();
               try {
@@ -3163,6 +3177,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         };
         compareOperation = { controller, cancel: async () => {},
           hardStop: async () => { hardStopped = true; return "unknown"; } };
+        working();
         const stub = await startCompare(cfg, { companyId: runCompanyId, query: wire,
           ...(runSelections !== undefined ? { selections: runSelections } : {}) }, { signal: controller.signal, retainAck: () => hardStopped });
         if (hardStopped) { await stopResearch(stub.id); return; }
@@ -3253,6 +3268,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       recordRun("error", msg);
       renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
     } finally {
+      awakeEnd?.();
       if (awakeChoice) localAwake?.clearPending(awakeChoice);
       // Voice chat: a turn that ended without an answer (error card, cancel) goes back to listening.
       if (voiceLive()) { voiceCurrent = 0; voiceChat?.turnEnded(); }
@@ -3388,6 +3404,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     keysSec.dispose();
     memberKeys?.clearSecret();
     callerGrants?.close();
+    keepAwake?.dispose();
     scopeStop?.close();
     scopeBudgets?.close();
     if (activeBudgetAbort === scopeBudgets?.close) activeBudgetAbort = undefined;
