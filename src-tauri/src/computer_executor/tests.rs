@@ -1739,7 +1739,10 @@ fn what_does_not_work_in_the_background_is_refused_before_anything_is_claimed_or
             let refused = if op == LOOK { look(true).await.map(drop) } else { d.start(step(true)).await.map(drop) };
             assert_eq!(refused, Err(review::NOT_BEHIND), "{op}");
             assert!(d.server.kinds().is_empty() && lock(&d.store.0).is_empty() && d.state.held().is_none(), "{op}");
-            assert_eq!((lock(&d.server.book).asks, lock(&d.server.book).pointed.len()), (0, 0), "{op}");
+            {
+                let book = lock(&d.server.book);
+                assert_eq!((book.asks, book.pointed.len()), (0, 0), "{op}");
+            }
             let front = if op == LOOK { look(false).await.map(drop) } else { d.start(step(false)).await.map(drop) };
             assert_eq!((front, d.server.count("claim")), (Ok(()), 1), "{op}: the same step in front");
         });
