@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "報告された発生元",
   "panel.eventsSource.local": "このコンピュータ",
   "panel.eventsSource.phone": "ペアリング済みの電話",
+  "panel.eventsSource.org": "組織が署名済み",
   "panel.eventsSource.policy": "ルール",
   "panel.eventsSource.timeout": "タイムアウト",
   "panel.eventsSource.stop": "停止",

@@ -599,6 +599,7 @@
   "panel.eventsSourceLabel": "Sumber yang dilaporkan",
   "panel.eventsSource.local": "komputer ini",
   "panel.eventsSource.phone": "ponsel terhubung",
+  "panel.eventsSource.org": "ditandatangani organisasi Anda",
   "panel.eventsSource.policy": "aturan",
   "panel.eventsSource.timeout": "batas waktu",
   "panel.eventsSource.stop": "Berhenti",

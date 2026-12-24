@@ -599,6 +599,7 @@
   "panel.eventsSourceLabel": "Origine dichiarata",
   "panel.eventsSource.local": "questo computer",
   "panel.eventsSource.phone": "telefono associato",
+  "panel.eventsSource.org": "firmato dalla tua organizzazione",
   "panel.eventsSource.policy": "regola",
   "panel.eventsSource.timeout": "scadenza",
   "panel.eventsSource.stop": "Stop",

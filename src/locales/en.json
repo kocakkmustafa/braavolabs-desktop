@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "Reported source",
   "panel.eventsSource.local": "this computer",
   "panel.eventsSource.phone": "paired phone",
+  "panel.eventsSource.org": "signed by your organization",
   "panel.eventsSource.policy": "rule",
   "panel.eventsSource.timeout": "timeout",
   "panel.eventsSource.stop": "Stop",

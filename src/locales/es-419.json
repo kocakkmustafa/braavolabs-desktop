@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "Fuente informada",
   "panel.eventsSource.local": "esta computadora",
   "panel.eventsSource.phone": "teléfono vinculado",
+  "panel.eventsSource.org": "firmado por tu organización",
   "panel.eventsSource.policy": "regla",
   "panel.eventsSource.timeout": "tiempo agotado",
   "panel.eventsSource.stop": "Detener",

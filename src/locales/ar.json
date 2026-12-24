@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "المصدر المُبلَّغ عنه",
   "panel.eventsSource.local": "هذا الكمبيوتر",
   "panel.eventsSource.phone": "الهاتف المقترن",
+  "panel.eventsSource.org": "موقّع من مؤسستك",
   "panel.eventsSource.policy": "القاعدة",
   "panel.eventsSource.timeout": "انتهاء المهلة",
   "panel.eventsSource.stop": "إيقاف",

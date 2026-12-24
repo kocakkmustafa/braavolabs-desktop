@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "Origem informada",
   "panel.eventsSource.local": "este computador",
   "panel.eventsSource.phone": "celular pareado",
+  "panel.eventsSource.org": "assinado pela sua organização",
   "panel.eventsSource.policy": "regra",
   "panel.eventsSource.timeout": "tempo esgotado",
   "panel.eventsSource.stop": "Parar",

@@ -599,6 +599,7 @@
   "panel.eventsSourceLabel": "बताया गया स्रोत",
   "panel.eventsSource.local": "यह कंप्यूटर",
   "panel.eventsSource.phone": "जुड़ा हुआ फ़ोन",
+  "panel.eventsSource.org": "आपके संगठन द्वारा हस्ताक्षरित",
   "panel.eventsSource.policy": "नियम",
   "panel.eventsSource.timeout": "समय समाप्त",
   "panel.eventsSource.stop": "रोकें",

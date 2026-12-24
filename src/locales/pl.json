@@ -599,6 +599,7 @@
   "panel.eventsSourceLabel": "Zgłoszone źródło",
   "panel.eventsSource.local": "ten komputer",
   "panel.eventsSource.phone": "sparowany telefon",
+  "panel.eventsSource.org": "podpisane przez Twoją organizację",
   "panel.eventsSource.policy": "reguła",
   "panel.eventsSource.timeout": "limit czasu",
   "panel.eventsSource.stop": "Stop",

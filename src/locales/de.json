@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "Gemeldete Quelle",
   "panel.eventsSource.local": "dieser Computer",
   "panel.eventsSource.phone": "gekoppeltes Telefon",
+  "panel.eventsSource.org": "von deiner Organisation signiert",
   "panel.eventsSource.policy": "Regel",
   "panel.eventsSource.timeout": "Zeitablauf",
   "panel.eventsSource.stop": "Stopp",

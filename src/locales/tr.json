@@ -574,6 +574,7 @@
   "panel.eventsSourceLabel": "Bildirilen kaynak",
   "panel.eventsSource.local": "bu bilgisayar",
   "panel.eventsSource.phone": "eşleşmiş telefon",
+  "panel.eventsSource.org": "kuruluşun imzaladı",
   "panel.eventsSource.policy": "kural",
   "panel.eventsSource.timeout": "zaman aşımı",
   "panel.eventsSource.stop": "Durdur",

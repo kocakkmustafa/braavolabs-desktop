@@ -599,6 +599,7 @@
   "panel.eventsSourceLabel": "보고된 출처",
   "panel.eventsSource.local": "이 컴퓨터",
   "panel.eventsSource.phone": "페어링된 휴대폰",
+  "panel.eventsSource.org": "조직에서 서명함",
   "panel.eventsSource.policy": "규칙",
   "panel.eventsSource.timeout": "시간 초과",
   "panel.eventsSource.stop": "중지",
