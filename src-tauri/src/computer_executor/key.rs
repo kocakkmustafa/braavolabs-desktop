@@ -51,17 +51,45 @@ impl Identity {
         let signature = self.pair.sign(&ring::rand::SystemRandom::new(), self.text(op, fields).as_bytes()).ok()?;
         Some(URL_SAFE_NO_PAD.encode(signature))
     }
+<<<<<<< HEAD
     /// The proof that the person approved `approval` on this computer (platform `decision-client.ts`).
     /// Its own domain: it can stand for no executor request, and no executor request for it.
     pub fn decision_client(&self, approval: &str, action_hash: &str, at_ms: u64) -> Option<Value> {
         let text = json!(["braavo.decision-client", 1, "ES256", "decide", self.owner.tenant_id, self.owner.user_id, approval, action_hash, "APPROVED", "desktop", self.computer_id, self.key_id, at_ms]).to_string();
         let signature = self.pair.sign(&ring::rand::SystemRandom::new(), text.as_bytes()).ok()?;
         Some(json!({ "channel": "desktop", "computerId": self.computer_id, "keyId": self.key_id, "issuedAtMs": at_ms, "signature": URL_SAFE_NO_PAD.encode(signature) }))
+=======
+    /// ES256 over a text another contract fixes. The caller builds the text itself, never the webview;
+    /// it must not begin like the JSON arrays above (ONY-15: `braavo.relay.agreement.v1`).
+    pub fn sign_text(&self, text: &str) -> Option<String> {
+        let signature = self.pair.sign(&ring::rand::SystemRandom::new(), text.as_bytes()).ok()?;
+        Some(URL_SAFE_NO_PAD.encode(signature))
+    }
+    /// The public key: uncompressed P-256, lower case hex.
+    pub fn public_hex(&self) -> String {
+        public_hex(&self.pair)
+>>>>>>> claude/ony-15-w
     }
     /// Whether [`Identity::sign`] of this key made `signature`.
     pub fn signed(&self, op: &str, fields: &[Value], signature: &str) -> bool {
         let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else { return false };
         UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, self.pair.public_key().as_ref()).verify(self.text(op, fields).as_bytes(), &signature).is_ok()
+    }
+}
+
+/// A fresh identity that no store knows, for the tests of other modules.
+#[cfg(test)]
+pub fn test_identity() -> Identity {
+    let rng = ring::rand::SystemRandom::new();
+    let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.as_ref(), &rng).unwrap();
+    let owner = Owner { api: "https://api.invalid".into(), tenant_id: "t".into(), user_id: "u".into() };
+    Identity { computer_id: computer_id_for(&owner, &public_hex(&pair)), key_id: "k1".into(), owner, pair }
+}
+#[cfg(test)]
+impl Identity {
+    pub fn signed_text(&self, text: &str, signature: &str) -> bool {
+        URL_SAFE_NO_PAD.decode(signature).is_ok_and(|s| UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, self.pair.public_key().as_ref()).verify(text.as_bytes(), &s).is_ok())
     }
 }
 

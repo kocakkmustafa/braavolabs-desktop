@@ -8,6 +8,8 @@ import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { INBOX_BUCKETS } from "./jobTypes";
 import { approvalFingerprint, createDecider, createNotifier, loadBuckets, type PlatformApproval } from "./inbox";
+import { playbooksEnabled } from "./playbooks";
+import { mountPlaybooks } from "./playbooks-view";
 import { observedSources, runSourceEnabled } from "./run-attribution";
 import { evidenceText, readEvidence } from "./server-evidence";
 import { approvalAdviceText, parseApprovalAdvice } from "./approval-advice";
@@ -49,14 +51,16 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   title.textContent = heading;
   const chatHost = document.createElement("div");
   const chat = chatPanel(chatHost, cfg, save);
+  // EK1-08: build flag OFF, nothing mounts and nothing is sent.
+  const playbooks = cfg.token && playbooksEnabled() ? mountPlaybooks({ t, cfg, save }) : undefined;
   const closeBtn = document.createElement("button");
   closeBtn.textContent = t("inbox.close");
-  closeBtn.addEventListener("click", () => { picker?.abort(); chat.close(); panel.style.display = "none"; });
-  head.append(title, closeBtn);
+  closeBtn.addEventListener("click", () => { picker?.abort(); chat.close(); playbooks?.close(); panel.style.display = "none"; });
+  head.append(title, ...(playbooks ? [playbooks.control] : []), closeBtn);
   const msg = document.createElement("div");
   msg.setAttribute("role", "status");
   const body = document.createElement("div");
-  panel.append(head, msg, chatHost, body);
+  panel.append(head, msg, ...(playbooks ? [playbooks.root] : []), chatHost, body);
   host.append(panel);
 
   const notifier = chatOnly ? null : createNotifier(a => {
@@ -155,7 +159,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         const key = JSON.stringify([r.id, r.state, r.status, r.resultStatus, r.startedAt, r.completedAt]);
         const spend = spendRows.get(key) ?? spendControl(r.id);
         nextSpend.set(key, spend);
-        row.append(chat.trigger(r.id), spend);
+        row.append(chat.trigger(r.id), spend, ...(playbooks?.saver(r) ?? []));
         if (showSources) {
           for (const label of observedSources(r.costAttribution, t)) {
             const detail = document.createElement("small");
@@ -257,7 +261,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       for (const run of page.items) {
         const row = document.createElement("div");
         row.textContent = [run.pipeline?.name, run.id].filter(Boolean).join(" · ");
-        row.append(chat.trigger(run.id), spendControl(run.id));
+        row.append(chat.trigger(run.id), spendControl(run.id), ...(playbooks?.saver(run) ?? []));
         body.append(row);
       }
       if (page.nextCursor) {
@@ -276,6 +280,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       if (disposed) return;
       if (chatOnly && panel.style.display === "block") return;
       panel.style.display = "block";
+      void playbooks?.probe();
       if (chatOnly) return void pickRun();
       msg.textContent = "";
       void refresh();
@@ -285,6 +290,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       disposed = true;
       picker?.abort();
       chat.close();
+      playbooks?.dispose();
       spendRows.clear();
       readers.clear();
       evidenceRows.clear();

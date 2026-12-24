@@ -87,6 +87,7 @@ mod daemon;
 mod computer;
 mod computer_dispatch;
 mod computer_executor;
+mod relay_sealed; // ONY-15: this computer's key for sealed companion sessions; only the switch of the build opens it
 mod computer_external; // BIL-11: programs outside this app; nothing listens without the switch of the build
 mod computer_focus;
 #[cfg(any(test, target_os = "macos"))]
@@ -6697,6 +6698,7 @@ pub fn run() {
         .manage(api.browser.clone())
         .manage(api.computer.clone())
         .manage(computer_external::ExternalState::default()) // BIL-11: closed until the pane opens it; only the switch of the build protects
+        .manage(relay_sealed::SealedState::default())
         .manage(computer_executor::ExecutorState::default()) // BIL-02 d: one claimed step at a time; off without a pinned key
         .manage(site_read::server::Asks::default()) // BIL-03: site questions asked here since the start
         .manage(knowledge_files::KnowledgeFiles::default()) // BRA-532: user-picked files only, tokens not paths
@@ -6773,6 +6775,8 @@ pub fn run() {
             computer_executor_forget,
             computer_executor_stop,
             computer_executor_recover,
+            relay_sealed::relay_sealed_identity,
+            relay_sealed::relay_sealed_sign,
             computer_external::computer_external_sources,
             computer_external::computer_external_add,
             computer_external::computer_external_remove,
