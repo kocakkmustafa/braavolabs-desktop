@@ -2175,7 +2175,7 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .approval-card .st-state { color: var(--approve); }
 .error-card .st-state { color: var(--error); }
 /* What a model, a server or the user wrote runs in its own direction, not in that of the page. */
-.msg-user, .msg-final, .model-answer, .chip-list .chip, .st-text { unicode-bidi: plaintext; text-align: start; }
+.msg-user, .msg-final, .model-answer, .chip-list .chip, .st-text, .company-error { unicode-bidi: plaintext; text-align: start; }
 .st-text { color: var(--text-2); min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .conv-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-block: var(--space-2); }
 .st-actions { display: flex; gap: var(--space-2); margin-inline-start: auto; flex-wrap: wrap; }

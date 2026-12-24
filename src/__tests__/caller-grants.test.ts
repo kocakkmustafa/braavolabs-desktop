@@ -308,3 +308,27 @@ it("writes nothing after it is closed or the session is over", async () => {
   await y.click("Add model");
   expect(y.log).toEqual([]);
 });
+
+it("after a connection that failed, the button to forget says what is really there", async () => {
+  let mine = { applicationId: null as string | null, unfinished: false };
+  let after = { ...mine, unfinished: true };
+  const x = await view({ native: { computer_executor_caller: () => mine, computer_executor_connect: () => { mine = after; throw "the enrollment result is unknown"; } } });
+  expect(x.button("Forget this Mac")).toBeUndefined();
+  await x.click("Connect this computer");
+  expect(x.button("Forget this Mac")).toBeDefined(); // the reply was lost: a key may count
+  after = { ...mine, unfinished: false };
+  await x.click("Connect this computer");
+  expect(x.button("Forget this Mac")).toBeUndefined();
+  expect(x.root.textContent).toContain("There was no clear answer from the server.");
+});
+
+it("a try without a clear answer that connected all the same is told as connected", async () => {
+  let id: string | null = null;
+  const x = await view({ native: { computer_executor_caller: () => ({ applicationId: id }), computer_executor_connect: () => { id = "app-mac"; throw "the enrollment result is unknown"; } } });
+  x.button("Connect this computer").focus();
+  await x.click("Connect this computer");
+  expect(x.root.textContent).toContain("This computer is connected.");
+  expect(x.root.textContent).not.toContain("There was no clear answer");
+  expect(x.button("Connect this computer")).toBeUndefined();
+  expect((document as any).activeElement).toBe(x.button("Load again"));
+});

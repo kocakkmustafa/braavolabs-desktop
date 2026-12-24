@@ -11,7 +11,7 @@ import type { Config } from "./config";
 import { createEnrollCode, notConnected } from "./enroll-code";
 import type { RelayTransport, SessionGone } from "./relay-bridge";
 import type { SessionEventInput, SessionRegistration } from "./relay-protocol";
-import { fingerprint, isPublicKey, isSealedPayload, type SealedPeer } from "./relay-sealed-core";
+import { fingerprint, isPhoneKid, isPublicKey, isSealedPayload, type SealedPeer } from "./relay-sealed-core";
 import { SealedHost, type SealedApprovals } from "./relay-sealed-host";
 import { nobleSealedCrypto } from "./relay-sealed-noble";
 import { sealedTexts } from "./relay-sealed-texts";
@@ -33,7 +33,7 @@ export const desktopSealedCrypto = nobleSealedCrypto({
 });
 export const markOf = (row: { publicKey: string }): string => fingerprint(desktopSealedCrypto, row.publicKey);
 
-/** The phones allowed on this computer. The computer id is derived from workspace, user and key, so another account has another list. */
+/** The phones allowed on this computer. The computer id is derived from workspace, user and key, so another account has another list. Entries of paired keys (`device.…`) from before the lasting key count for nothing. */
 export class DesktopPhones {
   private readonly at: string;
   constructor(private readonly store: Store, computerId: string, private readonly changed: () => void = () => {}) {
@@ -44,19 +44,21 @@ export class DesktopPhones {
     try {
       const rows: unknown = JSON.parse(this.store.getItem(this.at) ?? "[]");
       return Array.isArray(rows)
-        ? rows.filter((r): r is PhoneRow => typeof r?.kid === "string" && isPublicKey(r.publicKey) && (r.state === "asking" || r.state === "allowed")) : [];
+        ? rows.filter((r): r is PhoneRow => isPhoneKid(r?.kid) && isPublicKey(r.publicKey) && (r.state === "asking" || r.state === "allowed")) : [];
     } catch { return []; }
   }
   private save(rows: PhoneRow[]) { this.store.setItem(this.at, JSON.stringify(rows)); this.changed(); }
   allowed(kid: string): string | undefined { return this.list().find(r => r.kid === kid && r.state === "allowed")?.publicKey; }
   /** A new key of a known phone asks again; the allowed key stays as it was. */
-  ask(peer: SealedPeer): void {
+  ask(peer: SealedPeer, live: ReadonlySet<string> = new Set()): void {
+    if (!isPhoneKid(peer.kid)) return;
     const rows = this.list();
     if (rows.some(r => r.kid === peer.kid && r.publicKey === peer.publicKey)) return;
+    // The oldest question goes first, then the oldest phone, never one that is in use (the server names at most eight):
+    // every new sign-in of a phone is a new entry, and a dropped one asks again.
     while (rows.length >= MAX_ROWS) {
-      const oldest = rows.findIndex(r => r.state === "asking");
-      if (oldest < 0) return;
-      rows.splice(oldest, 1);
+      const question = rows.findIndex(r => r.state === "asking" && !live.has(r.kid));
+      rows.splice(Math.max(0, question >= 0 ? question : rows.findIndex(r => !live.has(r.kid))), 1);
     }
     this.save([...rows, { kid: peer.kid, publicKey: peer.publicKey, state: "asking" }]);
   }
@@ -69,6 +71,8 @@ export interface SealedTransportOptions {
   computer: SealedComputer;
   sign(input: { sessionId: string; agreementPub: string; epoch: number }): Promise<string>;
   phones: Pick<DesktopPhones, "allowed" | "ask">;
+  /** The server does not know the lasting keys of phones yet, so no phone can join. Told once. */
+  onOldServer?(): void;
   fetchImpl?: Fetch;
 }
 
@@ -87,6 +91,7 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
   const questions = new Map<string, SealedApprovals>();
   /** One listener per session: listening again ends the one before. */
   const listeners = new Map<string, () => void>();
+  let toldOld = false;
   const { computerId, keyId } = o.computer;
   const kid = `executor.${computerId}.${keyId}`;
   const api = (path: string, init: { method?: string; body?: unknown } = {}) => {
@@ -130,12 +135,14 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
         },
       },
       allowed: id => o.phones.allowed(id),
-      onUnknownPhone: peer => o.phones.ask(peer),
+      onUnknownPhone: (peer, live) => o.phones.ask(peer, live),
       async post(frame) { await api(path(sessionId, "events"), { method: "POST", body: frame }); },
       async peers() {
         const res = await api(path(sessionId, "sealed-peers"));
         if (res?.host?.kid !== kid || !Array.isArray(res.phones)) throw new ApiError(404, "Invalid sealed session");
-        return res.phones as SealedPeer[];
+        if (Object.hasOwn(res, "you")) return res.phones as SealedPeer[];
+        if (!toldOld) { toldOld = true; o.onOldServer?.(); }
+        return [];
       },
       onCommand: onCmd,
       approvals,
@@ -206,6 +213,8 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
   let connected = true;
   /** The right code came after the start had ended: Companion starts only with a new press, so the screen says so. */
   let pressAgain = false;
+  /** The server of the running session is too old to let a phone in. */
+  let oldServer = false;
   let starting = false;
   let forgetting = false;
   /** What became of the last wish to forget this computer. */
@@ -224,6 +233,7 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     if (code) element.append(code.element);
     if (pressAgain) line(text.again).setAttribute("role", "status");
     if (said) line(said).setAttribute("role", "status");
+    if (oldServer) line(text.old).setAttribute("role", "status");
     phoneRows(text);
     if (connected) element.append(forget); // without a key there is nothing to forget
   };
@@ -287,7 +297,7 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
   async function begin(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
     code?.dispose();
     code = undefined;
-    pressAgain = false;
+    pressAgain = oldServer = false;
     said = "";
     draw();
     let found = await identity();
@@ -304,6 +314,7 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     draw();
     return sealTransport(plain, {
       cfg, computer: got, phones,
+      onOldServer: () => { if (current()) { oldServer = true; draw(); } },
       sign: async input => await invoke("relay_sealed_sign", { computerId: got.computerId, ...input }) as string,
     });
   }

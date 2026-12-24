@@ -1451,6 +1451,36 @@ fn a_key_the_server_did_not_confirm_is_never_used_again_and_can_be_finished_late
 }
 
 #[test]
+fn a_key_that_waits_for_the_code_is_not_enrolled_after_it_was_forgotten() {
+    run(|| async {
+        let d = Desk::new();
+        lock(&d.server.book).code = Some(String::new());
+        assert_eq!(key::enroll(&d.store, &owner(), &*d.server).await.err(), Some(key::CODE_REQUIRED));
+        let first = d.last("enroll");
+        assert_eq!(key::unfinished(&d.store, &owner()), Ok(false));
+        d.server.fault("close", Dropped);
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Unconfirmed));
+        assert_eq!(key::unfinished(&d.store, &owner()), Ok(true), "so the button that finishes it stays");
+        assert_eq!(key::enroll(&d.store, &owner(), &*d.server).await.err(), Some(key::CODE_REQUIRED));
+        assert_ne!(d.last("enroll")["publicKey"], first["publicKey"]);
+        assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
+        assert!(stored(&d).is_none());
+    });
+}
+
+#[test]
+fn no_copy_in_memory_signs_on_when_the_store_does_not_answer() {
+    run(|| async {
+        let d = Desk::new();
+        let silent = Store(Default::default(), true, Default::default(), Default::default());
+        let before = lock(&d.server.book).changed;
+        assert!(key::forget(&silent, &owner(), &*d.server).await.is_err());
+        let changed = lock(&d.server.book).changed;
+        assert_eq!((changed, d.server.count("close")), (before + 1, 0));
+    });
+}
+
+#[test]
 fn a_dead_key_whose_copy_stays_here_is_told_as_dead() {
     run(|| async {
         let d = Desk::new();

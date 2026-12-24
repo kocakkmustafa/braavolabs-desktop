@@ -199,15 +199,21 @@ pub async fn forget(backend: &dyn SecretBackend, owner: &Owner, port: &dyn Port)
             port.key_changed();
             return gone.map(|()| (Forgotten::Removed, None));
         }
-        Err(e) => return Err(e),
+        // The store does not answer. The key stays, but not a copy of it that signs without the store.
+        Err(e) => {
+            port.key_changed();
+            return Err(e);
+        }
     };
-    if record.enrolled {
+    // One that waits for the code from the e-mail too: it is not to be enrolled after this.
+    if record.enrolled || record.waits_for_code {
         record.enrolled = false;
+        record.waits_for_code = false;
         let kept = save(backend, owner, &record);
         // Also when the store did not confirm the mark: it may stand there, so no copy in memory may sign on.
         port.key_changed();
         // Written, but the first look at it got no answer: the second one decides.
-        if kept.is_err() && !matches!(load(backend, owner), Ok(Some((r, _))) if !r.enrolled) {
+        if kept.is_err() && !matches!(load(backend, owner), Ok(Some((r, _))) if !r.enrolled && !r.waits_for_code) {
             return Err(NO_STORE);
         }
     }
