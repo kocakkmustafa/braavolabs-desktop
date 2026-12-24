@@ -6725,7 +6725,7 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
     let (owner, port) = executor_port(&app, &dir, backend.as_ref(), None)?;
     let Some(stuck) = computer_executor::stuck(&*port, &effect_id, &effect_hash).await? else { return Ok(Some(false)) };
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
-    let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { "stuck_here" } else { "stuck_elsewhere" };
+    let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { native_presentation::STUCK_HERE } else { native_presentation::STUCK_ELSEWHERE };
     let question = format!("{}\n\n{}\n{}", native_presentation::message(&locale, "give_up_effect"), native_presentation::message(&locale, place), stuck.since);
     if !native_confirm(&app, Some(&window), &question).await { return Ok(None); }
     let out = computer_executor::give_up(&*port, &effect_id, &effect_hash).await;
