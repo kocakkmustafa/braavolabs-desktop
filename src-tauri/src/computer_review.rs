@@ -48,8 +48,10 @@ pub struct Element(pub core_foundation::base::CFType);
 unsafe impl Send for Element {}
 #[cfg(target_os = "macos")]
 unsafe impl Sync for Element {}
+/// The system's own number of the focused element, as text. Equal only for one element.
 #[cfg(not(target_os = "macos"))]
-pub type Element = i32;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element(pub String);
 
 /// What tells this window and field from another with the same names. Only native knows it: it is
 /// never sent and never shown.
@@ -80,7 +82,7 @@ pub struct Place {
 
 impl Place {
     /// The server's limits. Only macOS reads a place. Nothing is cut to fit: what cannot be shown whole is not done.
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, native_computer))]
     pub fn fits(self, op: &str) -> Result<Place, &'static str> {
         let within = |text: &str, max: usize| text.encode_utf16().count() <= max;
         match &self.field {
@@ -100,13 +102,13 @@ impl Place {
     }
     /// Still the same window and field. The title, and a label that is only a placeholder, may change
     /// while a text is being typed; the element itself may not.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
     pub fn holds(&self, now: &Place) -> bool {
         self.window_id == now.window_id && self.spot.pid == now.spot.pid && self.spot.element == now.spot.element && self.field.is_some() == now.field.is_some()
     }
     /// Keys go to the element the whole system has in focus, which can be another app's panel above
     /// the app in front. `system` is that element; when nobody names it, nothing is typed or pressed.
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
     pub fn has_keyboard(&self, system: Option<&Element>) -> bool {
         system.is_some() && self.spot.element.as_ref() == system
     }
@@ -114,7 +116,7 @@ impl Place {
 
 /// The reason an attempt sent nothing, when the person can do something about it: one of the fixed
 /// sentences above, never what was typed.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
     [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, TOOK_FOCUS].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
@@ -146,7 +148,7 @@ impl Review {
 }
 
 /// Where the input for `app` would go now. Reads only; brings nothing forward.
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     use crate::computer::host;
     let window = host::target_window(app).map_err(|_| NO_WINDOW)?;
@@ -162,11 +164,11 @@ pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     Place { app_name, window_id: window.id, window_title, field, background: false, spot }.fits(op)
 }
 /// The place has the keyboard now. A scroll needs none: it goes to a point.
-#[cfg(target_os = "macos")]
+#[cfg(native_computer)]
 pub fn has_keyboard(place: &Place, op: &str) -> bool {
     op == "scroll" || place.has_keyboard(crate::computer::host::system_focus().as_ref())
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(native_computer))]
 pub fn place(_app: &str, _op: &str) -> Result<Place, &'static str> {
     Err(NO_WINDOW)
 }
@@ -180,8 +182,13 @@ pub(crate) mod tests {
     }
     fn element(n: i32) -> Element {
         #[cfg(target_os = "macos")]
-        let n = Element(core_foundation::base::TCFType::as_CFType(&core_foundation::number::CFNumber::from(n)));
-        n
+        {
+            Element(core_foundation::base::TCFType::as_CFType(&core_foundation::number::CFNumber::from(n)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Element(n.to_string())
+        }
     }
     /// The note as this computer reads it.
     fn seen() -> Place {

@@ -80,6 +80,65 @@ jobs:
         shell: bash
         working-directory: .
         run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 215
+  # BIL-10: the Linux code of the computer driver is compiled nowhere else in a pull request.
+  linux-rust:
+    name: Linux x64 native tests + X11 driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev build-essential \
+            xvfb openbox x11-utils dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (2026-12-12)
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - name: cargo clippy (Linux cfg)
+        id: clippy
+        shell: bash
+        run: cargo clippy --color never --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/cargo-clippy.log"
+        working-directory: src-tauri
+      - name: Test Linux host code
+        shell: bash
+        run: cargo test --color never --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+        working-directory: src-tauri
+      - name: Rust test count floor (BRA-549)
+        shell: bash
+        run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 190
+      # Names the failing tests on the summary of the run: the step above ends with the whole log.
+      # It looks for errors at the start of a line, so cargo writes without colour above.
+      - name: Name the failing Rust tests or compiler errors
+        if: failure()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/cargo-test.log"
+          if [ ! -s "$log" ]; then
+            log="$RUNNER_TEMP/cargo-clippy.log"
+            if [ ! -s "$log" ]; then echo '::error title=Linux job::failed before clippy (packages, toolchain or cache)'; exit 0; fi
+            grep -aE -A 1 '^error' "$log" | grep -av '^--$' | head -n 9 | sed 's/^/::error title=clippy on Linux::/' || true
+            tail -n 80 "$log"
+            exit 0
+          fi
+          # GitHub shows about ten annotations of a step.
+          grep -aE '^test .* FAILED$|^error(\[|:)|^test result:' "$log" | sort -u | head -n 9 | sed 's/^/::error title=Rust tests on Linux::/' || true
+          sed -n '/^failures:$/,$p' "$log" | tail -n 80
+      - name: X11 driver on a real X server
+        # Also after a red test above, when the crate compiles: one run then answers both.
+        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
+        shell: bash
+        run: xvfb-run -a -e "$RUNNER_TEMP/xvfb.log" -s '-screen 0 1280x800x24' dbus-run-session -- bash scripts/x11-live-test.sh
+      - name: Last lines of the X server
+        if: failure()
+        shell: bash
+        run: if [ -s "$RUNNER_TEMP/xvfb.log" ]; then tail -n 30 "$RUNNER_TEMP/xvfb.log"; else echo 'the X server wrote nothing'; fi
   windows-build:
     name: Windows x64 native tests + NSIS
     runs-on: windows-2022

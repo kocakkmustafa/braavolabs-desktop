@@ -11,6 +11,7 @@ import { checkModels } from "./model-fit";
 import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
 import {
+  hasPermissions,
   isSetupEnabled, SETTINGS_PANE, computerReady, mapPermissions, markSetupDone, planSteps, readHostStatus, readMic, requestMic, summarize,
   type HostStatus, type MicReport, type PermId, type PermRow, type StepId, type Storage2, type SummaryTone,
 } from "./setup";
@@ -408,7 +409,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
 
   const readyStep = () => {
     const list = make("div", "setup-list");
-    const sum = summarize({ supported: host?.supported ?? null, rows: rows(), keyProvider }, t);
+    const sum = summarize({ supported: host?.supported ?? null, noPermissions: host?.noPermissions, rows: rows(), keyProvider }, t);
     for (const s of sum) {
       if (s.id === "key" && (savingKey || saveFailed)) {
         list.append(make("p", "setup-row-desc", t(savingKey ? "panel.saving" : "setup.key.failed")));
@@ -431,7 +432,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       list.append(row);
     }
     const foot = make("div", "setup-foot");
-    if (host?.supported && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
+    if (hasPermissions(host) && !computerReady(rows())) foot.append(make("span", "setup-foot-note", t("setup.perm.footWait")));
     if (idx > 0) foot.append(btn(t("setup.back"), "ghost", () => go(idx - 1)));
     const showCheck = canCheck() && !savingKey && !requestingPermission;
     const showSource = localSource();
@@ -519,9 +520,9 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     }
     // A first unreadable report omits permissions. Reconcile a later
     // explicit answer without moving the user or changing the key step.
-    if (host && host.supported !== steps.includes("permissions")) {
+    if (host && hasPermissions(host) !== steps.includes("permissions")) {
       const current = steps[idx];
-      steps = planSteps({ supported: host.supported, hasKey: !steps.includes("key") });
+      steps = planSteps({ supported: hasPermissions(host), hasKey: !steps.includes("key") });
       idx = Math.max(0, steps.indexOf(current));
     }
     const id = steps[idx];
@@ -543,7 +544,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       keyProvider = entries.length ? deps.providers.find(p => entries.some(e => e?.provider === p)) : null;
     } catch { keyProvider = undefined; }
     if (disposed) return;
-    steps = planSteps({ supported: !!(host as HostStatus | null)?.supported, hasKey: !!keyProvider });
+    steps = planSteps({ supported: hasPermissions(host), hasKey: !!keyProvider });
     idx = 0;
     draw(true);
     globalThis.addEventListener?.("focus", onBack);
