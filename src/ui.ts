@@ -203,6 +203,7 @@ import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction
 import { createBrowserPane } from "./browser-pane";
 import { openSitePermissionsPane } from "./site-permissions-pane";
 import { createComputerPane } from "./computer-pane";
+import { readServerStalls } from "./computer-stalls";
 import { ltr } from "./bidi";
 
 /** How an approval was settled. `token` is present only when the resolver
@@ -1143,6 +1144,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     // Plan 5.8: computer control — off until the user starts a session; each action approved.
     computerPane = createComputerPane({
       t, invoke: tauriInvoke, stopping: () => stopsRunning > 0,
+      stalls: { locale: getLocale, read: readServerStalls(cfg, deps.persist) },
       readRun: (id, signal) => apiFetch("/runs/" + encodeURIComponent(id), { cfg, save: deps.persist, signal }),
       gate: (kind, detail, signal, takeOver) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && !signal?.aborted, signal, takeOver),
     });

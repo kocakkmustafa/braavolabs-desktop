@@ -128,6 +128,11 @@ pub const CODE_INVALID: &str = "the code is wrong or has expired";
 pub const TOO_OFTEN: &str = "too many codes were asked for";
 pub const NO_CODE: &str = "the server did not send a code";
 
+/// The computer id of this Mac for this account, if it has a key.
+pub fn here(backend: &dyn SecretBackend, owner: &Owner) -> Option<String> {
+    load(backend, owner).ok().flatten().map(|(r, _)| r.computer_id)
+}
+
 fn load(backend: &dyn SecretBackend, owner: &Owner) -> Result<Option<(Record, Identity)>, &'static str> {
     if !backend.secure() {
         return Err(NO_STORE);
