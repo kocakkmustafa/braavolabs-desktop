@@ -6,11 +6,11 @@
  * the amount is never rendered for them (null is never shown as zero).
  */
 import { getLocale, type Translator } from "./i18n";
-import { QUOTE_TTL_MS, localizeDecimal, offerView, type Approval, type CostOffer, type OfferView, type ConsentRefusal } from "./run-cost-consent";
+import { offerExpiresAt, localizeDecimal, offerView, type Approval, type CostOffer, type OfferView, type ConsentRefusal } from "./run-cost-consent";
 
 const REASON_KEYS: Readonly<Record<string, string>> = {
   "spend-cap-off": "runCost.reason.capOff",
-  "provider-google-thinking-tokens-uncounted": "runCost.reason.google",
+  "provider-google-price-unconfirmed": "runCost.reason.google",
   "provider-deepseek-output-may-exceed-max-tokens": "runCost.reason.deepseek",
   "provider-custom-endpoint-unmetered": "runCost.reason.custom",
   "provider-local-remote-base-url": "runCost.reason.localRemote",
@@ -38,27 +38,42 @@ export function refusalText(reason: ConsentRefusal | "stale" | "failed", t: Tran
   }
 }
 
-/** Mounts the dialog under `host`; resolves null on Cancel/close and removes itself either way. */
+/** What the person sees beside the offer: which work it is for, and why they are asked (again). */
+export interface OfferNote { subject?: string; notice?: string }
+
 let openDialog: (() => void) | null = null;
 
-export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Translator, locale: string = getLocale()): Promise<Approval | null> {
+/** Mounts the dialog under `host`; resolves null on Cancel/close/abort and removes itself either way. */
+export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Translator, locale: string = getLocale(),
+  note: OfferNote & { signal?: AbortSignal } = {}): Promise<Approval | null> {
   openDialog?.(); // one offer on screen at a time; the older one resolves to "declined"
   const view = offerView(offer);
   const quoteId = offer.quote.quoteId;
   const upperBoundUsd = offer.quote.upperBoundUsd;
   return new Promise(resolve => {
     const panel = document.createElement("div");
+    panel.className = "approve-card";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "run-cost-title");
     panel.setAttribute("tabindex", "-1");
     const title = document.createElement("h2");
     title.setAttribute("id", "run-cost-title");
+    title.className = "approve-title";
     title.textContent = t("runCost.title");
     const headline = document.createElement("p");
     headline.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
     headline.textContent = offerHeadline(view, t, locale);
-    panel.append(title, headline);
+    panel.append(title);
+    for (const line of [note.notice, note.subject]) {
+      if (!line) continue;
+      const p = document.createElement("p");
+      p.setAttribute("dir", "auto");
+      p.style.cssText = "overflow-wrap:anywhere";
+      p.textContent = line;
+      panel.append(p);
+    }
+    panel.append(headline);
     if (view.reasons.length) {
       const head = document.createElement("p");
       head.textContent = t("runCost.reasonsHead");
@@ -71,6 +86,7 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
       panel.append(head, list);
     }
     const approve = document.createElement("button");
+    approve.className = "approve-approve";
     const verified = view.kind === "verified" && view.amount !== null;
     approve.textContent = verified ? t("runCost.approveVerified", { amount: localizeDecimal(view.amount as string, locale) }) : t("runCost.approveUnverified");
     let ack: HTMLInputElement | null = null;
@@ -84,6 +100,7 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
       panel.append(label);
     }
     const cancel = document.createElement("button");
+    cancel.className = "approve-reject";
     cancel.textContent = t("runCost.cancel");
     let done = false;
     const previous = (globalThis as { document?: { activeElement?: { focus?: () => void } | null } }).document?.activeElement ?? null;
@@ -94,14 +111,16 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
       clearTimeout(lapse);
       if (openDialog === close) openDialog = null;
       document.removeEventListener?.("keydown", onKey);
+      note.signal?.removeEventListener("abort", close);
       panel.remove();
       try { previous?.focus?.(); } catch { /* focus restore is best effort */ }
       resolve(value);
     };
     const close = () => finish(null);
     // The offer lapses on screen too, so nobody approves an expired figure.
-    const lapse = setTimeout(close, Math.max(0, QUOTE_TTL_MS - (Date.now() - offer.fetchedAt)));
+    const lapse = setTimeout(close, Math.max(0, offerExpiresAt(offer) - Date.now()));
     openDialog = close;
+    note.signal?.addEventListener("abort", close);
     // Only a real user click approves; a synthetic event cannot.
     approve.addEventListener("click", (e: Event) => {
       if (!e.isTrusted || approve.disabled || (ack && !ack.checked)) return;
@@ -111,8 +130,42 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
     // Escape works wherever focus is, since the dialog is modal.
     panel.addEventListener("keydown", onKey);
     document.addEventListener?.("keydown", onKey);
-    panel.append(approve, cancel);
+    const buttons = document.createElement("div");
+    buttons.className = "approve-btns";
+    buttons.append(approve, cancel);
+    panel.append(buttons);
     host.append(panel);
     (panel as { focus?: () => void }).focus?.();
+    if (note.signal?.aborted) close();
   });
+}
+
+const LIVE_CHECK_MS = 250;
+
+/**
+ * The offer as a full-window modal. It closes as "declined" as soon as `live()` is false (sign-out,
+ * stop-all, setup closed), so an approval can never outlive the session it was asked in.
+ */
+export async function askRunCostConsentModal(
+  d: { host: HTMLElement; contain?: (card: HTMLElement, dismiss: () => void) => () => void; live: () => boolean },
+  offer: CostOffer, t: Translator, note: OfferNote = {},
+): Promise<Approval | null> {
+  if (!d.live()) return null;
+  const overlay = document.createElement("div");
+  overlay.className = "approve-overlay";
+  d.host.append(overlay);
+  const ended = new AbortController();
+  const watch = setInterval(() => { if (!d.live()) ended.abort(); }, LIVE_CHECK_MS);
+  let release: (() => void) | undefined;
+  try {
+    const answer = askRunCostConsent(overlay, offer, t, getLocale(), { ...note, signal: ended.signal });
+    const card = overlay.children[0] as HTMLElement | undefined;
+    if (card) release = d.contain?.(card, () => ended.abort());
+    const approval = await answer;
+    return d.live() ? approval : null;
+  } finally {
+    clearInterval(watch);
+    overlay.remove();
+    release?.();
+  }
 }

@@ -33,6 +33,9 @@ import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
+import { isRunCostConsentEnabled } from "./run-cost-consent";
+import { askRunCostConsentModal } from "./run-cost-consent-ui";
+import { mountRunStart } from "./run-start";
 import { scopeStopEnabled } from "./scope-stop";
 import { mountScopeStop } from "./scope-stop-view";
 import { SETTINGS_PAGE_IDS, sandboxStatus, nextSettingsPage, type SettingsPageId } from "./settings-pages";
@@ -1105,6 +1108,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const builder = mountBuilder(builderHost, t, { cfg, save: deps.persist },
     () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
     () => { void loadCompany(); });
+  // MAL-02: start a workflow after approving its cost limit (bv.flags.runCostConsent = "1"). Flag off: nothing is created.
+  if (cfg.token && isRunCostConsentEnabled()) builderHost.after(mountRunStart({ t, cfg, save: deps.persist,
+    alive: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner),
+    lease: () => { const epoch = stopEpoch; return () => !workspaceDisposed && !stopsRunning && epoch === stopEpoch && isCurrentSession(cfg, workspaceOwner); },
+    gate: (detail, live) => gateAction(deps, "server.dispatch", detail, live),
+    settle: (outcome, detail) => deps.gov.settle("server.dispatch", outcome, detail),
+    ask: (offer, live, note) => askRunCostConsentModal({ host: document.body, contain: containDialog, live }, offer, t, note),
+    company: () => companyInput.value.trim() }));
   // Plan 5.1: the Braavo browser (own Chromium profile, governed CDP); Tauri only.
   const tauriInvoke = (globalThis as Record<string, any>)?.__TAURI__?.core?.invoke as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined;
   let browserPane: ReturnType<typeof createBrowserPane> | undefined;
@@ -1579,6 +1590,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             dispatched ? "success" : "error", detail)).catch(() => auditFailed?.());
         }
       } : undefined,
+      jobCost: (offer, live) => {
+        const epoch = stopEpoch;
+        return askRunCostConsentModal({ host: document.body, contain: containDialog, live: () => live() && epoch === stopEpoch }, offer, t);
+      },
       onPairPhone: ownerPairingEnabled ? () => {
         if (workspaceDisposed || stopsRunning || !isCurrentSession(cfg, workspaceOwner)) return;
         showPage("companion");

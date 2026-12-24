@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   QUOTE_TTL_MS, buildConsent, fetchRunCostQuote, formatUsdDecimal, isRunCostConsentEnabled, localizeDecimal, offerView,
-  parseRunCostQuote, startRunWithConsent, type CostOffer, type RunCostQuote,
+  offerExpiresAt, parseQuoteAnswer, parseRunBudget, parseRunCostQuote, startRunWithConsent, type CostOffer, type RunCostQuote,
 } from "../run-cost-consent";
 import { offerHeadline, reasonText } from "../run-cost-consent-ui";
 import { LOCALES, makeT } from "../i18n";
@@ -234,10 +234,59 @@ describe("locales", () => {
   it("renders every reason code and an unknown code in every locale", () => {
     for (const l of LOCALES) {
       const t = makeT(l);
-      for (const c of ["spend-cap-off", "provider-google-thinking-tokens-uncounted", "provider-deepseek-output-may-exceed-max-tokens",
+      for (const c of ["spend-cap-off", "provider-google-price-unconfirmed", "provider-deepseek-output-may-exceed-max-tokens",
         "provider-custom-endpoint-unmetered", "provider-local-remote-base-url", "provider-unknown", "provider-proxy-base-url", "new-code"]) {
         expect(reasonText(c, t)).not.toMatch(/^runCost\./);
       }
     }
   });
+});
+
+describe("validUntil", () => {
+  const at = "2026-12-23T10:00:00.000Z";
+  const raw = (validUntil: unknown) => ({ ...verified(), validUntil });
+  it("is optional, strict, and refuses the quote when malformed", () => {
+    expect(parseRunCostQuote(verified())).not.toBeNull();
+    expect(parseRunCostQuote(raw(at))).not.toBeNull();
+    for (const bad of [null, "", 5, "tomorrow", "2026-12-23", "2026-12-23T10:00:00+02:00", "2026-02-30T10:00:00Z"]) {
+      expect(parseRunCostQuote(raw(bad)), String(bad)).toBeNull();
+    }
+  });
+  it("ends the offer five minutes after it arrived, whatever the server's time says", () => {
+    const ok = { approved: true, quoteId: ID, upperBoundUsd: "5.000000" };
+    for (const until of ["1970-01-01T00:00:01.000Z", "2099-01-01T00:00:00.000Z"]) {
+      const o = offer(parseRunCostQuote(raw(until))!);
+      const end = 1_000 + QUOTE_TTL_MS;
+      expect(offerExpiresAt(o)).toBe(end);
+      expect(buildConsent(o, ok, end - 1).ok).toBe(true);
+      expect(buildConsent(o, ok, end)).toEqual({ ok: false, reason: "expired" });
+    }
+  });
+});
+
+it("takes a plan quote only for the asked plan and a pipeline quote only for a pipeline", () => {
+  const plan = { ...verified(), pipelineId: null, planHash: "v1:a" };
+  expect(parseRunCostQuote(plan, { planHash: "v1:a" })).toMatchObject({ pipelineId: null, planHash: "v1:a" });
+  expect(parseRunCostQuote(plan, { planHash: "v1:b" })).toBeNull();
+  expect(parseRunCostQuote(plan, "p1")).toBeNull();
+  expect(parseRunCostQuote(plan)).toBeNull();
+  expect(parseRunCostQuote({ ...plan, pipelineId: "p1" }, { planHash: "v1:a" })).toBeNull();
+  expect(parseRunCostQuote({ ...plan, pipelineId: "p1" }, "p1")).toBeNull();
+  expect(parseRunCostQuote(verified(), { planHash: "v1:a" })).toBeNull();
+  expect(parseQuoteAnswer({ quote: plan }, { planHash: "v1:a" }, 1)).toBeNull();
+  expect(parseQuoteAnswer({ quote: plan, consentRequired: true }, { planHash: "v1:a" }, 1)).toMatchObject({ consentRequired: true, offer: { fetchedAt: 1 } });
+});
+
+it("reads a budget only when the number carries it exactly", () => {
+  expect(parseRunBudget("2.50")).toEqual({ maxUsd: 2.5 });
+  expect(parseRunBudget("0.000001")).toEqual({ maxUsd: 0.000001 });
+  for (const bad of ["", "0", "0.000000", "01", "+1", "-1", "1,5", "1e3", "1.0000001", ".5", "5.", "999999999999.123456"]) expect(parseRunBudget(bad), bad).toBeNull();
+});
+
+it("sends nothing when the session ended after the approval", async () => {
+  const f = fake({ "/pipelines/p1/cost-quote": () => ({ status: 200, body: { quote: verified(), consentRequired: true } }) });
+  let live = true;
+  expect(await startRunWithConsent({ cfg, pipelineId: "p1", fetchImpl: f.fetchImpl, current: () => live,
+    ask: async (_v, o) => { live = false; return { approved: true, quoteId: o.quote.quoteId, upperBoundUsd: o.quote.upperBoundUsd }; } })).toEqual({ status: "declined" });
+  expect(f.calls).toHaveLength(1);
 });
