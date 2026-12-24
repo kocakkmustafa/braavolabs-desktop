@@ -13,8 +13,9 @@ use key::Owner;
 mod sleep;
 mod whole_path;
 
+/// The entries; true for a store that is not a safe one; true while it keeps what it should delete.
 #[derive(Default)]
-struct Store(Mutex<BTreeMap<String, String>>, bool);
+struct Store(Mutex<BTreeMap<String, String>>, bool, AtomicBool);
 #[cfg(test)]
 impl crate::SecretBackend for Store {
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
@@ -25,6 +26,9 @@ impl crate::SecretBackend for Store {
         Ok(lock(&self.0).get(account).cloned())
     }
     fn delete(&self, account: &str) -> Result<(), String> {
+        if self.2.load(SeqCst) {
+            return Err("locked".into());
+        }
         lock(&self.0).remove(account);
         Ok(())
     }
@@ -576,7 +580,7 @@ fn the_computer_id_is_the_contracts() {
 fn a_key_is_kept_only_in_a_safe_store_and_enrolled_once_per_account() {
     run(|| async {
         let d = Desk::new();
-        let plain = Store(Default::default(), true);
+        let plain = Store(Default::default(), true, Default::default());
         assert!(key::enroll(&plain, &owner(), &*d.server).await.is_err());
         assert!(d.server.kinds().is_empty() && lock(&plain.0).is_empty());
 
@@ -1441,29 +1445,14 @@ fn a_key_the_server_did_not_confirm_is_never_used_again_and_can_be_finished_late
     }
 }
 
-/// A store that keeps what it should delete.
-struct Stubborn<'a>(&'a Store);
-impl crate::SecretBackend for Stubborn<'_> {
-    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        self.0.set(account, secret)
-    }
-    fn get(&self, account: &str) -> Result<Option<String>, String> {
-        self.0.get(account)
-    }
-    fn delete(&self, _: &str) -> Result<(), String> {
-        Err("locked".into())
-    }
-    fn secure(&self) -> bool {
-        self.0.secure()
-    }
-}
-
 #[test]
 fn a_dead_key_whose_copy_stays_here_is_told_as_dead() {
     run(|| async {
         let d = Desk::new();
         key::enroll(&d.store, &owner(), &*d.server).await.unwrap();
-        let (left, _) = key::forget(&Stubborn(&d.store), &owner(), &*d.server).await.unwrap();
+        d.store.2.store(true, SeqCst);
+        let (left, _) = key::forget(&d.store, &owner(), &*d.server).await.unwrap();
+        d.store.2.store(false, SeqCst);
         assert_eq!(left, key::Forgotten::Unconfirmed, "no failure: a session that signs with it has to end");
         assert!(stored(&d).is_some() && key::enrolled(&d.store, &owner()).unwrap().is_none());
         assert_eq!(d.forget().await, Ok(key::Forgotten::Removed));
@@ -1489,7 +1478,7 @@ fn a_crash_while_forgetting_leaves_no_usable_key() {
 fn a_store_that_does_not_answer_sends_nothing_and_a_damaged_key_can_go() {
     run(|| async {
         let d = Desk::new();
-        let plain = Store(Default::default(), true);
+        let plain = Store(Default::default(), true, Default::default());
         assert!(d.state.forget(&[d.server.key.pin()], &plain, owner(), d.server.clone(), d.dir.path()).await.is_err());
         assert!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await.is_err(), "off without a pinned key");
         assert!(d.server.kinds().is_empty());
