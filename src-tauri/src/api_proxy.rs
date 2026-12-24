@@ -678,13 +678,6 @@ mod gate {
     const ACCT_TOKEN: &str = "auth.token";
     const ACCT_REFRESH: &str = "auth.refreshToken";
 
-    /// Test fixtures only: the names, so tests can look at a fake backend.
-    #[cfg(test)]
-    pub(crate) mod accounts {
-        pub(crate) const ACCT_TOKEN: &str = super::ACCT_TOKEN;
-        pub(crate) const ACCT_REFRESH: &str = super::ACCT_REFRESH;
-    }
-
     /// The only network handle (YENI-17 r5). The `reqwest::Client` is private to
     /// this module: nothing outside `gate` can build a request, so nothing outside
     /// `gate::send` can reach the network.
@@ -1277,6 +1270,13 @@ mod gate {
         } else {
             rb.send().await.map_err(network)
         }
+    }
+
+    /// Test fixtures only: the names, so tests can look at a fake backend.
+    #[cfg(test)]
+    pub(crate) mod accounts {
+        pub(crate) const ACCT_TOKEN: &str = super::ACCT_TOKEN;
+        pub(crate) const ACCT_REFRESH: &str = super::ACCT_REFRESH;
     }
 }
 
