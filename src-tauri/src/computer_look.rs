@@ -182,6 +182,7 @@ pub fn holds_secret(text: &str) -> bool {
 }
 
 /// 13 to 19 digits, with at most one space, dash or dot between two of them, whose check digit fits.
+/// Also inside a longer number: a card beside its security code counts, and so does a run that fits by chance.
 fn has_card(chars: &[char]) -> bool {
     let mut digits: Vec<u32> = vec![];
     let mut gap = 0;

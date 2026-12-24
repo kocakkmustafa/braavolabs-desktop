@@ -25,9 +25,22 @@ fn the_known_forms_of_a_secret_are_found_and_plain_text_is_not() {
     assert!(holds_secret(&random()));
     assert!(holds_secret("Card 4242 4242 4242 4242") && holds_secret("4242-4242-4242-4242") && holds_secret("4242424242424242"));
     assert!(holds_secret("DE89 3704 0044 0532 0130 00") && holds_secret("iban: GB82WEST12345698765432"));
-    for plain in ["", "Shopping list", "4242 4242 4242 4241", "DE88 3704 0044 0532 0130 00", "0000 0000 0000 0000", "Call 0212 555 01 02 at 10:30", "https://example.com/a/long/address/without/numbers", "sk-short"] {
+    for plain in ["", "Shopping list", "4929 1111 2222 3302", "DE03 3704 0044 0532 0130 00", "0000 0000 0000 0000", "Call 0212 555 01 02 at 10:30", "https://example.com/a/long/address/without/numbers", "sk-short"] {
         assert!(!holds_secret(plain), "{plain}");
     }
+}
+
+#[test]
+fn a_number_is_known_by_its_check_digits_also_inside_a_longer_one() {
+    let chars = |text: &str| text.chars().collect::<Vec<_>>();
+    let digits = |text: &str| text.chars().filter_map(|c| c.to_digit(10)).collect::<Vec<_>>();
+    assert!(luhn(&digits("4242 4242 4242 4242")) && !luhn(&digits("4242 4242 4242 4241")));
+    assert!(is_iban(&chars("DE89 3704 0044 0532 0130 00")) && !is_iban(&chars("DE88 3704 0044 0532 0130 00")));
+    // A card that stands right beside other digits is found: with its security code, after a number.
+    assert!(holds_secret("4242424242424242123") && holds_secret("No 7 4242 4242 4242 4242 12/29"));
+    // The price: a longer number may hold a run whose check digit fits by chance, and is covered too. A
+    // place too many that is black does less harm than a card that is seen.
+    assert!(holds_secret("4242 4242 4242 4241") && holds_secret("DE88 3704 0044 0532 0130 00"));
 }
 
 #[test]
@@ -193,7 +206,10 @@ fn the_question_names_everything_it_is_for_in_every_language() {
         assert!(shown.starts_with(message(locale, "look_start")) && shown.ends_with(message(locale, "look_limits")));
         assert!(shown.contains(&format!("{}: 12", message(locale, "Pictures"))) && !shown.contains("Let an agent"));
     }
-    assert_eq!(app::question(&LookAsk { step: "x".repeat(4000), ..ask.clone() }, 9), None);
+    // Words, because one run of 4000 letters would be shown as a covered key, which is short.
+    assert_eq!(app::question(&LookAsk { step: "word ".repeat(800), ..ask.clone() }, 9), None);
+    let run = "x".repeat(4000);
+    assert!(app::question(&LookAsk { step: run.clone(), ..ask.clone() }, 9).is_some_and(|q| !q.contains(&run[..32]) && q.contains("redacted")));
     assert_eq!(app::question(&LookAsk { picture: None, ..ask }, 9), None);
 }
 
