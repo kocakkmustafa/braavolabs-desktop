@@ -225,6 +225,14 @@ fn the_driver_works_on_a_real_x_server() {
     assert!(title == "live:ab!" || title == "live:ab!.", "{title}");
     assert_eq!(focused_secure(), Some(true));
 
+    step("a refusal between two parts");
+    let asked = std::cell::Cell::new(0);
+    click(&app, top.0, top.1, "click", || Ok(())).unwrap();
+    until("the text field again", || (focused_secure() == Some(false)).then_some(()));
+    // Longer than one part: the second question, or a later one, says no.
+    let halved = type_text(&app, "abcdefghijklmnopqrst", || { asked.set(asked.get() + 1); if asked.get() > 1 { Err("changed".into()) } else { Ok(()) } });
+    assert_eq!(halved, Err(rest_refused(true, "changed")));
+
     step("a changed window");
     // What the last look says stops the input.
     assert_eq!(click(&app, x, y, "click", || Err("changed".into())), Err("changed".to_string()));

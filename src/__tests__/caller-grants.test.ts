@@ -308,3 +308,16 @@ it("writes nothing after it is closed or the session is over", async () => {
   await y.click("Add model");
   expect(y.log).toEqual([]);
 });
+
+it("after a connection that failed, the button to forget says what is really there", async () => {
+  let mine = { applicationId: null as string | null, unfinished: false };
+  let after = { ...mine, unfinished: true };
+  const x = await view({ native: { computer_executor_caller: () => mine, computer_executor_connect: () => { mine = after; throw "the enrollment result is unknown"; } } });
+  expect(x.button("Forget this Mac")).toBeUndefined();
+  await x.click("Connect this computer");
+  expect(x.button("Forget this Mac")).toBeDefined(); // the reply was lost: a key may count
+  after = { ...mine, unfinished: false };
+  await x.click("Connect this computer");
+  expect(x.button("Forget this Mac")).toBeUndefined();
+  expect(x.root.textContent).toContain("There was no clear answer from the server.");
+});

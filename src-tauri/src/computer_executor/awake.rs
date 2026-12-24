@@ -117,17 +117,29 @@ impl Awake {
         inner.thread |= start;
         start
     }
+    /// Whether the thread has to end; then it no longer counts.
+    fn over(&self) -> bool {
+        let mut inner = self.inner();
+        let over = !inner.on || inner.ended;
+        if over {
+            inner.thread = false; // under the same lock as the look at `on`: a new start needs a new thread
+        }
+        over
+    }
     /// Looks until the setting is off or the app ends. `work` is asked without the lock.
     fn run(&self, take: Take, battery: fn() -> bool, mut work: impl FnMut() -> bool, mut changed: impl FnMut(View)) {
         let _end = Ended(self);
         let mut said = None;
         loop {
-            let work = work();
-            let mut inner = self.inner();
-            if !inner.on || inner.ended {
-                inner.thread = false; // under the same lock as the look at `on`: a new start needs a new thread
+            // Before the look, so that nothing is asked any more, and after it.
+            if self.over() {
                 return;
             }
+            let work = work();
+            if self.over() {
+                return;
+            }
+            let mut inner = self.inner();
             let leased = inner.leased(Instant::now());
             inner.settle(work || leased, take);
             let state = inner.now();
@@ -183,7 +195,8 @@ async fn service_works(app: &AppHandle) -> Option<bool> {
     let ep = daemon::endpoint_for(app).ok()?;
     // After a crash the service keeps the mark "running" on a task that was cut off: only one that began
     // since its last start counts.
-    let since = daemon::running_since(app).as_deref().and_then(minutes)?;
+    let since = daemon::running_since(app)?;
+    let since = stamp(&since)?;
     let get = |path: String| {
         let ep = &ep;
         async move { daemon::request(ep, "GET", &path, None).await.ok().filter(|r| r.status == 200).map(|r| r.body) }
@@ -192,30 +205,35 @@ async fn service_works(app: &AppHandle) -> Option<bool> {
         return Some(true);
     }
     let companies = get("/v1/companies".into()).await?;
+    let mut said = Vec::new();
     for id in companies["companies"].as_array()?.iter().filter_map(|c| c["id"].as_str()) {
         let tasks = get(format!("/v1/companies/{id}/tasks?status=RUNNING")).await;
-        if tasks.is_some_and(|t| t["tasks"].as_array().is_some_and(|all| all.iter().any(|t| began_since(t["started_at"].as_str(), since)))) {
-            return Some(true);
+        said.push(tasks.and_then(|t| Some(t["tasks"].as_array()?.iter().any(|t| began_since(t["started_at"].as_str(), since)))));
+        if said.last() == Some(&Some(true)) {
+            break;
         }
     }
-    Some(false)
+    together(&said)
 }
 
-fn began_since(started: Option<&str>, since: i64) -> bool {
-    started.and_then(minutes).is_some_and(|at| at >= since)
-}
-
-/// Minutes since 1970 of a time as the service writes it, `2026-12-24T15:04:05.678Z`.
-fn minutes(iso: &str) -> Option<i64> {
-    if !iso.ends_with('Z') || iso.as_bytes().get(10) != Some(&b'T') {
-        return None;
+/// What all companies said together. One that did not answer is not one without work.
+fn together(said: &[Option<bool>]) -> Option<bool> {
+    if said.contains(&Some(true)) {
+        return Some(true);
     }
-    let part = |from: usize, to: usize| iso.get(from..to)?.parse::<i64>().ok();
-    let (year, month, day, hour, minute) = (part(0, 4)?, part(5, 7)?, part(8, 10)?, part(11, 13)?, part(14, 16)?);
-    // The year begins in March, so a leap day is its last one.
-    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
-    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1 - 719_468;
-    Some((days * 24 + hour) * 60 + minute)
+    (!said.contains(&None)).then_some(false)
+}
+
+fn began_since(started: Option<&str>, since: &str) -> bool {
+    started.and_then(stamp).is_some_and(|at| at >= since)
+}
+
+/// A time as the service writes it, `2026-12-24T15:04:05.678Z`, without its end. All of them have this one
+/// form and this one zone, so the later one is also the greater text.
+fn stamp(iso: &str) -> Option<&str> {
+    let at = iso.strip_suffix('Z')?;
+    let form = |(b, want): (u8, u8)| if want == b'0' { b.is_ascii_digit() } else { b == want };
+    (at.len() == 23 && at.bytes().zip(*b"0000-00-00T00:00:00.000").all(form)).then_some(at)
 }
 
 fn start(app: AppHandle, awake: Awake) -> bool {
@@ -465,16 +483,33 @@ mod tests {
 
     #[test]
     fn a_task_that_was_cut_off_does_not_count() {
-        assert_eq!(minutes("1970-01-01T00:00:00.000Z"), Some(0));
-        assert_eq!(minutes("2000-03-01T00:00:00.000Z"), Some(951_868_800 / 60));
-        assert_eq!(minutes("2026-12-24T15:04:05.678Z"), Some(1_798_124_645 / 60));
-        for wrong in ["", "2026-12-24", "2026-12-24T15:04:05+03:00", "yesterday, late, in the night Z"] {
-            assert_eq!(minutes(wrong), None, "{wrong}");
+        for wrong in ["", "2026-12-24", "2026-12-24T15:04:05Z", "2026-12-24T15:04:05.678", "2026-12-24T15:04:05+03:00", "yesterday, late, in nightZ", "2026-12-24T15:04:05.67éZ"] {
+            assert_eq!(stamp(wrong), None, "{wrong}");
         }
-        let since = minutes("2026-12-24T15:04:05.678Z").unwrap();
+        let since = stamp("2026-12-24T15:04:25.678Z").unwrap();
+        assert!(began_since(Some("2026-12-24T15:04:25.678Z"), since));
         assert!(began_since(Some("2026-12-24T15:04:30.000Z"), since));
+        assert!(began_since(Some("2027-01-01T00:00:00.000Z"), since));
         assert!(!began_since(Some("2026-12-24T15:03:59.000Z"), since), "from before the last start");
+        assert!(!began_since(Some("2026-12-24T15:04:05.000Z"), since), "cut off in the minute of the last start");
         assert!(!began_since(None, since));
+    }
+
+    #[test]
+    fn a_company_that_does_not_answer_is_not_one_without_work() {
+        assert_eq!(together(&[]), Some(false));
+        assert_eq!(together(&[Some(false), Some(false)]), Some(false));
+        assert_eq!(together(&[Some(false), None]), None);
+        assert_eq!(together(&[None, Some(true)]), Some(true));
+    }
+
+    #[test]
+    fn nothing_is_asked_once_the_setting_is_off() {
+        let awake = Awake::default();
+        assert!(awake.set(true));
+        awake.set(false);
+        awake.run(|| None, || false, || panic!("asked"), |_| {});
+        assert!(awake.set(true), "a new start needs a new thread");
     }
 
     /// The real request of the system: `pmset -g assertions` names it. Nothing else is touched.
