@@ -209,7 +209,7 @@ fn every_covered_request_of_an_enrolled_app_carries_its_own_proof() {
     }
     // Another account of this server has no key here, and none is made for it.
     app.state.retire_controls();
-    app.be.set(ACCT_TOKEN, &access("user_2", "tenant_1", "other")).unwrap();
+    switch_account(&app.be, &access("user_2", "tenant_1", "other"));
     app.ask("POST", "/runs", None).unwrap();
     app.ask("POST", "/runs", None).unwrap();
     assert!(app.server.hits().iter().rev().take(2).all(|h| proof(h).is_none()));

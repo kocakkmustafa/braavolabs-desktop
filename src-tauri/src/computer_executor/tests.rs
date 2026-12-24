@@ -1182,12 +1182,13 @@ fn the_commands_keep_their_order() {
     assert!(forget.find("native_confirm(").unwrap() < forget.find("executor.forget(").unwrap() && forget.contains(".await { return Ok(None); }"));
     let up = part("\nasync fn computer_effect_give_up(", "\n}\n");
     assert!(up.find("PINNED.is_empty()").unwrap() < up.find("make_backend(").unwrap());
-    // A Stop while the question is open ends it, also after a yes.
-    let stopped = up.find("if executor.now() != since { return Ok(None); }").unwrap();
+    // A Stop takes the open question away and also ends a yes that came with it.
     assert!(up.find("executor.now();").unwrap() < up.find("make_backend(").unwrap());
-    assert!(up.find("native_confirm(").unwrap() < stopped && stopped < up.find("computer_executor::give_up(").unwrap());
-    assert!(up.find("computer_executor::stuck(").unwrap() < up.find("native_confirm(").unwrap());
-    assert!(up.find("native_confirm(").unwrap() < up.find("computer_executor::give_up(").unwrap() && up.contains(".await { return Ok(None); }"));
+    let asked = up.find("while_wanted(native_confirm(&app, Some(&window), &question), || executor.now() == since).await").unwrap();
+    assert!(up.find("computer_executor::stuck(").unwrap() < asked && asked < up.find("computer_executor::give_up(").unwrap());
+    assert_eq!((up.matches("native_confirm(").count(), up.matches("Some(true) => {}").count()), (1, 1));
+    // The pane's Stop and "Stop everything" reach that count also when no step runs.
+    assert!(part("\nfn computer_session_stop(", "\n}\n").contains("app.state::<computer_executor::ExecutorState>().stop();"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
     let at = |s: &str| apply.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(at("executor.begin(id, spend)") < at("native_action(") && at("computer_dispatch::outcome(") < at("executor.finish(&folder, &effect_id, s.outcome)"));

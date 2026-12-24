@@ -5532,6 +5532,8 @@ fn computer_handoff_fences_workers_and_preserves_limits() {
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
     let ended = state.retire();
+    // The pane's Stop and "Stop everything" come here, also when no step runs: whatever waits for a yes ends with it.
+    app.state::<computer_executor::ExecutorState>().stop();
     #[cfg(target_os = "macos")]
     app.state::<computer_external::ExternalState>().close();
     if let (Some(s), Ok(mut gate)) = (ended, gov.0.lock()) {
@@ -6715,7 +6717,8 @@ async fn computer_executor_code(app: AppHandle, window: tauri::WebviewWindow, ex
 
 /// BIL-01: the user looked at the computer and gives up waiting for an effect whose result nobody
 /// knows. The server allows it only when no live computer can still report one. Asked natively: after
-/// this the step may run again. `None` = the user said no, `false` = the server refused it.
+/// this the step may run again. `None` = the user said no, `false` = the server refused it, `stopped` = a
+/// Stop came first.
 #[tauri::command]
 async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, executor: State<'_, computer_executor::ExecutorState>, effect_id: String, effect_hash: String, ts: Option<u64>) -> Result<Option<bool>, String> {
     let since = executor.now(); // a Stop from here on counts
@@ -6728,8 +6731,17 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
     let locale = gov.0.lock().map(|g| g.ui_locale.clone()).unwrap_or_else(|_| "en".into());
     let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { native_presentation::STUCK_HERE } else { native_presentation::STUCK_ELSEWHERE };
     let question = format!("{}\n\n{}\n{}", native_presentation::message(&locale, "give_up_effect"), native_presentation::message(&locale, place), stuck.since);
-    if !native_confirm(&app, Some(&window), &question).await { return Ok(None); }
-    if executor.now() != since { return Ok(None); } // stopped while the question was open: nothing is given up
+    // A Stop takes the question away. That is no answer of the user, so the page may not say so either.
+    match computer_external::while_wanted(native_confirm(&app, Some(&window), &question), || executor.now() == since).await {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        None => {
+            if let Ok(mut gate) = gov.0.lock() {
+                audit_append(&app, &mut gate, "computer.effect.give_up", "-", "error", "stopped", ts.unwrap_or(0));
+            }
+            return Err("stopped".into());
+        }
+    }
     let out = computer_executor::give_up(&*port, &effect_id, &effect_hash).await;
     if let Ok(mut gate) = gov.0.lock() {
         let (outcome, note) = match &out { Ok(true) => ("success", effect_id.as_str()), Ok(false) => ("error", "refused"), Err(e) => ("error", *e) };

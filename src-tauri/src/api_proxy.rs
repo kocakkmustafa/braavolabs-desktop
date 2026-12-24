@@ -2262,6 +2262,11 @@ mod tests {
         MemBackend::new(&[(ACCT_TOKEN, token), (ACCT_REFRESH, refresh)])
     }
 
+    /// Another account signs in on the same computer: its access token replaces the stored one.
+    fn switch_account(backend: &dyn SecretBackend, token: &str) {
+        backend.set(ACCT_TOKEN, token).unwrap();
+    }
+
     fn lock(dir: &Path, api: &str) {
         std::fs::write(dir.join(BASE_FILE), api).unwrap();
     }
