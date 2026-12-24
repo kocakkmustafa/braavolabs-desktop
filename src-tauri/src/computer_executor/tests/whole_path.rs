@@ -37,6 +37,8 @@ struct Mac {
     behind: Vec<bool>,
     /// The preview revision a step must name.
     revision: u64,
+    /// Whether the app shows what changed. Only a step in the background is read back.
+    shows: bool,
 }
 
 impl Mac {
@@ -46,10 +48,13 @@ impl Mac {
         let frame = Preview { app: APP.into(), size: (64.0, 48.0), captured: Instant::now(), digest: Preview::fingerprint(&shown), title: note().window_title, picture: computer_frame::redacted(&shown, 1.0), place: None };
         let taken = ComputerOut { ok: true, window_id: Some(3), points_width: Some(64.0), points_height: Some(48.0), frame: Some(frame), ..Default::default() };
         let revision = state.finish_action(&control, true, Ok(taken)).unwrap().revision.unwrap();
-        Mac { state, control, on_screen: shown, clicks: 0, sent: vec![], behind: vec![], place: note(), revision }
+        Mac { state, control, on_screen: shown, clicks: 0, sent: vec![], behind: vec![], place: note(), revision, shows: true }
     }
     /// `native_action`, in its order.
     fn act(&mut self, permit: &crate::computer::EffectPermit, input: &EffectInput, begun: &mut bool) -> Result<ComputerOut, String> {
+        if permit.background && !crate::computer_focus::works_behind(&input.op, input.value.as_deref()) {
+            return Err(review::NOT_BEHIND.into());
+        }
         if input.op != "click" {
             if permit.place.as_ref() != Some(&Place { background: permit.background, ..at(&self.place, &input.op) }) {
                 return Err(review::MOVED.into());
@@ -58,6 +63,7 @@ impl Mac {
             *begun = true;
             self.sent.push(input.value.clone().unwrap());
             self.behind.push(permit.background);
+            if permit.background && !self.shows { return Err(crate::computer_act::UNSEEN.into()); }
             return Ok(ComputerOut { ok: true, ..Default::default() });
         }
         let frame = self.state.in_session(&input.control_id, |s| s.take_preview(&input.app, input.value.as_deref()))??;
@@ -70,6 +76,7 @@ impl Mac {
         *begun = true;
         self.clicks += 1;
         self.behind.push(permit.background);
+        if permit.background && !self.shows { return Err(crate::computer_act::UNSEEN.into()); }
         Ok(ComputerOut { ok: true, ..Default::default() })
     }
 }
@@ -149,13 +156,15 @@ fn a_text_keys_and_a_scroll_are_read_first_and_happen_once() {
     }
 }
 
-/// BIL-05 and BIL-07 with their switches ON: the capture of this very computer goes to the phone, the
-/// phone says yes to it, and the click happens the way the phone was asked for.
+/// BIL-05 with its switch ON: the capture of this very computer goes to the phone, the phone says yes
+/// to it, and the click happens once, in front or in the background as the yes says. BIL-07: one in the
+/// background whose change was not seen is never settled: the server is told neither done nor failed.
 #[test]
 fn a_click_an_agent_asked_for_from_the_capture_to_the_input() {
-    for background in [false, true] {
+    for (background, shows) in [(false, true), (true, true), (true, false)] {
         run(|| async move {
             let (d, mut mac) = (Desk::new(), Mac::showing(screen(0)));
+            mac.shows = shows;
             let taken = mac.state.shown(&mac.control, APP).unwrap();
             assert_eq!((taken.window_title.as_str(), &taken.png_sha256), ("Shopping list", &picture(0)));
             assert_eq!(taken.picture.as_ref().unwrap().sha256, picture(0));
@@ -165,14 +174,14 @@ fn a_click_an_agent_asked_for_from_the_capture_to_the_input() {
                 b.expects = Some(picture(0));
             }
             let pins = [d.server.key.pin()];
-            let look = Wanted { chosen: Chosen { op: LOOK.into(), background, ..chosen() }, since: 0 };
+            let look = Wanted { chosen: Chosen { op: LOOK.into(), ..chosen() }, since: 0 };
             d.state.look(&pins, &d.store, owner(), d.server.clone(), look).await.unwrap();
             wait(4_000).await;
             let value = mac.revision.to_string();
             {
                 let mut b = lock(&d.server.book);
                 assert_eq!((b.pictures.as_slice(), b.told), (["deposit", "deposit"].as_slice(), 1));
-                assert_eq!((b.pointed[0].background, b.pointed[0].window_title.as_str()), (background, "Shopping list"));
+                assert_eq!((b.pointed[0].background, b.pointed[0].window_title.as_str()), (false, "Shopping list"));
                 (b.op, b.connection, b.sequence) = ("click", None, 0);
                 b.edit = Box::new(move |w| {
                     for (field, value) in [("pngSha256", json!(picture(0))), ("value", json!(value)), ("approvalId", json!(LOOKED))] {
@@ -180,8 +189,12 @@ fn a_click_an_agent_asked_for_from_the_capture_to_the_input() {
                     }
                 });
             }
-            let ended = whole_path(&mut mac, &pins, (&d.state, &d.store), owner(), d.server.clone(), d.dir.path(), Chosen { background, ..chosen() }).await;
-            assert_eq!(ended, Ok(("applied", Some(Settled::Confirmed))));
+            if background {
+                d.state.phone_saw(RUN, LOOKED, true);
+            }
+            let ended = whole_path(&mut mac, &pins, (&d.state, &d.store), owner(), d.server.clone(), d.dir.path(), chosen()).await;
+            assert_eq!(ended, Ok(if shows { ("applied", Some(Settled::Confirmed)) } else { ("uncertain", None) }));
+            assert_eq!(lock(&d.server.book).settled.clone().map(|s| s.0), shows.then(|| "succeeded".to_owned()));
             assert_eq!((mac.clicks, mac.behind), (1, vec![background]));
             wait(1_000).await;
             assert!(!lock(&d.server.book).stored, "the picture is gone after the decision");
@@ -190,9 +203,9 @@ fn a_click_an_agent_asked_for_from_the_capture_to_the_input() {
 }
 
 #[test]
-fn a_text_keys_and_a_scroll_happen_in_the_background_only_when_the_phone_was_asked_for_that() {
+fn a_step_is_done_in_the_background_only_when_the_phone_was_asked_for_that() {
     for (op, value, point) in [("type", TEXT, None), ("key", "cmd+s", None), ("scroll", "0,-120", Some(4))] {
-        for background in [true, false] {
+        for background in [true, false].into_iter().filter(|b| !b || op != "key") {
             run(|| async move {
                 let (d, mut mac) = (Desk::new(), Mac::showing(screen(0)));
                 d.other_than_a_click(op, value, point);

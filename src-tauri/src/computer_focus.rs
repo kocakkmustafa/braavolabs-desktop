@@ -3,13 +3,16 @@
 //! Foreground mode (the default, BIL-02) brings the target app forward and posts HID events.
 //! Background mode is a different contract, enforced here and nowhere else:
 //!
+//!  0. Only what works there is done (`works_behind`): typing, reading the window, and through the
+//!     accessibility interface of the app a click, a scroll and "select all" (`computer_act`). Sent as
+//!     events those three reach the app and can change nothing, so they are never sent that way. All
+//!     else is refused before anything is sent, and the person can do it in front instead.
 //!  1. The app is never raised: no `open`, no activation. The target must already have an
 //!     on-screen window; otherwise the action is refused (never "fix" it by raising).
-//!  2. Events go to the target *process* (`CGEventPostToPid`), so the user's pointer does
-//!     not move and the user's keystrokes are not intercepted. Coverage by the user's own
-//!     windows is allowed (the event is addressed to the app, not to the screen point);
-//!     the point must still be inside the bound window and on a display.
-//!  3. Keys that switch or hide apps, spaces or windows are refused (`background_key_refused`).
+//!  2. Text goes to the target *process* (`CGEventPostToPid`), so the user's keystrokes are not
+//!     intercepted.
+//!  3. No key is ever pressed, and the look-up of keys knows which ones would move the focus
+//!     (`background_key_refused`).
 //!  4. Focus guard: the frontmost app is read before and after every posted event. If the
 //!     target became frontmost while it was not before, that is a takeover: the action stops,
 //!     the session is tripped (every further background action of it is refused until a new
@@ -22,6 +25,16 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+
+/// What this computer does without bringing the app to the front. Everything else is refused there with
+/// `NOT_BEHIND`: before the phone is asked, before a token is spent, and again right before the input.
+/// `value`: the keys. `None`: nobody knows them yet, as before a step is claimed; then a shortcut is refused.
+pub fn works_behind(op: &str, value: Option<&str>) -> bool {
+    match op {
+        "key" => value == Some(crate::computer_act::SELECT_ALL),
+        _ => matches!(op, "type" | "screenshot" | "look" | "click" | "scroll"),
+    }
+}
 
 /// Sessions whose background control was stopped because the target took focus.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -80,25 +93,30 @@ pub use mac::Deliver;
 /// Windows and Linux keep no focus for an app that is not in front, so a step there is done in front or not at all.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub struct Deliver(String);
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub type Ready = ();
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl Deliver {
     pub fn begin(target: &str, _session: &str, background: bool, _op: &str, _value: Option<&str>) -> Result<Deliver, String> {
         if background { Err(crate::computer_review::NOT_BEHIND.into()) } else { Ok(Deliver(target.to_string())) }
     }
+    pub fn ready(&self, _op: &str, _at: Option<(f64, f64)>, _value: Option<&str>, _window: Option<u32>) -> Result<Option<Ready>, String> {
+        Ok(None)
+    }
     pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
         crate::computer::host::window_point(target, captured, size, x, y)
     }
-    pub fn click(&self, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    pub fn click(&self, x: f64, y: f64, kind: &str, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::click(&self.0, x, y, kind, current)
     }
     pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::type_text(&self.0, text, current)
     }
-    pub fn key(&self, press: crate::computer_keys::Press, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    pub fn key(&self, press: crate::computer_keys::Press, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::key(&self.0, &press, current)
     }
-    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::scroll(&self.0, x, y, dx, dy, current)
     }
     pub fn focused_is_secure(&self) -> bool {
@@ -110,11 +128,12 @@ impl Deliver {
 mod mac {
     use super::*;
     use crate::computer::{self, host, ScreenRect};
+    use crate::computer_act::{self, mac::Ax, Act};
+    use crate::computer_review::NOT_BEHIND;
     use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
     use core_foundation::string::{CFString, CFStringRef};
-    use core_graphics::event::{CGEvent, CGEventFlags, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
+    use core_graphics::event::{CGEvent, CGEventFlags};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-    use core_graphics::geometry::CGPoint;
     use std::time::Duration;
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -154,19 +173,17 @@ mod mac {
     }
 
     impl Deliver {
-        /// Start one action. Background: refuse a tripped session, a missing process or a key
-        /// combination that would move focus; record nothing else, touch nothing.
+        /// Start one action. Background: refuse what does not work there, a tripped session or a
+        /// missing process; record nothing else, touch nothing.
         pub fn begin(target: &str, session: &str, background: bool, op: &str, value: Option<&str>) -> Result<Deliver, String> {
             if !background {
                 return Ok(Deliver::Hid);
             }
+            if !works_behind(op, value) {
+                return Err(NOT_BEHIND.into());
+            }
             if is_tripped(session) {
                 return Err("background control stopped: the app took focus earlier in this session; start a new session".into());
-            }
-            if op == "key" {
-                if let Some(reason) = background_key_refused(value.unwrap_or("")) {
-                    return Err(reason.into());
-                }
             }
             // The process that owns the target's visible window gets the events; no window = refused.
             let win = computer::pick_window(&host::list_windows(), &host::pids_of(target)).ok_or_else(|| format!("{target} has no visible window; background mode never launches or raises an app"))?;
@@ -183,31 +200,38 @@ mod mac {
                     if size.is_some_and(|expected| expected != (win.width, win.height)) {
                         return Err("window resized since capture".into());
                     }
-                    bound_point(&win, captured, &host::screens(), x, y)
+                    let point = bound_point(&win, captured, &host::screens(), x, y)?;
+                    let own: Vec<_> = windows.into_iter().filter(|w| w.owner_pid == win.owner_pid).collect();
+                    computer::check_not_covered(&own, win.id, point.0, point.1)?;
+                    Ok(point)
                 }
             }
         }
 
-        pub fn click(&self, x: f64, y: f64, kind: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::click(x, y, kind, current) };
-            let p = CGPoint::new(x, y);
-            let (down, up, button) = if kind == "right_click" {
-                (CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right)
-            } else {
-                (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left)
-            };
-            let clicks = if kind == "double_click" { 2 } else { 1 };
-            // No MouseMoved event: the user's pointer stays where it is.
-            for n in 1..=clicks {
-                current()?;
-                for t in [down, up] {
-                    let e = CGEvent::new_mouse_event(source()?, t, p, button).map_err(|_| "mouse event")?;
-                    e.set_flags(CGEventFlags::empty());
-                    e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n);
-                    bg.post(&e)?;
-                }
+        /// Background: the element that will act, looked at before anything is changed. `None` in front.
+        /// An element outside the approved window, or one that cannot do it, is `NOT_BEHIND`.
+        pub fn ready(&self, op: &str, at: Option<(f64, f64)>, value: Option<&str>, window: Option<u32>) -> Result<Option<Ready>, String> {
+            let Deliver::Pid(bg) = self else { return Ok(None) };
+            let win = computer::pick_window(&host::list_windows(), &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid && window.map_or(true, |id| id == w.id)).ok_or(NOT_BEHIND)?;
+            let app = Ax::app(bg.pid).ok_or(NOT_BEHIND)?;
+            let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+            let inside = |e: &Ax| e.window().is_some_and(|(x, y, w, h)| near(x, win.x) && near(y, win.y) && near(w, win.width) && near(h, win.height));
+            let under = || at.and_then(|(x, y)| app.at(x, y)).filter(inside);
+            Ok(Some(computer_act::ready(op, value, under, || app.focused().filter(inside), &pause)?))
+        }
+
+        pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+            match self {
+                Deliver::Hid => host::click(x, y, kind, current),
+                Deliver::Pid(bg) => bg.act(act, || {
+                    current()?;
+                    // Still the same element under the point.
+                    match act {
+                        Some(Act::Press { on, .. }) if Ax::app(bg.pid).and_then(|app| app.at(x, y)).as_ref() == Some(on) => Ok(()),
+                        _ => Err("target moved".into()),
+                    }
+                }, &current),
             }
-            Ok(())
         }
 
         pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
@@ -228,20 +252,18 @@ mod mac {
             })
         }
 
-        pub fn key(&self, press: crate::computer_keys::Press, _current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::key(press) };
-            for down in [true, false] {
-                bg.post(&host::key_event(press, down)?)?;
+        pub fn key(&self, press: crate::computer_keys::Press, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+            match self {
+                Deliver::Hid => host::key(press),
+                Deliver::Pid(bg) => bg.act(act, || Ok(()), current),
             }
-            Ok(())
         }
 
-        pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, _current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::scroll(x, y, dx, dy) };
-            let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, -dy, -dx, 0).map_err(|_| "scroll event")?;
-            e.set_flags(CGEventFlags::empty());
-            e.set_location(CGPoint::new(x, y));
-            bg.post(&e)
+        pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+            match self {
+                Deliver::Hid => host::scroll(x, y, dx, dy),
+                Deliver::Pid(bg) => bg.act(act, || Ok(()), current),
+            }
         }
 
         /// Whether the focused element is a secure field. Background: the *target app's*
@@ -271,22 +293,66 @@ mod mac {
         }
     }
 
+    #[cfg(test)]
+    thread_local! {
+        /// Events this thread sent to a process.
+        pub(super) static POSTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    impl Deliver {
+        /// A background action on this very process, past every check of `begin`.
+        pub(super) fn behind_for_test() -> Deliver {
+            Deliver::Pid(Background { pid: std::process::id() as i32, target: "com.example.none".into(), session: "s-refused".into(), baseline: None })
+        }
+    }
+
     impl Background {
         /// Guarded post: event to the pid, then (after the app had time to react) the frontmost
         /// app is compared with the one the action began with.
         fn post(&self, e: &CGEvent) -> Result<(), String> {
+            self.guarded(|| {
+                #[cfg(test)]
+                POSTED.with(|n| n.set(n.get() + 1));
+                e.post_to_pid(self.pid);
+                std::thread::sleep(Duration::from_millis(120));
+            })
+        }
+
+        /// One action of an element that is ready, and its result read back. `last` is asked directly before
+        /// it, after all that waits for the app. Whether the app took the focus is asked before the result counts.
+        fn act(&self, act: Option<&Ready>, first: impl Fn() -> Result<(), String>, last: impl Fn() -> Result<(), String>) -> Result<(), String> {
+            let act = act.ok_or(NOT_BEHIND)?;
+            first()?;
+            // The focus is watched during the whole reading: the person may take it back before the end.
+            let watch = || { pause(); let _ = self.guarded(|| ()); };
+            // Also when the person went to the app meanwhile, nothing is done there any more.
+            let last = || { self.guarded(|| ())?; last() };
+            self.guarded(|| computer_act::perform(act, &last, &watch))?
+        }
+
+        /// Nothing goes to an app that took the focus in this session, and one that takes it now ends it.
+        fn guarded<T>(&self, send: impl FnOnce() -> T) -> Result<T, String> {
             if is_tripped(&self.session) {
                 return Err("background control stopped: the app took focus".into());
             }
-            e.post_to_pid(self.pid);
-            std::thread::sleep(Duration::from_millis(120));
+            let sent = send();
+            if is_tripped(&self.session) {
+                return Err(format!("{} took focus during a background action; background control stopped for this session", self.target));
+            }
             let now = host::frontmost().map(|f| f.0);
             if takeover(self.baseline.as_deref(), now.as_deref(), &self.target) {
                 trip(&self.session);
                 return Err(format!("{} took focus during a background action; background control stopped for this session", self.target));
             }
-            Ok(())
+            Ok(sent)
         }
+    }
+
+    pub type Ready = Act<Ax>;
+
+    fn pause() {
+        std::thread::sleep(Duration::from_millis(100));
     }
 
     fn source() -> Result<CGEventSource, String> {
@@ -295,7 +361,8 @@ mod mac {
 
     fn bound_point(win: &computer::WindowInfo, captured: Option<u32>, screens: &[ScreenRect], x: f64, y: f64) -> Result<(f64, f64), String> {
         // Like authorize_point without the "covered by another app" refusal: the event is
-        // addressed to the app's process, so the user's windows on top do not matter.
+        // addressed to the app's process, so the user's windows on top do not matter. One of the app
+        // itself does: a menu, a sheet or a panel would get it instead.
         computer::check_bound_window(captured, win.id)?;
         let (sx, sy) = computer::window_point_to_screen(win, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())?;
         computer::check_on_screen(screens, sx, sy)?;
@@ -326,28 +393,58 @@ mod tests {
         }
     }
 
-    /// H check (manual, needs Accessibility for the test runner): clicks and scrolls a running
-    /// background app and asserts the user's frontmost app never changes.
-    /// BG_TARGET=com.apple.calculator cargo test --lib background_focus_smoke -- --ignored --nocapture
+    /// What does not work there ends before the window of the app is even looked for. And no click, scroll
+    /// or shortcut is ever sent as an event, or done without an element that was seen to be ready.
+    #[test]
+    fn a_click_a_scroll_and_a_shortcut_are_refused_in_the_background() {
+        for (op, value) in [("double_click", None), ("right_click", None), ("key", None), ("key", Some("cmd+s")), ("key", Some("return")), ("", None)] {
+            assert!(!works_behind(op, value), "{op}");
+            assert_eq!(Deliver::begin("com.example.none", "s-refused", true, op, value).err().as_deref(), Some(crate::computer_review::NOT_BEHIND), "{op}");
+        }
+        let works = [("type", None), ("screenshot", None), ("look", None), ("click", None), ("scroll", None), ("key", Some("cmd+a"))];
+        assert!(works.iter().all(|(op, value)| works_behind(op, *value)));
+        #[cfg(target_os = "macos")]
+        {
+            for (op, value) in works {
+                assert!(Deliver::begin("com.example.none", "s-refused", true, op, value).is_err_and(|e| e.contains("has no visible window")), "{op}");
+            }
+            assert_eq!(Deliver::behind_for_test().ready("click", Some((40.0, 40.0)), None, None).err().as_deref(), Some(crate::computer_review::NOT_BEHIND), "no window");
+            let behind = Deliver::behind_for_test();
+            let asked = std::cell::Cell::new(0);
+            let current = || { asked.set(asked.get() + 1); Ok(()) };
+            let press = crate::computer_keys::Press { flags: 0x0010_0000, code: 0, board: 40 }; // cmd+a
+            let ended = [
+                behind.click(40.0, 40.0, "click", None, current),
+                behind.click(40.0, 40.0, "double_click", None, current),
+                behind.click(40.0, 40.0, "right_click", None, current),
+                behind.scroll(40.0, 40.0, 0, 300, None, current),
+                behind.key(press, None, current),
+            ];
+            for end in ended {
+                assert_eq!(end.unwrap_err(), crate::computer_review::NOT_BEHIND);
+            }
+            assert_eq!((mac::POSTED.with(|n| n.get()), asked.get()), (0, 0), "nothing was sent, nothing was begun");
+        }
+    }
+
+    /// H check (manual, needs Accessibility for the test runner and a text field with the focus in the
+    /// app): types into a running background app and asserts the user's frontmost app never changes.
+    /// BG_TARGET=com.apple.TextEdit cargo test --lib background_focus_smoke -- --ignored --nocapture
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn background_focus_smoke() {
         use crate::computer::host;
-        let target = std::env::var("BG_TARGET").unwrap_or_else(|_| "com.apple.calculator".into());
+        let target = std::env::var("BG_TARGET").unwrap_or_else(|_| "com.apple.TextEdit".into());
         let before = host::frontmost().map(|f| f.0);
         println!("frontmost before: {before:?}");
         assert_ne!(before.as_deref(), Some(target.as_str()), "put another app in front first");
-        let d = Deliver::begin(&target, "smoke", true, "key", Some("return")).expect("target running");
-        let win = host::target_window(&target).expect("window"); let (x, y) = d.window_point(&target, Some(win.id), None, 40.0, 40.0).expect("window point");
-        d.click(x, y, "click", || Ok(())).expect("click");
-        d.key(crate::computer_keys::Press { flags: 0, code: 36, board: 40 }, || Ok(())).expect("key"); // Return, on an American board
-        d.scroll(x, y, 0, 10, || Ok(())).expect("scroll");
+        let d = Deliver::begin(&target, "smoke", true, "type", None).expect("target running");
+        d.type_text("hello", || Ok(())).expect("text");
         let after = host::frontmost().map(|f| f.0);
         println!("frontmost after: {after:?}");
         assert_eq!(before, after, "focus moved");
         assert!(!is_tripped("smoke"));
-        assert!(Deliver::begin(&target, "smoke", true, "key", Some("cmd+tab")).is_err());
     }
 
     #[test]

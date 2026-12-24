@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NOT_BEHIND, UNSEEN } from "../computer";
 import { createComputerPane, type ComputerStatus } from "../computer-pane";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
@@ -787,6 +788,31 @@ describe("supervised preview step", () => {
     await f.click();
     expect(f.dispatch).toHaveBeenCalledTimes(sent);
   });
+  // BIL-07
+  it.each([
+    [undefined, "Click sent"],
+    [NOT_BEHIND, "This step cannot be done in the background."],
+    [UNSEEN, "It is not known whether the step happened."],
+    ["com.example.notes took focus during a background action; background control stopped for this session", "It is not known whether the step happened."],
+  ])("a click on the picture in the background asks once and tells how it ended: %s", async (error, text) => {
+    const f = await preview(1, true);
+    const look = async (behind: boolean) => {
+      // The pane draws the box anew after each picture.
+      const box = f.root.all().find(n => n.tag === "label" && n.children.some(c => c.textContent === "Work in the background"))!.children.find(n => n.tag === "input")!;
+      box.checked = behind; box.handlers.get("change")!();
+      f.dispatch.mockResolvedValueOnce({ ...image, width: 800, height: 400, pointsWidth: 400, pointsHeight: 200, revision: 1 } as never);
+      await f.pane.screenshot(app);
+    };
+    await look(true);
+    const [asked, sent] = [f.gate.mock.calls.length, f.dispatch.mock.calls.length];
+    if (error) f.dispatch.mockRejectedValueOnce(error);
+    await f.click();
+    expect([f.gate.mock.calls.length, f.dispatch.mock.calls.length]).toEqual([asked + 1, sent + 1]);
+    expect((f.gate.mock.calls as unknown[][])[asked][1]).toMatchObject({ interactKind: "click", background: true });
+    expect(f.root.all().some(n => n.textContent.includes(text))).toBe(true);
+    if (error) expect(f.root.all().some(n => n.textContent.includes("Click sent"))).toBe(false);
+    f.pane.dispose();
+  });
   it("reviews ordered outcomes across verified handoffs without replay or sensitive payloads", async () => {
     const f = await preview(1, true);
     expect(f.text()).toContain("1 / 1 · Preview shown");
@@ -1186,7 +1212,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     return w;
   }
   // BIL-07: front or background is said to the gate, to native with the picture, and to the phone with each step.
-  it.each([true, false])("says in every request whether the step runs in the background: %s", async (on) => {
+  it.each([true, false])("says in every request whether the click runs in the background: %s", async (on) => {
     const w = await clickPane(undefined, w => { expect(w.box()!.checked).toBe(false); if (on) w.behind(true); });
     await w.shows("Done. The step was carried out once.");
     expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual(
@@ -1194,15 +1220,47 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(w.gate.mock.calls.map(c => (c[1] as { background?: boolean }).background)).toEqual([on || undefined]);
     w.end();
   });
+  it.each([true, false])("says to native and the phone whether a text is typed in the background: %s", async (on) => {
+    const w = await workPane();
+    w.behind(on);
+    w.press("Check for tasks");
+    await w.shows("Type a text in Mail.");
+    w.press("Start on this Mac");
+    await w.shows("Done. The step was carried out once.");
+    expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual([["computer_executor_next", on || undefined]]);
+    w.end();
+  });
+  // What does not work in the background is asked of nobody, and the same step can be done in front.
+  it("refuses a shortcut in the background before anybody is asked, and offers to do it in front", async () => {
+    const row = { runId: "r", stepId: "s", task: "Send the note", step: "Do it", app: "com.example.mail", op: "key" };
+    const w = await workPane([], cmd => (cmd === "computer_executor_offers" ? [row] : undefined));
+    const offered = () => w.button("Bring the app to the front and start")!;
+    w.behind(true);
+    w.press("Check for tasks");
+    await w.shows("Do it");
+    expect(offered().hidden).toBe(true);
+    w.press("Start on this Mac");
+    await w.shows("This step cannot be done in the background.");
+    expect([w.calls, w.sent, w.gate.mock.calls]).toEqual([["computer_executor_offers"], [], []]);
+    expect([offered().hidden, w.box()!.checked]).toEqual([false, true]);
+    offered().handlers.get("click")!();
+    offered().handlers.get("click")!(); // a double press is one start
+    await wait(() => expect(w.sent.length).toBe(1));
+    expect(w.sent[0][0]).toBe("computer_executor_next");
+    expect(w.sent[0][1]).not.toHaveProperty("background");
+    expect([offered().hidden, w.box()!.checked]).toEqual([true, false]);
+    w.end();
+  });
   it("a change of mind while a step runs is for the next step", async () => {
-    let lists = 0;
-    const second = deferred<unknown>();
-    const w = await clickPane(cmd => (cmd === "computer_executor_offers" && lists++ ? second.promise : undefined), w => w.behind(true));
-    await wait(() => expect(lists).toBe(2));
-    w.behind(false);
-    second.resolve([{ runId: "r", stepId: "click", task: "Send the note", step: "Press send", app: "com.example.mail", op: "click" }]);
+    const answer = deferred<unknown>();
+    const w = await workPane([], cmd => (cmd === "computer_executor_next" ? answer.promise : undefined));
+    w.behind(true);
+    w.press("Check for tasks");
+    await w.shows("Type a text in Mail.");
+    w.press("Start on this Mac");
     await wait(() => expect(w.calls).toContain("computer_executor_next"));
-    for (const [cmd, part] of w.sent) expect([cmd, part.background]).toEqual([cmd, true]);
+    w.behind(false);
+    expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual([["computer_executor_next", true]]);
     w.end();
   });
   it("without its flag there is no choice and nothing says background", async () => {
