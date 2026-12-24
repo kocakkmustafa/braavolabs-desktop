@@ -82,7 +82,7 @@ export function mountKeepAwake(t: Translator, invoke: Invoke | undefined, listen
       tell();
       return true;
     } catch {
-      if (!disposed() && wanted !== null) status.textContent = t("keepAwake.failed");
+      if (!disposed() && wanted) status.textContent = t("keepAwake.failed");
       return false;
     } finally { changing = toggle.disabled = false; }
   };
@@ -126,6 +126,7 @@ export function mountKeepAwake(t: Translator, invoke: Invoke | undefined, listen
       return end;
     },
     dispose() {
+      if (again !== undefined) say(false);
       clearInterval(again);
       again = undefined;
       unlisten?.();

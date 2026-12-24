@@ -24,8 +24,6 @@ const TERMINAL: Duration = Duration::from_secs(60);
 /// The service of the CLI is asked this often, and its answer is good for a little longer.
 const ASK: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(25);
-/// A task that is "running" for longer was most likely cut off: the service keeps such a mark after a crash.
-const TASK_MINUTES: i64 = 6 * 60;
 
 /// The request against the sleep. Dropping it gives the sleep back.
 type Hold = Box<dyn Send>;
@@ -112,7 +110,7 @@ impl Awake {
         inner.on = on;
         if !on {
             inner.settle(false, || None);
-            inner.service = None;
+            (inner.page, inner.service) = (None, None);
         }
         self.0 .1.notify_all();
         let start = on && !inner.ended && !inner.thread;
@@ -121,28 +119,46 @@ impl Awake {
     }
     /// Looks until the setting is off or the app ends. `work` is asked without the lock.
     fn run(&self, take: Take, battery: fn() -> bool, mut work: impl FnMut() -> bool, mut changed: impl FnMut(View)) {
+        let _end = Ended(self);
         let mut said = None;
         loop {
             let work = work();
             let mut inner = self.inner();
             if !inner.on || inner.ended {
-                inner.settle(false, take);
-                inner.thread = false;
+                inner.thread = false; // under the same lock as the look at `on`: a new start needs a new thread
                 return;
             }
             let leased = inner.leased(Instant::now());
             inner.settle(work || leased, take);
             let state = inner.now();
-            // Asked only while it is shown.
+            drop(inner);
+            // Asked only while it is shown, and never under the lock: the end of the app waits for that one.
             let now = View { supported: host::SUPPORTED, state, battery: state == Now::Awake && battery() };
             if said != Some(now) {
                 said = Some(now);
-                drop(inner);
                 changed(now);
-                inner = self.inner();
             }
             // A change that came while the lock was open is seen by the next look, a second later at most.
-            drop(self.0 .1.wait_timeout(inner, LOOK));
+            drop(self.0 .1.wait_timeout(self.inner(), LOOK));
+        }
+    }
+    /// What the service said. No answer is not "no work": what it said before holds until it runs out.
+    fn answered(&self, works: Option<bool>) {
+        let mut inner = self.inner();
+        if let Some(works) = works.filter(|_| inner.on) {
+            inner.service = works.then(|| Instant::now() + ANSWER);
+        }
+    }
+}
+
+/// A look that breaks off leaves nothing held behind.
+struct Ended<'a>(&'a Awake);
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let mut inner = self.0.inner();
+            inner.settle(false, || None);
+            inner.thread = false;
         }
     }
 }
@@ -165,6 +181,9 @@ fn works(app: &AppHandle) -> bool {
 /// Whether the service of the CLI works on a routine or on a task of a company.
 async fn service_works(app: &AppHandle) -> Option<bool> {
     let ep = daemon::endpoint_for(app).ok()?;
+    // After a crash the service keeps the mark "running" on a task that was cut off: only one that began
+    // since its last start counts.
+    let since = daemon::running_since(app).as_deref().and_then(minutes)?;
     let get = |path: String| {
         let ep = &ep;
         async move { daemon::request(ep, "GET", &path, None).await.ok().filter(|r| r.status == 200).map(|r| r.body) }
@@ -175,19 +194,15 @@ async fn service_works(app: &AppHandle) -> Option<bool> {
     let companies = get("/v1/companies".into()).await?;
     for id in companies["companies"].as_array()?.iter().filter_map(|c| c["id"].as_str()) {
         let tasks = get(format!("/v1/companies/{id}/tasks?status=RUNNING")).await;
-        if tasks.is_some_and(|t| t["tasks"].as_array().is_some_and(|all| all.iter().any(|t| recent(t["started_at"].as_str(), now_minutes())))) {
+        if tasks.is_some_and(|t| t["tasks"].as_array().is_some_and(|all| all.iter().any(|t| began_since(t["started_at"].as_str(), since)))) {
             return Some(true);
         }
     }
     Some(false)
 }
 
-fn now_minutes() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_secs() / 60) as i64)
-}
-
-fn recent(started: Option<&str>, now: i64) -> bool {
-    started.and_then(minutes).is_some_and(|at| now - at < TASK_MINUTES)
+fn began_since(started: Option<&str>, since: i64) -> bool {
+    started.and_then(minutes).is_some_and(|at| at >= since)
 }
 
 /// Minutes since 1970 of a time as the service writes it, `2026-12-24T15:04:05.678Z`.
@@ -213,8 +228,7 @@ fn start(app: AppHandle, awake: Awake) -> bool {
             let (app, me, asking) = (app.clone(), me.clone(), asking.clone());
             // On its own: a service that does not answer must not hold up the look every second.
             tauri::async_runtime::spawn(async move {
-                let works = tokio::time::timeout(ASK, service_works(&app)).await.ok().flatten();
-                me.inner().service = works.filter(|w| *w).map(|_| Instant::now() + ANSWER);
+                me.answered(tokio::time::timeout(ASK, service_works(&app)).await.ok().flatten());
                 asking.store(false, SeqCst);
             });
         }
@@ -380,12 +394,43 @@ mod tests {
         assert!(!awake.inner().leased(now + PAGE + LOOK), "a page that hangs");
         awake.page_gone();
         assert!(!awake.inner().leased(now), "a page that was loaded anew");
+        awake.set(true);
+        awake.page(true);
+        awake.set(false);
+        assert!(!awake.inner().leased(now), "turned off: an old word does not count when it is on again");
+    }
+
+    #[test]
+    fn a_service_without_an_answer_takes_nothing_back() {
+        let awake = Awake::default();
+        let leased = || awake.inner().leased(Instant::now());
+        awake.answered(Some(true));
+        assert!(!leased(), "off");
+        awake.set(true);
+        awake.answered(Some(true));
+        awake.answered(None);
+        assert!(leased());
+        assert!(!awake.inner().leased(Instant::now() + ANSWER + LOOK));
+        awake.answered(Some(false));
+        assert!(!leased());
+    }
+
+    #[test]
+    fn a_look_that_breaks_off_holds_nothing() {
+        counted!(HELD, take);
+        let awake = Awake::default();
+        awake.set(true);
+        awake.page(true);
+        let me = awake.clone();
+        assert!(std::thread::spawn(move || me.run(take, || false, || true, |_| panic!("on purpose"))).join().is_err());
+        assert_eq!(HELD.load(SeqCst), 0);
+        assert!(awake.set(true), "it can be started again");
     }
 
     #[test]
     fn the_setting_and_the_end_of_the_app_release_at_once() {
         counted!(HELD, take);
-        for end in [|a: &Awake| drop(a.set(false)), Awake::close] {
+        for end in [|a: &Awake| { a.set(false); }, Awake::close] {
             let awake = Awake::default();
             assert!(awake.set(true));
             assert!(!awake.set(true), "one thread");
@@ -419,17 +464,17 @@ mod tests {
     }
 
     #[test]
-    fn a_task_that_was_cut_off_does_not_count_for_ever() {
+    fn a_task_that_was_cut_off_does_not_count() {
         assert_eq!(minutes("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(minutes("2000-03-01T00:00:00.000Z"), Some(951_868_800 / 60));
         assert_eq!(minutes("2026-12-24T15:04:05.678Z"), Some(1_798_124_645 / 60));
         for wrong in ["", "2026-12-24", "2026-12-24T15:04:05+03:00", "yesterday, late, in the night Z"] {
             assert_eq!(minutes(wrong), None, "{wrong}");
         }
-        let now = minutes("2026-12-24T15:04:05.678Z").unwrap();
-        assert!(recent(Some("2026-12-24T09:30:00.000Z"), now));
-        assert!(!recent(Some("2026-12-24T09:04:00.000Z"), now));
-        assert!(!recent(None, now));
+        let since = minutes("2026-12-24T15:04:05.678Z").unwrap();
+        assert!(began_since(Some("2026-12-24T15:04:30.000Z"), since));
+        assert!(!began_since(Some("2026-12-24T15:03:59.000Z"), since), "from before the last start");
+        assert!(!began_since(None, since));
     }
 
     /// The real request of the system: `pmset -g assertions` names it. Nothing else is touched.

@@ -152,7 +152,7 @@ it("says an answer on its way again and again, until the last one ends or Stop c
   expect(f.busy()).toHaveLength(4);
 });
 
-it("turned on in the middle of an answer it counts at once, and a page that ends says nothing more", async () => {
+it("turned on in the middle of an answer it counts at once, and a page that ends takes its word back", async () => {
   const f = fixture();
   await settled();
   f.mounted.begin(new AbortController().signal);
@@ -161,6 +161,6 @@ it("turned on in the middle of an answer it counts at once, and a page that ends
   expect(f.busy()).toEqual([true]);
   f.dispose();
   vi.advanceTimersByTime(600_000);
-  expect(f.busy()).toEqual([true]);
+  expect(f.busy()).toEqual([true, false]);
   expect(f.stopped).toHaveBeenCalledOnce();
 });
