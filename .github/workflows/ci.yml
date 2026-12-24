@@ -84,7 +84,7 @@ jobs:
   linux-rust:
     name: Linux x64 native tests + X11 driver
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,6 +102,7 @@ jobs:
         with:
           workspaces: src-tauri
       - name: cargo clippy (Linux cfg)
+        id: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: src-tauri
       - name: Test Linux host code
@@ -111,8 +112,24 @@ jobs:
       - name: Rust test count floor (BRA-549)
         shell: bash
         run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 190
+      # Names the failing tests on the summary of the run: the step above ends with the whole log.
+      - name: Name the failing Rust tests
+        if: failure()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/cargo-test.log"
+          if [ ! -s "$log" ]; then echo '::error title=Linux job::failed before the Rust tests (packages, clippy or the build)'; exit 0; fi
+          grep -aE '^test .* FAILED$|^error(\[|:)|^test result:' "$log" | sort -u | head -n 20 | sed 's/^/::error title=Rust tests on Linux::/' || true
+          sed -n '/^failures:$/,$p' "$log" | tail -n 80
       - name: X11 driver on a real X server
-        run: xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- bash scripts/x11-live-test.sh
+        # Also after a red test above, when the crate compiles: one run then answers both.
+        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
+        shell: bash
+        run: xvfb-run -a -e "$RUNNER_TEMP/xvfb.log" -s '-screen 0 1280x800x24' dbus-run-session -- bash scripts/x11-live-test.sh
+      - name: Last lines of the X server
+        if: failure()
+        shell: bash
+        run: if [ -s "$RUNNER_TEMP/xvfb.log" ]; then tail -n 30 "$RUNNER_TEMP/xvfb.log"; else echo 'the X server wrote nothing'; fi
   windows-build:
     name: Windows x64 native tests + NSIS
     runs-on: windows-2022

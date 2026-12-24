@@ -318,6 +318,16 @@ impl X {
         done
     }
 
+    /// Waits until the first click of a double click has gone through. A window manager that raises a window
+    /// on a click (openbox) holds the pointer until it has seen the press, and the release waits behind it.
+    /// Bounded, and no permission: the caller looks at everything again before the second click.
+    fn settled(&self) {
+        let until = Instant::now() + Duration::from_millis(200);
+        while !(self.free() && self.nothing_held().is_ok()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The keyboard as it is now.
     fn board(&self) -> Option<Board> {
         xkb::use_extension(&self.c, 1, 0).ok()?.reply().ok().filter(|r| r.supported)?;
@@ -605,7 +615,10 @@ pub fn click(app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Result
     let button = physical(&server, if kind == "right_click" { 3 } else { 1 })?;
     may_send(&server)?;
     server.fake(MOTION, 0, px, py)?;
-    for _ in 0..if kind == "double_click" { 2 } else { 1 } {
+    for again in [false, true].into_iter().take(if kind == "double_click" { 2 } else { 1 }) {
+        if again {
+            server.settled();
+        }
         current()?;
         server.alone(|| {
             may_send(&server)?;

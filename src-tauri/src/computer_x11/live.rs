@@ -59,6 +59,24 @@ fn until<T>(what: &str, mut ask: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Says where the test is: a red job without its log still names the last step (scripts/x11-live-test.sh).
+fn step(name: &str) {
+    println!("live step: {name}");
+}
+
+/// Asks the window manager for the window of `pid` as a person does in a task bar, and names it once it
+/// has the keyboard. A new window alone need not get it: openbox keeps it back for a second after a click.
+fn shown_in_front(pid: u32) -> Option<Window> {
+    let x = X::open()?;
+    if let Some(active) = x.active().filter(|w| x.pid(*w) == Some(pid)) {
+        return Some(active);
+    }
+    let window = known(&x).into_iter().find(|(_, owner)| *owner == pid)?.0;
+    let event = ClientMessageEvent::new(32, window, x.atom("_NET_ACTIVE_WINDOW")?, [2, CURRENT_TIME, 0, 0, 0]);
+    x.c.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event).ok()?.check().ok()?;
+    None
+}
+
 fn front_app(app: &str) -> Option<()> {
     X::open()?.front_of(app).map(|_| ())
 }
@@ -66,6 +84,7 @@ fn front_app(app: &str) -> Option<()> {
 #[test]
 #[ignore = "needs an X server of its own: scripts/x11-live-test.sh"]
 fn the_driver_works_on_a_real_x_server() {
+    step("the window");
     let shown = Ended(Command::new("/usr/bin/python3").args(["-c", WINDOW]).spawn().expect("python3 with GTK 3"));
     let pid = shown.0.id();
     let app = until("the program behind the window", || app_of(pid)).0;
@@ -75,19 +94,23 @@ fn the_driver_works_on_a_real_x_server() {
     assert!(bring_forward(&app));
     assert_eq!(frontmost().map(|(id, _)| id).as_deref(), Some(app.as_str()));
 
+    step("the picture");
     // The picture is of this window, at its size.
     let png = until("a picture", || supervised_frame(window.id));
     assert_eq!(&png[1..4], b"PNG");
     assert_eq!(png[16..24], [(window.width as u32).to_be_bytes(), (window.height as u32).to_be_bytes()].concat()[..]);
 
+    step("the accessibility tree names the text field");
     // The text field has the keyboard, and gets exactly the approved text.
     until("the text field", || (focused_secure() == Some(false)).then_some(()));
     assert!(matches!(focused_field(&window), Ok((Some(_), _, title)) if title == "live:"));
+    step("typing");
     type_text(&app, "Az 09-_", || Ok(())).unwrap();
     until("the text", || (window_title(window.id) == "live:Az 09-_").then_some(()));
     // A character without a key: nothing is typed, not even the part before it.
     assert_eq!(type_text(&app, "b\u{4e2d}", || Ok(())), Err(NO_KEY.to_string()));
 
+    step("a held keyboard");
     // While another program holds the keyboard, as a screen lock does, nothing is sent.
     let other = X::open().unwrap();
     let held = other.c.grab_keyboard(false, other.root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC).unwrap().reply().unwrap();
@@ -98,6 +121,7 @@ fn the_driver_works_on_a_real_x_server() {
     assert!(accessibility_granted());
     assert_eq!(window_title(window.id), "live:Az 09-_");
 
+    step("a held key");
     // A key the person holds stops the step too.
     let board = other.board().unwrap();
     let shift = keys_of(&board, 'A').unwrap().held[0];
@@ -105,6 +129,7 @@ fn the_driver_works_on_a_real_x_server() {
     assert_eq!(type_text(&app, "c", || Ok(())), Err(HELD.to_string()));
     other.fake(RELEASE, shift, 0, 0).unwrap();
 
+    step("a click into the password field");
     // A click goes to the approved point: the password field below, where nothing is ever typed.
     let (x, y) = window_point(&app, Some(window.id), Some((window.width, window.height)), window.width / 2.0, window.height * 0.75).unwrap();
     click(&app, x, y, "click", || Ok(())).unwrap();
@@ -112,6 +137,7 @@ fn the_driver_works_on_a_real_x_server() {
     assert!(focused_is_secure());
     assert!(matches!(focused_field(&window), Err(crate::computer_review::PASSWORD)));
 
+    step("a double click, a combination and a scroll");
     // Back to the text field: a combination, and a scroll that is taken.
     let top = window_point(&app, Some(window.id), None, window.width / 2.0, window.height * 0.25).unwrap();
     click(&app, top.0, top.1, "double_click", || Ok(())).unwrap();
@@ -123,33 +149,31 @@ fn the_driver_works_on_a_real_x_server() {
     scroll(&app, top.0, top.1, 0, 100, || Ok(())).unwrap();
 
     // Another window comes between the last look and the input: nothing arrives in either.
-    for step in ["type", "key", "click", "scroll"] {
+    for way in ["type", "key", "click", "scroll"] {
+        step(&format!("a window in between: {way}"));
         let cover = std::cell::RefCell::new(None);
         let covered = || {
             let shown = Ended(Command::new("/usr/bin/python3").args(["-c", COVER]).spawn().unwrap());
-            let id = until("the cover", || {
-                let x = X::open()?;
-                let active = x.active()?;
-                (x.pid(active) == Some(shown.0.id())).then_some(active)
-            });
+            let id = until("the cover", || shown_in_front(shown.0.id()));
             *cover.borrow_mut() = Some((shown, id));
             Ok(())
         };
-        let done = match step {
+        let done = match way {
             "type" => type_text(&app, "x", covered),
             "key" => key(&app, &combo("x"), covered),
             "click" => click(&app, top.0, top.1, "click", covered),
             _ => scroll(&app, top.0, top.1, 0, 100, covered),
         };
-        assert!(done.is_err(), "{step}");
+        assert!(done.is_err(), "{way}");
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(window_title(cover.borrow().as_ref().unwrap().1), "cover:", "{step}");
-        assert_eq!(window_title(window.id), "live:", "{step}");
+        assert_eq!(window_title(cover.borrow().as_ref().unwrap().1), "cover:", "{way}");
+        assert_eq!(window_title(window.id), "live:", "{way}");
         drop(cover);
         assert!(bring_forward(&app));
         until("the field in front", || front_app(&app));
     }
 
+    step("a changed window");
     // What the last look says stops the input.
     assert_eq!(click(&app, x, y, "click", || Err("changed".into())), Err("changed".to_string()));
 }
