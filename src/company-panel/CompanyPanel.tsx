@@ -29,7 +29,7 @@ function usePanel<T>(selector: (s: PanelState) => T): T {
   return useStore(useEnv().store, selector);
 }
 
-const ERROR_KEYS = new Set(["not-running", "timeout", "unauthorized", "not-found", "invalid", "busy", "missing-key", "model-required", "provider", "budget"]);
+const ERROR_KEYS = new Set(["not-running", "timeout", "unauthorized", "not-found", "invalid", "busy", "missing-key", "model-required", "provider", "budget", "managed_approval"]);
 export function errorText(t: Translator, e: PanelError): string {
   const label = t(ERROR_KEYS.has(e.code) ? `panel.err.${e.code}` : "panel.err.unknown");
   return e.message && e.code !== "not-running" ? t("panel.errDetail", { label, detail: e.message.slice(0, 300) }) : label;

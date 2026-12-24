@@ -615,6 +615,7 @@
   "panel.taskStatus.CANCELLED": "ملغاة",
   "panel.taskStatus.UNKNOWN": "غير معروف",
   "panel.err.budget": "نفدت الميزانية الشهرية. ارفعها لاستئناف الإنفاق.",
+  "panel.err.managed_approval": "هذا الكمبيوتر مُدار",
   "panel.tpl.ceo": "المدير العام",
   "panel.tpl.market-analyst": "محلل السوق",
   "panel.tpl.content-social": "مسؤول المحتوى ووسائل التواصل",

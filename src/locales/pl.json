@@ -640,6 +640,7 @@
   "panel.taskStatus.CANCELLED": "anulowane",
   "panel.taskStatus.UNKNOWN": "nieznany",
   "panel.err.budget": "Budżet miesięczny jest wyczerpany. Zwiększ go, aby znów wydawać.",
+  "panel.err.managed_approval": "Ten komputer jest zarządzany",
   "panel.tpl.ceo": "Dyrektor generalny",
   "panel.tpl.market-analyst": "Analityk rynku",
   "panel.tpl.content-social": "Lider treści i mediów społecznościowych",

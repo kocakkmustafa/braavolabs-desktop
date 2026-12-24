@@ -640,6 +640,7 @@
   "panel.taskStatus.CANCELLED": "已取消",
   "panel.taskStatus.UNKNOWN": "未知",
   "panel.err.budget": "月度预算已用完。提高预算后才能继续支出。",
+  "panel.err.managed_approval": "这台电脑受管理",
   "panel.tpl.ceo": "总经理",
   "panel.tpl.market-analyst": "市场分析师",
   "panel.tpl.content-social": "内容与社交媒体负责人",

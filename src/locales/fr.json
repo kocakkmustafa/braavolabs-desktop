@@ -615,6 +615,7 @@
   "panel.taskStatus.CANCELLED": "annulée",
   "panel.taskStatus.UNKNOWN": "inconnu",
   "panel.err.budget": "Le budget mensuel est épuisé. Augmentez-le pour dépenser à nouveau.",
+  "panel.err.managed_approval": "Cet ordinateur est géré",
   "panel.tpl.ceo": "Directeur général",
   "panel.tpl.market-analyst": "Analyste de marché",
   "panel.tpl.content-social": "Responsable contenu et réseaux sociaux",

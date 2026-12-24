@@ -640,6 +640,7 @@
   "panel.taskStatus.CANCELLED": "dibatalkan",
   "panel.taskStatus.UNKNOWN": "tidak diketahui",
   "panel.err.budget": "Anggaran bulanan habis. Naikkan untuk bisa membelanjakan lagi.",
+  "panel.err.managed_approval": "Komputer ini dikelola",
   "panel.tpl.ceo": "Manajer Umum",
   "panel.tpl.market-analyst": "Analis Pasar",
   "panel.tpl.content-social": "Pemimpin Konten dan Media Sosial",

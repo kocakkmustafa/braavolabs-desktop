@@ -571,6 +571,20 @@ describe("CLI employees (plan 3.1)", () => {
     stop();
   });
 
+  it("keeps a question that a managed computer refused to allow, so that it can still be rejected", async () => {
+    const post = `POST /v1/approvals/${approvalId}`;
+    const fake = fakeTransport({ ...routes(), [post]: ok({ error: "An administrator approves", code: "managed_approval" }, 403) });
+    const store = createPanelStore(createPanelApi(fake.transport));
+    const { start, stop, decideApproval } = store.getState();
+    start();
+    await vi.waitFor(() => expect(store.getState().approvals).toHaveLength(1));
+    await decideApproval(approvalId, "allow");
+    expect(store.getState()).toMatchObject({ approvalError: { code: "managed_approval", message: "An administrator approves" }, approvals: [{ id: approvalId }], approvalBusy: {} });
+    await decideApproval(approvalId, "reject");
+    expect(fake.calls.filter(c => c.method === "POST").map(c => c.body)).toEqual([{ decision: "allow" }, { decision: "reject" }]);
+    stop();
+  });
+
   it("loads pending approvals, decides one, hires a worker and loads a task's events", async () => {
     const fake = fakeTransport({
       ...routes(),

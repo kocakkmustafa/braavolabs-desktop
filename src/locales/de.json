@@ -615,6 +615,7 @@
   "panel.taskStatus.CANCELLED": "abgebrochen",
   "panel.taskStatus.UNKNOWN": "unbekannt",
   "panel.err.budget": "Das Monatsbudget ist aufgebraucht. Erhöhe es, um wieder Ausgaben zuzulassen.",
+  "panel.err.managed_approval": "Dieser Computer wird verwaltet",
   "panel.tpl.ceo": "Geschäftsführung",
   "panel.tpl.market-analyst": "Marktanalyst",
   "panel.tpl.content-social": "Leitung Content und Social Media",

@@ -640,6 +640,7 @@
   "panel.taskStatus.CANCELLED": "रद्द",
   "panel.taskStatus.UNKNOWN": "अज्ञात",
   "panel.err.budget": "मासिक बजट खत्म हो गया है। फिर से खर्च करने के लिए इसे बढ़ाएँ।",
+  "panel.err.managed_approval": "यह कंप्यूटर प्रबंधित है",
   "panel.tpl.ceo": "महाप्रबंधक",
   "panel.tpl.market-analyst": "बाज़ार विश्लेषक",
   "panel.tpl.content-social": "कंटेंट और सोशल मीडिया प्रमुख",

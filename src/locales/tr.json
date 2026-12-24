@@ -615,6 +615,7 @@
   "panel.taskStatus.CANCELLED": "iptal",
   "panel.taskStatus.UNKNOWN": "bilinmiyor",
   "panel.err.budget": "Aylık bütçe doldu. Yeniden harcamak için bütçeyi artırın.",
+  "panel.err.managed_approval": "Bu bilgisayar yönetiliyor",
   "panel.tpl.ceo": "Genel Müdür",
   "panel.tpl.market-analyst": "Pazar Analisti",
   "panel.tpl.content-social": "İçerik ve Sosyal Medya Sorumlusu",

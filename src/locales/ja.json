@@ -615,6 +615,7 @@
   "panel.taskStatus.CANCELLED": "キャンセル済み",
   "panel.taskStatus.UNKNOWN": "不明",
   "panel.err.budget": "月間予算を使い切りました。支出を再開するには予算を増やしてください。",
+  "panel.err.managed_approval": "このコンピュータは管理されています",
   "panel.tpl.ceo": "ゼネラルマネージャー",
   "panel.tpl.market-analyst": "市場アナリスト",
   "panel.tpl.content-social": "コンテンツ・SNS 担当",

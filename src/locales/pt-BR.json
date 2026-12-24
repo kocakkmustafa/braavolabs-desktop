@@ -615,6 +615,7 @@
   "panel.taskStatus.CANCELLED": "cancelada",
   "panel.taskStatus.UNKNOWN": "desconhecido",
   "panel.err.budget": "O orçamento mensal acabou. Aumente-o para voltar a gastar.",
+  "panel.err.managed_approval": "Este computador é gerenciado",
   "panel.tpl.ceo": "Gerente geral",
   "panel.tpl.market-analyst": "Analista de mercado",
   "panel.tpl.content-social": "Responsável por conteúdo e redes sociais",
