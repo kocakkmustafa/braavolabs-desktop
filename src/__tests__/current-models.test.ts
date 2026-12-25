@@ -14,6 +14,9 @@ const ask = (provider: (typeof DIRECT_PROVIDERS)[number], model: string, fetchIm
 it("tells the refusal of an ended model from every other refusal", async () => {
   expect(await ask("openai", "gpt-4o-mini", refusal(404, "The model does not exist"))).toMatchObject({ status: 404, retiredModel: "gpt-4o-mini" });
   expect(await ask("groq", "llama-3.1-8b-instant", refusal(400, "The model has been decommissioned"))).toMatchObject({ retiredModel: "llama-3.1-8b-instant" });
+  const anthropic = async () => ({ status: 404, ok: false, statusText: "", headers: { get: () => null },
+    json: async () => ({ type: "error", error: { type: "not_found_error", message: "model: claude-sonnet-4-20250514" } }) });
+  expect(await ask("anthropic", "claude-sonnet-4-20250514", anthropic)).toMatchObject({ status: 404, retiredModel: "claude-sonnet-4-20250514" });
   for (const [model, fetchImpl] of [["gpt-4o-mini", refusal(429, "x")], ["gpt-4o-mini", refusal(404, "Invalid URL")], ["gpt-6-luna", refusal(404, "x")]] as const) {
     expect((await ask("openai", model, fetchImpl)).retiredModel).toBeUndefined();
   }

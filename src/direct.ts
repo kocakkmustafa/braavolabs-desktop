@@ -168,7 +168,7 @@ export async function directChat(
       signal.throwIfAborted();
       if (!res.ok) {
         const reason = String(json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`);
-        const gone = isRetiredModel(provider, model) && refusesTheModel(res.status, reason);
+        const gone = isRetiredModel(provider, model) && refusesTheModel(res.status, `${json?.error?.type ?? ""} ${json?.error?.code ?? ""} ${reason}`);
         throw new DirectApiError(provider, res.status, safe(reason), gone ? model : undefined);
       }
       const usage = o.maxOutputTokens ? usageOf(json) : undefined;

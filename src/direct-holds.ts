@@ -29,7 +29,7 @@ const REASONS: Record<string, HoldRefusal> = {
   "budget-unreadable": "unpriced", "unknown-cost": "waiting", quota: "quota", "open-limit": "quota",
 };
 /** The provider refused before any output: nothing was billed. Every other failure may have been. */
-const NOT_BILLED = new Set([400, 401, 403, 404, 413, 422, 429]);
+const NOT_BILLED = new Set([400, 401, 403, 404, 410, 413, 422, 429]);
 /** A 400 about the output limit can come after tokens were made: not certain, so not cancelled. */
 const surelyFree = (error: unknown) => error instanceof DirectApiError && NOT_BILLED.has(error.status) &&
   !(error.status === 400 && /output limit was reached|could not finish/i.test(error.message));
