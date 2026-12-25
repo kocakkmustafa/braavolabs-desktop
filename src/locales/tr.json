@@ -791,6 +791,8 @@
   "inbox.outside.effect": "Burada bir şey olmaz. Program yanıtını okur ve kendi başına devam eder.",
   "inbox.outside.missing": "Kimin ne sorduğu buraya ulaşmadı. Bu yüzden buradan onaylanamaz. Yine de reddedebilirsin.",
   "inbox.outside.onlyNo": "Bu artık yalnız reddedilebilir. Program artık bağlı değil, dışarıdan istekler kapalı ya da çalışma durdurulmuş.",
+  "inbox.takenBack": "Program bu isteği geri aldı. Kimse karar vermedi.",
+  "inbox.notWaiting": "Koşu şu anda yanıt beklemiyor, örneğin duraklatıldığı için. Karar verilmedi; istek hâlâ bekliyor.",
   "inbox.unknownKind": "Bu uygulama bu tür onayı tanımıyor, bu yüzden buradan onaylanamaz. Yine de reddedebilirsin.",
   "inbox.answer": "Ajana yanıtınız (zorunlu)",
   "inbox.answerNeeded": "Önce bir yanıt yaz; hiçbir şey gönderilmedi.",

@@ -20,6 +20,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
   function button(text: string, click: () => void, disabled = false) {
     const node = document.createElement("button");
     node.textContent = text;
+    node.style.unicodeBidi = "plaintext"; // a message keeps the direction of its own words
     node.disabled = disabled;
     node.addEventListener("click", click);
     return node;
@@ -59,6 +60,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
         if (editor.conflict) line("v" + editor.conflict.revision + " · " + editor.conflict.content);
         const input = document.createElement("textarea");
         input.value = editor.draft;
+        input.dir = "auto";
         input.setAttribute("aria-label", labels.draft);
         input.spellcheck = false;
         input.disabled = editor.busy;

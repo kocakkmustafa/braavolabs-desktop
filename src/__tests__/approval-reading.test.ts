@@ -109,7 +109,7 @@ describe("the inbox", () => {
       return posts.length === 1 ? res(409, { error: "not ready" }) : res(200, {});
     });
     const d = createDecider({ cfg: cfg(), fetchImpl, isOnline: () => true });
-    expect(await d.decide(row(), "APPROVED")).toMatchObject({ ok: false, reason: "already" });
+    expect(await d.decide(row(), "APPROVED")).toMatchObject({ ok: false, reason: "error" });
     expect(await d.decide(row(), "REJECTED")).toEqual({ ok: true, decision: "REJECTED" });
     expect(posts).toEqual(["APPROVED", "REJECTED"]);
   });
