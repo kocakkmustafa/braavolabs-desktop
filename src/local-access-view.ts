@@ -93,7 +93,7 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
 
     function draw(got: LocalAccessList | "unknown") {
       state.replaceChildren();
-      if (got === "unknown") { state.append(el("div", "set-sub", t("localAccess.unknown"))); return; } // "take back all" stays as it was
+      if (got === "unknown") { state.append(el("div", "set-sub", t("localAccess.unknown"))); endAll.hidden = false; return; } // "take back all" may still work
       state.append(got.address ? el("div", "set-sub", t("localAccess.address", { address: isolated(got.address) })) : el("div", "set-sub", t("localAccess.closed")));
       const living = got.access.filter(a => a.state === "live");
       if (!living.length) state.append(el("div", "set-sub", t("localAccess.none")));

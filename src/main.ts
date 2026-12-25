@@ -17,7 +17,7 @@ import { detectLocale, makeT, applyLocale } from "./i18n";
 import { renderLogin, renderWorkspace, type UiDeps } from "./ui";
 import { onAccountClosed, onSessionEnded, verifyHistoryIdentity } from "./client";
 import { performSignOut, retrySignOutClear } from "./session";
-import { endAccessOnSignOut } from "./local-access";
+import { endAccessOnSignOut, payOwedEnd } from "./local-access";
 import { clearAllSessions } from "./sessions";
 
 async function boot(): Promise<void> {
@@ -111,3 +111,5 @@ async function boot(): Promise<void> {
 }
 
 void boot();
+// EK1-06: a sign-out the background service did not hear is told as soon as it runs; without one nothing is asked.
+void payOwedEnd(); setInterval(() => void payOwedEnd(), 30_000);

@@ -114,7 +114,7 @@ it("says why nothing was given, in this language, and never calls an unreadable 
   }
   d.answer.next = { status: 400, body: { error: "The price is not known", code: "INVALID" } }; v.fill(); v.press(t("localAccess.give")); await settle(); expect(v.el.textContent).toContain("The price is not known");
   d.answer.list = { status: 200, body: { access: [{ id: 1 }] } }; v.press(t("scopeStop.reload")); await settle();
-  expect(v.el.textContent).toContain(t("localAccess.unknown")); expect(v.el.textContent).not.toContain(t("localAccess.none"));
+  expect(v.el.textContent).toContain(t("localAccess.unknown")); expect(v.el.textContent).not.toContain(t("localAccess.none")); expect(v.el.textContent).toContain(t("localAccess.takeBackAll"));
 });
 
 it("signing out ends every access; a daemon that does not answer is told at the next start", async () => {
@@ -122,6 +122,8 @@ it("signing out ends every access; a daemon that does not answer is told at the 
   const d = daemon(); d.answer.next = "down"; await endAccessOnSignOut(d.transport, storage); expect(kept.size).toBe(1);
   d.answer.next = undefined; await payOwedEnd(d.transport, storage); expect(kept.size).toBe(0);
   expect(d.changes().map(c => c.path)).toEqual(["/v1/local-access?why=signed-out", "/v1/local-access?why=signed-out"]);
+  d.answer.next = "down"; await endAccessOnSignOut(d.transport, storage); d.answer.next = undefined; vi.stubGlobal("localStorage", storage);
+  await createLocalAccess(d.transport).list(); expect(kept.size).toBe(0); expect(d.log.at(-1)!.method).toBe("GET"); d.log.length = 2;
   await payOwedEnd(d.transport, storage); expect(d.changes()).toHaveLength(2); // nothing owed: nothing is asked
   d.answer.off = true; await endAccessOnSignOut(d.transport, storage); expect(kept.size).toBe(0);
   await expect(endAccessOnSignOut(null, storage)).resolves.toBeUndefined();

@@ -34,6 +34,7 @@ export function createLocalAccess(transport: Pick<DaemonTransport, "request">) {
   }
   return {
     async list(): Promise<LocalAccessList> {
+      await payOwedEnd(transport); // what an earlier sign-out ended is not shown, or ended later together with something new
       const got = await call("GET", "/v1/local-access");
       if (!Array.isArray(got.access)) throw new LocalAccessError("UNREADABLE");
       return { address: text(got.address) ? got.address : null, access: got.access.map(access) };

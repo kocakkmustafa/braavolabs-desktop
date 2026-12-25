@@ -29,7 +29,7 @@ import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
-import { createLocalAccess, endAccessOnSignOut, payOwedEnd } from "./local-access";
+import { createLocalAccess, endAccessOnSignOut } from "./local-access";
 import { mountLocalAccess } from "./local-access-view";
 import { mountCallerGrants } from "./caller-grants-view";
 import { wordsFor } from "./computer-words";
@@ -1839,7 +1839,6 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const localAccess = daemonTransport && daemon
     ? mountLocalAccess({ t, api: createLocalAccess(daemonTransport), models: () => daemon.models(), current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
-  void payOwedEnd(daemonTransport);
   secModels.append(
     keysSec.element,
     ...(memberKeys ? [memberKeys.element] : []),
