@@ -24,11 +24,11 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const t = makeT("en");
 const offer = { runId: "r", stepId: "s", task: "Send the note", step: "Type it", app: "com.example.notes", op: "type" };
 type Start = (progress: StepProgress, signal: AbortSignal) => StepResult | Promise<StepResult>;
-function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null; here?: () => Promise<void>; forgotten?: () => void } = {}) {
+function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => unknown; name?: (id: string) => string | null; here?: () => Promise<void>; forgotten?: () => void; inFront?: () => void } = {}) {
   const invoke = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => (cmd === "computer_executor_offers" ? (opts.offers ?? (() => [offer]))() : opts.forget?.()));
   const start = vi.fn(async (_app: string, _step: object, signal: AbortSignal, progress: StepProgress) => (opts.start ?? (() => "applied" as const))(progress, signal));
   const askHere = vi.fn(opts.here ?? (async () => undefined));
-  const work = createWorkScreen({ outside: true, askHere, t, invoke, forgotten: opts.forgotten, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
+  const work = createWorkScreen({ outside: true, askHere, t, invoke, forgotten: opts.forgotten, inFront: opts.inFront, now: () => 7, start, appName: opts.name ?? (() => "Notes") });
   const root = work.element as unknown as NodeStub;
   const status = root.children[3];
   const button = (key: string) => root.all().find(n => n.tag === "button" && n.textContent === t(`computer.work.${key}`))!;
@@ -37,6 +37,40 @@ function screen(opts: { offers?: () => unknown; start?: Start; forget?: () => un
   const listed = async () => { await work.refresh(); expect(button("start")).toBeDefined(); };
   return { work, invoke, start, askHere, root, status, button, press, says, listed };
 }
+
+// BIL-07
+describe("a step that does not work in the background", () => {
+  const refuse: Start = p => { p.refused?.("notBehind"); return "denied"; };
+  it("is offered in front only while it could start, and nothing is changed for one that cannot", async () => {
+    let name: string | null = "Notes";
+    const inFront = vi.fn();
+    const f = screen({ start: refuse, name: () => name, inFront });
+    await f.listed();
+    f.press("start");
+    await f.says("notBehind");
+    expect([f.button("inFront").hidden, f.button("inFront").disabled]).toEqual([false, false]);
+    name = null; // the session ended, or the app is not allowed any more
+    f.work.update();
+    expect(f.button("inFront").disabled).toBe(true);
+    f.press("inFront");
+    expect([inFront.mock.calls.length, f.start.mock.calls.length]).toEqual([0, 1]);
+    name = "Notes";
+    f.work.update();
+    expect(f.button("inFront").disabled).toBe(false);
+    f.press("inFront"); f.press("inFront");
+    expect([inFront.mock.calls.length, f.start.mock.calls.length]).toEqual([1, 2]);
+    await vi.waitFor(() => expect(f.button("inFront").hidden).toBe(false));
+    await f.work.refresh(); // a new list: the offer belonged to the old one
+    expect(f.button("inFront").hidden).toBe(true);
+  });
+  it.each(["refused", "stopped"] as const)("another refusal (%s) offers nothing", async (why) => {
+    const f = screen({ start: p => { p.refused?.(why === "stopped" ? "notBehind" : why); if (why === "stopped") f.press("cancel"); return "denied"; }, inFront: vi.fn() });
+    await f.listed();
+    f.press("start");
+    await f.says(why);
+    expect(f.button("inFront").hidden).toBe(true);
+  });
+});
 
 describe("the list of waiting steps", () => {
   it("reads only whole rows, and names an app only for an action it knows", () => {
@@ -234,7 +268,7 @@ describe("what is read before a text, keys or a scroll", () => {
     for (const over of [{}, { target: { ...review.target, background: true } }, { op: "key", value: "tab", target: { ...review.target, windowTitle: "", field: null } }, { op: "scroll", value: "-7,-8", x: 1, y: 2, target: { ...review.target, field: null } }]) {
       expect(words(draw(over, locale))).not.toContain("computer.work.");
     }
-    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod", "phonePicture", "notBehind", "tookFocus", "noLine", "pictureWaiting", "pictureShown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
+    for (const key of ["noPicture", "noWindow", "noField", "password", "tooLong", "unshown", "moved", "keyboard", "inputMethod", "phonePicture", "notBehind", "inFront", "tookFocus", "noLine", "pictureWaiting", "pictureShown"]) expect(l(`computer.work.${key}`, { app: "X" })).not.toMatch(/computer\.work|\{app\}/);
     const point = l("computer.work.point", { app: "Notes", x: "31", y: "42" });
     expect(point).not.toMatch(/computer\.work|\{/);
     for (const part of ["Notes", "31", "42"]) expect(point).toContain(part);
