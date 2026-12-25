@@ -411,6 +411,7 @@
   "companion.refusedExpired": "批准未被接受：请求已超时。没有任何操作被执行。",
   "companion.waitingHere": "正在等待你在电脑上确认。",
   "companion.notConfirmed": "未在电脑上确认。没有任何操作被执行。",
+  "companion.stillWaits": "尚未在电脑上确认。该问题在电脑上仍处于打开状态。",
   "companion.noLocalRequest": "批准未被接受：电脑上没有在等待它的请求。",
   "companion.approvedHere": "已在电脑上确认。该操作只会运行一次。",
   "gov.governedBadge": "受管",

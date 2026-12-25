@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Zatwierdzenie odrzucone: prośba wygasła. Nic nie zostało uruchomione.",
   "companion.waitingHere": "Czekam na potwierdzenie na komputerze.",
   "companion.notConfirmed": "Nie potwierdzono na komputerze. Nic nie zostało uruchomione.",
+  "companion.stillWaits": "Jeszcze nie potwierdzono na komputerze. Pytanie jest tam nadal otwarte.",
   "companion.noLocalRequest": "Zatwierdzenie odrzucone: na komputerze nic na nie nie czeka.",
   "companion.approvedHere": "Potwierdzono na komputerze. Działanie uruchomi się raz.",
   "gov.governedBadge": "kontrolowane",

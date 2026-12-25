@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Persetujuan ditolak: permintaan sudah kedaluwarsa. Tidak ada yang dijalankan.",
   "companion.waitingHere": "Menunggu Anda mengonfirmasi di komputer.",
   "companion.notConfirmed": "Tidak dikonfirmasi di komputer. Tidak ada yang dijalankan.",
+  "companion.stillWaits": "Belum dikonfirmasi di komputer. Pertanyaannya masih terbuka di sana.",
   "companion.noLocalRequest": "Persetujuan ditolak: tidak ada yang menunggunya di komputer.",
   "companion.approvedHere": "Dikonfirmasi di komputer. Tindakan dijalankan satu kali.",
   "gov.governedBadge": "terkelola",

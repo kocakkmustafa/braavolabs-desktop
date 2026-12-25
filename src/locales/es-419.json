@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Aprobación rechazada: la solicitud venció. No se ejecutó nada.",
   "companion.waitingHere": "Esperando que confirmes en el equipo.",
   "companion.notConfirmed": "No se confirmó en el equipo. No se ejecutó nada.",
+  "companion.stillWaits": "Aún no se confirmó en el equipo. La pregunta sigue abierta allí.",
   "companion.noLocalRequest": "Aprobación rechazada: nada la está esperando en el equipo.",
   "companion.approvedHere": "Confirmado en el equipo. La acción se ejecuta una vez.",
   "gov.governedBadge": "bajo control",

@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Freigabe abgewiesen: Die Anfrage ist abgelaufen. Es wurde nichts ausgeführt.",
   "companion.waitingHere": "Warte auf Ihre Bestätigung am Computer.",
   "companion.notConfirmed": "Am Computer nicht bestätigt. Es wurde nichts ausgeführt.",
+  "companion.stillWaits": "Am Computer noch nicht bestätigt. Die Frage ist dort weiter offen.",
   "companion.noLocalRequest": "Freigabe abgewiesen: Am Computer wartet nichts darauf.",
   "companion.approvedHere": "Am Computer bestätigt. Die Aktion läuft einmal.",
   "gov.governedBadge": "geregelt",

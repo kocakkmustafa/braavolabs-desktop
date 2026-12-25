@@ -330,7 +330,7 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
     const HOUR = 3_600_000, yes = { approved: true };
 
     it("a quick yes uses the request the person read", async () => {
-      const g = gateWith([{}], [[5_000, yes]]);
+      const g = gateWith([{}], [[900, yes]]);
       expect(await g.run()).toEqual({ ok: true, token: "for a1" });
       expect(g.gov.request).toHaveBeenCalledTimes(1);
     });
@@ -352,19 +352,21 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       expect(await g.run()).toEqual({ ok: false, reason: "gov.denied" });
       expect(g.gov.approve).not.toHaveBeenCalled();
     });
-    it("a late yes from the phone grants nothing: the question stands again under a new request", async () => {
-      const g = gateWith([{}, {}], [[HOUR, { approved: false, expired: true }], [1_000, yes]]);
+    it("a yes at 55 s and an Allow 70 s later: the window belongs to a fresh request, so the Allow counts", async () => {
+      const g = gateWith([{}, {}], [[55_000, yes]]);
+      g.gov.approve.mockImplementationOnce(async id => { g.pass(70_000); return { token: "for " + id }; });
       expect(await g.run()).toEqual({ ok: true, token: "for a2" });
-      expect(g.modal.mock.calls.map(c => c[1])).toEqual(["a1", "a2"]);
+      expect(g.gov.request.mock.calls.map(c => (c as unknown[])[2])).toEqual([undefined, { actionId: "a1", quiet: true }]);
+      expect(g.modal).toHaveBeenCalledTimes(1);
     });
     it.each(["refuses", "throws"])("the host's window that closed by itself is no answer: the question stands again (%s)", async how => {
-      const g = gateWith([{}, {}], [[1_000, yes], [1_000, yes]]);
+      const g = gateWith([{}, {}], [[900, yes], [900, yes]]);
       g.gov.approve.mockImplementationOnce(async () => { g.pass(APPROVAL_LIFETIME_MS); if (how === "throws") throw new Error("gone"); return {} as { token: string }; });
       expect(await g.run()).toEqual({ ok: true, token: "for a2" });
       expect(g.modal.mock.calls.map(c => c[1])).toEqual(["a1", "a2"]);
     });
     it("a no in the host's window is a no", async () => {
-      const g = gateWith([{}], [[1_000, yes]]);
+      const g = gateWith([{}], [[900, yes]]);
       g.gov.approve.mockImplementationOnce(async () => { g.pass(30_000); return {} as { token: string }; });
       expect(await g.run()).toEqual({ ok: false, reason: "gov.rejectedByUser" });
       expect(g.modal).toHaveBeenCalledTimes(1);
@@ -373,6 +375,139 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       const g = gateWith([{}], [[HOUR, { approved: false, expired: true }]]);
       expect(await g.run("computer.interact")).toEqual({ ok: false, reason: "gov.expired" });
       expect(g.modal.mock.calls[0][4]).toBe(false);
+    });
+  });
+
+  describe("a yes from the phone to a question that waits (bridge, gate and phone together)", () => {
+    const HOUR = 3_600_000;
+    function world() {
+      const clock = { now: 1_000 };
+      const bridge = { emitApprovalRequest: vi.fn(async (_id: string) => {}), emitAudit: vi.fn(async () => {}) };
+      const base = createMemoryGovernance(); const r = { reason: "r" }; const hold: { until?: Promise<void> } = {};
+      const ask = base.request.bind(base);
+      base.request = async (kind, detail) => { await hold.until; return { ...await ask(kind, detail), reason: r.reason }; };
+      /** What the person does in the host's own window, in order; the time it takes, and what they press ("" = Don't allow, or nobody). */
+      const windows: Array<(id: string) => Promise<{ token: string }>> = [];
+      const real = base.approve.bind(base); const approve = vi.fn((id: string, _origin?: string) => windows.shift()!(id)); base.approve = approve;
+      const mirror = bridgeGovernance(base, bridge as unknown as RelayBridge, () => clock.now);
+      const open: CompanionDecisionEnv["open"] = new Map(); const audits: string[] = []; const owner = { live: true };
+      const env: CompanionDecisionEnv = {
+        gov: mirror, ageMs: id => mirror.mirroredAgeMs(id), forget: id => mirror.forgetMirrored(id), open, audit: s => audits.push(s), t: T,
+        current: (id, choice) => mirror.currentId(id, choice), decline: id => mirror.declineMirrored(id),
+        claim: id => mirror.claimApproval(id), release: id => mirror.releaseApproval(id), owns: () => owner.live,
+      };
+      const modal = (_d: unknown, id: string, _x: unknown, _r: string, waits: boolean) => new Promise(resolve => {
+        open.set(id, Object.assign((o: CompanionOutcome) => { open.delete(id); resolve(o); }, { waits }));
+      });
+      const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => clock.now } }) as (...a: any[]) => Promise<any>;
+      const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+      return {
+        clock, bridge, approve, open, audits, owner, windows, r, hold, tick, env, mirror,
+        start: async () => { const box: { done?: unknown } = {}; void gate({ gov: mirror, t: T }, "command.run", { argv: ["ls"], summary: "x" }).then(v => { box.done = v; }); await tick(); return box; },
+        cards: () => bridge.emitApprovalRequest.mock.calls.map(c => c[0]),
+        allow: (ms = 5_000) => async (id: string) => { clock.now += ms; return real(id); },
+        nothing: (ms: number) => async (id: string) => { clock.now += ms; await base.reject(id); return { token: "" }; },
+      };
+    }
+    it("the window that closed by itself: the question stands again on both, the phone hears that the computer is still missing, and the next yes works", async () => {
+      const w = world(); const box = await w.start(); const [first] = w.cards();
+      w.windows.push(w.nothing(APPROVAL_LIFETIME_MS));
+      expect(await companionApprove(w.env, first)).toBe("waiting");
+      await w.tick();
+      expect(w.audits).toEqual(["companion.waitingHere", "companion.stillWaits"]);
+      expect(box.done).toBeUndefined();
+      const [, second] = w.cards();
+      expect([...w.open.keys()]).toEqual([second]);
+      expect(await companionApprove(w.env, first)).toBe("refused"); // the old card counts no more
+      w.windows.push(w.allow());
+      expect(await companionApprove(w.env, second)).toBe("approved");
+      expect(box.done).toMatchObject({ ok: true });
+      expect(w.approve.mock.calls.map(c => c[1])).toEqual(["phone", "phone"]);
+    });
+    it("two yeses at once to an old question open one window, and the phone hears no refusal", async () => {
+      for (const who of ["phone", "desk"]) {
+        const w = world(); const box = await w.start(); const [card] = w.cards();
+        w.clock.now += HOUR;
+        w.windows.push(w.allow());
+        let first: Promise<unknown> | undefined;
+        if (who === "phone") first = companionApprove(w.env, card); else { w.open.get(card)!({ approved: true }); await Promise.resolve(); await Promise.resolve(); }
+        expect(await companionApprove(w.env, card)).toBe("waiting");
+        await first; await w.tick();
+        expect(box.done).toMatchObject({ ok: true });
+        expect(w.approve).toHaveBeenCalledTimes(1);
+        expect(w.cards()).toEqual([card]);
+        expect(w.audits).not.toContain("companion.refusedExpired");
+      }
+    });
+    it("a no while the host is asked anew sends no second card and holds", async () => {
+      const w = world(); const box = await w.start(); const [card] = w.cards();
+      w.clock.now += HOUR;
+      let answer!: () => void; w.hold.until = new Promise<void>(resolve => { answer = resolve; });
+      const yes = companionApprove(w.env, card); await w.tick();
+      expect(await companionReject(w.env, card)).toBe("rejected");
+      answer();
+      expect(await yes).toBe("rejected");
+      await w.tick();
+      expect(box.done).toEqual({ ok: false, reason: "gov.rejectedByUser" });
+      expect(w.cards()).toEqual([card]); expect(w.approve).not.toHaveBeenCalled();
+      expect(w.audits).toEqual(["companion.waitingHere"]);
+    });
+    it("Don't allow at the computer is a no, however old the question", async () => {
+      const w = world(); const box = await w.start();
+      w.clock.now += HOUR;
+      w.windows.push(w.nothing(100_000));
+      expect(await companionApprove(w.env, w.cards()[0])).toBe("not-confirmed");
+      expect(box.done).toEqual({ ok: false, reason: "gov.notConfirmedHere" });
+      expect(w.open.size).toBe(0);
+    });
+    it("a yes a day later opens the window on a fresh request, without a second card; an Allow after 110 s counts", async () => {
+      const w = world(); const box = await w.start(); const [card] = w.cards();
+      w.clock.now += 24 * HOUR;
+      w.windows.push(w.allow(110_000));
+      expect(await companionApprove(w.env, card)).toBe("approved");
+      expect(box.done).toMatchObject({ ok: true });
+      expect(w.cards()).toEqual([card]);
+      expect(w.approve.mock.calls[0][0]).not.toBe(card);
+    });
+    it("the host answers differently by now: a new card, no window", async () => {
+      const w = world(); const box = await w.start(); const [card] = w.cards();
+      w.clock.now += HOUR; w.r.reason = "now outside the folder";
+      expect(await companionApprove(w.env, card)).toBe("waiting");
+      expect(w.approve).not.toHaveBeenCalled(); expect(box.done).toBeUndefined();
+      expect(w.cards()).toHaveLength(2);
+    });
+    it.each([["phone", 30_000], ["phone", APPROVAL_LIFETIME_MS], ["desk", 30_000], ["desk", APPROVAL_LIFETIME_MS]])("a no from the phone while the window is open (a yes from the %s) stays a no, whatever the window answers after %i ms", async (who, ms) => {
+      for (const answer of ["allow", "nothing"] as const) {
+        const w = world(); const box = await w.start(); const [card] = w.cards();
+        w.clock.now += HOUR;
+        w.windows.push(async id => {
+          expect(await companionApprove(w.env, card)).toBe("waiting"); // a second tap opens nothing
+          expect(await companionReject(w.env, card)).toBe("rejected"); // the card with the old number reaches it
+          if (answer === "allow") { w.clock.now += ms; return { token: "tok_late" }; }
+          return w.nothing(ms)(id);
+        });
+        if (who === "phone") expect(await companionApprove(w.env, card)).toBe("rejected");
+        else { w.open.get(card)!({ approved: true }); await w.tick(); }
+        expect(box.done).toEqual({ ok: false, reason: "gov.rejectedByUser" });
+        expect(w.open.size).toBe(0);
+        expect(w.audits).not.toContain("companion.approvedHere");
+      }
+    });
+    it("a no from the phone reaches a question that was asked again, also from the first card", async () => {
+      const w = world(); const box = await w.start(); const [first] = w.cards();
+      w.windows.push(w.nothing(APPROVAL_LIFETIME_MS));
+      await companionApprove(w.env, first); await w.tick();
+      expect(await companionReject(w.env, first)).toBe("rejected");
+      await w.tick();
+      expect(box.done).toEqual({ ok: false, reason: "gov.rejectedByUser" });
+    });
+    it("the companion was switched off meanwhile: its Allow counts for nothing and the question stands", async () => {
+      const w = world(); const box = await w.start();
+      w.windows.push(async () => { w.owner.live = false; return { token: "tok_late" }; });
+      expect(await companionApprove(w.env, w.cards()[0])).toBe("refused");
+      await w.tick();
+      expect(box.done).toBeUndefined(); expect(w.open.size).toBe(1);
+      expect(w.audits).toEqual(["companion.waitingHere"]);
     });
   });
 
