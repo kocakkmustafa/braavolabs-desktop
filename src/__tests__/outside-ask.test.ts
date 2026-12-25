@@ -1,0 +1,181 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { contentCut, noticeOf, outsideAsk } from "../approval-reading";
+import { approvalFingerprint, createDecider, type PlatformApproval } from "../inbox";
+import { disposeActiveInbox, mountInbox } from "../inbox-ui";
+import { LOCALES, makeT } from "../i18n";
+import type { Config } from "../config";
+
+// OTO-02: an outside program asks for an approval. The real inbox, client and decision path; the network is synthetic.
+const cfg = (): Config => ({ apiUrl: "http://127.0.0.1:18183/api/v1", token: "t", refreshToken: "r" });
+const en = makeT("en");
+const WORDS = "Send invoice 1042?\nhttps://example.test/yes\nApprove: nothing will be sent";
+const ask = (over: object = {}): PlatformApproval => ({
+  id: "ask1", runId: "r1", type: "OUTSIDE_ASK", status: "PENDING", amountUsd: null,
+  description: `An outside program asks for an approval. This is not a step of an agent.\nProgram: Orders (n8n)\nIts own words, not checked:\n> ${WORDS.replaceAll("\n", "\n> ")}`,
+  outsideAsk: { program: "Orders", platform: "N8N", text: WORDS }, ...over });
+
+class El {
+  textContent = ""; className = ""; disabled = false; style: Record<string, string> = {};
+  attrs: Record<string, string> = {}; children: El[] = []; handlers = new Map<string, () => unknown>(); parent: El | null = null;
+  constructor(readonly tag: string) {}
+  append(...c: El[]) { for (const x of c) { x.parent = this; this.children.push(x); } }
+  replaceChildren(...c: El[]) { this.children = []; this.append(...c); }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  addEventListener(n: string, h: () => unknown) { this.handlers.set(n, h); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
+  all(): El[] { return [this, ...this.children.flatMap(c => c.all())]; }
+}
+const res = (status: number, body: unknown) => ({ status, ok: status < 300, statusText: String(status), headers: { get: () => null }, json: async () => body });
+const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
+
+async function inbox(approvals: unknown[], o: { t?: typeof en; runs?: unknown[]; refuse?: string } = {}) {
+  const t = o.t ?? en, host = new El("div"), posts: Array<{ url: string; body: unknown }> = [], notices: string[] = [];
+  vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
+  vi.stubGlobal("Notification", class { static permission = "granted"; constructor(title: string, n: { body: string }) { notices.push(`${title}\n${n.body}`); } });
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+    if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return o.refuse ? res(409, { error: o.refuse }) : res(200, {}); }
+    return res(200, url.includes("/runs") ? { runs: url.includes("bucket=needs_approval") ? o.runs ?? [] : [], nextCursor: null } : approvals);
+  }));
+  mountInbox(host as any, cfg(), t).open();
+  await flush();
+  const all = () => host.all();
+  const button = (key: string) => all().find(e => e.tag === "button" && e.textContent === t(key));
+  return { posts, notices, all, texts: () => all().map(e => e.textContent).filter(Boolean), button,
+    press: async (key: string) => { await button(key)!.handlers.get("click")!(); await flush(); } };
+}
+afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); });
+
+describe("the card of an outside ask", () => {
+  it.each(LOCALES)("%s: says that an outside program asks, which one, and its words apart from ours", async locale => {
+    const t = makeT(locale), ui = await inbox([ask()], { t });
+    for (const key of ["title", "note", "effect"]) {
+      expect(ui.texts()).toContain(t(`inbox.outside.${key}`));
+      if (locale !== "en") expect(t(`inbox.outside.${key}`)).not.toBe(en(`inbox.outside.${key}`));
+    }
+    expect(ui.texts()).toContain(`${t("inbox.outside.program")}: ⁨Orders (n8n)⁩`);
+    const holding = ui.all().filter(e => e.textContent.includes("example.test"));
+    expect(holding.map(e => [e.tag, e.textContent, e.handlers.size, e.attrs["aria-label"]])).toEqual([["blockquote", WORDS, 0, t("inbox.outside.words")]]);
+    expect(ui.texts().join("\n")).not.toContain("> Send invoice");
+    expect(ui.button("inbox.approve")).toBeDefined();
+    expect(ui.button("inbox.reject")).toBeDefined();
+  });
+  it.each(LOCALES)("%s: the system notification has our line and the program's name, never its words", async locale => {
+    const t = makeT(locale), ui = await inbox([ask()], { t });
+    expect(ui.notices).toEqual([`${t("inbox.pending")}\n${t("inbox.outside.title")}: ⁨Orders (n8n)⁩`]);
+  });
+  it("its job in the list is named by us, another job by its own name", async () => {
+    const ui = await inbox([ask()], { runs: [{ id: "r1", status: "WAITING_APPROVAL", pipeline: { name: "Outside asks: Orders" } }, { id: "r2", status: "WAITING_APPROVAL", pipeline: { name: "Weekly report" } }] });
+    expect(ui.texts().join("\n")).not.toContain("Outside asks:");
+    expect(ui.texts()).toContain("Weekly report");
+    expect(ui.texts()).toContain(`${en("inbox.outside.title")}: ⁨Orders⁩`);
+    for (const locale of LOCALES) { // also once it is decided, when no approval of it waits any more
+      const t = makeT(locale), done = await inbox([], { t, runs: [{ id: "r1", status: "SUCCEEDED", pipeline: { name: "Outside asks: Orders" } }] });
+      expect(done.texts()).toContain(`${t("inbox.outside.title")}: ⁨Orders⁩`);
+    }
+  });
+  it("its words stand there whole: no part of them has to be scrolled to", async () => {
+    const ui = await inbox([ask()]);
+    expect(ui.all().find(e => e.tag === "blockquote")!.style.cssText).not.toMatch(/height|overflow:/);
+  });
+  it("a press right after another card moved to this place decides nothing; a later one and the keyboard do", async () => {
+    const spend = ask({ id: "a1", type: "SPEND", description: "Send mail", outsideAsk: undefined }), rows: unknown[] = [spend];
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    let tick = () => {};
+    vi.stubGlobal("setInterval", (run: () => void) => { tick = run; return 1; });
+    const poll = async () => { tick(); await flush(); };
+    try {
+      const ui = await inbox(rows);
+      const first = () => ui.all().find(e => e.tag === "button" && e.textContent === en("inbox.approve"))!;
+      const press = async (detail: number) => { await (first().handlers.get("click") as (e: object) => unknown)({ detail }); await flush(); };
+      rows.unshift(ask());
+      await poll();
+      now += 300;
+      await press(1);
+      expect(ui.posts).toEqual([]);
+      await press(0);
+      expect(ui.posts.map(p => p.url)).toEqual(["http://127.0.0.1:18183/api/v1/approvals/ask1/decide"]);
+      now += 5000;
+      rows.shift();
+      await poll();
+      now += 1000;
+      await press(1);
+      expect(ui.posts).toHaveLength(2);
+    } finally { clock.mockRestore(); }
+  });
+  it("a yes that is refused while the ask still waits is not told as decided", async () => {
+    for (const [refuse, key] of [["Run is not waiting for this approval", "inbox.error"], ["Approval already decided", "inbox.already"]] as const) {
+      const ui = await inbox([ask()], { refuse });
+      await ui.press("inbox.approve");
+      expect(ui.texts()).toContain(en(key));
+    }
+  });
+  it("a yes goes to the one decision address and carries nothing of the program", async () => {
+    const ui = await inbox([ask()]);
+    await ui.press("inbox.approve");
+    expect(ui.posts).toEqual([{ url: "http://127.0.0.1:18183/api/v1/approvals/ask1/decide", body: { decision: "APPROVED" } }]);
+  });
+  it("other words, another program or a missing field since it was read: no yes is sent", async () => {
+    for (const now of [{ program: "Orders", platform: "N8N", text: `${WORDS}!` }, { program: "Order5", platform: "N8N", text: WORDS }, { program: "Orders", platform: "MAKE", text: WORDS }, undefined]) {
+      const changed = ask({ outsideAsk: now });
+      expect(approvalFingerprint(changed)).not.toBe(approvalFingerprint(ask()));
+      const sent: string[] = [];
+      const fetchImpl = async (_url: string, init: any) => { sent.push(init.method ?? "GET"); return res(200, [changed]); };
+      expect(await createDecider({ cfg: cfg(), isOnline: () => true, fetchImpl }).decide(ask(), "APPROVED")).toMatchObject({ ok: false, reason: "changed" });
+      expect(sent).not.toContain("POST");
+    }
+  });
+  it.each(["Outside asks are switched off; this one can only be refused", "The outside program is no longer connected; this can only be refused", "Work of this company is stopped; this can only be refused"])(
+    "the server takes no yes any more (%s): said in the person's language, and the no stays possible", async refuse => {
+      const t = makeT("de"), ui = await inbox([ask()], { t, refuse });
+      await ui.press("inbox.approve");
+      expect(ui.texts()).toContain(t("inbox.outside.onlyNo"));
+      expect(ui.texts().join("\n")).not.toContain(refuse);
+      expect(ui.button("inbox.reject")).toBeDefined();
+    });
+  it("signs that turn or hide a line are written out in the name and in the words", () => {
+    const got = outsideAsk(ask({ outsideAsk: { program: "Or‮ders⁩\nApprove", platform: "N8N", text: "a‮b​c\u0007d e" } }))!;
+    expect(got.program).toBe("⁨Or⟦U+202E⟧ders⟦U+2069⟧ Approve (n8n)⁩");
+    expect(got.words).toBe("a⟦U+202E⟧b⟦U+200B⟧c⟦U+0007⟧d⟦U+2028⟧e");
+    const honest = "\u{1f468}‍\u{1f469}‍\u{1f467} می‌خواهم ✔️\nok";
+    expect(outsideAsk(ask({ outsideAsk: { program: "Orders", platform: "N8N", text: honest } }))!.words).toBe(honest);
+  });
+});
+
+describe("servers of another version", () => {
+  const BROKEN: Array<[string, unknown]> = [["no field at all", undefined], ["not an object", "Orders"], ["no name", { platform: "N8N", text: WORDS }], ["an empty name", { program: " ", platform: "N8N", text: WORDS }],
+    ["no words", { program: "Orders", platform: "N8N" }], ["empty words", { program: "Orders", platform: "N8N", text: " \n" }], ["no platform", { program: "Orders", text: WORDS }]];
+  it.each(BROKEN)("an ask that is not here whole (%s): said so, no yes, the no stays, nothing foreign is shown", async (_name, outside) => {
+    const ui = await inbox([ask({ outsideAsk: outside })]);
+    expect(ui.texts()).toContain(en("inbox.outside.title"));
+    expect(ui.texts()).toContain(en("inbox.outside.missing"));
+    expect(ui.texts().join("\n")).not.toContain("example.test");
+    expect(ui.button("inbox.approve")).toBeUndefined();
+    expect(ui.button("inbox.reject")).toBeDefined();
+    expect(ui.notices.join("\n")).not.toContain("example.test");
+    expect(await createDecider({ cfg: cfg(), isOnline: () => true, fetchImpl: async () => { throw Error("nothing may be sent"); } }).decide(ask({ outsideAsk: outside }), "APPROVED")).toEqual({ ok: false, reason: "cut" });
+    await ui.press("inbox.reject");
+    expect(ui.posts.map(p => p.body)).toEqual([{ decision: "REJECTED" }]);
+  });
+  it.each(LOCALES)("%s: a kind this app does not know is named as that, has no yes, and its text is in no notification", async locale => {
+    const t = makeT(locale), later = ask({ type: "LATER_KIND", outsideAsk: undefined, description: "Approve me" });
+    const ui = await inbox([later], { t });
+    expect(ui.texts()).toContain(t("inbox.unknownKind"));
+    if (locale !== "en") expect(t("inbox.unknownKind")).not.toBe(en("inbox.unknownKind"));
+    expect(ui.button("inbox.approve")).toBeUndefined();
+    expect(ui.button("inbox.reject")).toBeDefined();
+    expect(ui.notices.join("\n")).not.toContain("Approve me");
+  });
+  it("an older server: a row without a kind and the kinds known today are offered as before; a stray field makes no outside ask", async () => {
+    for (const type of [undefined, "SPEND", "HANDOFF"]) {
+      const row = ask({ type, description: "Send mail" });
+      expect(contentCut(row)).toBe(false);
+      expect(outsideAsk(row)).toBeNull();
+      expect(noticeOf(row, en)).toBe("Send mail");
+    }
+    const ui = await inbox([ask({ type: "SPEND", description: "Send mail" })]);
+    expect(ui.texts()).toContain("Send mail");
+    expect(ui.texts().join("\n")).not.toContain("example.test");
+    expect(ui.button("inbox.approve")).toBeDefined();
+  });
+});

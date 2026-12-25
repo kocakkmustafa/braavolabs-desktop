@@ -3,6 +3,7 @@
  * there): nobody approves content of which only the beginning is here, and an input value that the server keeps to itself is
  * named, never shown. Rejecting is always possible.
  */
+import { isolated } from "./bidi";
 import type { PlatformApproval } from "./inbox";
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -33,11 +34,65 @@ export function hiddenFields(a: PlatformApproval): { names: string[]; more: numb
   return names.length || more > 0 ? { names, more: Math.max(0, more) } : null;
 }
 
+/** What this app has a card for. A kind it does not know is never approved here; an older server names no kind at all. */
+const KNOWN = new Set(["SPEND", "INPUT", "EXTERNAL_CONTROL", "HANDOFF", "SANDBOX_ESCAPE", "OUTSIDE_ASK"]);
+export const unknownKind = (a: PlatformApproval): boolean => a.type !== undefined && a.type !== null && !KNOWN.has(a.type);
+
+/** OTO-02: an outside program (n8n, Make or any program that signs its requests) asks, not an agent. */
+export const isOutside = (a: PlatformApproval): boolean => a.type === "OUTSIDE_ASK";
+/** Platform names are not translated. */
+const PLATFORMS = new Map([["N8N", "n8n"], ["MAKE", "Make"], ["ZAPIER", "Zapier"], ["GENERIC", "REST"]]);
+// The server writes these signs out already; here again, so that no text can turn or hide a line of ours. Joins of emoji and of scripts stay.
+const UNSEEN = /(?!\n| |\u200c|\u200d|\ufe0f)[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const seen = (value: string) => value.replace(UNSEEN, sign => `⟦U+${sign.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
+
+/** Who asks and what, its words whole. Null for an ask that did not arrive whole: then no yes is offered. */
+export function outsideAsk(a: PlatformApproval): { program: string; words: string } | null {
+  const raw = isOutside(a) ? a.outsideAsk : null;
+  if (!isObj(raw)) return null;
+  const { program, platform, text: words } = raw;
+  if (typeof program !== "string" || !program.trim() || typeof platform !== "string" || typeof words !== "string" || !words.trim()) return null;
+  return { program: isolated(`${seen(program.replace(/\s+/g, " ").trim())} (${seen(PLATFORMS.get(platform) ?? platform)})`), words: seen(words) };
+}
+
+type Say = (key: string, values?: Record<string, string | number>) => string;
+/** The first line of a card. The words of an outside program, or of a kind that is not known here, are never a line of ours. */
+export const questionOf = (a: PlatformApproval, t: Say): string =>
+  isOutside(a) ? t("inbox.outside.title") : unknownKind(a) ? t("inbox.pending") : a.description ?? a.id;
+
+/** The server names the job that carries an outside ask in English: "Outside asks: <name of the connection>". */
+export function jobName(name: string | null | undefined, t: Say): string | undefined {
+  const label = /^Outside asks: (.+)$/su.exec(name ?? "")?.[1];
+  return label ? `${t("inbox.outside.title")}: ${isolated(label)}` : name ?? undefined;
+}
+
+/** What the system notification says: it can be read on a locked screen, so the program's name at most, never its words. */
+export function noticeOf(a: PlatformApproval, t: Say): string {
+  const name = outsideAsk(a)?.program;
+  return isOutside(a) ? [t("inbox.outside.title"), name].filter(Boolean).join(": ") : unknownKind(a) ? t("inbox.unknownKind") : (a.description ?? a.id).slice(0, 120);
+}
+
+/** Server answers (409) that leave the ask open but take no yes: it can still be rejected. */
+const ONLY_NO = new Set([
+  "outside asks are switched off; this one can only be refused",
+  "the outside program is no longer connected; this can only be refused",
+  "work of this company is stopped; this can only be refused",
+]);
+const SETTLED = new Set([
+  "approval already decided", "approval was just decided by another admin", "approval expired",
+  "approval was closed by the system (the run was stopped or the approval expired)",
+]);
+/** Server answers (409) after which the approval no longer waits. */
+export const settledElsewhere = (message: string): boolean => SETTLED.has(message.trim().toLowerCase());
+export const onlyRefusable = (message: string): boolean => ONLY_NO.has(message.trim().toLowerCase());
+
 const cutBehind = (value: unknown, length: number) => typeof value === "string" && value.length > length && value.endsWith("…");
 
 /** Something of what would be approved is not here: no yes is offered. An older server only ends a text with a sign, behind a fixed length. */
 export function contentCut(a: PlatformApproval): boolean {
-  if (a.descriptionCut) return true;
+  // The words of an outside ask stand in a field of their own; its description is not shown, whole or not.
+  if (isOutside(a)) return !outsideAsk(a);
+  if (a.descriptionCut || unknownKind(a)) return true;
   // What an escape would reach is not here at all: a stored target that the server could not read.
   if (a.type === "SANDBOX_ESCAPE" && !escapeTexts(a).target) return true;
   if (cutBehind(a.additionalText, 2_000) || (typeof a.additionalText === "string" && a.additionalText.length === 200)) return true;
@@ -52,7 +107,14 @@ export function escapeTexts(a: PlatformApproval): { target: string | null; agent
 }
 
 /** The lines below the question, as plain text. */
-export function readingLines(a: PlatformApproval, t: (key: string, values?: Record<string, string | number>) => string, usd: (n: number) => string): string[] {
+export function readingLines(a: PlatformApproval, t: Say, usd: (n: number) => string): string[] {
+  if (isOutside(a)) {
+    const ask = outsideAsk(a);
+    // The words come last, below the label that says whose they are: nothing of ours follows them.
+    return ask ? [t("inbox.outside.note"), t("inbox.outside.effect"), `${t("inbox.outside.program")}: ${ask.program}`, `${t("inbox.outside.words")}:`]
+      : [t("inbox.outside.note"), t("inbox.outside.missing")];
+  }
+  if (unknownKind(a)) return [t("inbox.unknownKind"), ...(a.description ? [a.description] : [])];
   const own = ownContent(a), hidden = hiddenFields(a), { target, agentText } = escapeTexts(a);
   const amount = a.amountUsd === null || a.amountUsd === undefined ? null : Number(a.amountUsd);
   return [

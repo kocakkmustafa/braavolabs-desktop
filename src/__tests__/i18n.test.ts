@@ -145,7 +145,11 @@ it("uses navigator.language when navigator.languages is empty and does not force
 it("executes each count-sensitive key through locale plural rules with identical placeholders", () => {
   for (const locale of LOCALES) for (const [key, rule] of Object.entries(PLURAL_MESSAGES)) {
     const forms = rule.messages[locale];
-    for (const text of Object.values(forms)) expect([...text.matchAll(/\{(\w+)\}/g)].map(m => m[1])).toEqual([rule.argument]);
+    for (const text of Object.values(forms)) {
+      const names = [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+      expect(names, `${locale}:${key}`).toEqual([...MESSAGES.en[key].matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort());
+      expect(names.filter(name => name === rule.argument), `${locale}:${key}`).toHaveLength(1);
+    }
     for (const n of [0, 1, 2, 3, 5, 11, 21, 22, 101, 102, 1.5, -2]) {
       const category = new Intl.PluralRules(locale).select(n);
       const raw = forms[category] ?? forms.other;
@@ -157,6 +161,15 @@ it("executes each count-sensitive key through locale plural rules with identical
   expect(makeT("pl")("chat.thinking", { n: 5 })).toBe("5 modeli rozumuje…");
   expect(makeT("ar")("chat.thinking", { n: 2 })).toContain("نموذجان");
   expect(makeT("ar")("chat.thinking", { n: 0 })).toContain("لا توجد");
+  for (const locale of ["en", "es-419", "pt-BR", "de", "fr", "it"] as const) for (const [key, name] of [
+    ["kill.doneDaemon", "n"], ["panel.unpriced", "count"], ["panel.messages", "count"], ["voiceChat.summary", "n"],
+  ] as const) {
+    const said = (n: number) => makeT(locale)(key, { [name]: n, time: "" }).replace(/\d/g, "#");
+    expect(said(1), `${locale}:${key}`).not.toBe(said(5));
+  }
+  expect(makeT("en")("panel.approvalsPending", { count: 1 })).toBe("1 approval waiting");
+  expect([1, 2, 5].map(n => makeT("pl")("voiceChat.summary", { n, time: "0:10" }).split(" · ")[2]))
+    .toEqual(["1 wiadomość zapisana jako tekst", "2 wiadomości zapisane jako tekst", "5 wiadomości zapisanych jako tekst"]);
 });
 it("keeps the frontend and native exact registries aligned without touching native action values", () => {
   const source = readFileSync(new URL("../../src-tauri/src/native_presentation.rs", import.meta.url), "utf8");

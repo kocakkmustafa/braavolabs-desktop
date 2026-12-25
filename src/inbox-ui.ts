@@ -2,7 +2,7 @@ import { runSpend } from "./runSpend";
 import { runReceiptExtras } from "./receiptCoverage";
 import { chatLabels } from "./run-chat";
 import { formatUsd, getLocale } from "./i18n";
-import { contentCut, readingLines } from "./approval-reading";
+import { contentCut, isOutside, jobName, noticeOf, outsideAsk, questionOf, readingLines } from "./approval-reading";
 import { SCHEDULE_LOCATION } from "./scheduleDisclosure";
 import { chatPanel } from "./run-chat-ui";
 /** Minimal jobs inbox panel (BRA-P0-04i). With the inbox disabled only the on-demand chat picker is used. */
@@ -19,6 +19,7 @@ import { approvalAdviceText, parseApprovalAdvice } from "./approval-advice";
 import { apiFetch, getApprovalAdvice, getRunReceipt, listApprovals, listRuns, captureSession, isCurrentSession } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
+const SETTLE_MS = 800;
 const POLL_MS = 30_000;
 /** An answer about the place of work is a picture of one moment. */
 const PLACE_MS = 60_000;
@@ -72,7 +73,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const notifier = chatOnly ? null : createNotifier(a => {
     try {
       const N = (globalThis as { Notification?: any }).Notification;
-      if (N?.permission === "granted") new N(t("inbox.pending"), { body: (a.description ?? a.id).slice(0, 120) });
+      if (N?.permission === "granted") new N(t("inbox.pending"), { body: noticeOf(a, t) });
     } catch { /* notification is best-effort */ }
   });
 
@@ -143,6 +144,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   /** What the waiting questions are called on the screen. */
   let questions: HTMLElement[] = [];
   let questionCards: string[] = [];
+  let drawn: string[] = []; // what stands above and between the buttons, in order
+  let movedAt = -Infinity;
   function wordsField(key: "inbox.stopReason" | "inbox.answer", max: number) {
     const field = document.createElement("input");
     field.type = "text";
@@ -202,6 +205,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     questions = [];
     questionCards = [];
     agePlaces(asked);
+    // Under the pointer another card may stand now: a press that was meant for the one before must not decide it.
+    const places = [...[...buckets.working, ...buckets.needs_approval].map(r => r.id), ...pending.map(approvalFingerprint)];
+    if (drawn.some((place, i) => places[i] !== place)) movedAt = performance.now();
+    drawn = places;
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextReasons: typeof reasonRows = new Map();
     const nextSpend = new Map<string, HTMLElement>();
@@ -215,7 +222,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       sec.append(h);
       for (const r of buckets[b]) {
         const row = document.createElement("div");
-        row.textContent = r.pipeline?.name ?? r.id;
+        row.textContent = jobName(r.pipeline?.name, t) ?? r.id;
         const key = JSON.stringify([r.id, r.state, r.status, r.resultStatus, r.startedAt, r.completedAt]);
         const spend = spendRows.get(key) ?? spendControl(r.id);
         nextSpend.set(key, spend);
@@ -265,7 +272,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         for (const a of pending) {
           const row = document.createElement("div");
           const label = document.createElement("span");
-          label.textContent = a.description ?? a.id;
+          label.textContent = questionOf(a, t);
           label.tabIndex = -1;
           const card = approvalFingerprint(a);
           questions.push(label);
@@ -278,6 +285,15 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             detail.setAttribute("dir", "auto");
             detail.textContent = line;
             row.append(detail);
+          }
+          const ask = outsideAsk(a);
+          if (ask) { // foreign text, whole, in a box of its own: plain, nothing in it can be pressed
+            const words = document.createElement("blockquote");
+            words.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate;border:1px dashed currentColor;padding:8px;margin:8px 0";
+            words.setAttribute("dir", "auto");
+            words.setAttribute("aria-label", t("inbox.outside.words"));
+            words.textContent = ask.words;
+            row.append(words);
           }
           const reason = cut ? null : needsStopReason(a) ? reasonRows.get(a.id) ?? wordsField("inbox.stopReason", 500)
             : a.type === "INPUT" ? reasonRows.get(a.id) ?? wordsField("inbox.answer", 4000) : null;
@@ -293,7 +309,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             const btn = document.createElement("button");
             btn.textContent = text;
             decisions.set(JSON.stringify([card, d]), btn);
-            btn.addEventListener("click", async () => {
+            btn.addEventListener("click", async (press?: MouseEvent) => {
+              if (press?.detail && performance.now() - movedAt < SETTLE_MS) return; // detail 0: the keyboard, which follows its card
               const keyboard = document.activeElement === btn; // some engines take it away once the button is disabled
               btn.disabled = true;
               const o = await decider.decide(a, d, d === "APPROVED" && reason ? reason.value : undefined);
@@ -301,7 +318,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
-              else msg.textContent = t(`inbox.${o.reason}`);
+              else msg.textContent = t(o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
               if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
               const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
               if (again) {
@@ -317,9 +334,11 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             });
             row.append(btn);
           }
-          const advice = adviceRows.get(card) ?? adviceControl(a.id);
-          nextAdvice.set(card, advice);
-          row.append(advice.control);
+          if (!isOutside(a)) { // no call of ours follows an outside ask, so there is nothing to read about one
+            const advice = adviceRows.get(card) ?? adviceControl(a.id);
+            nextAdvice.set(card, advice);
+            row.append(advice.control);
+          }
           sec.append(row);
         }
       } else if (!buckets[b].length) {
@@ -354,7 +373,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       msg.textContent = page.items.length ? "" : labels.empty;
       for (const run of page.items) {
         const row = document.createElement("div");
-        row.textContent = [run.pipeline?.name, run.id].filter(Boolean).join(" · ");
+        row.textContent = [jobName(run.pipeline?.name, t), run.id].filter(Boolean).join(" · ");
         row.append(...placeLine(run), chat.trigger(run.id), spendControl(run.id), ...(playbooks?.saver(run) ?? []));
         body.append(row);
       }
