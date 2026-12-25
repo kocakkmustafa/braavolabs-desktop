@@ -491,7 +491,7 @@ function AgentChats({ agent }: { agent: AgentView }) {
               <button className="cp-link" disabled={busy} onClick={() => void store.getState().chatWithAgent(agent.id, c.id)}>
                 {c.title || t("panel.untitledChat")}
               </button>
-              <span className="mono cp-dim"> · {formatWhen(locale, c.updatedAt, "")} · {t("panel.messages", { count: formatInt(locale, c.messageCount) })}</span>
+              <span className="mono cp-dim"> · {formatWhen(locale, c.updatedAt, "")} · {t("panel.messages", { count: c.messageCount })}</span>
             </li>
           ))}
         </ul>
@@ -911,7 +911,7 @@ function Header() {
       <div className="cp-field">
         <span className="rail-section-label">{t("panel.budget")}</span>
         <BudgetMeter spent={panel.month.usd} budget={panel.company.monthlyBudgetUsd} ratio={panel.month.budgetRatio} />
-        {panel.month.unpricedCalls > 0 && <span className="cp-hint">{t("panel.unpriced", { count: formatInt(locale, panel.month.unpricedCalls) })}</span>}
+        {panel.month.unpricedCalls > 0 && <span className="cp-hint">{t("panel.unpriced", { count: panel.month.unpricedCalls })}</span>}
         <BudgetEditor current={panel.company.monthlyBudgetUsd} max={COMPANY_BUDGET_MAX} busy={budgetBusy} label={t("panel.budget")}
           onSave={usd => void store.getState().setCompanyBudget(usd)} />
         <ErrorLine error={budgetError} />
