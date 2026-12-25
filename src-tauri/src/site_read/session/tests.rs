@@ -181,8 +181,12 @@ impl Rig {
 }
 
 fn run<F: std::future::Future<Output = ()>>(f: F) {
+    run_within(Duration::from_secs(60), f);
+}
+
+fn run_within<F: std::future::Future<Output = ()>>(limit: Duration, f: F) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    rt.block_on(async { tokio::time::timeout(Duration::from_secs(60), f).await.expect("test timed out") });
+    rt.block_on(async { tokio::time::timeout(limit, f).await.expect("test timed out") });
 }
 
 async fn tunnel(port: u16, host: &str) -> (TcpStream, String) {
@@ -475,7 +479,8 @@ fn a_real_browser_has_no_other_way_out() {
     let mut line = String::new();
     std::io::BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let to: SocketAddr = format!("127.0.0.1:{}", line.trim()).parse().unwrap();
-    run(async {
+    // Beyond PATIENCE, so that a slow browser is told by its own sentence below.
+    run_within(PATIENCE + Duration::from_secs(60), async {
         let mut rig = Rig::new().await;
         rig.dial = Arc::new(move |_| Box::pin(TcpStream::connect(to)));
         let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -504,10 +509,11 @@ fn a_real_browser_has_no_other_way_out() {
         let since = std::time::Instant::now();
         let mut packet = [0u8; 1500];
         let out = loop {
-            // Looked at each time, whatever step the page has reached.
+            let out = raw.eval("JSON.stringify(window.ways)").await;
+            // Looked at each time after the page, whatever step it has reached and also when it does not answer.
             assert!(tokio::time::timeout(Duration::from_millis(100), udp.recv_from(&mut packet)).await.is_err(), "a packet went out past the proxy");
             assert!(tokio::time::timeout(Duration::from_millis(100), trap.accept()).await.is_err(), "a connection went out past the proxy");
-            let out = raw.eval("JSON.stringify(window.ways)").await.unwrap();
+            let out = out.unwrap();
             let out: Value = serde_json::from_str(out.as_str().unwrap_or_default()).unwrap_or(out);
             assert!(!out.to_string().contains("\"open\""), "a way out was open: {out}");
             let refused = state(&rig.browser)["refused"].to_string();
