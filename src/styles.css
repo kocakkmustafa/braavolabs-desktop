@@ -2642,6 +2642,7 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 }
 /* The inbox and "My messages": buttons do not touch, an answer has room. */
 /* What came of a press stays in sight, also when the card stands far down in the list. */
+.inbox-panel { scroll-padding-top: 84px; } /* the keyboard brings a button out from under it */
 .inbox-panel > [role="status"]:not(:empty) { position: sticky; top: -16px; z-index: 1; padding: 10px 0; background: var(--surface-card); border-bottom: 1px solid var(--text-3); }
 /* The question for the place of a job is a button: readable in the dark too. */
 button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); padding: var(--space-1) var(--space-3); margin-block: 4px; cursor: pointer; }
