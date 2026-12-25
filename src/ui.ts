@@ -247,7 +247,7 @@ const openApprovals = new Map<string, (o: ApprovalOutcome) => void>();
 /** Settle every open approval. Used by the kill switch and by teardown. */
 function settleAllApprovals(outcome: ApprovalOutcome): number {
   const n = openApprovals.size;
-  for (const resolve of [...openApprovals.values()]) resolve(outcome);
+  for (const resolve of [...openApprovals.values()]) try { resolve(outcome); } catch { /* one dialog that fails to close must not keep the others open */ }
   openApprovals.clear();
   return n;
 }
@@ -340,9 +340,19 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
     const approvals = settleAllApprovals({ approved: false });
-    activeBrowserReset?.();
+    // A step that throws must not keep the ones after it from running.
+    try {
+      activeBrowserReset?.();
+    } catch {
+      void Promise.resolve().then(() => gov.settle("stop.view", "error")).catch(() => {});
+    }
     // This host fence also cancels a native dialog already awaiting Allow.
-    const comparePending = activeDispatchStopper?.(true);
+    let comparePending: Promise<CompareStop> | undefined;
+    try {
+      comparePending = activeDispatchStopper?.(true)?.catch(() => "unknown" as const);
+    } catch {
+      comparePending = Promise.resolve("unknown" as const);
+    }
     const computer = (async () => {
       if (!activeComputerStop) return "inactive";
       try {
@@ -1311,7 +1321,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       addToMessage: (text) => { applySurface("chat"); ta.value = ta.value ? `${ta.value}\n\n${text}` : text; ta.dispatchEvent(new Event("input")); ta.focus(); },
     });
     const resetBrowser = browserPane.reset;
-    browserReset = () => { resetBrowser(); sitesPane?.reset(); };
+    browserReset = () => { try { resetBrowser(); } finally { sitesPane?.reset(); } };
     activeBrowserReset = browserReset;
     companyPane.append(browserPane.element);
     // BIL-03: what an agent may read on which site. Off without its flag.
@@ -1545,11 +1555,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let setupUi: ReturnType<typeof mountSetup> | null = null;
   const stopDispatch = (hard = false) => {
     const compare = hard ? compareOperation?.hardStop() : undefined;
-    companyPanel?.discardReview();
-    builder.reset();
-    localModels?.reset();
-    setupUi?.cancelModels();
-    localAwake?.reset();
+    // A view that fails to reset must not keep the calls below from being stopped.
+    for (const reset of [() => companyPanel?.discardReview(), () => builder.reset(), () => localModels?.reset(), () => setupUi?.cancelModels(), () => localAwake?.reset()]) {
+      try { reset(); } catch { /* continue */ }
+    }
     chatMotionVersion += 1;
     stopDaemonTurn(true);
     dispatchController?.abort(); dispatchController = null;
@@ -1907,7 +1916,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // answer approvals. deps.gov is swapped to the bridgeGovernance decorator
   // while live so approval requests + audit mirror up; the swap is reversed
   // on stop. NOTE: a companion approve still lands on the Rust NATIVE dialog
-  // (R4) — remote approval without the native confirm is a founder decision.
+  // (R4) — remote approval never replaces the native confirm.
   let compBridge: RelayBridge | null = null;
   let startingCompanion: RelayBridge | null = null;
   let compMirror: MirroringGovernance | null = null;
@@ -3201,7 +3210,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         if (!ownsRun()) return;
         if (!gate.ok) {
           setRunMotion("error", gate.reason);
-          renderErrorCard(scroll, gate.reason); // onay/politika reddi: yeniden denemek anlamsız (kurucu kararı gerekir)
+          renderErrorCard(scroll, gate.reason); // onay/politika reddi: yeniden denemek anlamsız
           recordRun("error", gate.reason);
           bumpActivity();
           return;
