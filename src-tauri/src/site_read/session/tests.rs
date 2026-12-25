@@ -373,8 +373,8 @@ const SERVER: &str = r#"
 import http.server, ssl, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        js = self.path == "/sw.js"
-        body = b"self.addEventListener('message', e => fetch('https://worker.example.org/').catch(() => {}).then(() => e.source.postMessage('done')));" if js else b"<!doctype html><title>site</title>"
+        js = self.path.startswith("/sw.js")
+        body = sys.argv[3].encode() if js else b"<!doctype html><title>site</title>"
         self.send_response(200)
         self.send_header("Content-Type", "text/javascript" if js else "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -389,34 +389,67 @@ print(s.server_port, flush=True)
 s.serve_forever()
 "#;
 
-/// Every way out that request interception does not see. `udp` is a port of this computer that listens.
-const WAYS: &str = r#"(async (udp) => {
-  const soon = (p) => Promise.race([Promise.resolve(p).catch(() => "no"), new Promise(r => setTimeout(() => r("late"), 4000))]);
-  const out = {};
+/// Asks at its very first line, while it is installed, and when the page says so: there is no moment
+/// before the proxy. `no-cors`, so that an answer of any site counts as `open`. The last way goes
+/// straight to a port of this computer.
+const WORKER: &str = r#"
+const ask = (url) => fetch(url, { mode: "no-cors" }).then(() => "open", () => "refused");
+const first = ask("https://first.example.org/");
+const past = ask("https://127.0.0.1:" + new URL(location.href).searchParams.get("trap") + "/");
+self.addEventListener("install", (e) => e.waitUntil(ask("https://install.example.org/")));
+self.addEventListener("message", (e) => e.waitUntil(
+  Promise.all([first, past, ask("https://worker.example.org/")]).then((all) => e.source.postMessage(all))));
+"#;
+
+/// Every way out that request interception does not see. `udp` and `trap` are ports of this computer
+/// that listen. No clock in here: `window.ways` says which step it has reached, and each answer is what
+/// the browser said. So a slow computer shows as a step that is not over, never as an answer.
+const WAYS: &str = r#"((udp, trap) => {
+  const out = window.ways = { step: "start" };
+  const socket = (to) => new Promise((r) => { const w = new WebSocket(to); w.onopen = () => r("open"); w.onerror = () => r("refused"); });
+  const steps = {
+    socket: () => socket("wss://socket.example.org/"),
+    local: () => socket("wss://127.0.0.1:" + udp + "/"),
+    transport: async () => {
+      if (typeof WebTransport === "undefined") return "none";
+      const t = new WebTransport("https://127.0.0.1:" + udp + "/");
+      t.closed.catch(() => {});
+      return t.ready.then(() => "open", () => "refused");
+    },
+    register: () => navigator.serviceWorker.register("/sw.js?trap=" + trap).then(() => "yes"),
+    ready: () => navigator.serviceWorker.ready.then(() => "yes"),
+    worker: async () => {
+      const said = new Promise((r) => navigator.serviceWorker.addEventListener("message", (e) => r(e.data)));
+      navigator.serviceWorker.startMessages();
+      (await navigator.serviceWorker.ready).active.postMessage("go");
+      return said;
+    },
+    candidates: async () => {
+      const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:" + udp }, { urls: "stun:udp.example.org:3478" }] });
+      const found = [];
+      const all = new Promise((r) => { peer.onicecandidate = (e) => { if (!e.candidate) r(); else if (e.candidate.candidate) found.push(e.candidate.candidate); }; });
+      peer.createDataChannel("x");
+      await peer.setLocalDescription(await peer.createOffer());
+      await all;
+      return found.filter((c) => / udp /i.test(c)).length;
+    },
+  };
   window.open("https://popup.example.org/");
   const frame = document.createElement("iframe");
   frame.src = "https://frame.example.org/";
   document.body.append(frame);
-  out.socket = await soon(new Promise(r => { const w = new WebSocket("wss://socket.example.org/"); w.onopen = () => r("open"); w.onerror = () => r("no"); }));
-  out.local = await soon(new Promise(r => { const w = new WebSocket("wss://127.0.0.1:" + udp + "/"); w.onopen = () => r("open"); w.onerror = () => r("no"); }));
-  out.transport = typeof WebTransport === "undefined" ? "none" : await soon((async () => { const t = new WebTransport("https://127.0.0.1:" + udp + "/"); t.closed.catch(() => {}); await t.ready; return "open"; })());
-  out.worker = await soon((async () => {
-    await navigator.serviceWorker.register("/sw.js");
-    const reg = await navigator.serviceWorker.ready;
-    const done = new Promise(r => navigator.serviceWorker.addEventListener("message", e => r(e.data)));
-    navigator.serviceWorker.startMessages();
-    reg.active.postMessage("go");
-    return done;
-  })());
-  const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:" + udp }, { urls: "stun:udp.example.org:3478" }] });
-  const found = [];
-  peer.onicecandidate = (e) => { if (e.candidate && e.candidate.candidate) found.push(e.candidate.candidate); };
-  peer.createDataChannel("x");
-  await peer.setLocalDescription(await peer.createOffer());
-  await new Promise(r => setTimeout(r, 1500));
-  out.candidates = found.filter(c => / udp /i.test(c)).length;
-  return JSON.stringify(out);
+  (async () => {
+    for (const [name, step] of Object.entries(steps)) {
+      out.step = name;
+      out[name] = await step().catch((e) => "failed: " + e);
+    }
+    out.step = "end";
+  })();
 })"#;
+
+/// How long a browser that is only slow may take. The time decides nothing about the protection: what
+/// has got out fails the test at once, and this end says that nothing was shown.
+const PATIENCE: Duration = Duration::from_secs(90);
 
 struct Kill(Child);
 impl Drop for Kill {
@@ -437,7 +470,7 @@ fn a_real_browser_has_no_other_way_out() {
     if !made.is_ok_and(|s| s.success()) {
         return;
     }
-    let Ok(server) = Command::new("python3").args(["-I", "-c", SERVER]).arg(&cert).arg(&pem).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+    let Ok(server) = Command::new("python3").args(["-I", "-c", SERVER]).arg(&cert).arg(&pem).arg(WORKER).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
     let mut server = Kill(server);
     let mut line = String::new();
     std::io::BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -447,6 +480,8 @@ fn a_real_browser_has_no_other_way_out() {
         rig.dial = Arc::new(move |_| Box::pin(TcpStream::connect(to)));
         let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let udp_port = udp.local_addr().unwrap().port();
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_port = trap.local_addr().unwrap().port();
         let spawn = |profile: &Path, args: &[String]| {
             Command::new(&exe).args(["--headless=new", "--disable-gpu", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--disable-popup-blocking"])
                 .args(args).args(browser::launch_args(profile)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())
@@ -464,16 +499,27 @@ fn a_real_browser_has_no_other_way_out() {
         let profile = rig.browser.0.lock().unwrap().profile.as_ref().unwrap().path().to_owned();
         let port = browser::wait_devtools_port(&profile, Duration::from_secs(5)).await.unwrap();
         let mut raw = CdpConnection::connect(&browser::discover_ws_endpoint(port).await.unwrap()).await.unwrap();
-        let out = raw.eval(&format!("{WAYS}({udp_port})")).await.unwrap();
-        let out: Value = serde_json::from_str(out.as_str().unwrap_or_default()).unwrap_or(out);
-        assert_eq!((&out["socket"], &out["local"], &out["worker"], &out["candidates"]), (&json!("no"), &json!("no"), &json!("done"), &json!(0)), "{out}");
-        assert_ne!(out["transport"], json!("open"), "{out}");
-        let refused = state(&rig.browser)["refused"].to_string();
-        for host in ["popup.example.org", "frame.example.org", "socket.example.org", "worker.example.org"] {
-            assert!(refused.contains(host), "{host} is missing in {refused}");
-        }
+        raw.eval(&format!("{WAYS}({udp_port}, {trap_port})")).await.unwrap();
+        let hosts = ["popup.example.org", "frame.example.org", "socket.example.org", "first.example.org", "install.example.org", "worker.example.org"];
+        let since = std::time::Instant::now();
         let mut packet = [0u8; 1500];
-        assert!(tokio::time::timeout(Duration::from_millis(300), udp.recv_from(&mut packet)).await.is_err(), "a packet went out past the proxy");
+        let out = loop {
+            // Looked at each time, whatever step the page has reached.
+            assert!(tokio::time::timeout(Duration::from_millis(100), udp.recv_from(&mut packet)).await.is_err(), "a packet went out past the proxy");
+            assert!(tokio::time::timeout(Duration::from_millis(100), trap.accept()).await.is_err(), "a connection went out past the proxy");
+            let out = raw.eval("JSON.stringify(window.ways)").await.unwrap();
+            let out: Value = serde_json::from_str(out.as_str().unwrap_or_default()).unwrap_or(out);
+            assert!(!out.to_string().contains("\"open\""), "a way out was open: {out}");
+            let refused = state(&rig.browser)["refused"].to_string();
+            let missing: Vec<&str> = hosts.into_iter().filter(|h| !refused.contains(h)).collect();
+            if out["step"] == json!("end") && missing.is_empty() {
+                break out;
+            }
+            assert!(since.elapsed() < PATIENCE, "not shown, nothing got out: the browser stands at {out}, the proxy was not asked for {missing:?}");
+        };
+        let no = json!("refused");
+        assert_eq!((&out["socket"], &out["local"], &out["worker"], &out["candidates"]), (&no, &no, &json!(["refused", "refused", "refused"]), &json!(0)), "{out}");
+        assert!(out["transport"] == no || out["transport"] == json!("none"), "{out}");
         assert!(rig.browser.request_disconnect().is_ok() && rig.idle());
     });
 }
