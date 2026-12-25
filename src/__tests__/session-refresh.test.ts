@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { onAccountClosed, onSessionEnded, apiFetch, logout } from "../client";
 import { DEFAULT_API, setPersist, type Config } from "../config";
 import { performSignOut } from "../session";
+import { endAccessOnSignOut } from "../local-access";
 import * as storeModule from "../store";
 
 function deferred<T>() {
@@ -34,6 +35,8 @@ async function bootFixture(blockRotationWrite = false, verify = async (_cfg: Con
     clear: async () => { state = {}; },
   };
   let deps!: { cfg: Config; persist: (cfg: Config) => Promise<void>; onSignedOut: () => void };
+  // The background service is gone: what other tools were given is told later, the sign-out goes on.
+  const daemon = vi.fn(async (): Promise<never> => { throw Error("unreachable"); });
   const renderLogin = vi.fn(); const revoke = vi.fn(async () => {}); const clearAllSessions = vi.fn(() => true);
   const boot = runInNewContext(`${compiled}\nboot;`, {
     ...storeModule, DEFAULT_API, setPersist,
@@ -41,13 +44,13 @@ async function bootFixture(blockRotationWrite = false, verify = async (_cfg: Con
     resolveTheme: vi.fn(), resolveStore: () => store, loadApiUrl: (fallback: string) => fallback,
     resolveKeyVault: () => ({}), resolveSpawnProbe: () => ({}), resolveGovernance: () => ({}),
     resolveMcpBridge: () => ({}), applyLocale: vi.fn(), detectLocale: () => "en", makeT: () => (key: string) => key,
-    onAccountClosed, onSessionEnded,
+    onAccountClosed, onSessionEnded, endAccessOnSignOut: () => endAccessOnSignOut({ request: daemon }, null),
     performSignOut: (c: Parameters<typeof performSignOut>[0], d: Parameters<typeof performSignOut>[1], logoutCall = revoke) => performSignOut(c, d, logoutCall),
     renderWorkspace: (value: typeof deps) => { deps = value; }, renderLogin,
     clearAllSessions, verifyHistoryIdentity: vi.fn(verify),
   }) as () => Promise<void>;
   await boot();
-  return { deps, state: () => ({ ...state }), writeStarted, writeRelease, renderLogin, revoke, clearAllSessions };
+  return { deps, state: () => ({ ...state }), writeStarted, writeRelease, renderLogin, revoke, clearAllSessions, daemon };
 }
 
 afterEach(() => { setPersist(() => {}); });
@@ -96,7 +99,7 @@ describe("actual desktop sign-out with API refresh", () => {
     for (const outcome of outcomes) expect(outcome).toMatchObject({ name: "SessionChangedError" });
     expect(f.renderLogin).toHaveBeenCalledOnce();
     expect(f.renderLogin.mock.calls[0][1]).toBe("closed");
-    expect(f.revoke).toHaveBeenCalledOnce();
+    expect(f.revoke).toHaveBeenCalledOnce(); expect(f.daemon).toHaveBeenCalledOnce();
     expect(f.deps.cfg.token).toBeUndefined();
     await vi.waitFor(() => expect(f.state()).toEqual({}));
   });

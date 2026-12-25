@@ -6,6 +6,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../client";
 import * as sessionModule from "../session";
+import { endAccessOnSignOut } from "../local-access";
 import * as clientModule from "../client";
 import type { Config } from "../config";
 import { toLoginError } from "../render";
@@ -343,13 +344,17 @@ it("ignores the sign-out button retained by a disposed workspace", () => {
   const listener = workspace.body!.statements.find(node => node.getText(source).startsWith("signOutBtn.addEventListener"))!;
   const signOutBtn = new Element("BUTTON");
   const performSignOut = vi.fn();
-  const ctx = { signOutBtn, performSignOut, cfg: {}, deps: {}, workspaceDisposed: false };
+  // The real one with a background service that never answers: signing out does not wait for it.
+  const request = vi.fn(() => new Promise<never>(() => {}));
+  const ctx = { signOutBtn, performSignOut, cfg: {}, deps: {}, workspaceDisposed: false, daemonTransport: { request },
+    endAccessOnSignOut: (transport: Parameters<typeof endAccessOnSignOut>[0]) => endAccessOnSignOut(transport, null) };
   runInNewContext(listener.getText(source), ctx);
   signOutBtn.fire("click");
   expect(performSignOut).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce(); expect(request.mock.invocationCallOrder[0]).toBeLessThan(performSignOut.mock.invocationCallOrder[0]);
   ctx.workspaceDisposed = true;
   signOutBtn.fire("click");
-  expect(performSignOut).toHaveBeenCalledOnce();
+  expect(performSignOut).toHaveBeenCalledOnce(); expect(request).toHaveBeenCalledOnce();
 });
 
 it("shows a sanitized storage failure and accepts a fresh sign-in", async () => {
