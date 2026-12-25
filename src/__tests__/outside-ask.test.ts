@@ -167,6 +167,16 @@ describe("the card of an outside ask", () => {
     expect(ui.texts()).not.toContain(en("inbox.already"));
     expect(ui.posts).toHaveLength(1);
   });
+  it.each([["Approval expired", "inbox.gone"], ["Approval was closed by the system (the run was stopped or the approval expired)", "inbox.gone"],
+    ["Approval already decided", "inbox.already"], ["Fresh n8n approval required", "inbox.error"]] as const)("a refused rejection says who ended it, or that it is still open (%s)", async (refuse, key) => {
+    const ui = await inbox([ask({ type: "SPEND", outsideAsk: undefined, description: "Send mail" })], { refuse });
+    for (let i = 0; i < 2; i++) {
+      await ui.press("inbox.reject");
+      expect(ui.texts()).toContain(en(key));
+      if (key !== "inbox.already") expect(ui.texts()).not.toContain(en("inbox.already"));
+    }
+    expect(ui.posts).toHaveLength(key === "inbox.error" ? 2 : 1); // still open: it can be sent again
+  });
   it("a run that changed while the decision was written: nobody decided it, by the code of the answer", async () => {
     const ui = await inbox([ask()], { refuse: "Run state changed concurrently; retry", code: "RUN_NOT_READY" });
     await ui.press("inbox.reject");

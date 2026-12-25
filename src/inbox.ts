@@ -181,7 +181,7 @@ async function orderedRefusal(a: PlatformApproval, toolName: string, d: DecideDe
 export function createDecider(d: DecideDeps) {
   type Running = { decision: "APPROVED" | "REJECTED"; withdrawn: boolean; outcome: Promise<DecideOutcome> };
   const inflight = new Map<string, Running>();
-  const settled = new Map<string, "already" | "takenBack">(); // and what a later decision is told
+  const settled = new Map<string, "already" | "gone" | "takenBack">(); // and what a later decision is told
 
   async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
     if (decision === "APPROVED" && contentCut(seen)) return { ok: false, reason: "cut" }; // nobody approves what is not here as a whole
@@ -225,8 +225,12 @@ export function createDecider(d: DecideDeps) {
         if (e.status === 409 && e.code === "APPROVAL_TAKEN_BACK") { settled.set(seen.id, "takenBack"); return { ok: false, reason: "takenBack", message: e.message }; }
         if (e.status === 409 && notWaiting(e.message, e.code)) return { ok: false, reason: "notWaiting", message: e.message };
         // The ask still waits, for example while its job is paused: nobody has decided it.
-        if (e.status === 409 && decision === "APPROVED" && isOutside(seen) && !settledElsewhere(e.message)) return { ok: false, reason: "error", message: e.message };
-        if (e.status === 409) { if (decision === "REJECTED") settled.set(seen.id, "already"); return { ok: false, reason: noLongerWaits(e.message) ? "gone" : "already", message: e.message }; }
+        if (e.status === 409 && !settledElsewhere(e.message)) return { ok: false, reason: "error", message: e.message };
+        if (e.status === 409) {
+          const reason = noLongerWaits(e.message) ? "gone" : "already";
+          if (decision === "REJECTED") settled.set(seen.id, reason);
+          return { ok: false, reason, message: e.message };
+        }
         if (e.status === 404) return { ok: false, reason: "gone", message: e.message };
         return { ok: false, reason: RULES.get(e.code) ?? "error", message: e.message };
       }
