@@ -76,7 +76,8 @@ describe("voice chat is OFF by default and never touches the network", () => {
     const block = ui.slice(ui.indexOf("if (isVoiceChatEnabled())"));
     expect(block.indexOf('el("button", "vc-wave-btn")')).toBeGreaterThan(-1);
     expect(ui.match(/vc-wave-btn/g)).toHaveLength(1);
-    expect(ui).toMatch(/\.\.\.\(waveBtn \? \[waveBtn\] : \[\]\)/);
+    expect(ui).toMatch(/let waveBtn: [^=;]*\| null = null;/);
+    expect(ui).toMatch(/fillComposerRow\(bottomRow, ta, \[[^\]]*\bwaveBtn\b[^\]]*\],/);
     expect(ui).toMatch(/\.\.\.\(vcHost \? \[vcHost\] : \[\]\)/);
     expect(ui.match(/isVoiceChatEnabled\(\)/g)).toHaveLength(1);
   });
