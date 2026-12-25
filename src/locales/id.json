@@ -1570,6 +1570,7 @@
   "spendHold.unpriced": "Server tidak dapat menghitung berapa biaya panggilan ini. Panggilan tidak dikirim.",
   "spendHold.waiting": "Panggilan berbayar menunggu sampai administrator memasukkan biaya panggilan sebelumnya. Panggilan ini tidak dikirim.",
   "spendHold.quota": "Terlalu banyak panggilan yang dipesan. Panggilan ini tidak dikirim. Coba lagi nanti.",
+  "direct.modelRetired": "Model “{model}” tidak lagi ditawarkan oleh penyedianya. Pilih model lain.",
   "spendHold.unclear": "Server tidak mengonfirmasi anggaran untuk panggilan ini. Panggilan tidak dikirim.",
   "playbook.title": "Pekerjaan tersimpan",
   "playbook.note": "Pekerjaan yang disimpan dari proses yang disetujui. Setiap mulai tetap dalam batas proses itu.",

@@ -3353,7 +3353,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               } catch (e) {
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
+                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError && e.retiredModel ? t("direct.modelRetired", { model: e.retiredModel }) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
                 setRunMotion("error", msg);
                 renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
                 recordRun("error", msg);

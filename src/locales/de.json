@@ -1545,6 +1545,7 @@
   "spendHold.unpriced": "Der Server kann nicht berechnen, was dieser Aufruf kosten kann. Er wurde nicht gesendet.",
   "spendHold.waiting": "Bezahlte Aufrufe warten, bis die Kosten eines früheren Aufrufs von der Administration eingetragen sind. Dieser Aufruf wurde nicht gesendet.",
   "spendHold.quota": "Zu viele Aufrufe sind reserviert. Dieser Aufruf wurde nicht gesendet. Versuche es später erneut.",
+  "direct.modelRetired": "Das Modell „{model}“ wird von seinem Anbieter nicht mehr angeboten. Wähle ein anderes Modell.",
   "spendHold.unclear": "Der Server hat das Budget für diesen Aufruf nicht bestätigt. Er wurde nicht gesendet.",
   "playbook.title": "Gespeicherte Abläufe",
   "playbook.note": "Aufträge, die aus einem genehmigten Lauf gespeichert wurden. Jeder Start bleibt innerhalb der Grenzen dieses Laufs.",

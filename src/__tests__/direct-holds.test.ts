@@ -76,9 +76,11 @@ it("asks once more under the same id after a lost answer, and takes a reservatio
 });
 
 it("cancels only what was surely not billed; a cut call stays reserved", async () => {
-  const refused = setup({ provider: { status: 401, body: { error: { message: "bad" } } } });
-  await expect(refused.run()).rejects.toMatchObject({ status: 401 }); await idle();
-  expect(refused.paths().at(-1)).toBe("/spend/session-holds/ID/cancel");
+  for (const status of [401, 410]) {
+    const refused = setup({ provider: { status, body: { error: { message: "bad" } } } });
+    await expect(refused.run()).rejects.toMatchObject({ status }); await idle();
+    expect(refused.paths().at(-1)).toBe("/spend/session-holds/ID/cancel");
+  }
   for (const provider of [{ status: 500, body: {} }, { status: 408, body: {} }, "throw"] as Step[]) {
     const s = setup({ provider });
     await expect(s.run()).rejects.toThrow(); await idle();

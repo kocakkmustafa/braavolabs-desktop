@@ -165,7 +165,7 @@ claim of "latest" — override per-call in the composer):
 | Provider | Endpoint | Auth header | Default model (override-able) |
 |---|---|---|---|
 | `anthropic` | `api.anthropic.com/v1/messages` | `x-api-key` (+ `anthropic-version`) | `claude-sonnet-5-5` |
-| `openai` | `api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-4o-mini` |
+| `openai` | `api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-6-luna` |
 | `groq` | `api.groq.com/openai/v1/chat/completions` | `Authorization: Bearer` | `llama-3.1-8b-instant` |
 
 Pick a current model from each provider's own docs and paste it into the
