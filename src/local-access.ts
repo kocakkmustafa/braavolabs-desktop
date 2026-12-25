@@ -41,6 +41,8 @@ export function createLocalAccess(transport: Pick<DaemonTransport, "request">) {
     },
     /** Waits while the system asks the person for a fingerprint or the password. The token is in this answer only. */
     async give(input: GiveAccess): Promise<GivenAccess> {
+      // A sign-out that is not told yet would end this one too, a moment later.
+      if (!await payOwedEnd(transport)) throw new LocalAccessError("UNREACHABLE");
       const got = await call("POST", "/v1/local-access", input);
       if (!text(got.token) || !got.token) throw new LocalAccessError("NO_ANSWER");
       return { access: access(got.access), token: got.token, address: text(got.address) ? got.address : null };
@@ -63,6 +65,22 @@ const OWED = "bv.localAccess.end";
 type Keep = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const own = (): Keep | undefined => { try { return globalThis.localStorage; } catch { return undefined; } };
 
+const UNSEEN = "bv.localAccess.unseen";
+/**
+ * Names (one living access has a name) that were asked for and whose token was not on the screen yet. Written before the
+ * question of the system, so it also holds when the page or the app is left and the taking back does not arrive.
+ */
+export const unseen = {
+  names(storage = own()): string[] {
+    try { const v: unknown = JSON.parse(storage?.getItem(UNSEEN) ?? "[]"); return Array.isArray(v) ? v.filter(text) : []; } catch { return []; }
+  },
+  keep(names: string[], storage = own()): void {
+    try { if (names.length) storage?.setItem(UNSEEN, JSON.stringify(names)); else storage?.removeItem(UNSEEN); } catch { /* the list still shows the access */ }
+  },
+  add(name: string): void { unseen.keep([...new Set([...unseen.names(), name])]); },
+  drop(name: string): void { unseen.keep(unseen.names().filter(n => n !== name)); },
+};
+
 /**
  * Signing out ends what other tools were given. A daemon that does not answer now is told at the next start of the
  * app: while it does not run, its address is closed too. Never throws and is never waited for.
@@ -73,11 +91,14 @@ export async function endAccessOnSignOut(transport: Pick<DaemonTransport, "reque
   await payOwedEnd(transport, storage, true);
 }
 
-export async function payOwedEnd(transport: Pick<DaemonTransport, "request"> | null = resolveDaemonTransport(), storage = own(), now = false): Promise<void> {
+/** False: a sign-out is still to be told. */
+export async function payOwedEnd(transport: Pick<DaemonTransport, "request"> | null = resolveDaemonTransport(), storage = own(), now = false): Promise<boolean> {
   try {
-    if (!transport || (!now && storage?.getItem(OWED) !== "1")) return;
+    if (!transport || (!now && storage?.getItem(OWED) !== "1")) return true;
     try { await createLocalAccess(transport).signedOut(); }
-    catch (error) { if (!(error instanceof LocalAccessError && error.code === "OFF")) return; } // off: nothing can be used
+    catch (error) { if (!(error instanceof LocalAccessError && error.code === "OFF")) return false; } // off: nothing can be used
     storage?.removeItem(OWED);
-  } catch { /* asked again at the next start */ }
+    unseen.keep([], storage); // ended with all the others
+    return true;
+  } catch { return false; } // asked again at the next start
 }

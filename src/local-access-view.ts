@@ -4,11 +4,14 @@
 import { isolated, ltr } from "./bidi";
 import { modelOptions, parseModelRef, type DaemonModels } from "./daemon-client";
 import { formatUsd, getLocale } from "./i18n";
-import { LocalAccessError, type GivenAccess, type LocalAccess, type LocalAccessClient, type LocalAccessList } from "./local-access";
+import { LocalAccessError, type GivenAccess, type LocalAccess, type LocalAccessClient, type LocalAccessList, unseen } from "./local-access";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 const SAID = new Set(["NAME_USED", "STOPPED", "ASKING", "NO_CONFIRMATION", "NOT_CONFIRMED", "CHANGED", "ROLE", "SEAT", "SIGNED_OUT", "UNREACHABLE", "NO_ANSWER", "NOT_RUNNING"]);
 const MAX_MODELS = 10;
+
+type Unread = "unknown" | "closed";
+const unread = (error: unknown): Unread => (error instanceof LocalAccessError && error.code === "CLOSED" ? "closed" : "unknown");
 
 export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () => Promise<DaemonModels>; current: () => boolean; copy?: (value: string) => Promise<void> }) {
   const { t, api } = d;
@@ -21,6 +24,7 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
   const root = el("div", "sheet-sec scope-stop"); // the look of the blocks on the Approvals page
   root.hidden = true;
   let page = 0; let open_ = false;
+  const asking = new Set<string>(); // names whose question may still stand, also after the page was left
 
   /** Leaving the page or signing out: late answers are dropped and the token leaves the screen. */
   function close() { page++; open_ = false; root.hidden = true; root.replaceChildren(); }
@@ -30,11 +34,11 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
     if (open_ || !d.current()) return;
     open_ = true; const mine = ++page;
     const live = () => page === mine && d.current();
-    void api.list().catch((error: unknown) => (error instanceof LocalAccessError && ["OFF", "NOT_RUNNING"].includes(error.code) ? "off" as const : "unknown" as const))
+    void api.list().catch((error: unknown) => (error instanceof LocalAccessError && ["OFF", "NOT_RUNNING"].includes(error.code) ? "off" as const : unread(error)))
       .then(first => { if (live() && first !== "off") build(live, first); });
   }
 
-  function build(live: () => boolean, first: LocalAccessList | "unknown") {
+  function build(live: () => boolean, first: LocalAccessList | Unread) {
     let busy = false; let asked: LocalAccess | "all" | undefined; let reads = 0;
     const button = (label: string, run: (b: HTMLButtonElement) => void, cls = "set-btn") => {
       const b = el("button", cls, label); b.type = "button";
@@ -73,9 +77,9 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
     const other = ltr(input(t("localAccess.otherModel"), "text")); other.maxLength = 120;
     const limit = input(t("localAccess.limit"), "number", "5"); limit.min = "0.01"; limit.step = "any";
     const days = input(t("localAccess.days"), "number", "30"); days.min = "1"; days.max = "90"; days.step = "1";
-    const company = el("select"); company.setAttribute("aria-label", t("localAccess.company")); company.hidden = true;
+    const company = el("select"); const pays = named(t("localAccess.company"), company); pays.hidden = true;
     const give = button(t("localAccess.give"), () => void giveAccess(), "set-btn primary");
-    const numbers = el("div", "scope-stop-row"); numbers.append(named(t("localAccess.limit"), limit), named(t("localAccess.days"), days), company);
+    const numbers = el("div", "scope-stop-row"); numbers.append(named(t("localAccess.limit"), limit), named(t("localAccess.days"), days), pays);
     const form = el("div", "scope-stop-ask"); form.setAttribute("role", "group"); form.setAttribute("aria-label", t("localAccess.give"));
     form.append(name, el("div", "set-sub", t("localAccess.models")), picks, other, numbers, give);
     const status = el("div", "set-sub"); status.setAttribute("role", "status");
@@ -91,16 +95,19 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
     const how = (a: LocalAccess) => a.state === "live" ? t("localAccess.until", { when: when(a.expiresAt) }) : a.state === "expired" ? t("localAccess.expired")
       : t(a.endedWhy === "signed-out" ? "localAccess.endedSignOut" : a.endedWhy === "computer-removed" ? "localAccess.endedComputer" : "localAccess.endedByYou");
 
-    function draw(got: LocalAccessList | "unknown") {
+    function draw(got: LocalAccessList | Unread) {
       state.replaceChildren();
-      if (got === "unknown") { state.append(el("div", "set-sub", t("localAccess.unknown"))); endAll.hidden = false; return; } // "take back all" may still work
+      if (typeof got === "string") { if (got === "closed") state.append(el("div", "set-sub", t("localAccess.closed"))); state.append(el("div", "set-sub", t("localAccess.unknown"))); endAll.hidden = false; return; } // "take back all" may still work
       state.append(got.address ? el("div", "set-sub", t("localAccess.address", { address: isolated(got.address) })) : el("div", "set-sub", t("localAccess.closed")));
       const living = got.access.filter(a => a.state === "live");
+      const lost = unseen.names().filter(n => asking.has(n) || living.some(a => a.name === n));
+      unseen.keep(lost); // the others were never given, or have ended
       if (!living.length) state.append(el("div", "set-sub", t("localAccess.none")));
       for (const a of [...living, ...got.access.filter(x => x.state !== "live").slice(0, 5)]) {
         const line = el("div", "scope-stop-row"); const about = el("div", "set-meta");
         about.append(el("b", "set-title", isolated(a.name)), ltr(el("span", "set-sub", a.models.join(", "))),
           el("span", "set-sub", [used(a), how(a), a.companyName ? isolated(a.companyName) : null].filter(Boolean).join(" · ")));
+        if (a.state === "live" && lost.includes(a.name) && !asking.has(a.name)) about.append(el("span", "set-sub", t("localAccess.unseen")));
         line.append(about);
         if (a.state === "live") {
           const end = button(t("localAccess.takeBack"), b => ask(a, b));
@@ -121,7 +128,7 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
     }
     async function refresh() {
       const read = ++reads; ask();
-      const got = await api.list().catch(() => "unknown" as const);
+      const got = await api.list().catch(unread);
       if (live() && read === reads) draw(got);
     }
     /** One change at a time; its answer stays readable above the new list. */
@@ -153,12 +160,18 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
       if (!models.length || models.length > MAX_MODELS || models.includes("")) { status.textContent = t("localAccess.needModel", { max: MAX_MODELS, example: "ANTHROPIC/claude-sonnet-5-5" }); other.focus(); return; }
       if (!(limitUsd >= 0.01) || !Number.isInteger(many) || many < 1 || many > 90) { status.textContent = t("localAccess.needLimit"); limit.focus(); return; }
       hide(); ask(); status.textContent = t("localAccess.confirm");
-      let given: GivenAccess | undefined;
+      let given: GivenAccess | undefined; const called = name.value.trim();
+      const before = unseen.names().includes(called); unseen.add(called); asking.add(called);
       await change(async () => {
-        try { given = await api.give({ name: name.value.trim(), models, limitUsd, days: many, ...(company.value ? { companyId: company.value } : {}) }); }
-        catch (error) { return failed(error); }
-        // Nobody saw the token: an access that no one can use or knows of does not stay.
-        if (!live()) { void api.end(given.access.id).catch(() => undefined); given = undefined; return ""; }
+        try { given = await api.give({ name: called, models, limitUsd, days: many, ...(company.value ? { companyId: company.value } : {}) }); }
+        catch (error) {
+          // The service said no: nothing was given now. An access that already has this name was given in the open.
+          if (!before && error instanceof LocalAccessError && !["NO_ANSWER", "NOT_RUNNING", "UNREADABLE"].includes(error.code)) unseen.drop(called);
+          return failed(error);
+        } finally { asking.delete(called); }
+        // Nobody saw the token: an access that no one can use or knows of does not stay. When this fails, the list says so.
+        if (!live()) { void api.end(given.access.id).then(() => unseen.drop(called), () => undefined); given = undefined; return ""; }
+        unseen.drop(called);
         name.value = other.value = ""; for (const b of boxes) b.box.checked = false;
         show(given);
         return t("localAccess.given", { name: isolated(given.access.name) });
@@ -171,7 +184,7 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
       const token = ltr(el("code", undefined, g.token)); token.setAttribute("translate", "no");
       const copied = el("span", "set-sub"); copied.setAttribute("role", "status");
       copyIt = button(t("localAccess.copy"), () => {
-        void (d.copy ?? (v => navigator.clipboard.writeText(v)))(g.token).then(() => { copied.textContent = t("publish.copied"); }, () => { copied.textContent = ""; });
+        void (d.copy ?? (v => navigator.clipboard.writeText(v)))(g.token).then(() => { copied.textContent = t("publish.copied"); }, () => { copied.textContent = t("localAccess.copyFailed"); });
       });
       const row = el("div", "scope-stop-row"); row.append(copyIt, button(t("localAccess.hide"), () => { hide(); again.focus(); }), copied);
       shown.replaceChildren(el("div", "set-title", t("localAccess.once")), token, row,
@@ -192,7 +205,7 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
     void api.companies().then(rows => {
       if (!live() || rows.length < 2) return; // the only company needs no question
       for (const c of rows) { const o = el("option", undefined, c.name); o.value = c.id; company.append(o); }
-      company.value = rows[0].id; company.hidden = false;
+      company.value = rows[0].id; pays.hidden = false;
     }, () => undefined);
   }
 

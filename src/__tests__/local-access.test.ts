@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DaemonReply } from "../daemon-client";
 import { makeT } from "../i18n";
-import { createLocalAccess, endAccessOnSignOut, payOwedEnd } from "../local-access";
+import { createLocalAccess, endAccessOnSignOut, payOwedEnd, unseen } from "../local-access";
 import { mountLocalAccess } from "../local-access-view";
 
 const t = makeT("en"); const ADDRESS = "http://127.0.0.1:47318";
@@ -92,6 +92,61 @@ it("an access whose token nobody saw does not stay", async () => {
   expect(v.el.textContent).toContain(t("localAccess.confirm"));
   v.close(); go(); await settle();
   expect(d.access[0].state).toBe("ended"); expect(v.el.textContent).not.toContain(d.token);
+});
+
+function store() {
+  const kept = new Map<string, string>(); const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
+  vi.stubGlobal("localStorage", storage); return storage;
+}
+it("the page is left during the question and the taking back does not arrive: the next list says so until it has ended", async () => {
+  const d = daemon(); store(); let go!: () => void; d.answer.hold = new Promise(r => { go = r; });
+  const v = mount(d); v.open(); await settle(); v.fill(); v.press(t("localAccess.give")); await settle();
+  v.close(); v.open(); await settle(); // the question still stands: nothing to say yet, and the mark stays
+  expect(v.el.textContent).not.toContain(t("localAccess.unseen")); expect(unseen.names()).toEqual(["My editor"]); v.close();
+  const request = (d.transport as any).request; const send = request.getMockImplementation();
+  request.mockImplementation(async (m: string, p: string, b: any) => { if (m === "DELETE") throw "timeout"; return send(m, p, b); });
+  go(); await settle(); expect(d.access[0].state).toBe("live");
+  const next = mount(d); next.open(); await settle(); // also after a restart of the app
+  expect(next.el.textContent).toContain(t("localAccess.unseen")); expect(next.el.textContent).not.toContain(d.token);
+  request.mockImplementation(send); next.press(t("localAccess.takeBack")); next.el.find("button").find(b => b.className === "kill-btn")!.fire("click"); await settle();
+  expect(d.access[0].state).toBe("ended"); expect(next.el.textContent).not.toContain(t("localAccess.unseen")); expect(unseen.names()).toEqual([]);
+});
+
+it("says nothing of an unseen token when it was shown, when the taking back arrived, or when the name was in use", async () => {
+  const d = daemon(); store(); const v = mount(d); v.open(); await settle(); v.fill(); v.press(t("localAccess.give")); await settle();
+  expect(v.el.textContent).toContain(d.token); expect(unseen.names()).toEqual([]);
+  d.answer.next = { status: 409, body: { error: "x", code: "NAME_USED" } }; v.fill(); v.press(t("localAccess.give")); await settle();
+  expect(v.el.textContent).toContain("My editor"); expect(v.el.textContent).not.toContain(t("localAccess.unseen")); expect(unseen.names()).toEqual([]);
+  d.answer.next = undefined; let go!: () => void; d.answer.hold = new Promise(r => { go = r; });
+  v.fill(); v.field(t("localAccess.name")).value = "B"; v.press(t("localAccess.give")); await settle(); v.close(); go(); await settle();
+  expect(d.access[1].state).toBe("ended"); expect(unseen.names()).toEqual([]);
+});
+
+it("a sign-out that is not told yet comes before anything new: it never ends what the next person gave", async () => {
+  const d = daemon(); const storage = store(); d.answer.next = "down"; await endAccessOnSignOut(d.transport, storage);
+  const v = mount(d); v.open(); await settle(); v.fill(); v.press(t("localAccess.give")); await settle();
+  expect(d.access).toEqual([]); expect(v.el.textContent).toContain(t("localAccess.error.UNREACHABLE")); expect(unseen.names()).toEqual([]);
+  d.answer.next = undefined; v.fill(); v.press(t("localAccess.give")); await settle(); await payOwedEnd(d.transport, storage);
+  expect(d.access.map(a => a.state)).toEqual(["live"]);
+});
+
+it("an address that is not open stays visible, and says when the token was not copied", async () => {
+  const d = daemon(); d.answer.list = { status: 503, body: { error: "x", code: "CLOSED" } }; const v = mount(d); v.open(); await settle();
+  expect(v.el.hidden).toBe(false); expect(v.el.textContent).toContain(t("localAccess.closed")); expect(v.el.textContent).toContain(t("localAccess.unknown")); expect(v.el.textContent).toContain(t("localAccess.takeBackAll"));
+  d.answer.list = undefined; vi.stubGlobal("navigator", { clipboard: { writeText: async () => { throw new Error("no"); } } });
+  const w = mountLocalAccess({ t, api: createLocalAccess(d.transport), current: () => true, models: async () => ({ providers: [], local: {}, suggestions: {} }) as never }); const root = w.root as unknown as El;
+  w.open(); await settle(); root.find("input").find(x => x.attrs["aria-label"] === t("localAccess.name"))!.value = "A"; root.find("input").find(x => x.attrs["aria-label"] === t("localAccess.otherModel"))!.value = "GROQ/m";
+  root.find("button").find(b => b.text === t("localAccess.give"))!.fire("click"); await settle(); root.find("button").find(b => b.text === t("localAccess.copy"))!.fire("click"); await settle();
+  expect(root.textContent).toContain(t("localAccess.copyFailed"));
+});
+
+it("an answer that got lost leaves the same word at the access, and signing out clears it", async () => {
+  const d = daemon(); const storage = store(); const v = mount(d); v.open(); await settle();
+  const request = (d.transport as any).request; const send = request.getMockImplementation();
+  request.mockImplementation(async (m: string, p: string, b: any) => { const r = await send(m, p, b); if (m === "POST") throw "timeout"; return r; });
+  v.fill(); v.press(t("localAccess.give")); await settle();
+  expect(v.el.textContent).toContain(t("localAccess.error.NO_ANSWER")); expect(v.el.textContent).toContain(t("localAccess.unseen"));
+  await endAccessOnSignOut(d.transport, storage); expect(unseen.names()).toEqual([]);
 });
 
 it("takes one or all back only after a question, and says when the answer is not clear", async () => {

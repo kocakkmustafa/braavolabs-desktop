@@ -39,8 +39,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// "Run now" executes a routine inline: web preflight over every watched page
 /// plus, on a change, one model call. Bounded, but well above a JSON call.
 const RUN_ROUTINE_TIMEOUT: Duration = Duration::from_secs(600);
-/// Giving another tool access waits until the person answered the question of the system (the daemon ends it after two minutes).
-const CONFIRM_TIMEOUT: Duration = Duration::from_secs(150);
+/// Giving another tool access waits until the person answered the question of the system (the daemon ends it after two
+/// minutes), and the daemon asks the platform before and after it, up to 8 seconds a question.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(210);
 /// Max silence between bytes of a streamed turn. Reasoning models can think for
 /// a while before the first delta, so this is generous; the user can always abort.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -176,8 +177,8 @@ pub fn validate_route(method: &str, path_and_query: &str) -> Result<(), String> 
         ("POST", ["v1", "stop"]) => query.is_none(),
         // Models for other tools (EK1-06): see, give (the daemon asks the system for the person), take back.
         ("GET" | "POST", ["v1", "local-access"]) => query.is_none(),
-        ("DELETE", ["v1", "local-access"]) => query_ok(&["why"]),
-        ("GET" | "DELETE", ["v1", "local-access", id]) => valid_id(id) && query.is_none(),
+        ("DELETE", ["v1", "local-access"]) => matches!(query, None | Some("why=signed-out")),
+        ("DELETE", ["v1", "local-access", id]) => valid_id(id) && query.is_none(),
         _ => false,
     };
     if ok {
@@ -971,7 +972,6 @@ mod tests {
             ("POST", "/v1/local-access"),
             ("DELETE", "/v1/local-access"),
             ("DELETE", "/v1/local-access?why=signed-out"),
-            ("GET", "/v1/local-access/la_1"),
             ("DELETE", "/v1/local-access/la_1"),
         ] {
             assert!(validate_route(m, p).is_ok(), "{m} {p}");
@@ -1027,6 +1027,8 @@ mod tests {
             ("POST", "/v1/stop/"),
             ("POST", "/v1/stop/now"),
             ("POST", "/v1/local-access?models=x"),
+            ("DELETE", "/v1/local-access?why=x"),
+            ("GET", "/v1/local-access/la_1"),
             ("PATCH", "/v1/local-access/la_1"),
             ("POST", "/v1/local-access/la_1"),
             ("DELETE", "/v1/local-access/la_1?why=x"),
