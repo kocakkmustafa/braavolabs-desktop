@@ -78,7 +78,7 @@ const daemonStopped: Record<Locale, Forms> = {
   ko: { other: "데몬의 백그라운드 실행 및 승인 {n}건 중지됨" },
   id: { other: "{n} proses latar belakang dan persetujuan daemon dihentikan" },
   pl: { other: "Zatrzymane uruchomienia w tle i zatwierdzenia demona: {n}" },
-  hi: { other: "daemon के {n} बैकग्राउंड रन और अनुमोदन रोके गए" },
+  hi: { one: "daemon का {n} बैकग्राउंड रन या अनुमोदन रोका गया", other: "daemon के {n} बैकग्राउंड रन और अनुमोदन रोके गए" },
   "zh-Hans": { other: "已停止守护进程的 {n} 个后台运行和审批" },
 };
 const unpriced: Record<Locale, Forms> = {
@@ -94,7 +94,7 @@ const unpriced: Record<Locale, Forms> = {
   ko: { other: "가격이 알려지지 않은 모델 호출 {count}건은 집계되지 않았습니다." },
   id: { other: "{count} panggilan ke model tanpa harga yang diketahui tidak dihitung." },
   pl: { one: "Nie policzono {count} wywołania modelu bez znanej ceny.", few: "Nie policzono {count} wywołań modeli bez znanej ceny.", many: "Nie policzono {count} wywołań modeli bez znanej ceny.", other: "Nie policzono {count} wywołania modeli bez znanej ceny." },
-  hi: { other: "जिन मॉडलों की कीमत पता नहीं है, उनकी {count} कॉल नहीं गिनी गईं।" },
+  hi: { one: "जिन मॉडलों की कीमत पता नहीं है, उनकी {count} कॉल नहीं गिनी गई।", other: "जिन मॉडलों की कीमत पता नहीं है, उनकी {count} कॉल नहीं गिनी गईं।" },
   "zh-Hans": { other: "有 {count} 次调用使用的模型价格未知，未计入。" },
 };
 const chatMessages: Record<Locale, Forms> = {
