@@ -10,6 +10,7 @@ use crate::computer_dispatch::tests::{effect, signed, TestKey, EFFECT, NOW};
 use crate::computer_review::{self as review, tests::note};
 use key::Owner;
 
+mod seen;
 mod sleep;
 mod whole_path;
 
@@ -115,6 +116,17 @@ struct Book {
     code: Option<String>,
     /// How often whoever holds a copy of the key was told to read it again.
     changed: u32,
+    /// What the server says of an agent's own look, how it ends here, whether the yes covers it and still
+    /// holds, and how long the question stands.
+    look: Value,
+    sight: Sight,
+    follow: bool,
+    still: bool,
+    question_ms: u64,
+    /// Every look that came to the person or the capture, with `follow`, and every picture that was kept.
+    looked: Vec<(LookAsk, bool)>,
+    /// The last value: the server said that it has the picture.
+    kept: Vec<(LookAsk, Look, bool)>,
 }
 
 struct Server {
@@ -202,6 +214,20 @@ impl Server {
                 Some(_) => (200, Value::Null),
                 None => no,
             },
+            // Without `looks=1` the real server lists no look.
+            "offers" if is_sight(b.op) && v.get("looks").is_none() => (200, json!({ "offers": [] })),
+            "offers" if is_sight(b.op) => (200, json!({ "offers": [{ "runId": RUN, "stepId": STEP, "attempt": b.attempt, "sessionId": SESSION, "revision": b.revision,
+                "about": { "task": "Weekly notes", "step": "Write", "effect": { "app": "com.apple.Notes", "op": b.op }, "look": b.look } }] })),
+            "seen" => {
+                let hash = v.get("pngBase64").map_or(String::new(), |p| dispatch::hex(&Sha256::digest(base64::engine::general_purpose::STANDARD.decode(p.as_str().unwrap()).unwrap())));
+                let mut fields = vec![json!(b.connection), json!(ASSIGNMENT)];
+                fields.extend(["outcome", "width", "height", "pointsWidth", "pointsHeight", "hidden", "pngSha256"].map(|f| v[f].clone()));
+                if b.sequence == 0 || now > b.lease || v["connectionId"] != json!(b.connection) || v["pngSha256"] != json!(hash) || !self.checks(b, "seen", &fields, v) {
+                    return no;
+                }
+                b.lease = 0; // the step is over
+                (201, json!({ "ok": true }))
+            }
             "offers" => (200, json!({ "offers": [{ "runId": v.get("runId").cloned().unwrap_or(json!(RUN)), "stepId": STEP, "attempt": b.attempt, "sessionId": SESSION, "revision": b.revision,
                 "about": { "task": "Weekly notes", "step": "Write", "effect": { "app": "com.apple.Notes", "op": b.op } } }] })),
             "claim" => {
@@ -300,6 +326,7 @@ impl Port for Server {
                 ("GET", r) if r == format!("/effects/{EFFECT}") => "readback",
                 ("POST", r) if r == format!("/effects/{EFFECT}/abandon") => "abandon",
                 ("GET", "/stalls") => "stalls",
+                ("POST", r) if r == format!("/assignments/{ASSIGNMENT}/seen") => "seen",
                 ("GET", r) if r == format!("/assignments/{ASSIGNMENT}/effect") => "fetch",
                 other => panic!("not in the contract: {other:?}"),
             };
@@ -318,6 +345,9 @@ impl Port for Server {
                 "power" => &["assignmentId", "computerId", "connectionId", "event", "issuedAtMs", "keyId", "signature", "v"],
                 "fetch" => &["computerId", "connectionId", "issuedAtMs", "keyId", "signature"],
                 "settle" => &["computerId", "connectionId", "effectId", "issuedAtMs", "keyId", "outcome", "resultHash", "signature"],
+                "seen" if v["outcome"] == json!("picture") => &["computerId", "connectionId", "height", "hidden", "issuedAtMs", "keyId", "outcome", "pngBase64", "pngSha256", "pointsHeight", "pointsWidth", "signature", "width"],
+                "seen" => &["computerId", "connectionId", "height", "hidden", "issuedAtMs", "keyId", "outcome", "pngSha256", "pointsHeight", "pointsWidth", "signature", "width"],
+                "offers" if v.get("looks").is_some() => if v.get("runId").is_some() { &["looks", "runId"] } else { &["looks"] },
                 "offers" if v.get("runId").is_none() => &[], // the list for the start screen
                 "offers" => &["runId"],
                 "close" => &["computerId"],
@@ -418,6 +448,26 @@ impl Port for Server {
     fn uses_key(&self) -> bool {
         self.caller() || self.sealed.load(SeqCst)
     }
+    fn sight<'a>(&'a self, ask: &'a LookAsk, follow: bool, wanted: &'a (dyn Fn() -> bool + Send + Sync)) -> Later<'a, Sight> {
+        Box::pin(async move {
+            let (ms, sight) = {
+                let mut b = lock(&self.book);
+                b.looked.push((ask.clone(), follow));
+                (b.question_ms, b.sight.clone())
+            };
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            if wanted() { sight } else { Sight::NoPicture }
+        })
+    }
+    fn may_follow(&self, _ask: &LookAsk) -> bool {
+        lock(&self.book).follow
+    }
+    fn still(&self, _ask: &LookAsk) -> bool {
+        lock(&self.book).still
+    }
+    fn keep(&self, ask: &LookAsk, look: &Look, sure: bool) {
+        lock(&self.book).kept.push((ask.clone(), look.clone(), sure));
+    }
     fn key_changed(&self) {
         lock(&self.book).changed += 1;
     }
@@ -475,6 +525,7 @@ impl Desk {
             calls: vec![], faults: vec![], enrolled: None, revision: 3, attempt: ATTEMPT.into(), connection: None, sequence: 0, lease: 0, slept: false, granted: false, consumed: None, yes: true,
             place: Ok(note()), reviewed: Box::new(Some), shown: vec![], can_show: true,
             op: "click", capture: Ok(captured()), point: Ok(Point { app: "com.apple.Notes".into(), x: 3, y: 4 }), pointed: vec![], pictures: vec![], stored: false, expects: None, answers: vec![], told: 0, code: None, changed: 0,
+            look: Value::Null, sight: Sight::NotShown, follow: false, still: true, question_ms: 0, looked: vec![], kept: vec![],
             ask: Ask::Sent(None), asks: 0, requests: vec![], used: vec![], before: vec![], window: 60_000, edit: Box::new(|_| ()), settled: None, abandoned: false,
         };
         let server = Server { caller: AtomicBool::new(false), sealed: AtomicBool::new(false), key: TestKey::new(), started: tokio::time::Instant::now(), live: AtomicBool::new(true), phone: AtomicBool::new(true), book: Mutex::new(book) };
@@ -1199,6 +1250,16 @@ fn the_commands_keep_their_order() {
     // The plugin's sheet would stay on the screen; this one closes with its future.
     assert!(part("\nasync fn native_confirm_while(", "\n}\n").contains("#[cfg(target_os = \"macos\")]\n    { confirm_outside("));
     assert!(part("\nasync fn confirm_outside(", "\n}\n").contains("let _question = computer_external::question::show("));
+    // A look is refused in a build without its switch before anything is read, and no outside program starts one.
+    let look = include_str!("../computer_look/app.rs").replace("\r\n", "\n");
+    let see = look.split_once("\npub async fn computer_executor_see(").unwrap().1.split_once("\n}\n").unwrap().0;
+    let order = ["executor.now()", "super::on()", "executor_start(", "outside_step(&app, None", "executor.see("].map(|s| see.find(s).expect(s));
+    assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
+    assert!(part("\nasync fn computer_executor_offers(", "\n}\n").contains("looks == Some(true) && computer_look::on()"));
+    assert!(part("\nfn computer_session_stop(", "\n}\n").contains("LookState>().end();"));
+    // So does the computer's sleep, and the pane's Stop unless the page only drops a step that ended.
+    assert!(lib.contains("sleep::listen(app.state::<computer_executor::ExecutorState>().inner().clone(), move || looks.end());"));
+    assert!(part("\nfn computer_executor_stop(", "\n}\n").contains("executor.stop();") && part("\nfn computer_executor_stop(", "\n}\n").contains("if only_step != Some(true) { looks.end(); }"));
     // The pane's Stop and "Stop everything" reach that count also when no step runs.
     assert!(part("\nfn computer_session_stop(", "\n}\n").contains("app.state::<computer_executor::ExecutorState>().stop();"));
     let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
@@ -1276,7 +1337,7 @@ fn the_switch_names_the_app_and_lets_the_user_connect_and_forget_here() {
         assert_eq!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Ok(key::Forgotten::Removed));
         assert_eq!((lock(&d.server.book).changed, stored(&d)), (2, None));
         // The switch opens nothing else.
-        assert_eq!(waiting(&[], &*d.server).await, Err(dispatch::NO_PIN));
+        assert_eq!(waiting(&[], &*d.server, false).await, Err(dispatch::NO_PIN));
         assert_eq!(d.state.recover(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Err(dispatch::NO_PIN));
         d.server.live.store(false, SeqCst);
         assert_eq!(d.connect(None).await, Err("not signed in"));
@@ -1369,7 +1430,7 @@ fn a_sealed_session_connects_nothing_by_itself() {
             assert_eq!(seen, json!({ "computerId": me.computer_id, "keyId": me.key_id, "publicKey": me.public_hex() }));
             assert_eq!(d.last("enroll").get("app").is_some(), caller, "only the switch of EK1-06 names the app");
             // The user can take it back, and the switch opens no step.
-            assert_eq!(waiting(&[], &*d.server).await, Err(dispatch::NO_PIN));
+            assert_eq!(waiting(&[], &*d.server, false).await, Err(dispatch::NO_PIN));
             assert_eq!(d.state.forget(&[], &d.store, owner(), d.server.clone(), d.dir.path()).await, Ok(key::Forgotten::Removed));
             assert_eq!(computer(&d.store, &owner()).err(), Some(key::NOT_CONNECTED));
         });
@@ -1841,14 +1902,14 @@ fn the_start_screen_lists_what_waits_and_claims_nothing() {
     run(|| async {
         let d = Desk::new();
         let pins = [d.server.key.pin()];
-        let list = waiting(&pins, &*d.server).await.unwrap();
+        let list = waiting(&pins, &*d.server, false).await.unwrap();
         assert_eq!(serde_json::to_value(&list).unwrap(), json!([{ "runId": RUN, "stepId": STEP, "task": "Weekly notes", "step": "Write", "app": "com.apple.Notes", "op": "click" }]));
         assert_eq!(d.server.kinds(), ["offers"]);
         assert!(lock(&d.store.0).is_empty(), "no key is made by looking");
-        assert_eq!(waiting(&[], &*d.server).await.unwrap_err(), dispatch::NO_PIN);
+        assert_eq!(waiting(&[], &*d.server, false).await.unwrap_err(), dispatch::NO_PIN);
         for (fault, why) in [(Dropped, "the server did not answer"), (Status(404), "computer execution is not available on this server")] {
             d.server.fault("offers", fault);
-            assert_eq!(waiting(&pins, &*d.server).await.unwrap_err(), why);
+            assert_eq!(waiting(&pins, &*d.server, false).await.unwrap_err(), why);
         }
     });
 }
