@@ -338,9 +338,19 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
     const stopDaemon = activeDaemonStopper;
     const audit = activeAuditSender;
     const approvals = settleAllApprovals({ approved: false });
-    activeBrowserReset?.();
+    // A step that throws must not keep the ones after it from running.
+    try {
+      activeBrowserReset?.();
+    } catch {
+      void Promise.resolve().then(() => gov.settle("stop.view", "error")).catch(() => {});
+    }
     // This host fence also cancels a native dialog already awaiting Allow.
-    const comparePending = activeDispatchStopper?.(true);
+    let comparePending: Promise<CompareStop> | undefined;
+    try {
+      comparePending = activeDispatchStopper?.(true)?.catch(() => "unknown" as const);
+    } catch {
+      comparePending = Promise.resolve("unknown" as const);
+    }
     const computer = (async () => {
       if (!activeComputerStop) return "inactive";
       try {
@@ -1900,7 +1910,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // answer approvals. deps.gov is swapped to the bridgeGovernance decorator
   // while live so approval requests + audit mirror up; the swap is reversed
   // on stop. NOTE: a companion approve still lands on the Rust NATIVE dialog
-  // (R4) — remote approval without the native confirm is a founder decision.
+  // (R4) — remote approval never replaces the native confirm.
   let compBridge: RelayBridge | null = null;
   let startingCompanion: RelayBridge | null = null;
   let compMirror: MirroringGovernance | null = null;

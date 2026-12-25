@@ -196,7 +196,7 @@ describe("advice on a waiting approval (ONY-07)", () => {
     panel.button("Approve").handlers.get("click")!(); await flush();
     expect(calls.filter(c => c.startsWith("POST"))).toEqual(["POST /api/v1/approvals/a1/decide"]);
   });
-  it.each([[404, { error: "x" }], [409, { error: "x" }], [403, { error: "x" }], [200, { ...body, approvalId: "a2" }], [200, {}]])(
+  it.each([[409, { error: "x" }], [403, { error: "x" }], [200, { ...body, approvalId: "a2" }], [200, {}]])(
     "says there is none on %i and leaves the decision open", async (status, answer) => {
       const host = stubDom(); net(status, answer);
       mountInbox(host as any, cfg(), t).open(); await flush();
@@ -206,6 +206,19 @@ describe("advice on a waiting approval (ONY-07)", () => {
       expect(panel.button("Check before deciding").disabled).toBe(false);
       expect(panel.button("Approve").disabled).toBe(false);
     });
+  it("takes the question away when the server offers no advice, and leaves the decision open", async () => {
+    vi.useFakeTimers();
+    const host = stubDom(); net(404, { error: "x" });
+    mountInbox(host as any, cfg(), t).open(); await vi.advanceTimersByTimeAsync(0);
+    const panel = host.children[0];
+    const asks = () => panel.all().filter(e => e.textContent === "Check before deciding").length;
+    panel.button("Check before deciding").handlers.get("click")!(); await vi.advanceTimersByTimeAsync(0);
+    expect(said(panel)).toContain("No advice is available for this approval.");
+    expect(asks()).toBe(0);
+    expect(panel.button("Approve").disabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000); // a poll draws the card again
+    expect(asks()).toBe(0);
+  });
   it("a failed decision also takes the readings off the screen, a running one included; a new one can be asked", async () => {
     const host = stubDom(); let release: (() => void) | undefined; let hold = false;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
