@@ -168,7 +168,7 @@ function approvalRace() {
     source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source)).join("\n");
   const pending = { decision: "require-approval", actionId: "test-id", reason: "test" };
   const modal = vi.fn(async () => ({ approved: true }));
-  Object.assign(ctx, { showApprovalModal: modal });
+  Object.assign(ctx, { showApprovalModal: modal, APPROVAL_LIFETIME_MS: 120_000 });
   const code = ts.transpileModule(gates, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const gate = runInNewContext(code + ";({gateAction,gateForToken})", ctx);
   const gov = {

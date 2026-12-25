@@ -3853,31 +3853,56 @@ async function gateForToken(
   const stopped = () => stopsRunning > 0 || epoch !== stopEpoch || !stillCurrent();
   const interrupted = () => ({ ok: false as const, reason: t("gov.resolvedElsewhere") });
   if (!prepared && stopped()) return interrupted();
-  const res = prepared ?? await gov.request(kind, detail);
-  if (stopped()) {
-    // A request can arrive after native invalidation. Retire just this request,
-    // never invalidate unrelated work started since the Stop.
-    if (res.decision === "require-approval") await gov.reject(res.actionId);
-    return interrupted();
-  }
+  let res = prepared ?? await gov.request(kind, detail);
+  // A request can arrive after native invalidation. Retire just this request,
+  // never invalidate unrelated work started since the Stop.
+  const retired = async () => { if (res.decision === "require-approval") await gov.reject(res.actionId); return interrupted(); };
+  if (stopped()) return retired();
   if (prepared) { try { gov.observePrepared?.(prepared, detail); } catch { /* non-authoritative mirror */ } }
   if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
   let token = res.token;
-  if (res.decision === "require-approval") {
-    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason, signal, takeOver);
-    if (stopped() || !outcome.approved) {
+  // A question waits for the person. Two kinds keep the host's lifetime: a picture or click of the computer pane, whose
+  // screen moves on, and a request the host prepared itself, which only the host can make again.
+  const waits = !prepared && !signal && !takeOver && !kind.startsWith("computer.");
+  while (res.decision === "require-approval") {
+    const asked = Date.now();
+    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason, waits, signal, takeOver);
+    if (stopped()) { await gov.reject(res.actionId); return interrupted(); }
+    // A yes from the phone that came after the host's request had lapsed: nothing was granted, so it is asked again.
+    const lapsed = waits && !!outcome.expired;
+    if (!outcome.approved && !lapsed) {
       await gov.reject(res.actionId);
-      return stopped() ? interrupted() : { ok: false, reason: declineReason(outcome, t) };
+      return { ok: false, reason: declineReason(outcome, t) };
     }
-    if (outcome.token) {
-      token = outcome.token; // The companion already obtained the host grant.
-    } else {
-      try {
-        token = (await gov.approve(res.actionId)).token;
-      } catch {
-        return { ok: false, reason: t("gov.resolvedElsewhere") };
-      }
+    if (outcome.token) { token = outcome.token; break; } // The companion already obtained the host grant.
+    if (lapsed || (waits && Date.now() - asked >= APPROVAL_LIFETIME_MS / 2)) {
+      // The host's request lives for two minutes only. After a long wait the host looks at the same action once more, as
+      // if it were new; its own window then shows all of it. If its answer is another one now, the person reads that first.
+      const before = res.reason;
+      await gov.reject(res.actionId).catch(() => undefined); // it may be gone already
+      if (stopped()) return interrupted();
+      res = await gov.request(kind, detail);
+      if (stopped()) return retired();
+      if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
+      if (res.decision !== "require-approval") { token = res.token; break; }
+      if (lapsed || res.reason !== before) continue;
     }
+    const shown = Date.now();
+    let failed = false;
+    token = undefined;
+    try { token = (await gov.approve(res.actionId)).token; } catch { failed = true; }
+    // The host's own window closes by itself after its time and answers like a no. Nobody said no: the question stands again.
+    if (!token && waits && !stopped() && Date.now() - shown >= APPROVAL_LIFETIME_MS - 1_000) {
+      await gov.reject(res.actionId).catch(() => undefined);
+      if (stopped()) return interrupted();
+      res = await gov.request(kind, detail);
+      if (stopped()) return retired();
+      if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
+      if (res.decision !== "require-approval") token = res.token;
+      continue;
+    }
+    if (failed) return { ok: false, reason: t("gov.resolvedElsewhere") };
+    break;
   }
   if (stopped()) return interrupted();
   if (!token) return { ok: false, reason: t("gov.rejectedByUser") };
@@ -3894,6 +3919,7 @@ function showApprovalModal(
   actionId: string,
   detail: ActionDetail,
   reason: string,
+  waits: boolean,
   signal?: AbortSignal, takeOver?: () => void,
 ): Promise<ApprovalOutcome> {
   const { t, root } = deps;
@@ -3914,11 +3940,11 @@ function showApprovalModal(
     reasonRow.append(el("span", "approve-k", t("gov.approveReason")), el("span", "approve-v mono", reason));
     detailBox.append(actionRow, reasonRow);
     card.append(detailBox);
-    // BRA-228: the request is only good for the host's approval lifetime; say so and reject on time (fail-closed).
+    // BRA-228: where the request is only good for the host's approval lifetime, say so and reject on time (fail-closed).
     const deadline = Date.now() + APPROVAL_LIFETIME_MS;
     const remaining = el("div", "approve-remaining mono");
-    remaining.setAttribute("role", "timer");
-    const tick = () => { remaining.textContent = t("gov.remaining", { s: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) }); };
+    if (!waits) remaining.setAttribute("role", "timer");
+    const tick = () => { if (waits) remaining.textContent = t("gov.waits"); else remaining.textContent = t("gov.remaining", { s: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) }); };
     tick();
     card.append(remaining);
 
@@ -3934,8 +3960,8 @@ function showApprovalModal(
     card.append(btns);
 
     let releaseFocus: (() => void) | undefined;
-    const ticker = setInterval(tick, 1000);
-    const expiry = setTimeout(() => close({ approved: false, expired: true }), APPROVAL_LIFETIME_MS);
+    const ticker = waits ? undefined : setInterval(tick, 1000);
+    const expiry = waits ? undefined : setTimeout(() => close({ approved: false, expired: true }), APPROVAL_LIFETIME_MS);
     const abort = () => close({ approved: false });
     signal?.addEventListener("abort", abort, { once: true });
     const close = (o: ApprovalOutcome) => {

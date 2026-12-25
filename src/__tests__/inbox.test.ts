@@ -18,6 +18,7 @@ const A = { id: "a1", runId: "r1", type: "SPEND", status: "PENDING", description
 function platform(current: any[], decideStatus = 200) {
   const posts: any[] = [];
   const fetchImpl = vi.fn(async (url: string, init: any) => {
+    if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
     if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return res(decideStatus, decideStatus < 300 ? { ok: true } : { error: decideStatus === 409 ? "Approval already decided" : "x" }); }
     return res(200, current);
   });

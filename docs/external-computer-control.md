@@ -85,7 +85,7 @@ computer effect flag is on too. An external action that is not such a step canno
 - Fresh (60 s, at most 5 s in the future) and one-shot request id. A refused request still burns its id;
   a full id set refuses instead of evicting.
 - The user's live session (same id) and an app on the user's allow list.
-- One request at a time and 30 a minute for a program, 120 s for the answer. After a refusal, a timeout, a
+- One request at a time and 30 a minute for a program, 120 s for the answer (the screen moves on and no other request is taken meanwhile; when the time runs out nothing was done, and the program can ask again). After a refusal, a timeout, a
   hang-up, a blocked app or a step that was not done that program waits 10 s. A wrong key costs 1 s. At most
   16 programs on the list, and four with a good key at one time (one more gets `busy`).
 - At most 16 connections that have not shown a good key. One more closes the oldest of them without an
