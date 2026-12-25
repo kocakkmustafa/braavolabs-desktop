@@ -3878,12 +3878,15 @@ async function gateForToken(
   // The same question once more. Null: a Stop, or the phone said no meanwhile.
   const again = async (quiet: boolean): Promise<Awaited<ReturnType<Governance["request"]>> | null> => {
     const old = res.actionId;
-    await gov.reject(old).catch(() => undefined); // it may be gone already
-    if (stopped() || gov.declined?.(old)) return null;
-    const next = await gov.request(kind, detail, { actionId: old, quiet });
-    if (!stopped() && !gov.declined?.(old)) return next;
-    if (next.decision === "require-approval") await gov.reject(next.actionId);
-    return null;
+    gov.renewing?.(old, true);
+    try {
+      await gov.reject(old).catch(() => undefined); // it may be gone already
+      if (stopped() || gov.declined?.(old)) return null;
+      const next = await gov.request(kind, detail, { actionId: old, quiet });
+      if (!stopped() && !gov.declined?.(old)) return next;
+      if (next.decision === "require-approval") await gov.reject(next.actionId);
+      return null;
+    } finally { gov.renewing?.(old, false); }
   };
   const taken = (id: string) => stopped() ? interrupted() : { ok: false as const, reason: t(gov.declined?.(id) ? "gov.rejectedByUser" : "gov.resolvedElsewhere") };
   while (res.decision === "require-approval") {

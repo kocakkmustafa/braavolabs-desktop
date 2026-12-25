@@ -465,6 +465,8 @@ export interface Governance {
   request(kind: string, detail?: ActionDetail, renews?: Renewal): Promise<GateResult>;
   /** Did the phone say no to this request? Then nothing brings it back, whatever the host's window answers. */
   declined?(actionId: string): boolean;
+  /** The host is being asked anew for this request (`on`), or no longer: until then a yes for it is on its way already. */
+  renewing?(actionId: string, on: boolean): void;
   /** Observe an existing host-prepared decision; must not create another grant. */
   observePrepared?(result: GateResult, detail?: ActionDetail): void;
   /** Resolve a pending approval → mint a one-time token. `origin` (default `local`) is what the ledger line says started it. */

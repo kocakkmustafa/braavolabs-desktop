@@ -383,9 +383,9 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
     function world() {
       const clock = { now: 1_000 };
       const bridge = { emitApprovalRequest: vi.fn(async (_id: string) => {}), emitAudit: vi.fn(async () => {}) };
-      const base = createMemoryGovernance(); const r = { reason: "r" };
+      const base = createMemoryGovernance(); const r = { reason: "r" }; const hold: { until?: Promise<void> } = {};
       const ask = base.request.bind(base);
-      base.request = async (kind, detail) => ({ ...await ask(kind, detail), reason: r.reason });
+      base.request = async (kind, detail) => { await hold.until; return { ...await ask(kind, detail), reason: r.reason }; };
       /** What the person does in the host's own window, in order; the time it takes, and what they press ("" = Don't allow, or nobody). */
       const windows: Array<(id: string) => Promise<{ token: string }>> = [];
       const real = base.approve.bind(base); const approve = vi.fn((id: string, _origin?: string) => windows.shift()!(id)); base.approve = approve;
@@ -402,7 +402,7 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => clock.now } }) as (...a: any[]) => Promise<any>;
       const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
       return {
-        clock, bridge, approve, open, audits, owner, windows, r, tick, env, mirror,
+        clock, bridge, approve, open, audits, owner, windows, r, hold, tick, env, mirror,
         start: async () => { const box: { done?: unknown } = {}; void gate({ gov: mirror, t: T }, "command.run", { argv: ["ls"], summary: "x" }).then(v => { box.done = v; }); await tick(); return box; },
         cards: () => bridge.emitApprovalRequest.mock.calls.map(c => c[0]),
         allow: (ms = 5_000) => async (id: string) => { clock.now += ms; return real(id); },
@@ -423,6 +423,34 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       expect(await companionApprove(w.env, second)).toBe("approved");
       expect(box.done).toMatchObject({ ok: true });
       expect(w.approve.mock.calls.map(c => c[1])).toEqual(["phone", "phone"]);
+    });
+    it("two yeses at once to an old question open one window, and the phone hears no refusal", async () => {
+      for (const who of ["phone", "desk"]) {
+        const w = world(); const box = await w.start(); const [card] = w.cards();
+        w.clock.now += HOUR;
+        w.windows.push(w.allow());
+        let first: Promise<unknown> | undefined;
+        if (who === "phone") first = companionApprove(w.env, card); else { w.open.get(card)!({ approved: true }); await Promise.resolve(); await Promise.resolve(); }
+        expect(await companionApprove(w.env, card)).toBe("waiting");
+        await first; await w.tick();
+        expect(box.done).toMatchObject({ ok: true });
+        expect(w.approve).toHaveBeenCalledTimes(1);
+        expect(w.cards()).toEqual([card]);
+        expect(w.audits).not.toContain("companion.refusedExpired");
+      }
+    });
+    it("a no while the host is asked anew sends no second card and holds", async () => {
+      const w = world(); const box = await w.start(); const [card] = w.cards();
+      w.clock.now += HOUR;
+      let answer!: () => void; w.hold.until = new Promise<void>(resolve => { answer = resolve; });
+      const yes = companionApprove(w.env, card); await w.tick();
+      expect(await companionReject(w.env, card)).toBe("rejected");
+      answer();
+      expect(await yes).toBe("rejected");
+      await w.tick();
+      expect(box.done).toEqual({ ok: false, reason: "gov.rejectedByUser" });
+      expect(w.cards()).toEqual([card]); expect(w.approve).not.toHaveBeenCalled();
+      expect(w.audits).toEqual(["companion.waitingHere"]);
     });
     it("Don't allow at the computer is a no, however old the question", async () => {
       const w = world(); const box = await w.start();

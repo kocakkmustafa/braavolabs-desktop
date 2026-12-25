@@ -455,6 +455,8 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
   // open a companion approve would throw "no pending action" and, once forgotten, leave a phone reject with nothing
   // to reach (Codex P2). Such an approve is "waiting" instead: the request stays answerable and a reject lands.
   const approving = new Map<string, number>();
+  /** Questions for which the host is being asked anew right now: a yes is on its way already. */
+  const renewing = new Set<string>();
   const observePrepared: NonNullable<Governance["observePrepared"]> = (result, detail) => {
     if (result.decision !== "require-approval" || mirrored.has(result.actionId)) return;
     mirrored.set(result.actionId, { at: now(), reason: result.reason });
@@ -481,9 +483,10 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
     },
     declineMirrored(actionId: string): void { declined.add(actionId); trim(declined); },
     declined: actionId => declined.has(actionId),
+    renewing(actionId, on) { if (on) renewing.add(actionId); else renewing.delete(actionId); },
     /** Stop treating a request as answerable from the companion (settled). */
     forgetMirrored(actionId: string): void { mirrored.delete(actionId); },
-    claimApproval(actionId: string): boolean { if (inFlight.has(actionId) || approving.has(actionId)) return false; inFlight.add(actionId); return true; },
+    claimApproval(actionId: string): boolean { if (inFlight.has(actionId) || approving.has(actionId) || renewing.has(actionId)) return false; inFlight.add(actionId); return true; },
     async approve(actionId: string, origin?: DecisionOrigin) {
       // The companion path claims `inFlight` first and then lands here too; a count keeps overlapping approves apart.
       approving.set(actionId, (approving.get(actionId) ?? 0) + 1);
@@ -514,6 +517,14 @@ export function bridgeGovernance(gov: Governance, bridge: RelayBridge, now: () =
       const started = generation;
       const result = await gov.request(kind, detail);
       if (started !== generation) return result;
+      if (renews && declined.has(renews.actionId)) {
+        // The phone said no while the host was asked: no second card for it, and the no holds for the new request too.
+        if (result.decision === "require-approval") {
+          renewed.set(renews.actionId, { to: result.actionId, quiet: true }); trim(renewed);
+          declined.add(result.actionId); trim(declined);
+        }
+        return result;
+      }
       if (renews) {
         const before = mirrored.get(renews.actionId);
         // The phone shows this very question already. Another answer of the host is another question.
@@ -647,10 +658,12 @@ export async function companionApprove(env: CompanionDecisionEnv, card: string):
   const actionId = env.current?.(card, "approve") ?? card;
   const age = env.ageMs(actionId);
   if (age === null) { env.audit(env.t("companion.refusedUnknown")); return "refused"; }
-  const question = env.open.get(actionId);
-  if (question?.waits) {
-    if (!env.claim(actionId)) { env.audit(env.t("companion.waitingHere")); return "waiting"; }
-    try {
+  // Idempotent: while a yes for it is on its way (a double tap, a re-delivered command, a click at the desk) another one
+  // changes nothing, however old the request; it stays answerable, so that a phone reject still reaches it.
+  if (!env.claim(actionId)) { env.audit(env.t("companion.waitingHere")); return "waiting"; }
+  try {
+    const question = env.open.get(actionId);
+    if (question?.waits) {
       env.audit(env.t("companion.waitingHere"));
       const result = await new Promise<PhoneYesResult>(tell => question({ approved: true, phone: { owns: () => env.owns(), tell } }));
       env.forget(actionId);
@@ -661,19 +674,14 @@ export async function companionApprove(env: CompanionDecisionEnv, card: string):
       else if (result === "not-confirmed") env.audit(env.t("companion.notConfirmed"));
       else env.audit(env.t("companion.refusedUnknown"));
       return result === "waits" ? "waiting" : result;
-    } finally { env.release(actionId); }
-  }
-  if (age >= APPROVAL_LIFETIME_MS) {
-    env.forget(actionId);
-    try { await env.gov.reject(actionId, "phone"); } catch { /* already gone */ } // the phone's approve is what ended it
-    env.open.get(actionId)?.({ approved: false, expired: true });
-    env.audit(env.t("companion.refusedExpired"));
-    return "expired";
-  }
-  // Idempotent: a second approve (double tap, re-delivered command) while the native confirm for the first is
-  // still open changes nothing; the request stays answerable (a phone reject must still reach it).
-  if (!env.claim(actionId)) { env.audit(env.t("companion.waitingHere")); return "waiting"; }
-  try {
+    }
+    if (age >= APPROVAL_LIFETIME_MS) {
+      env.forget(actionId);
+      try { await env.gov.reject(actionId, "phone"); } catch { /* already gone */ } // the phone's approve is what ended it
+      env.open.get(actionId)?.({ approved: false, expired: true });
+      env.audit(env.t("companion.refusedExpired"));
+      return "expired";
+    }
     env.audit(env.t("companion.waitingHere"));
     const r = await resolveApproval(env.gov, actionId, "phone"); // BRA-251: the ledger line says the phone started it
     // The companion was switched off while the native confirm was open: the request is no longer ours to answer.
