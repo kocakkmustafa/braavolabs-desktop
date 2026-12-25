@@ -3887,11 +3887,21 @@ async function gateForToken(
       if (res.decision !== "require-approval") { token = res.token; break; }
       if (lapsed || res.reason !== before) continue;
     }
-    try {
-      token = (await gov.approve(res.actionId)).token;
-    } catch {
-      return { ok: false, reason: t("gov.resolvedElsewhere") };
+    const shown = Date.now();
+    let failed = false;
+    token = undefined;
+    try { token = (await gov.approve(res.actionId)).token; } catch { failed = true; }
+    // The host's own window closes by itself after its time and answers like a no. Nobody said no: the question stands again.
+    if (!token && waits && !stopped() && Date.now() - shown >= APPROVAL_LIFETIME_MS - 1_000) {
+      await gov.reject(res.actionId).catch(() => undefined);
+      if (stopped()) return interrupted();
+      res = await gov.request(kind, detail);
+      if (stopped()) return retired();
+      if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
+      if (res.decision !== "require-approval") token = res.token;
+      continue;
     }
+    if (failed) return { ok: false, reason: t("gov.resolvedElsewhere") };
     break;
   }
   if (stopped()) return interrupted();

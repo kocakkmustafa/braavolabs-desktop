@@ -325,7 +325,7 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       const gov = { request: vi.fn(async () => ({ actionId: "a" + gov.request.mock.calls.length, decision: "require-approval", reason: "r", ...answers.shift() })), reject: vi.fn(async (_id: string) => {}), approve: vi.fn(async (id: string) => ({ token: "for " + id })) };
       const modal = vi.fn(async (..._a: unknown[]) => { const [took, outcome] = person.shift()!; now += took; return outcome; });
       const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => now } }) as (...a: any[]) => Promise<any>;
-      return { gov, modal, run: (kind = "command.run") => gate({ gov, t: (k: string) => k }, kind, { summary: "x" }) };
+      return { gov, modal, pass: (ms: number) => { now += ms; }, run: (kind ="command.run") => gate({ gov, t: (k: string) => k }, kind, { summary: "x" }) };
     }
     const HOUR = 3_600_000, yes = { approved: true };
 
@@ -357,7 +357,19 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       expect(await g.run()).toEqual({ ok: true, token: "for a2" });
       expect(g.modal.mock.calls.map(c => c[1])).toEqual(["a1", "a2"]);
     });
-    it("a picture or a click of the computer pane keeps its time", async () => {
+    it.each(["refuses", "throws"])("the host's window that closed by itself is no answer: the question stands again (%s)", async how => {
+      const g = gateWith([{}, {}], [[1_000, yes], [1_000, yes]]);
+      g.gov.approve.mockImplementationOnce(async () => { g.pass(APPROVAL_LIFETIME_MS); if (how === "throws") throw new Error("gone"); return {} as { token: string }; });
+      expect(await g.run()).toEqual({ ok: true, token: "for a2" });
+      expect(g.modal.mock.calls.map(c => c[1])).toEqual(["a1", "a2"]);
+    });
+    it("a no in the host's window is a no", async () => {
+      const g = gateWith([{}], [[1_000, yes]]);
+      g.gov.approve.mockImplementationOnce(async () => { g.pass(30_000); return {} as { token: string }; });
+      expect(await g.run()).toEqual({ ok: false, reason: "gov.rejectedByUser" });
+      expect(g.modal).toHaveBeenCalledTimes(1);
+    });
+    it("a picture or a click of the computer pane keeps its time",async () => {
       const g = gateWith([{}], [[HOUR, { approved: false, expired: true }]]);
       expect(await g.run("computer.interact")).toEqual({ ok: false, reason: "gov.expired" });
       expect(g.modal.mock.calls[0][4]).toBe(false);
