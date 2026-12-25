@@ -3,7 +3,7 @@
  * display-ready views. Same rule as company.ts: never invent a value. A field
  * the daemon did not send stays null and the view says so.
  *
- * Display rule (founder decision K3, CLI commit 6435a67): an agent in `error`
+ * Display rule: an agent in `error`
  * has no usable model yet. Its stored provider/model is a placeholder from the
  * hire step, so the view marks it `setupNeeded` and never presents it as the
  * agent's model.

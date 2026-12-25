@@ -16,7 +16,7 @@ import { mountPlaybooks } from "./playbooks-view";
 import { observedSources, runSourceEnabled } from "./run-attribution";
 import { evidenceText, readEvidence } from "./server-evidence";
 import { approvalAdviceText, parseApprovalAdvice } from "./approval-advice";
-import { apiFetch, getApprovalAdvice, getRunReceipt, listApprovals, listRuns, captureSession, isCurrentSession } from "./client";
+import { ApiError, apiFetch, getApprovalAdvice, getRunReceipt, listApprovals, listRuns, captureSession, isCurrentSession } from "./client";
 
 const REFRESH_TIMEOUT_MS = 15_000;
 const SETTLE_MS = 800;
@@ -130,7 +130,10 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         const advice = parseApprovalAdvice(id, await getApprovalAdvice(cfg, id, { save, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) }));
         // The time of the reading stands first: the numbers move on while the card waits.
         if (advice) text = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" }).format(new Date()) + " · " + approvalAdviceText(advice, t);
-      } catch { /* Off, gone, forbidden or offline: no advice; the decision buttons stay as they are. */ }
+      } catch (error) { // Off, gone, forbidden or offline: no advice; the decision buttons stay as they are.
+        // The server offers none for this card (404): the button goes until the inbox is opened again.
+        if (error instanceof ApiError && error.status === 404) button.remove();
+      }
       if (disposed || mine !== reading) return;
       detail.textContent = isCurrentSession(cfg, owner) ? text : "";
       button.disabled = false;
@@ -402,6 +405,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       void playbooks?.probe();
       if (chatOnly) return void pickRun();
       msg.textContent = "";
+      adviceRows.clear();
       void refresh();
       timer ??= setInterval(() => { if (panel.style.display !== "none") void refresh(); }, POLL_MS);
     },

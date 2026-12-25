@@ -478,6 +478,18 @@ describe("Stop and the monthly limits block", () => {
     }
   });
 
+  it("the rest of Stop still runs when the browser's reset or the fence of the native dialog fails", async () => {
+    const thrown = () => { throw new Error("gone"); };
+    for (const opts of [{ aborts: { activeBrowserReset: thrown } }, { dispatch: thrown }, { dispatch: async () => thrown() }] as Opts[]) {
+      const { order, ctx, result } = run(async () => ({ kind: "stopped", runs: 1, approvals: 0 }), opts);
+      const said = await result;
+      expect(said).toMatchObject({ approvals: 2, native: true, relay: "stopped", daemon: { kind: "stopped", runs: 1 } });
+      if (opts.dispatch) expect(said).toMatchObject({ compare: "unknown" });
+      expect(order).toEqual(expect.arrayContaining(["native", "daemon(flag on)", "relay"]));
+      expect(ctx.stopsRunning).toBe(0);
+    }
+  });
+
   const ABORTS = ["activeReceiptAbort", "activeRoomAbort", "activeProfileAbort", "activeWebhookAbort", "activeBudgetAbort", "activeUsageAbort", "activeLibraryAbort"];
   it.each(ABORTS)("everything else still runs when %s throws", async name => {
     const failing = vi.fn(() => { throw new Error("view gone"); });
