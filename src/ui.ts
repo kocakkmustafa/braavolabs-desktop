@@ -217,6 +217,7 @@ import { openSitePermissionsPane } from "./site-permissions-pane";
 import { createComputerPane } from "./computer-pane";
 import { readServerStalls, readStallNames } from "./computer-stalls";
 import { isolated, ltr } from "./bidi";
+import { jobName } from "./approval-reading";
 
 /** How an approval was settled. `token` is present only when the resolver
  *  ALREADY minted one (companion approve) — the local click mints its own. */
@@ -2343,7 +2344,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       const kindOf = { working: "run", needs_approval: "approval", stuck: "error", done: "done" } as const;
       const out: Array<[NowKind, string]> = [];
       for (const b of ["needs_approval", "working", "stuck", "done"] as const) {
-        for (const r of buckets[b] ?? []) out.push([kindOf[b], r.pipeline?.name ?? r.id]);
+        for (const r of buckets[b] ?? []) out.push([kindOf[b], jobName(r.pipeline?.name, t) ?? r.id]);
       }
       renderNow(out);
     }).catch(() => { /* keep the local view; the inbox reports its own errors */ });

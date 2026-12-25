@@ -10,7 +10,7 @@ import type { Config } from "../config";
 
 const cfg = (): Config => ({ apiUrl: "http://127.0.0.1:18183/api/v1", token: "t", refreshToken: "r" });
 const t = makeT("en");
-const row = (over: object = {}): PlatformApproval => ({ id: "a1", runId: "r1", type: "TOOL", status: "PENDING", description: "Send mail", amountUsd: null, ...over });
+const row = (over: object = {}): PlatformApproval => ({ id: "a1", runId: "r1", type: "SPEND", status: "PENDING", description: "Send mail", amountUsd: null, ...over });
 const own = (over: object = {}) => ({ kind: "email", title: "Subject line", body: "Hello there", source: "action", shows: ["subject", "body"], ...over });
 const fields = (names: string[], unlistedFields = 0) => ({ dataTransferStructured: { kind: "input_fields", fields: names }, unlistedFields });
 const CUT: Array<[string, object]> = [

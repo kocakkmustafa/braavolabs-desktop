@@ -25,7 +25,7 @@ import { isWebhookTrigger, n8nReview, needsStopReason } from "./external-automat
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
-import { contentCut } from "./approval-reading";
+import { contentCut, isOutside, onlyRefusable, settledElsewhere } from "./approval-reading";
 import { INBOX_BUCKETS, type InboxBucket, type JobRunRow } from "./jobTypes";
 
 // ── flag (default OFF; same `bv.*` localStorage convention as prefs.ts) ─────
@@ -69,6 +69,8 @@ export interface PlatformApproval {
   artifact?: unknown;
   /** The agent's own words of a sandbox escape. */
   additionalText?: unknown;
+  /** OTO-02: who asks from outside, and its words. Read by `approval-reading.ts` alone. */
+  outsideAsk?: unknown;
   /** The question is longer than what the server sent. */
   descriptionCut?: unknown;
   expiresAt?: string | null;
@@ -96,13 +98,14 @@ export function approvalFingerprint(a: PlatformApproval): string {
     artifact: a.artifact ?? null,
     additionalText: a.additionalText ?? null,
     descriptionCut: a.descriptionCut ?? null,
+    outsideAsk: a.outsideAsk ?? null,
   });
 }
 
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "onlyNo" | "error"; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -218,6 +221,9 @@ export function createDecider(d: DecideDeps) {
     } catch (e) {
       if (e instanceof ApiError) {
         // A refused yes can leave the question open (a changed target, a job that is not ready): the no stays possible.
+        if (e.status === 409 && decision === "APPROVED" && isOutside(seen) && onlyRefusable(e.message)) return { ok: false, reason: "onlyNo", message: e.message };
+        // The ask still waits, for example while its job is paused: nobody has decided it.
+        if (e.status === 409 && decision === "APPROVED" && isOutside(seen) && !settledElsewhere(e.message)) return { ok: false, reason: "error", message: e.message };
         if (e.status === 409) { if (decision === "REJECTED") settled.add(seen.id); return { ok: false, reason: "already", message: e.message }; }
         if (e.status === 404) return { ok: false, reason: "gone", message: e.message };
         return { ok: false, reason: RULES.get(e.code) ?? "error", message: e.message };
