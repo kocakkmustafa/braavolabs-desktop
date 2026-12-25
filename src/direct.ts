@@ -102,7 +102,7 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       model,
       ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
       // GPT-6 thinks when nothing is said, and the output limit includes the thinking: an answer could end empty.
-      ...(/^gpt-6-(sol|luna)$/.test(model) ? { reasoning_effort: "none" } : {}),
+      ...(/^gpt-6-(sol|luna)(-\d{4}-\d{2}-\d{2})?$/.test(model) ? { reasoning_effort: "none" } : {}),
       messages,
     }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
