@@ -19,6 +19,12 @@ and timestamps before removal. Older daemons without this evidence leave local
 copies in place. Divergent copies require manual reconciliation. There is no
 reverse migration from the daemon on downgrade.
 
+When a session was ended elsewhere, the transcripts stay on this computer under
+the account's label and open only for that account, and a daemon conversation
+that the app created or moved there carries the same label and is listed and
+opened only for its account, while one without a label (made in the terminal or
+by an older version) belongs to the computer and is listed for everyone.
+
 Recheck workspace, Stop generation, active chat, cached snapshots and stored
 bytes before cleanup. The active desktop workspace requests an exclusive
 origin-wide Web Lock before opening persisted history and releases it on

@@ -5,6 +5,7 @@ import { formatUsd, makeT, type Locale } from "../i18n";
 import { conversationDisplay, createChatConversation } from "../conversation-usage";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { daemonConversationsFor, labelDaemonConversations } from "../daemon-owners";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import * as client from "../client";
@@ -33,9 +34,11 @@ function local(name: string) {
   return found;
 }
 const gates = ["gateAction", "gateForToken"].map(name => source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(source)).join("\n");
-const compiled = ts.transpileModule(`${gates}\nlet mode='cascade', dispatching=false, chatMotionVersion=0, workspaceDisposed=false, activeSession=null, nextDispatchRemote=false, daemonTurn=null, activeDaemonConv=null, daemonOnline=true, voiceCurrent=0, voiceChat=null;\n${local("dispatchController")}
+const compiled = ts.transpileModule(`${gates}\nlet mode='cascade', dispatching=false, chatMotionVersion=0, workspaceDisposed=false, activeSession=null, nextDispatchRemote=false, daemonTurn=null, activeDaemonConv=null, daemonOnline=true, voiceCurrent=0, voiceChat=null;\n${local("onItsWay")}
+${local("draft")}
+${local("dispatchController")}
 ${local("compareOperation")}\n${local("clearCompareOperation")}\n${local("stopDaemonTurn")}\n${local("stopDispatch")}
-${local("cancelCurrentCompare")}\n${local("record")}\n${local("daemonLoadVersion")}\n${local("loadDaemonConversation")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, typed:()=>run(undefined,undefined,true), retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, loadDaemon:loadDaemonConversation, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+${local("cancelCurrentCompare")}\n${local("record")}\n${local("daemonLoadVersion")}\n${local("loadDaemonConversation")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, draft, typed:()=>run(undefined,undefined,true), retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, loadDaemon:loadDaemonConversation, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -96,6 +99,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
   const localAwake = { take: vi.fn((): symbol | undefined => undefined), start: vi.fn(() => releaseAwake), reset: vi.fn(), clearPending: vi.fn() };
   const awakeEnd = vi.fn(), keepAwake = { begin: vi.fn((_signal: AbortSignal) => awakeEnd) };
   const ui = runInNewContext(compiled, {
+    draftOwner: "A-label", usageReports: undefined, scopeStop: undefined, daemonConversationsFor, labelDaemonConversations,
     localAwake, keepAwake,
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
@@ -123,7 +127,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     attachTray, composeWire, wireExceeds, renderSentChips, chatUsage, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
     ...extra(cfg, fetchImpl),
-  }) as { run(): Promise<void>; typed(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
+  }) as { draft(): { owner: string; text: string } | null; run(): Promise<void>; typed(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
   ui.setMode(mode);
   const switchOwner = (boundary: "logout" | "B" | "base" | "dispose" | "same-pair") => {
     if (boundary === "dispose") { ui.dispose(); return; }
@@ -136,6 +140,45 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
   };
   return { ...ui, localAwake, releaseAwake, keepAwake, awakeEnd, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
 }
+
+describe("what a person was writing when the session ended elsewhere", () => {
+  it.each(["cascade", "compare"])("a message on its way (%s) and the next one in the box are both kept", async mode => {
+    const f = fixture(mode), response = delayed<any>();
+    const work = mode === "cascade" ? f.cascade : f.startCompare;
+    work.mockImplementation(() => response.promise);
+    expect(f.draft()).toEqual({ owner: "A-label", text: "A-prompt", usage: "", stop: "", files: [] });
+    const pending = f.run(); await vi.waitFor(() => expect(work).toHaveBeenCalled());
+    expect(f.ta.value).toBe("");
+    expect(f.draft()?.text).toBe("A-prompt");
+    f.ta.value = "next";
+    expect(f.draft()?.text).toBe("A-prompt\n\nnext");
+    response.reject(new Error("offline")); await pending;
+    // Once it is answered or failed it stands in the conversation, not in the box.
+    expect(f.draft()?.text).toBe("next");
+    f.ta.value = " ";
+    expect(f.draft()).toBeNull();
+  });
+
+  it("the typed reasons and the waiting files count too", () => {
+    const view = (text: string) => ({ typed: () => text });
+    const f = fixture("cascade", () => ({ usageReports: view("read from the bill"), scopeStop: view(" ") }));
+    f.ta.value = "";
+    expect(f.draft()).toMatchObject({ text: "", usage: "read from the bill", stop: "" });
+    const g = fixture(); g.ta.value = "";
+    const file = { id: 1, name: "a.txt", size: 1, content: "a" };
+    g.attachTray.add(file);
+    expect(g.draft()).toMatchObject({ text: "", files: [file] });
+  });
+
+  it("the next workspace of the same account puts each back in its place", () => {
+    const code = workspace.getText(source);
+    expect(code).toContain("const returned = takeBack(draftOwner);");
+    expect(code).toContain("for (const file of returned?.files ?? []) attachTray.add(file);");
+    expect(code).toContain("mountUsageReports({ t, cfg, reason: returned?.usage,");
+    expect(code).toContain("mountScopeStop({ t, cfg, reason: returned?.stop,");
+    expect(code).toContain("ta.value = returned.text;");
+  });
+});
 
 describe("actual workspace operation ownership", () => {
   it.each(["cascade", "local", "direct", "compare"])("Kill aborts %s and ignores its late result", async mode => {
@@ -823,6 +866,7 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
   };
   const ctx = {
     cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0,
+    draftOwner: "A-label", daemonConversationsFor, labelDaemonConversations,
     isCurrentSession: vi.fn(() => true), activeSession: null, sessionStore: {},
     daemonOnline: false, daemonConversations: [], modeChosenByUser: false, dispatching: false, mode: "cascade",
     daemon: {
@@ -851,6 +895,56 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
   expect(ctx.fillDaemonModels).toHaveBeenCalledTimes(Number(success));
   expect(ctx.applyMode).toHaveBeenCalledTimes(Number(success));
   expect(ctx.migrateLocalSessions).toHaveBeenCalledTimes(Number(phase !== "status"));
+});
+
+describe("daemon conversations of another account", () => {
+  const conversation = (id: string) => ({ id, title: id, provider: "OLLAMA", model: "synthetic-model" });
+
+  it("one made here is not opened by the next account; one from the terminal is", async () => {
+    const a = fixture("daemon"); await a.run();
+    const b = fixture("daemon", () => ({ draftOwner: "B-label" }));
+    b.daemon.getConversation.mockImplementation(async (id: string) => ({ conversation: conversation(id), messages: [] }));
+    await b.loadDaemon("cv_A"); expect(b.daemon.getConversation).not.toHaveBeenCalled();
+    await b.loadDaemon("cv_terminal"); expect(b.daemon.getConversation).toHaveBeenCalledExactlyOnceWith("cv_terminal");
+    a.daemon.getConversation.mockResolvedValue({ conversation: conversation("cv_A"), messages: [] });
+    await a.loadDaemon("cv_A"); expect(a.daemon.getConversation).toHaveBeenCalledOnce();
+  });
+
+  it("one created while its account was already leaving keeps that label", async () => {
+    const f = fixture("daemon", () => ({ draftOwner: "C-label" })), made = delayed<any>();
+    f.daemon.createConversation.mockImplementation(() => made.promise);
+    const pending = f.run(); await vi.waitFor(() => expect(f.daemon.createConversation).toHaveBeenCalled());
+    f.switchOwner("B"); made.resolve(conversation("cv_C")); await pending;
+    expect(daemonConversationsFor(["cv_C"], "B-label", id => id)).toEqual([]);
+    expect(daemonConversationsFor(["cv_C"], "C-label", id => id)).toEqual(["cv_C"]);
+  });
+
+  it("moved ones are labelled at once, and list and search leave them out for another account", async () => {
+    const run = async (draftOwner: string, imported: string[]) => {
+      let input!: () => void;
+      const ctx = {
+        cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0, draftOwner, daemonConversationsFor, labelDaemonConversations,
+        isCurrentSession: () => true, activeSession: null, sessionStore: {}, daemonOnline: true, daemonConversations: [] as any[], modeChosenByUser: true, dispatching: false, mode: "cascade",
+        daemon: {
+          status: async () => ({ running: true }), models: async () => [], getConversation: vi.fn(),
+          importConversations: async () => ({ imported: imported.length, skipped: 0, ids: imported }),
+          listConversations: async () => [conversation("cv_moved"), conversation("cv_shell")],
+          search: async () => [{ conversationId: "cv_moved" }, { conversationId: "cv_shell" }],
+        },
+        migrateLocalSessions: async (importer: any) => { await importer.importConversations("desktop-localstorage", []); return {}; },
+        historySearch: { ...element(), value: "word", addEventListener: (_: string, f: () => void) => { input = f; } },
+        searchBtn: element(), applyMode() {}, modelOptions: () => [], fillDaemonModels() {}, updateStorageNotice() {}, refreshSessionList() {},
+        setTimeout: (f: () => void) => { f(); return 1; }, clearTimeout() {}, searchResults: null as any,
+      };
+      const listener = (workspace as ts.FunctionDeclaration).body!.statements.find(n => n.getText(source).startsWith('historySearch.addEventListener("input"'))!.getText(source);
+      const code = [...["refreshDaemonConversations", "refreshDaemonModels", "daemonProbe", "connectDaemon", "searchTimer", "searchVersion"].map(local), listener].join("\n");
+      await runInNewContext(ts.transpileModule(`${code}\nconnectDaemon();`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, ctx);
+      input(); await vi.waitFor(() => expect(ctx.searchResults).not.toBeNull());
+      return { listed: ctx.daemonConversations.map(c => c.id), found: ctx.searchResults.map((r: any) => r.conversationId) };
+    };
+    expect(await run("D-label", ["cv_moved"])).toEqual({ listed: ["cv_moved", "cv_shell"], found: ["cv_moved", "cv_shell"] });
+    expect(await run("B-label", [])).toEqual({ listed: ["cv_shell"], found: ["cv_shell"] });
+  });
 });
 
 it("retires computer previews on local chat changes", () => {

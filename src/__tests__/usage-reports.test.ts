@@ -86,6 +86,16 @@ async function view(s = server(), current = () => true) {
   };
 }
 
+it("a reason typed before the session ended elsewhere stands there again, and is read back", async () => {
+  const v = mountUsageReports({ t: makeT("en"), cfg: cfg(), reason: "read from the bill", current: () => true, fetchImpl: server().fetchImpl as never });
+  expect(v.typed()).toBe("read from the bill");
+  v.open(); await settle();
+  const reason = (v.root as unknown as El).find("input").find(i => i.attrs["aria-label"].startsWith("Reason"))!;
+  expect(reason.value).toBe("read from the bill");
+  reason.value = "changed"; expect(v.typed()).toBe("changed");
+  v.close(); expect(v.typed()).toBe("");
+});
+
 it("ships OFF", () => {
   expect(usageReportsEnabled()).toBe(false);
   vi.stubEnv("VITE_BRAAVO_MAL01_REPORTS", "1");

@@ -23,6 +23,18 @@ export function hostHoldsCredentials(): boolean {
   return tauriCore() !== null;
 }
 
+/** The host says that no session is stored any more. An unreadable store or no host is not a "yes". */
+export async function hostSignedOut(): Promise<boolean> {
+  const invoke = tauriCore()?.invoke;
+  if (!invoke) return false;
+  try { return (await invoke("auth_session"))?.signedIn === false; } catch { return false; }
+}
+
+/** The person left the code question at sign-in: the host forgets what it held for it. */
+export async function dropSecondStep(): Promise<void> {
+  try { await tauriCore()?.invoke?.("second_step_drop"); } catch { /* it runs out by itself */ }
+}
+
 let counter = 0;
 const newId = () => `r${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 

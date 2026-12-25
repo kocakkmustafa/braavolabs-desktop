@@ -55,6 +55,9 @@ import {
   invalidateSession,
   isCurrentSession,
   login,
+  logout,
+  secondStep,
+  type LoginResult,
   apiFetch,
   startCompare,
   pollCompare,
@@ -70,6 +73,9 @@ import {
   resumeCompany,
 } from "./client";
 import { beginSignIn, performSignOut } from "./session";
+import { dropSecondStep } from "./host-api";
+import { sessionLeft, takeBack, type Draft } from "./ended-draft";
+import { daemonConversationsFor, labelDaemonConversations } from "./daemon-owners";
 import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
@@ -146,6 +152,7 @@ import {
   historyEmail,
   resolveSessionStore,
   rememberHistoryIdentity,
+  sessionNamespace,
   groupSessions,
   deriveTitle,
   type ChatSession,
@@ -272,6 +279,9 @@ let stopEpoch = 0;
 let renderGeneration = 0;
 let disposeWorkspace: (() => void) | null = null;
 let disposeMotionPreference: (() => void) | null = null;
+
+/** What is being written in the open workspace (ended-draft.ts keeps it when the session ends elsewhere). */
+let readDraft: (() => Draft | null) | null = null;
 
 function runWorkspaceTeardown(): void {
   renderGeneration++;
@@ -401,7 +411,7 @@ export interface UiDeps {
   defaultApiUrl?: string;
   /** Persist secrets after login/refresh/logout. */
   persist: (c: Config) => Promise<void> | void;
-  onSignedOut: (reason?: "closed") => void;
+  onSignedOut: (reason?: "closed" | "ended") => void;
   onSignOutError?: (message: string) => void;
 }
 
@@ -574,9 +584,10 @@ function themeSelector(deps: UiDeps): HTMLElement {
 }
 
 // ── login view ────────────────────────────────────────────────────────────
-export function renderLogin(deps: UiDeps, reason?: "closed"): void {
+export function renderLogin(deps: UiDeps, reason?: "closed" | "ended"): void {
   const { root, cfg, t } = deps;
   invalidateSession(cfg);
+  const ended = sessionLeft(reason, readDraft?.() ?? null);
   runWorkspaceTeardown();
   initReducedMotion();
   root.innerHTML = "";
@@ -591,10 +602,8 @@ export function renderLogin(deps: UiDeps, reason?: "closed"): void {
   const errBox = el("div", "login-error");
   errBox.setAttribute("role", "alert");
   errBox.style.display = "none";
-  if (reason === "closed") {
-    errBox.textContent = t("login.errClosed");
-    errBox.style.display = "block";
-  }
+  const showError = (text: string) => { errBox.textContent = text; errBox.style.display = "block"; };
+  if (reason === "closed" || ended) showError(t(ended ? "login.errEnded" : "login.errClosed"));
 
   const emailInput = el("input");
   emailInput.type = "email";
@@ -646,6 +655,38 @@ export function renderLogin(deps: UiDeps, reason?: "closed"): void {
   btn.type = "submit";
 
   let view = captureSession(cfg);
+  /** The last part of both ways in. False: the server gave no session, or it could not be stored. */
+  const finishSignIn = async (data: LoginResult, email: string): Promise<boolean> => {
+    if (typeof data?.token !== "string" || !data.token) return false;
+    invalidateSession(cfg);
+    cfg.token = data.token;
+    cfg.refreshToken = data.refreshToken;
+    const signedIn = captureSession(cfg);
+    try {
+      await deps.persist(cfg);
+    } catch {
+      if (!isCurrentSession(cfg, signedIn)) return true;
+      cfg.token = undefined;
+      cfg.refreshToken = undefined;
+      invalidateSession(cfg);
+      view = captureSession(cfg);
+      return false;
+    }
+    if (!isCurrentSession(cfg, signedIn)) return true;
+    rememberHistoryIdentity(cfg, data, email);
+    await renderWorkspace(deps);
+    return true;
+  };
+  const askForCode = (email: string) => {
+    pwInput.value = "";
+    renderSecondStep(deps, wrap, () => isCurrentSession(cfg, view), (why) => {
+      void dropSecondStep();
+      errBox.style.display = "none";
+      wrap.replaceChildren(card);
+      if (why) showError(why);
+      pwInput.focus();
+    }, (data) => finishSignIn(data, email));
+  };
   const submit = async () => {
     if (btn.disabled || !isCurrentSession(cfg, view) || !card.reportValidity()) return;
     const attempt = beginSignIn(cfg);
@@ -679,31 +720,17 @@ export function renderLogin(deps: UiDeps, reason?: "closed"): void {
         );
 
       if (!isCurrentSession(cfg, owner)) return;
+      if (!res.ok && res.status === 403 && res.code === "SECOND_STEP_REQUIRED") {
+        askForCode(credentials.email);
+        return;
+      }
       if (!res.ok) {
         const view = toLoginError({ status: res.status, body: { error: res.message, code: res.code } });
         errBox.textContent = mapLoginErrorText(t, view);
         errBox.style.display = "block";
         return;
       }
-      invalidateSession(cfg);
-      cfg.token = res.data.token;
-      cfg.refreshToken = res.data.refreshToken;
-      const signedIn = captureSession(cfg);
-      try {
-        await deps.persist(cfg);
-      } catch {
-        if (!isCurrentSession(cfg, signedIn)) return;
-        cfg.token = undefined;
-        cfg.refreshToken = undefined;
-        invalidateSession(cfg);
-        view = captureSession(cfg);
-        errBox.textContent = t("login.errUnavailable");
-        errBox.style.display = "block";
-        return;
-      }
-      if (!isCurrentSession(cfg, signedIn)) return;
-      rememberHistoryIdentity(cfg, res.data, credentials.email);
-      await renderWorkspace(deps);
+      if (!await finishSignIn(res.data, credentials.email)) showError(t("login.errUnavailable"));
     } finally {
       attempt.release();
       btn.disabled = false;
@@ -730,6 +757,150 @@ export function renderLogin(deps: UiDeps, reason?: "closed"): void {
   );
   wrap.append(card);
   root.append(wrap);
+}
+
+/** Digits as this person's keyboard types them (Arabic, Persian, Hindi, full width) as 0-9. */
+function plainDigits(typed: string): string {
+  return typed.replace(/[\u0660-\u0669\u06f0-\u06f9\u0966-\u096f\uff10-\uff19]/g, (digit) => {
+    const code = digit.charCodeAt(0);
+    const zero = [0x0660, 0x06f0, 0x0966, 0xff10].find((start) => code >= start && code <= start + 9)!;
+    return String(code - zero);
+  });
+}
+
+/**
+ * The code at sign-in, in place of the sign-in form. `goBack` returns to it, with a sentence when there is a reason.
+ * What is typed here lives in the field only; the host holds the rest (api_proxy/second_step.rs).
+ */
+function renderSecondStep(
+  deps: UiDeps,
+  wrap: HTMLElement,
+  isCurrent: () => boolean,
+  goBack: (reason?: string) => void,
+  finish: (data: LoginResult) => Promise<boolean>,
+): void {
+  const { cfg, t } = deps;
+  const card = el("form", "login-card");
+  const h1 = el("h1");
+  h1.append(el("span", "brand-dot"), document.createTextNode(t("login.title")));
+  const hint = el("div", "sub", t("login.codeHint"));
+  hint.id = "login-code-hint";
+  const error = el("div", "login-error");
+  error.id = "login-code-error";
+  error.setAttribute("role", "alert");
+  error.style.display = "none";
+
+  const input = el("input");
+  input.id = "login-code";
+  input.type = "text"; input.dir = "ltr";
+  input.maxLength = 64;
+  input.spellcheck = false;
+  input.setAttribute("autocapitalize", "off");
+  input.setAttribute("autocorrect", "off");
+  input.setAttribute("aria-describedby", "login-code-hint login-code-error");
+  const label = el("label");
+  label.htmlFor = input.id;
+  const field = el("div", "field");
+  field.append(label, input);
+
+  const send = el("button", "login-btn", t("login.submit"));
+  send.type = "submit";
+  const other = el("button", "set-btn");
+  other.type = "button";
+  const back = el("button", "set-btn", t("setup.back"));
+  back.type = "button";
+  const row = el("div", "login-more");
+  row.append(other, back);
+
+  let recovery = false;
+  // Leaving also stops a code that is on its way; its answer then counts for nothing.
+  const left = new AbortController();
+  const isOpen = () => !left.signal.aborted && isCurrent();
+  const leave = (reason?: string) => { left.abort(); goBack(reason); };
+  const clearError = () => {
+    error.textContent = "";
+    error.style.display = "none";
+    input.setAttribute("aria-invalid", "false");
+  };
+  const showError = (text: string, wrongInput = false) => {
+    error.textContent = text;
+    error.style.display = "block";
+    input.setAttribute("aria-invalid", String(wrongInput));
+  };
+  const show = () => {
+    label.textContent = t(recovery ? "login.recoveryLabel" : "login.codeLabel");
+    other.textContent = t(recovery ? "login.useCode" : "login.useRecovery");
+    input.inputMode = recovery ? "text" : "numeric";
+    input.autocomplete = recovery ? "off" : "one-time-code";
+    input.value = "";
+  };
+
+  const submit = async () => {
+    if (send.disabled || !isOpen()) return;
+    const typed = recovery ? input.value.trim() : plainDigits(input.value).replace(/[\s-]/g, "");
+    if (recovery ? !typed : !/^\d{6}$/.test(typed)) {
+      showError(t(recovery ? "login.needRecovery" : "login.needCode"), true);
+      input.focus();
+      return;
+    }
+    const attempt = beginSignIn(cfg);
+    if (!attempt) return;
+    clearError();
+    send.disabled = other.disabled = true;
+    send.textContent = t("login.signingIn");
+    let focus: HTMLElement = input;
+    try {
+      if (attempt.ready && !await attempt.ready) { showError(t("common.signOutWarning")); return; }
+      if (!isOpen()) return;
+      let data: LoginResult;
+      try { data = await secondStep(cfg, typed, { signal: left.signal }); }
+      catch (e) {
+        if (!isOpen()) return;
+        const status = e instanceof ApiError ? e.status : 0;
+        const code = e instanceof ApiError ? e.code : undefined;
+        if (code === "SECOND_STEP_EXPIRED") { leave(t("login.codeExpired")); return; }
+        if (code === "ACCOUNT_CLOSED") { leave(t("login.errClosed")); return; }
+        if (code === "SECOND_STEP_WRONG") {
+          input.value = "";
+          showError(t("login.codeWrong"), true);
+        } else if (code === "SECOND_STEP_TOO_MANY" && !recovery) {
+          // Another six digits would be refused too; a recovery code is the way that is left.
+          showError(t("login.codeTooMany"));
+          input.value = ""; focus = other;
+        } else {
+          // No answer, or none about the code: the question and what was typed stay.
+          showError(mapLoginErrorText(t, toLoginError({ status: status === 401 ? 400 : status })));
+        }
+        return;
+      }
+      if (left.signal.aborted && isCurrent()) {
+        // The host had signed in just before the person left. Take that back; the next sign-in waits for it.
+        if (data?.token) await logout({ ...cfg, token: data.token, refreshToken: data.refreshToken }).catch(() => {});
+        return;
+      }
+      if (!isOpen()) return;
+      back.disabled = true;
+      input.value = "";
+      if (!await finish(data)) leave(t("login.errUnavailable"));
+    } finally {
+      attempt.release();
+      send.disabled = other.disabled = back.disabled = false;
+      send.textContent = t("login.submit");
+      if (isOpen()) focus.focus();
+    }
+  };
+  card.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submit();
+  });
+  input.addEventListener("input", clearError);
+  other.addEventListener("click", () => { recovery = !recovery; clearError(); show(); input.focus(); });
+  back.addEventListener("click", () => leave());
+
+  show();
+  card.append(h1, hint, error, field, send, row);
+  wrap.replaceChildren(card);
+  input.focus();
 }
 
 function mapLoginErrorText(t: Translator, view: ReturnType<typeof toLoginError>): string {
@@ -1332,6 +1503,16 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const ta = el("textarea") as HTMLTextAreaElement;
   ta.placeholder = t("chat.placeholder");
   ta.setAttribute("aria-label", t("chat.placeholder"));
+  // A message on its way to the server is not in the box any more, but it is still the person's text.
+  let onItsWay = "";
+  const draftOwner = sessionNamespace(cfg.apiUrl, cfg.token);
+  const draft = (): Draft | null => {
+    const text = [onItsWay, ta.value].filter((part) => part.trim()).join("\n\n");
+    const usage = usageReports?.typed().trim() ?? "", stop = scopeStop?.typed().trim() ?? "", files = attachTray?.items() ?? [];
+    return draftOwner && (text || usage || stop || files.length) ? { owner: draftOwner, text, usage, stop, files } : null;
+  };
+  readDraft = draft;
+  const returned = takeBack(draftOwner);
   scroll.setAttribute("role", "log");
   scroll.setAttribute("aria-live", "polite");
   const sendBtn = el("button", "send-btn", t("chat.send"));
@@ -1500,6 +1681,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   if (isAttachmentsEnabled()) {
     attachTray = createTray();
     attachUi = createAttachUi({ t, tray: attachTray, locale: getLocale });
+    for (const file of returned?.files ?? []) attachTray.add(file);
   }
   bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
 
@@ -1917,12 +2099,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   activeBudgetAbort = scopeBudgets?.close;
   // MAL-01: reported calls without a known cost; build flag OFF, nothing mounts and nothing is sent.
   const usageReports = cfg.token && usageReportsEnabled()
-    ? mountUsageReports({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    ? mountUsageReports({ t, cfg, reason: returned?.usage, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   activeUsageAbort = usageReports?.close;
   // ONY-05: the server's Stop; build flag OFF, nothing mounts and nothing is sent. The local Stop does not close it.
   const scopeStop = cfg.token && scopeStopEnabled()
-    ? mountScopeStop({ t, cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    ? mountScopeStop({ t, cfg, reason: returned?.stop, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   // EK1-06: which model each app may use. Native code decides whether this build has it; until then it stays hidden.
   const callerGrants = cfg.token && tauriInvoke
@@ -2521,9 +2703,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const refreshDaemonConversations = async (current = () => !workspaceDisposed && daemonOnline) => {
     if (!daemon || !current()) return;
     try {
-      const list = await daemon.listConversations({ limit: 50 });
+      // Another account's conversations are taken out here, so ask for more than the sidebar shows.
+      const list = await daemon.listConversations({ limit: 200 });
       if (!current()) return;
-      daemonConversations = list;
+      daemonConversations = daemonConversationsFor(list, draftOwner, c => c.id).slice(0, 50);
     } catch { /* keep the last list; the next turn or probe retries */ }
     if (current()) refreshSessionList();
   };
@@ -2570,7 +2753,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       if (!current() || !status.running) return;
       // One-time move of the localStorage transcript into the daemon. Each
       // session is cleared only after the daemon confirmed it; re-runs skip.
-      const report = await migrateLocalSessions(daemon, sessionStore, {
+      const report = await migrateLocalSessions({
+        getConversation: id => daemon.getConversation(id),
+        importConversations: async (source, batch) => {
+          const result = await daemon.importConversations(source, batch);
+          labelDaemonConversations(result?.ids, draftOwner);
+          return result;
+        },
+      }, sessionStore, {
         exclude: activeSession ? [activeSession.id] : [],
         eligible: id => current() && activeSession?.id !== id,
       }).catch(() => null);
@@ -2608,9 +2798,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!q || !daemon) { searchResults = null; refreshSessionList(); return; }
     searchTimer = setTimeout(async () => {
       try {
-        const results = await daemon.search(q, 20);
+        const results = await daemon.search(q, 100);
         if (workspaceDisposed || version !== searchVersion) return;
-        searchResults = results;
+        searchResults = daemonConversationsFor(results, draftOwner, r => r.conversationId).slice(0, 20);
       } catch {
         if (version !== searchVersion) return;
         searchResults = [];
@@ -2620,7 +2810,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   let daemonLoadVersion = 0;
   const loadDaemonConversation = async (id: string) => {
-    if (!daemon) return;
+    if (!daemon || !daemonConversationsFor([id], draftOwner, own => own).length) return;
     const version = ++daemonLoadVersion;
     let loaded: Awaited<ReturnType<DaemonClient["getConversation"]>>;
     try { loaded = await daemon.getConversation(id); }
@@ -2829,6 +3019,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       let conversation = activeDaemonConv;
       if (!conversation) {
         conversation = await daemon.createConversation({ title: deriveTitle(text) || undefined, provider: choice.provider, model: choice.model });
+        labelDaemonConversations([conversation.id], draftOwner);
       } else if (conversation.provider !== choice.provider || conversation.model !== choice.model) {
         conversation = await daemon.updateConversation(conversation.id, { provider: choice.provider, model: choice.model });
       }
@@ -2942,6 +3133,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     dispatching = true;
     sendBtn.disabled = true;
     if (!retry && !voiceTurn) ta.value = "";
+    onItsWay = !retry && !voiceTurn && (runMode === "cascade" || runMode === "compare") ? text : "";
     // The chat shows/stores `text`; only the request carries the files.
     const sentFiles = pendingFiles.length ? attachTray?.take() ?? [] : [];
     const ownsMotion = ownsRun;
@@ -3259,6 +3451,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       recordRun("error", msg);
       renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
     } finally {
+      if (onItsWay === text) onItsWay = "";
       awakeEnd?.();
       if (awakeChoice) localAwake?.clearPending(awakeChoice);
       // Voice chat: a turn that ended without an answer (error card, cancel) goes back to listening.
@@ -3372,6 +3565,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // governance decorator installed with it, and the window key listener.
   disposeWorkspace = () => {
     workspaceDisposed = true;
+    if (readDraft === draft) readDraft = null;
     knowledgeControls.invalidate();
     profiles?.abort();
     if (activeProfileAbort === profiles?.abort) activeProfileAbort = undefined;
@@ -3431,6 +3625,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     else deps.gov = baseGov;
   };
 
+  if (returned?.text) {
+    ta.value = returned.text;
+    ta.dispatchEvent(new Event("input"));
+  }
   void refreshSavings();
   updateStorageNotice();
   refreshSessionList();
