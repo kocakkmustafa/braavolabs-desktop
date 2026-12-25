@@ -557,7 +557,10 @@ export type MirroringGovernance = Governance & {
   releaseApproval(actionId: string): void;
 };
 
-/** How long a governed action waits for a human: the Rust host's `APPROVAL_DIALOG_TIMEOUT` (120 s). */
+/**
+ * How long one request of the host is good: its `APPROVAL_DIALOG_TIMEOUT` (120 s). The question in the app may stand
+ * longer; it then makes a new request (`gateForToken`).
+ */
 export const APPROVAL_LIFETIME_MS = 120_000;
 
 /** What a waiting approval modal is told when the companion (or a timer) decides for it. */
@@ -587,7 +590,8 @@ export type CompanionDecisionResult = "approved" | "rejected" | "refused" | "exp
  * "Phone approval alone is enough" is a D3 decision, signed and device-bound). Every refusal is told to the
  * phone, nothing is silent, and nothing ran unless the native dialog returned a token:
  * - unknown / already settled / replayed id → refused;
- * - older than the host's approval lifetime → rejected as expired, no dialog opens;
+ * - older than the host's approval lifetime → rejected as expired, no dialog opens; a question that still stands in the
+ *   app then asks the host again, and the phone gets the new request;
  * - native dialog denied, dismissed or timed out (no token) → "not confirmed", the waiting modal is rejected;
  * - approved but nothing is waiting for the grant → refused (an unusable grant is never left dangling).
  */
