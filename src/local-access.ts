@@ -1,0 +1,82 @@
+// EK1-06: what other tools on this computer may use, through the local address of the `braavo daemon`
+// (cli docs/local-address.md). The daemon keeps the list and asks the system for the person; this client only
+// carries the wish. Its routes answer 404 while the daemon's own switch is off.
+import { errorFromHost, resolveDaemonTransport, type DaemonReply, type DaemonTransport } from "./daemon-client";
+
+export interface LocalAccess {
+  id: string; name: string; companyName: string | null; models: string[]; limitUsd: number; spentUsd: number; calls: number;
+  expiresAt: string; state: "live" | "expired" | "ended"; endedWhy: string | null;
+}
+export interface LocalAccessList { address: string | null; access: LocalAccess[] }
+export interface GiveAccess { name: string; models: string[]; limitUsd: number; days: number; companyId?: string }
+export interface GivenAccess { access: LocalAccess; token: string; address: string | null }
+/** `code`: of the daemon ("NAME_USED", ...), or "NO_ANSWER": it may have happened. `message`: in the daemon's language. */
+export class LocalAccessError extends Error { constructor(readonly code: string, message = "") { super(message); } }
+
+const text = (v: unknown): v is string => typeof v === "string";
+const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+function access(v: any): LocalAccess {
+  if (!v || ![v.id, v.name, v.expiresAt].every(text) || !Number.isFinite(Date.parse(v.expiresAt)) || !Array.isArray(v.models) || !v.models.every(text) ||
+      ![v.limitUsd, v.spentUsd, v.calls].every(amount) || !["live", "expired", "ended"].includes(v.state)) throw new LocalAccessError("UNREADABLE");
+  return { id: v.id, name: v.name, companyName: text(v.companyName) ? v.companyName : null, models: v.models, limitUsd: v.limitUsd, spentUsd: v.spentUsd, calls: v.calls,
+    expiresAt: v.expiresAt, state: v.state, endedWhy: text(v.endedWhy) ? v.endedWhy : null };
+}
+
+export function createLocalAccess(transport: Pick<DaemonTransport, "request">) {
+  async function call(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<any> {
+    let reply: DaemonReply;
+    try { reply = await transport.request(method, path, body); }
+    catch (error) { throw new LocalAccessError(errorFromHost(error).code === "not-running" ? "NOT_RUNNING" : "NO_ANSWER"); }
+    const got = (reply.body && typeof reply.body === "object" ? reply.body : {}) as Record<string, unknown>;
+    if (reply.status >= 200 && reply.status < 300) return got;
+    if (reply.status === 404 && !text(got.code)) throw new LocalAccessError("OFF");
+    throw new LocalAccessError(text(got.code) ? got.code : "NO_ANSWER", text(got.error) ? got.error.slice(0, 300) : "");
+  }
+  return {
+    async list(): Promise<LocalAccessList> {
+      const got = await call("GET", "/v1/local-access");
+      if (!Array.isArray(got.access)) throw new LocalAccessError("UNREADABLE");
+      return { address: text(got.address) ? got.address : null, access: got.access.map(access) };
+    },
+    /** Waits while the system asks the person for a fingerprint or the password. The token is in this answer only. */
+    async give(input: GiveAccess): Promise<GivenAccess> {
+      const got = await call("POST", "/v1/local-access", input);
+      if (!text(got.token) || !got.token) throw new LocalAccessError("NO_ANSWER");
+      return { access: access(got.access), token: got.token, address: text(got.address) ? got.address : null };
+    },
+    async end(id?: string): Promise<number> {
+      const got = await call("DELETE", id === undefined ? "/v1/local-access" : `/v1/local-access/${encodeURIComponent(id)}`);
+      return amount(got.ended) ? got.ended : 0;
+    },
+    signedOut: async (): Promise<void> => { await call("DELETE", "/v1/local-access?why=signed-out"); },
+    /** Companies of this computer: one of them pays. */
+    async companies(): Promise<Array<{ id: string; name: string }>> {
+      const got = await call("GET", "/v1/companies");
+      return Array.isArray(got.companies) ? got.companies.filter((c: any) => text(c?.id) && text(c?.name)).map((c: any) => ({ id: c.id, name: c.name })) : [];
+    },
+  };
+}
+export type LocalAccessClient = ReturnType<typeof createLocalAccess>;
+
+const OWED = "bv.localAccess.end";
+type Keep = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+const own = (): Keep | undefined => { try { return globalThis.localStorage; } catch { return undefined; } };
+
+/**
+ * Signing out ends what other tools were given. A daemon that does not answer now is told at the next start of the
+ * app: while it does not run, its address is closed too. Never throws and is never waited for.
+ */
+export async function endAccessOnSignOut(transport: Pick<DaemonTransport, "request"> | null = resolveDaemonTransport(), storage = own()): Promise<void> {
+  if (!transport) return;
+  try { storage?.setItem(OWED, "1"); } catch { /* the call below still goes out */ }
+  await payOwedEnd(transport, storage, true);
+}
+
+export async function payOwedEnd(transport: Pick<DaemonTransport, "request"> | null = resolveDaemonTransport(), storage = own(), now = false): Promise<void> {
+  try {
+    if (!transport || (!now && storage?.getItem(OWED) !== "1")) return;
+    try { await createLocalAccess(transport).signedOut(); }
+    catch (error) { if (!(error instanceof LocalAccessError && error.code === "OFF")) return; } // off: nothing can be used
+    storage?.removeItem(OWED);
+  } catch { /* asked again at the next start */ }
+}

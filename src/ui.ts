@@ -29,6 +29,8 @@ import { createToaster, type ToastKind } from "./toast";
 import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
+import { createLocalAccess, endAccessOnSignOut, payOwedEnd } from "./local-access";
+import { mountLocalAccess } from "./local-access-view";
 import { mountCallerGrants } from "./caller-grants-view";
 import { wordsFor } from "./computer-words";
 import { scopeBudgetsEnabled } from "./scope-budgets";
@@ -1833,9 +1835,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const secModels = el("div", "sheet-sec");
   // EKP-03 b: own key for a team; client flag OFF, nothing mounts and nothing is sent while OFF.
   const memberKeys = cfg.token && memberProviderKeysEnabled() ? mountMemberProviderKeys({ cfg, tr: getLocale() === "tr" }) : undefined;
+  // EK1-06: models for other tools; stays hidden while the daemon's own switch is off.
+  const localAccess = daemonTransport && daemon
+    ? mountLocalAccess({ t, api: createLocalAccess(daemonTransport), models: () => daemon.models(), current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
+  void payOwedEnd(daemonTransport);
   secModels.append(
     keysSec.element,
     ...(memberKeys ? [memberKeys.element] : []),
+    ...(localAccess ? [localAccess.root] : []),
     setRow(t("settings.vendorCli"), t("settings.vendorCliSub"), openCodeBtn),
   );
 
@@ -2191,6 +2199,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (settingsOpen && currentPage === "approvals") scopeBudgets?.open(); else scopeBudgets?.close();
     if (settingsOpen && currentPage === "approvals") usageReports?.open(); else usageReports?.close();
     if (settingsOpen && currentPage === "approvals") scopeStop?.open(); else scopeStop?.close();
+    if (settingsOpen && currentPage === "keys") localAccess?.open(); else localAccess?.close();
     if (settingsOpen && currentPage === "approvals") callerGrants?.open(); else callerGrants?.close();
     if (settingsOpen && currentPage === "appearance") void service?.probe();
     update?.banner.setAttribute("aria-live", settingsOpen && currentPage === "about" ? "off" : "polite");
@@ -3481,7 +3490,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // invariants live in the unit-tested performSignOut (session.ts), which is
   // where the C3/#1 regression is guarded.
   signOutBtn.addEventListener("click", () => {
-    if (!workspaceDisposed) performSignOut(cfg, deps);
+    if (workspaceDisposed) return;
+    void endAccessOnSignOut(daemonTransport); // before the sign-out: it disposes this page
+    performSignOut(cfg, deps);
   });
 
   // --- çevrimdışı bandı (D30): tarayıcının ağ olayları; sahte durum yok ---
@@ -3589,6 +3600,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     void deps.gov.invalidate().catch(() => {});
     keysSec.dispose();
     memberKeys?.clearSecret();
+    localAccess?.close();
     callerGrants?.close();
     keepAwake?.dispose();
     scopeStop?.close();

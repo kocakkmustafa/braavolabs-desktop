@@ -17,6 +17,7 @@ import { detectLocale, makeT, applyLocale } from "./i18n";
 import { renderLogin, renderWorkspace, type UiDeps } from "./ui";
 import { onAccountClosed, onSessionEnded, verifyHistoryIdentity } from "./client";
 import { performSignOut, retrySignOutClear } from "./session";
+import { endAccessOnSignOut } from "./local-access";
 import { clearAllSessions } from "./sessions";
 
 async function boot(): Promise<void> {
@@ -84,6 +85,7 @@ async function boot(): Promise<void> {
   let left = false; // shown the sign-in already, with the reason
   onAccountClosed(cfg, (refused) => {
     left = true;
+    void endAccessOnSignOut();
     performSignOut(cfg, { ...deps, onSignedOut: () => deps.onSignedOut("closed") }, refused ? async () => {} : undefined);
   });
   onSessionEnded(cfg, () => {

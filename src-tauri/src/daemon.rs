@@ -39,6 +39,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// "Run now" executes a routine inline: web preflight over every watched page
 /// plus, on a change, one model call. Bounded, but well above a JSON call.
 const RUN_ROUTINE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Giving another tool access waits until the person answered the question of the system (the daemon ends it after two minutes).
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(150);
 /// Max silence between bytes of a streamed turn. Reasoning models can think for
 /// a while before the first delta, so this is generous; the user can always abort.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -172,6 +174,10 @@ pub fn validate_route(method: &str, path_and_query: &str) -> Result<(), String> 
         // Hard Stop (BRA-231 / BRA-260): the desktop kill button reaches the daemon's stop. Only the stop itself:
         // "resume" (which reopens the gate) is deliberately NOT here — a compromised webview must not reopen it.
         ("POST", ["v1", "stop"]) => query.is_none(),
+        // Models for other tools (EK1-06): see, give (the daemon asks the system for the person), take back.
+        ("GET" | "POST", ["v1", "local-access"]) => query.is_none(),
+        ("DELETE", ["v1", "local-access"]) => query_ok(&["why"]),
+        ("GET" | "DELETE", ["v1", "local-access", id]) => valid_id(id) && query.is_none(),
         _ => false,
     };
     if ok {
@@ -427,6 +433,7 @@ pub fn route_timeout(method: &str, path: &str) -> Duration {
     let parts: Vec<&str> = path.split('?').next().unwrap_or("").trim_start_matches('/').split('/').collect();
     match (method, parts.as_slice()) {
         ("POST", ["v1", "routines", _, "run"]) | ("POST", ["v1", "tasks", _, "run"]) => RUN_ROUTINE_TIMEOUT,
+        ("POST", ["v1", "local-access"]) => CONFIRM_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
 }
@@ -959,6 +966,13 @@ mod tests {
             ("GET", "/v1/tasks/tk_1/events?after=3"),
             // Hard Stop (BRA-231 / BRA-260): the desktop kill button reaches the daemon's stop.
             ("POST", "/v1/stop"),
+            // Models for other tools (EK1-06).
+            ("GET", "/v1/local-access"),
+            ("POST", "/v1/local-access"),
+            ("DELETE", "/v1/local-access"),
+            ("DELETE", "/v1/local-access?why=signed-out"),
+            ("GET", "/v1/local-access/la_1"),
+            ("DELETE", "/v1/local-access/la_1"),
         ] {
             assert!(validate_route(m, p).is_ok(), "{m} {p}");
         }
@@ -1012,6 +1026,11 @@ mod tests {
             ("POST", "/v1/stop?force=1"),
             ("POST", "/v1/stop/"),
             ("POST", "/v1/stop/now"),
+            ("POST", "/v1/local-access?models=x"),
+            ("PATCH", "/v1/local-access/la_1"),
+            ("POST", "/v1/local-access/la_1"),
+            ("DELETE", "/v1/local-access/la_1?why=x"),
+            ("DELETE", "/v1/local-access/../stop"),
         ] {
             assert!(validate_route(m, p).is_err(), "{m} {p}");
         }
@@ -1425,6 +1444,8 @@ mod tests {
         assert_eq!(route_timeout("POST", "/v1/routines/rt_1/run"), RUN_ROUTINE_TIMEOUT);
         assert_eq!(route_timeout("GET", "/v1/companies/co_1/panel"), REQUEST_TIMEOUT);
         assert_eq!(route_timeout("PATCH", "/v1/agents/ag_1"), REQUEST_TIMEOUT);
+        assert_eq!(route_timeout("POST", "/v1/local-access"), CONFIRM_TIMEOUT);
+        assert_eq!(route_timeout("GET", "/v1/local-access"), REQUEST_TIMEOUT);
     }
 
     fn temp_home(tag: &str) -> PathBuf {
