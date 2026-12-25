@@ -146,6 +146,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   let questionCards: string[] = [];
   let drawn: string[] = []; // what stands above and between the buttons, in order
   let movedAt = -Infinity;
+  // A message, a cost or a proof that arrives late moves the buttons as well, without a new list.
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { movedAt = performance.now(); });
+  for (const part of [msg, chatHost, body, ...(playbooks ? [playbooks.root] : [])]) sizes?.observe(part);
   function wordsField(key: "inbox.stopReason" | "inbox.answer", max: number) {
     const field = document.createElement("input");
     field.type = "text";
@@ -207,7 +210,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     agePlaces(asked);
     // Under the pointer another card may stand now: a press that was meant for the one before must not decide it.
     const places = [...[...buckets.working, ...buckets.needs_approval].map(r => r.id), ...pending.map(approvalFingerprint)];
-    if (drawn.some((place, i) => places[i] !== place)) movedAt = performance.now();
+    if (places.length > drawn.length || drawn.some((place, i) => places[i] !== place)) movedAt = performance.now(); // a first card pushes down what stood in its place
     drawn = places;
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextReasons: typeof reasonRows = new Map();
@@ -271,6 +274,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       if (b === "needs_approval") {
         for (const a of pending) {
           const row = document.createElement("div");
+          row.style.cssText = "margin-block:0 20px"; // the buttons of one card do not touch the next card
           const label = document.createElement("span");
           label.textContent = questionOf(a, t);
           label.tabIndex = -1;
@@ -308,6 +312,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             if (cut && d === "APPROVED") continue; // only the beginning is here: no yes
             const btn = document.createElement("button");
             btn.textContent = text;
+            btn.style.marginInlineEnd = "8px";
             decisions.set(JSON.stringify([card, d]), btn);
             btn.addEventListener("click", async (press?: MouseEvent) => {
               if (press?.detail && performance.now() - movedAt < SETTLE_MS) return; // detail 0: the keyboard, which follows its card
@@ -320,7 +325,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
               if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
-              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
+              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "notWaiting" || o.reason === "rulesUnread");
               if (again) {
                 btn.disabled = false;
                 if (keyboard && !kept()) decisions.get(JSON.stringify([card, d]))?.focus(); // perhaps drawn again meanwhile
@@ -410,6 +415,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       adviceRows.clear();
       reasonRows.clear();
       clearTimeout(placeTimer);
+      sizes?.disconnect();
       if (timer) clearInterval(timer);
       timer = undefined;
       panel.remove();

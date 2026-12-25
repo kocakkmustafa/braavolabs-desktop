@@ -82,6 +82,12 @@ const SETTLED = new Set([
   "approval already decided", "approval was just decided by another admin", "approval expired",
   "approval was closed by the system (the run was stopped or the approval expired)",
 ]);
+/** Server answers (409) while its run does not wait, for example because it is paused. Rolled back: the approval is still open. */
+const NOT_WAITING = new Set([
+  "run is not waiting for this approval", "the run is not waiting for this yet; try again",
+  "run cannot be resumed from its current state", "wait for tool checkpoints and resume explicitly",
+]);
+export const notWaiting = (message: string): boolean => NOT_WAITING.has(message.trim().toLowerCase());
 /** Server answers (409) after which the approval no longer waits. */
 export const settledElsewhere = (message: string): boolean => SETTLED.has(message.trim().toLowerCase());
 export const onlyRefusable = (message: string): boolean => ONLY_NO.has(message.trim().toLowerCase());
