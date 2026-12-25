@@ -2641,6 +2641,8 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
   .chat:has(.vc-strip:not([hidden])) :is(.storage-calm, .chat-presence) { display: none; }
 }
 /* The inbox and "My messages": buttons do not touch, an answer has room. */
+/* What came of a press stays in sight, also when the card stands far down in the list. */
+.inbox-panel > [role="status"]:not(:empty) { position: sticky; top: -16px; z-index: 1; padding: 10px 0; background: var(--surface-card); border-bottom: 1px solid var(--text-3); }
 .inbox-panel button { margin-block: 3px; margin-inline-end: 8px; }
 .inbox-panel input[type="text"] { display: block; width: 100%; box-sizing: border-box; margin-block: 6px; }
 

@@ -104,6 +104,7 @@ describe("voice chat styles", () => {
   it("a small window with voice open keeps the text box: the words wrap, only a calm history note leaves", () => {
     expect(css).toMatch(/\(max-width: 960px\) \{\s*\.vc-info, \.vc-line, \.vc-word \{ flex-wrap: wrap; \}/);
     expect(css).toMatch(/\(max-height: 700px\) \{\s*\.chat:has\(\.vc-strip:not\(\[hidden\]\)\) :is\(\.storage-calm, \.chat-presence\) \{ display: none; \}/);
+    expect(css).toMatch(/\.inbox-panel > \[role="status"\]:not\(:empty\) \{ position: sticky;/); // the answer to a press stays in sight
     expect(read("../ui.ts")).toContain('const calm = status.persistence === "saved" && !status.truncated && !status.legacy && !migrationNote;');
   });
   it("reduced motion (OS and app toggle) stops pulse and bars", () => {
