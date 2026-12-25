@@ -2629,6 +2629,20 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .reduce-motion .vc-bars i, .reduce-motion .vc-prog i, .reduce-motion .vc-badge.vc-pulse::after { animation: none !important; }
 .reduce-motion .vc-prog i { left: 35%; }
 @media (max-width: 640px) { .vc-line { flex-wrap: wrap; } .vc-bars { order: 3; flex-basis: 100%; } }
+/* A small window with voice open: the words take the width, and the standing note about the history gives its height to the text box. */
+.vc-st { flex: none; white-space: nowrap; }
+@media (max-width: 960px) {
+  .vc-info, .vc-line, .vc-word { flex-wrap: wrap; }
+  .vc-info > span { flex: 1 1 11rem; }
+  .vc-info > .vc-ghost { margin-inline-start: auto; }
+  .vc-txt { flex: 1 1 9rem; }
+}
+@media (max-height: 700px) {
+  .chat:has(.vc-strip:not([hidden])) .storage-calm { display: none; }
+}
+/* The inbox and "My messages": buttons do not touch, an answer has room. */
+.inbox-panel button { margin-block: 3px; margin-inline-end: 8px; }
+.inbox-panel input[type="text"] { display: block; width: 100%; box-sizing: border-box; margin-block: 6px; }
 
 /* ── BRA-UI-09: "+" ekleme menüsü ve metin dosyası ekleri (bayrak kapalıyken hiçbiri oluşturulmaz) ─────────── */
 /* Durum rengi yalnız simgede; sözcükler metin renginde (>= 4.5:1). Çerçevesiz. */

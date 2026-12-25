@@ -5,7 +5,7 @@
   "receipt.failed": "控えを取得できません",
   "inbox.evidence": "サーバーの証拠を表示",
   "inbox.unverified": "未検証",
-  "inbox.unchecked": "レシートは未確認",
+  "inbox.unchecked": "控えは未確認",
   "setup.jobTitle": "サーバーのサンプルタスク",
   "setup.jobPlan": "計画を確認",
   "setup.jobBudget": "{name} · {usd} USD · 資料収集、下書き、要約。利用枠を消費し、料金が発生する場合があります。戻っても停止しません。",

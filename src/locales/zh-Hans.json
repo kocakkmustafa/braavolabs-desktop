@@ -5,7 +5,7 @@
   "receipt.failed": "无法获取回执",
   "inbox.evidence": "显示服务器证据",
   "inbox.unverified": "未验证",
-  "inbox.unchecked": "未检查收据",
+  "inbox.unchecked": "未检查回执",
   "setup.jobTitle": "服务器示例任务",
   "setup.jobPlan": "预览计划",
   "setup.jobBudget": "{name} · {usd} USD · 收集资料、起草并总结。消耗配额，可能产生费用。返回不会停止任务。",

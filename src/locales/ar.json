@@ -4,7 +4,7 @@
   "receipt.download": "تنزيل إيصال قراري",
   "receipt.failed": "الإيصال غير متاح",
   "inbox.evidence": "عرض دليل الخادم",
-  "inbox.unverified": "غير موثَّق",
+  "inbox.unverified": "غير مُتحقق منه",
   "inbox.unchecked": "لم يُفحص الإيصال",
   "setup.jobTitle": "مهمة تجريبية على الخادم",
   "setup.jobPlan": "عرض الخطة",

@@ -85,10 +85,11 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     const button = document.createElement("button");
     button.textContent = t("inbox.runSpend");
     const detail = document.createElement("div");
-    detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr";
+    detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
     detail.setAttribute("role", "status");
     button.addEventListener("click", async () => {
       detail.textContent = "";
+      detail.style.direction = "ltr"; // names, numbers and arrows; a sentence of ours follows the page
       if (disposed || !isCurrentSession(cfg, owner) || !cfg.token || !id || id === "." || id === "..") return;
       button.disabled = true;
       const read = readers.get(id) ?? runSpend(id);
@@ -101,6 +102,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         });
         if (!disposed && isCurrentSession(cfg, owner)) { text = read(data); if (text !== null) extras = runReceiptExtras(id, data, t); }
       } catch { /* No fallback to estimated run or step costs. */ }
+      if (text === null) detail.style.direction = "";
       if (!disposed && isCurrentSession(cfg, owner)) detail.textContent = [text ?? t("receipt.failed"), extras].filter(Boolean).join("\n");
       button.disabled = false;
     });
@@ -148,7 +150,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   let movedAt = -Infinity;
   // A message, a cost or a proof that arrives late moves the buttons as well, without a new list.
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { movedAt = performance.now(); });
-  for (const part of [msg, chatHost, body, ...(playbooks ? [playbooks.root] : [])]) sizes?.observe(part);
+  for (const part of [head, msg, chatHost, body, ...(playbooks ? [playbooks.root] : [])]) sizes?.observe(part);
   function wordsField(key: "inbox.stopReason" | "inbox.answer", max: number) {
     const field = document.createElement("input");
     field.type = "text";
@@ -312,7 +314,6 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             if (cut && d === "APPROVED") continue; // only the beginning is here: no yes
             const btn = document.createElement("button");
             btn.textContent = text;
-            btn.style.marginInlineEnd = "8px";
             decisions.set(JSON.stringify([card, d]), btn);
             btn.addEventListener("click", async (press?: MouseEvent) => {
               if (press?.detail && performance.now() - movedAt < SETTLE_MS) return; // detail 0: the keyboard, which follows its card

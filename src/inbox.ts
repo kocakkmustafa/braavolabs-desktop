@@ -25,7 +25,7 @@ import { isWebhookTrigger, n8nReview, needsStopReason } from "./external-automat
 import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
 import type { Config } from "./config";
 import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
-import { contentCut, isOutside, notWaiting, onlyRefusable, settledElsewhere } from "./approval-reading";
+import { contentCut, isOutside, noLongerWaits, notWaiting, onlyRefusable, settledElsewhere } from "./approval-reading";
 import { INBOX_BUCKETS, type InboxBucket, type JobRunRow } from "./jobTypes";
 
 // ── flag (default OFF; same `bv.*` localStorage convention as prefs.ts) ─────
@@ -181,7 +181,7 @@ async function orderedRefusal(a: PlatformApproval, toolName: string, d: DecideDe
 export function createDecider(d: DecideDeps) {
   type Running = { decision: "APPROVED" | "REJECTED"; withdrawn: boolean; outcome: Promise<DecideOutcome> };
   const inflight = new Map<string, Running>();
-  const settled = new Set<string>();
+  const settled = new Map<string, "already" | "takenBack">(); // and what a later decision is told
 
   async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
     if (decision === "APPROVED" && contentCut(seen)) return { ok: false, reason: "cut" }; // nobody approves what is not here as a whole
@@ -216,17 +216,17 @@ export function createDecider(d: DecideDeps) {
         { decision, ...(controlReview ? { controlReview, ...(words ? { reason: words } : {}) } : note ? { note } : {}) },
         { fetchImpl: d.fetchImpl, save: d.save, signal },
       );
-      settled.add(seen.id);
+      settled.set(seen.id, "already");
       return { ok: true, decision };
     } catch (e) {
       if (e instanceof ApiError) {
         // A refused yes can leave the question open (a changed target, a job that is not ready): the no stays possible.
         if (e.status === 409 && decision === "APPROVED" && isOutside(seen) && onlyRefusable(e.message)) return { ok: false, reason: "onlyNo", message: e.message };
-        if (e.status === 409 && e.code === "APPROVAL_TAKEN_BACK") { settled.add(seen.id); return { ok: false, reason: "takenBack", message: e.message }; }
-        if (e.status === 409 && notWaiting(e.message)) return { ok: false, reason: "notWaiting", message: e.message };
+        if (e.status === 409 && e.code === "APPROVAL_TAKEN_BACK") { settled.set(seen.id, "takenBack"); return { ok: false, reason: "takenBack", message: e.message }; }
+        if (e.status === 409 && notWaiting(e.message, e.code)) return { ok: false, reason: "notWaiting", message: e.message };
         // The ask still waits, for example while its job is paused: nobody has decided it.
         if (e.status === 409 && decision === "APPROVED" && isOutside(seen) && !settledElsewhere(e.message)) return { ok: false, reason: "error", message: e.message };
-        if (e.status === 409) { if (decision === "REJECTED") settled.add(seen.id); return { ok: false, reason: "already", message: e.message }; }
+        if (e.status === 409) { if (decision === "REJECTED") settled.set(seen.id, "already"); return { ok: false, reason: noLongerWaits(e.message) ? "gone" : "already", message: e.message }; }
         if (e.status === 404) return { ok: false, reason: "gone", message: e.message };
         return { ok: false, reason: RULES.get(e.code) ?? "error", message: e.message };
       }
@@ -238,7 +238,8 @@ export function createDecider(d: DecideDeps) {
   const decider = {
     isSettled: (id: string) => settled.has(id),
     decide(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", note?: string): Promise<DecideOutcome> {
-      if (settled.has(seen.id)) return Promise.resolve({ ok: false, reason: "already" });
+      const told = settled.get(seen.id);
+      if (told) return Promise.resolve({ ok: false, reason: told });
       const cur = inflight.get(seen.id);
       if (cur) {
         if (decision !== "REJECTED" || cur.decision !== "APPROVED") return cur.outcome;

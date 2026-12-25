@@ -4,7 +4,7 @@
   "receipt.download": "Meinen Entscheidungsbeleg herunterladen",
   "receipt.failed": "Beleg nicht verfügbar",
   "inbox.evidence": "Nachweis des Servers anzeigen",
-  "inbox.unverified": "Nicht bestätigt",
+  "inbox.unverified": "Nicht geprüft",
   "inbox.unchecked": "Beleg nicht geprüft",
   "setup.jobTitle": "Beispielaufgabe auf dem Server",
   "setup.jobPlan": "Plan ansehen",

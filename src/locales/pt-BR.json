@@ -5,7 +5,7 @@
   "receipt.failed": "Comprovante indisponível",
   "inbox.evidence": "Mostrar a prova do servidor",
   "inbox.unverified": "Não verificado",
-  "inbox.unchecked": "Recibo não conferido",
+  "inbox.unchecked": "Comprovante não conferido",
   "setup.jobTitle": "Tarefa de exemplo no servidor",
   "setup.jobPlan": "Ver plano",
   "setup.jobBudget": "{name} · {usd} USD · Coletar fontes, redigir e sintetizar. Consome cota e pode gerar custos. Voltar não interrompe a tarefa.",

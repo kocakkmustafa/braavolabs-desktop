@@ -5,7 +5,7 @@
   "receipt.failed": "Bukti tidak tersedia",
   "inbox.evidence": "Tampilkan bukti server",
   "inbox.unverified": "Belum diverifikasi",
-  "inbox.unchecked": "Tanda terima belum diperiksa",
+  "inbox.unchecked": "Bukti belum diperiksa",
   "setup.jobTitle": "Contoh tugas server",
   "setup.jobPlan": "Pratinjau rencana",
   "setup.jobBudget": "{name} · {usd} USD · Kumpulkan sumber, buat draf dan ringkas. Memakai kuota dan mungkin berbiaya. Kembali tidak menghentikan tugas.",

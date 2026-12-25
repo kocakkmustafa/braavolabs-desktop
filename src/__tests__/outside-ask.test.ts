@@ -159,6 +159,20 @@ describe("the card of an outside ask", () => {
     expect(paused.button("inbox.approve")!.disabled).toBe(false);
     if (locale !== "en") for (const key of ["inbox.takenBack", "inbox.notWaiting"]) expect(t(key)).not.toBe(en(key));
   });
+  it("a rejection after a yes that met a taken-back ask says the same, and sends nothing more", async () => {
+    const ui = await inbox([ask()], { refuse: "Approval already decided", code: "APPROVAL_TAKEN_BACK" });
+    const yes = ui.press("inbox.approve"), no = ui.press("inbox.reject");
+    await yes; await no; await flush();
+    expect(ui.texts()).toContain(en("inbox.takenBack"));
+    expect(ui.texts()).not.toContain(en("inbox.already"));
+    expect(ui.posts).toHaveLength(1);
+  });
+  it("a run that changed while the decision was written: nobody decided it, by the code of the answer", async () => {
+    const ui = await inbox([ask()], { refuse: "Run state changed concurrently; retry", code: "RUN_NOT_READY" });
+    await ui.press("inbox.reject");
+    expect(ui.texts()).toContain(en("inbox.notWaiting"));
+    expect(ui.button("inbox.reject")!.disabled).toBe(false);
+  });
   it("a yes that is refused while the ask still waits is not told as decided", async () => {
     for (const [refuse, key] of [["The ask is not what was asked", "inbox.error"], ["Run is not waiting for this approval", "inbox.notWaiting"], ["Approval already decided", "inbox.already"]] as const) {
       const ui = await inbox([ask()], { refuse });

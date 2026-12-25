@@ -1065,6 +1065,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       : status.persistence === "failed" ? "sessions.unsaved" : status.persistence === "volatile" ? "sessions.volatile" : status.truncated ? "sessions.truncated" : "sessions.limits");
     const hasLocal = sessionStore.list().length > 0;
     const showLocal = !daemonOnline || hasLocal || status.persistence !== "saved" || status.truncated;
+    // Nothing to act on: a low window with voice open may leave it out. A warning always stays.
+    const calm = status.persistence === "saved" && !status.truncated && !status.legacy && !migrationNote;
+    for (const note of [storageNotice, recovery]) note.className = calm ? "storage-notice storage-calm" : "storage-notice";
     storageNotice.textContent = daemonOnline ? t("sessions.daemonStore") : localText;
     if (daemonOnline && migrationNote) storageNotice.append(el("span", undefined, " " + migrationNote));
     if (daemonOnline && showLocal) storageNotice.append(el("span", undefined, " " + localText));
