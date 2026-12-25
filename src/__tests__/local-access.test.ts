@@ -130,6 +130,17 @@ it("a sign-out that is not told yet comes before anything new: it never ends wha
   expect(d.access.map(a => a.state)).toEqual(["live"]);
 });
 
+it("the mark outlives a reload while the question can still stand, and never falls on an access whose token was seen", async () => {
+  const d = daemon(); store(); let go!: () => void; d.answer.hold = new Promise(r => { go = r; });
+  const v = mount(d); v.open(); await settle(); v.fill(); v.press(t("localAccess.give")); await settle(); v.close();
+  const next = mount(d); next.open(); await settle(); expect(unseen.names()).toEqual(["My editor"]); // a new page knows nothing of the first
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 230_000 }); try { next.press(t("scopeStop.reload")); await settle(); expect(unseen.names()).toEqual([]); } finally { vi.useRealTimers(); }
+  go(); await settle(); d.answer.hold = undefined; next.press(t("scopeStop.reload")); await settle();
+  next.fill(); next.field(t("localAccess.name")).value = "Seen"; next.press(t("localAccess.give")); await settle(); expect(next.el.textContent).toContain(d.token);
+  d.answer.next = "down"; next.field(t("localAccess.name")).value = "seen"; next.fill(); next.field(t("localAccess.name")).value = "Seen"; next.press(t("localAccess.give")); await settle();
+  expect(unseen.names()).toEqual([]); expect(next.el.textContent).not.toContain(t("localAccess.unseen"));
+});
+
 it("an address that is not open stays visible, and says when the token was not copied", async () => {
   const d = daemon(); d.answer.list = { status: 503, body: { error: "x", code: "CLOSED" } }; const v = mount(d); v.open(); await settle();
   expect(v.el.hidden).toBe(false); expect(v.el.textContent).toContain(t("localAccess.closed")); expect(v.el.textContent).toContain(t("localAccess.unknown")); expect(v.el.textContent).toContain(t("localAccess.takeBackAll"));

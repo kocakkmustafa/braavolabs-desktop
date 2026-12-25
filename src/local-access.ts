@@ -40,9 +40,10 @@ export function createLocalAccess(transport: Pick<DaemonTransport, "request">) {
       return { address: text(got.address) ? got.address : null, access: got.access.map(access) };
     },
     /** Waits while the system asks the person for a fingerprint or the password. The token is in this answer only. */
-    async give(input: GiveAccess): Promise<GivenAccess> {
+    async give(input: GiveAccess, asked: () => void = () => undefined): Promise<GivenAccess> {
       // A sign-out that is not told yet would end this one too, a moment later.
       if (!await payOwedEnd(transport)) throw new LocalAccessError("UNREACHABLE");
+      asked(); // after the sign-out, which clears the marks
       const got = await call("POST", "/v1/local-access", input);
       if (!text(got.token) || !got.token) throw new LocalAccessError("NO_ANSWER");
       return { access: access(got.access), token: got.token, address: text(got.address) ? got.address : null };
@@ -66,19 +67,32 @@ type Keep = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const own = (): Keep | undefined => { try { return globalThis.localStorage; } catch { return undefined; } };
 
 const UNSEEN = "bv.localAccess.unseen";
+/** The question of the system can stand this long (the time limit of the route in daemon.rs, and a little). */
+const QUESTION_MS = 220_000;
 /**
- * Names (one living access has a name) that were asked for and whose token was not on the screen yet. Written before the
- * question of the system, so it also holds when the page or the app is left and the taking back does not arrive.
+ * Names (one living access has a name) that were asked for and whose token was not on the screen yet, with the time.
+ * Written before the question of the system, so it also holds when the page or the app is left and the taking back does
+ * not arrive.
  */
 export const unseen = {
-  names(storage = own()): string[] {
-    try { const v: unknown = JSON.parse(storage?.getItem(UNSEEN) ?? "[]"); return Array.isArray(v) ? v.filter(text) : []; } catch { return []; }
+  all(storage = own()): Record<string, number> {
+    try {
+      const v: unknown = JSON.parse(storage?.getItem(UNSEEN) ?? "{}");
+      return v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, at]) => amount(at))) : {};
+    } catch { return {}; }
   },
-  keep(names: string[], storage = own()): void {
-    try { if (names.length) storage?.setItem(UNSEEN, JSON.stringify(names)); else storage?.removeItem(UNSEEN); } catch { /* the list still shows the access */ }
+  names: (): string[] => Object.keys(unseen.all()),
+  keep(marks: Record<string, number>, storage = own()): void {
+    try { if (Object.keys(marks).length) storage?.setItem(UNSEEN, JSON.stringify(marks)); else storage?.removeItem(UNSEEN); } catch { /* the list still shows the access */ }
   },
-  add(name: string): void { unseen.keep([...new Set([...unseen.names(), name])]); },
-  drop(name: string): void { unseen.keep(unseen.names().filter(n => n !== name)); },
+  add(name: string): void { unseen.keep({ ...unseen.all(), [name]: Date.now() }); },
+  drop(name: string): void { unseen.keep(Object.fromEntries(Object.entries(unseen.all()).filter(([n]) => n !== name))); },
+  /** Those of this list; the others go once their question cannot stand any more: never given, or ended. */
+  among(living: LocalAccess[]): Set<string> {
+    const has = (name: string) => living.some(a => a.name === name);
+    unseen.keep(Object.fromEntries(Object.entries(unseen.all()).filter(([name, at]) => has(name) || Date.now() - at < QUESTION_MS)));
+    return new Set(unseen.names().filter(has));
+  },
 };
 
 /**
@@ -98,7 +112,7 @@ export async function payOwedEnd(transport: Pick<DaemonTransport, "request"> | n
     try { await createLocalAccess(transport).signedOut(); }
     catch (error) { if (!(error instanceof LocalAccessError && error.code === "OFF")) return false; } // off: nothing can be used
     storage?.removeItem(OWED);
-    unseen.keep([], storage); // ended with all the others
+    unseen.keep({}, storage); // ended with all the others
     return true;
   } catch { return false; } // asked again at the next start
 }

@@ -24,7 +24,6 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
   const root = el("div", "sheet-sec scope-stop"); // the look of the blocks on the Approvals page
   root.hidden = true;
   let page = 0; let open_ = false;
-  const asking = new Set<string>(); // names whose question may still stand, also after the page was left
 
   /** Leaving the page or signing out: late answers are dropped and the token leaves the screen. */
   function close() { page++; open_ = false; root.hidden = true; root.replaceChildren(); }
@@ -39,7 +38,7 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
   }
 
   function build(live: () => boolean, first: LocalAccessList | Unread) {
-    let busy = false; let asked: LocalAccess | "all" | undefined; let reads = 0;
+    let busy = false; let asked: LocalAccess | "all" | undefined; let reads = 0; let inUse: string[] = [];
     const button = (label: string, run: (b: HTMLButtonElement) => void, cls = "set-btn") => {
       const b = el("button", cls, label); b.type = "button";
       b.addEventListener("click", () => { if (!busy && live()) run(b); });
@@ -100,14 +99,13 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
       if (typeof got === "string") { if (got === "closed") state.append(el("div", "set-sub", t("localAccess.closed"))); state.append(el("div", "set-sub", t("localAccess.unknown"))); endAll.hidden = false; return; } // "take back all" may still work
       state.append(got.address ? el("div", "set-sub", t("localAccess.address", { address: isolated(got.address) })) : el("div", "set-sub", t("localAccess.closed")));
       const living = got.access.filter(a => a.state === "live");
-      const lost = unseen.names().filter(n => asking.has(n) || living.some(a => a.name === n));
-      unseen.keep(lost); // the others were never given, or have ended
+      const lost = unseen.among(living); inUse = living.map(a => a.name.toLowerCase());
       if (!living.length) state.append(el("div", "set-sub", t("localAccess.none")));
       for (const a of [...living, ...got.access.filter(x => x.state !== "live").slice(0, 5)]) {
         const line = el("div", "scope-stop-row"); const about = el("div", "set-meta");
         about.append(el("b", "set-title", isolated(a.name)), ltr(el("span", "set-sub", a.models.join(", "))),
           el("span", "set-sub", [used(a), how(a), a.companyName ? isolated(a.companyName) : null].filter(Boolean).join(" · ")));
-        if (a.state === "live" && lost.includes(a.name) && !asking.has(a.name)) about.append(el("span", "set-sub", t("localAccess.unseen")));
+        if (a.state === "live" && lost.has(a.name)) about.append(el("span", "set-sub", t("localAccess.unseen")));
         line.append(about);
         if (a.state === "live") {
           const end = button(t("localAccess.takeBack"), b => ask(a, b));
@@ -148,7 +146,11 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
     async function takeBack() {
       const what = asked; if (!what) return;
       await change(async () => {
-        try { return t(await api.end(what === "all" ? undefined : what.id) ? "localAccess.takenBack" : "localAccess.endedAlready"); }
+        try {
+          const ended = await api.end(what === "all" ? undefined : what.id);
+          if (what !== "all") unseen.drop(what.name);
+          return t(ended ? "localAccess.takenBack" : "localAccess.endedAlready");
+        }
         catch (error) { return failed(error); }
       }, again);
     }
@@ -161,14 +163,14 @@ export function mountLocalAccess(d: { t: T; api: LocalAccessClient; models: () =
       if (!(limitUsd >= 0.01) || !Number.isInteger(many) || many < 1 || many > 90) { status.textContent = t("localAccess.needLimit"); limit.focus(); return; }
       hide(); ask(); status.textContent = t("localAccess.confirm");
       let given: GivenAccess | undefined; const called = name.value.trim();
-      const before = unseen.names().includes(called); unseen.add(called); asking.add(called);
+      const known = inUse.includes(called.toLowerCase()) || unseen.names().includes(called); // then a refusal says nothing about a mark
       await change(async () => {
-        try { given = await api.give({ name: called, models, limitUsd, days: many, ...(company.value ? { companyId: company.value } : {}) }); }
+        try { given = await api.give({ name: called, models, limitUsd, days: many, ...(company.value ? { companyId: company.value } : {}) }, () => { if (!known) unseen.add(called); }); }
         catch (error) {
           // The service said no: nothing was given now. An access that already has this name was given in the open.
-          if (!before && error instanceof LocalAccessError && !["NO_ANSWER", "NOT_RUNNING", "UNREADABLE"].includes(error.code)) unseen.drop(called);
+          if (!known && error instanceof LocalAccessError && !["NO_ANSWER", "NOT_RUNNING", "UNREADABLE"].includes(error.code)) unseen.drop(called);
           return failed(error);
-        } finally { asking.delete(called); }
+        }
         // Nobody saw the token: an access that no one can use or knows of does not stay. When this fails, the list says so.
         if (!live()) { void api.end(given.access.id).then(() => unseen.drop(called), () => undefined); given = undefined; return ""; }
         unseen.drop(called);
