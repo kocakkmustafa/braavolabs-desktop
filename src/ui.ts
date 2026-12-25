@@ -47,6 +47,7 @@ import { resolveTheme, THEMES } from "./theme";
 import type { Config } from "./config";
 import type { ModelSelection } from "./compare-selection";
 import { createCompareControls } from "./compare-controls";
+import { fillComposerRow } from "./composer-row";
 import { createKnowledgeControls } from "./knowledge-controls";
 import { saveApiUrl } from "./store";
 import {
@@ -1501,10 +1502,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     attachTray = createTray();
     attachUi = createAttachUi({ t, tray: attachTray, locale: getLocale });
   }
-  // One group: beside the message box, or all of it below when the box would become too narrow.
-  const controls = el("div", "composer-controls");
-  controls.append(enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
-  bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, controls);
+  fillComposerRow(bottomRow, ta, [enterHint, micBtn, waveBtn, cancelBtn, sendBtn], attachUi?.anchor ?? null);
 
   composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, knowledgeControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
   chat.append(chatPresence, scroll, composer);

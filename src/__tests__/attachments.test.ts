@@ -530,8 +530,8 @@ describe("OFF by default; no network; nothing switched on in code (criteria 1 an
     expect(ui.match(/createAttachUi\(/g)).toHaveLength(1);
     const block = ui.slice(ui.indexOf("if (isAttachmentsEnabled())"));
     expect(block.indexOf("createAttachUi(")).toBeGreaterThan(-1);
-    expect(block.indexOf("createAttachUi(")).toBeLessThan(block.indexOf("bottomRow.append"));
-    expect(ui).toMatch(/bottomRow\.append\(\.\.\.\(attachUi \? \[attachUi\.anchor\] : \[\]\), ta,/);
+    expect(block.indexOf("createAttachUi(")).toBeLessThan(block.indexOf("fillComposerRow("));
+    expect(ui).toMatch(/fillComposerRow\(bottomRow, ta, \[[^\]]*\], attachUi\?\.anchor \?\? null\);/);
     expect(ui).toMatch(/\.\.\.\(attachUi \? \[attachUi\.noteHost\] : \[\]\)/);
     expect(ui).toMatch(/\.\.\.\(attachUi \? \[attachUi\.chipsHost\] : \[\]\)/);
     expect(ui).not.toContain("att-plus");
