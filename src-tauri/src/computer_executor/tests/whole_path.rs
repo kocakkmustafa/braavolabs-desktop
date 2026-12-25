@@ -10,6 +10,8 @@ use super::*;
 use crate::computer::Preview;
 use crate::{computer_frame, ComputerOut, ComputerState, EffectInput};
 
+mod look;
+
 const APP: &str = "com.apple.Notes";
 
 fn screen(left: u8) -> Vec<u8> {
@@ -266,6 +268,7 @@ struct Platform {
     given: Value,
     shown: Mutex<Vec<Review>>,
     captured: Mutex<Option<Shown>>,
+    eyes: Mutex<look::Eyes>,
 }
 
 impl Platform {
@@ -333,6 +336,18 @@ impl Port for Platform {
             matches!(self.send("POST", &format!("{FRAMES}/revoke"), Some(json!({ "approvalId": approval })), Some(self.text("handle")), NORMAL).await, Some((200, _)))
         })
     }
+    fn sight<'a>(&'a self, ask: &'a LookAsk, follow: bool, wanted: &'a (dyn Fn() -> bool + Send + Sync)) -> Later<'a, Sight> {
+        Box::pin(async move { lock(&self.eyes).sight(ask, follow, wanted) })
+    }
+    fn may_follow(&self, ask: &LookAsk) -> bool {
+        lock(&self.eyes).may_follow(ask)
+    }
+    fn still(&self, ask: &LookAsk) -> bool {
+        lock(&self.eyes).still(ask)
+    }
+    fn keep(&self, _ask: &LookAsk, look: &Look, _sure: bool) {
+        lock(&self.eyes).kept.push(look.sha256.clone());
+    }
     fn capture(&self, _app: &str) -> Result<Shown, &'static str> {
         lock(&self.captured).clone().ok_or(NO_CAPTURE)
     }
@@ -353,7 +368,7 @@ impl Port for Platform {
 fn with_the_real_platform() {
     let folder = std::path::PathBuf::from(std::env::var("BRAAVO_WHOLE_PATH").expect("the folder with given.json"));
     let given: Value = serde_json::from_slice(&fs::read(folder.join("given.json")).unwrap()).unwrap();
-    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default(), captured: Default::default() });
+    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default(), captured: Default::default(), eyes: Default::default() });
     assert!(port.text("url").starts_with("http://127.0.0.1:"), "only a server of a test on this computer");
     let (kid, public_key) = (port.text("kid"), port.text("publicKey"));
     let pins = [DispatchPin { kid: &kid, public_key: &public_key }];
@@ -378,7 +393,7 @@ fn with_the_real_platform() {
             async move {
                 let step = tokio::time::timeout(Duration::from_secs(40), async {
                     loop {
-                        if let Some(step) = waiting(pins, &**port).await.unwrap().pop() {
+                        if let Some(step) = waiting(pins, &**port, false).await.unwrap().pop() {
                             return step;
                         }
                         wait(200).await;
@@ -425,7 +440,7 @@ fn sleep_with_the_real_platform() {
     use crate::computer_executor::sleep::Power;
     let folder = std::path::PathBuf::from(std::env::var("BRAAVO_WHOLE_PATH").expect("the folder with given.json"));
     let given: Value = serde_json::from_slice(&fs::read(folder.join("given.json")).unwrap()).unwrap();
-    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default(), captured: Default::default() });
+    let port = Arc::new(Platform { http: reqwest::Client::new(), given, shown: Default::default(), captured: Default::default(), eyes: Default::default() });
     assert!(port.text("url").starts_with("http://127.0.0.1:"), "only a server of a test on this computer");
     let owner = Owner { api: port.text("url"), tenant_id: port.text("tenantId"), user_id: port.text("userId") };
     // Never used: no work is released to a computer that sleeps.
@@ -433,7 +448,7 @@ fn sleep_with_the_real_platform() {
     let pins = [key.pin()];
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let (executor, store, power) = (ExecutorState::default(), Store::default(), Power::default());
-        let step = waiting(&pins, &*port).await.unwrap().pop().expect("the step is offered");
+        let step = waiting(&pins, &*port, false).await.unwrap().pop().expect("the step is offered");
         let mut row = serde_json::to_value(&step).unwrap();
         row.as_object_mut().unwrap().remove("task");
         let want = Wanted { chosen: serde_json::from_value(row).unwrap(), since: executor.now() };

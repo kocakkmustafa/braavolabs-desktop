@@ -91,7 +91,7 @@ describe("the native port", () => {
   it("says why nothing was released, and only for a text native really has", async () => {
     // The production part of every native file that can refuse a step.
     const dir = new URL("../../src-tauri/src/", import.meta.url);
-    const files = ["computer_dispatch.rs", "computer_executor.rs", "computer_review.rs", "api_proxy/owner/enroll.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
+    const files = ["computer_dispatch.rs", "computer_executor.rs", "computer_review.rs", "api_proxy/owner/enroll.rs", "computer_look/app.rs", ...readdirSync(new URL("computer_executor/", dir)).filter((f) => f.endsWith(".rs") && f !== "tests.rs").map((f) => `computer_executor/${f}`)];
     const native = files.map((f) => readFileSync(new URL(f, dir), "utf8").split(/#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod /)[0]).join("\n");
     for (const [words, why] of REFUSALS) {
       expect(native, words).toContain(`"${words}"`);
@@ -165,6 +165,24 @@ describe("the native port", () => {
       expect(f.refused.mock.calls).toEqual([["expired"]]);
       expect(f.names.at(-1)).toBe("computer_executor_stop");
       expect(vi.getTimerCount()).toBe(0);
+    });
+    it("only the user's Stop ends a yes to an agent's looks", async () => {
+      vi.useFakeTimers();
+      const calls: unknown[][] = [];
+      const invoke = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "computer_executor_stop") { calls.push(args ? [args] : []); return undefined; }
+        return cmd === "computer_executor_look" ? { app: STEP.app, x: 3, y: 4 } : [];
+      };
+      const over = nativeDispatchPort(invoke).look("ctl", look, signal().signal);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await over).toBeNull();
+      expect(calls).toEqual([[{ onlyStep: true }]]);
+      const active = new AbortController();
+      const stopped = nativeDispatchPort(invoke).look("ctl", look, active.signal);
+      await vi.advanceTimersByTimeAsync(1_500);
+      active.abort();
+      expect(await stopped).toBeNull();
+      expect(calls.slice(1)).toEqual([[]]);
     });
     it("a no on the phone ends the wait at once", async () => {
       vi.useFakeTimers();
