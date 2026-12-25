@@ -62,13 +62,13 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
         "field_unnamed" => Some(["The app gives this field no name.", "Uygulama bu alana bir ad vermiyor.", "La app no da nombre a este campo.", "O app não dá nome a este campo.", "Die App gibt diesem Feld keinen Namen.", "L’app ne donne pas de nom à ce champ.", "アプリはこの入力欄の名前を示していません。", "لا يعطي التطبيق اسمًا لهذا الحقل.", "L’app non dà un nome a questo campo.", "앱이 이 입력란의 이름을 알려 주지 않습니다.", "Aplikasi tidak memberi nama kolom ini.", "Aplikacja nie podaje nazwy tego pola.", "ऐप इस फ़ील्ड का नाम नहीं बताता।", "应用没有给出此输入框的名称。"]),
         "Window" => Some(["Window", "Pencere", "Ventana", "Janela", "Fenster", "Fenêtre", "ウインドウ", "النافذة", "Finestra", "창", "Jendela", "Okno", "विंडो", "窗口"]),
         "Field" => Some(["Field", "Alan", "Campo", "Campo", "Feld", "Champ", "入力欄", "الحقل", "Campo", "입력란", "Kolom", "Pole", "फ़ील्ड", "输入框"]),
-        _ => None,
+        _ => crate::computer_look::words::of(key),
     };
     translations.map(|values| values[index(locale)]).unwrap_or(key)
 }
 pub fn body(locale: &str, enforced: &str) -> String {
     enforced.lines().map(|line| {
-        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "external_step", "window_unnamed", "field_unnamed", "site_permission", "site_once", "site_task", "site_always", "site_session", "site_signin"].into_iter().find(|key| line == message("en", key)) {
+        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "external_step", "window_unnamed", "field_unnamed", "site_permission", "site_once", "site_task", "site_always", "site_session", "site_signin", "look_start", "look_any_window", "look_limits"].into_iter().find(|key| line == message("en", key)) {
             return message(locale, key).to_string();
         }
         if let Some((label, value)) = line.split_once(": ") {
@@ -101,7 +101,7 @@ pub fn body(locale: &str, enforced: &str) -> String {
         }
     }
     #[test] fn a_place_without_a_name_is_said_in_every_locale() {
-        for key in ["window_unnamed", "field_unnamed"] {
+        for key in ["window_unnamed", "field_unnamed", "look_start", "look_any_window", "look_limits"] {
             let all: std::collections::HashSet<_> = LOCALES.iter().map(|locale| body(locale, message("en", key))).collect();
             assert_eq!(all.len(), LOCALES.len());
             assert!(!all.contains(key));

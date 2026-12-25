@@ -142,6 +142,8 @@ export function createTrialScreen(deps: TrialDeps) {
     element: root,
     refresh: () => read().catch(() => undefined),
     available: () => !!state?.available,
+    /** BIL-02: native started an app for a step of an agent, not for the button here. */
+    opened: () => { reads = 0; return read().catch(schedule).then(() => { if (!disposed) deps.after(); }); },
     /** The control session changed. */
     update: () => { if (state && !disposed) render(); },
     dispose: () => { disposed = true; clearTimeout(timer); },
