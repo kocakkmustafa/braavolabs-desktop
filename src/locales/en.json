@@ -791,6 +791,8 @@
   "inbox.outside.effect": "Nothing happens here. The program reads your answer and goes on by itself.",
   "inbox.outside.missing": "It did not arrive here who asks or what. So it cannot be approved here. You can still reject it.",
   "inbox.outside.onlyNo": "This can only be rejected now. The program is no longer connected, requests from outside are switched off, or work is stopped.",
+  "inbox.takenBack": "The program took this request back. Nobody decided it.",
+  "inbox.notWaiting": "The run is not waiting for an answer right now, for example because it is paused. Nothing was decided; the request still waits.",
   "inbox.unknownKind": "This app does not know this kind of approval, so it cannot be approved here. You can still reject it.",
   "inbox.answer": "Your answer to the agent (required)",
   "inbox.answerNeeded": "Write an answer first; nothing was sent.",

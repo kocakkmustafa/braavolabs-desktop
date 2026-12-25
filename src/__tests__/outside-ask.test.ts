@@ -28,12 +28,12 @@ class El {
 const res = (status: number, body: unknown) => ({ status, ok: status < 300, statusText: String(status), headers: { get: () => null }, json: async () => body });
 const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
 
-async function inbox(approvals: unknown[], o: { t?: typeof en; runs?: unknown[]; refuse?: string } = {}) {
+async function inbox(approvals: unknown[], o: { t?: typeof en; runs?: unknown[]; refuse?: string; code?: string } = {}) {
   const t = o.t ?? en, host = new El("div"), posts: Array<{ url: string; body: unknown }> = [], notices: string[] = [];
   vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
   vi.stubGlobal("Notification", class { static permission = "granted"; constructor(title: string, n: { body: string }) { notices.push(`${title}\n${n.body}`); } });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
-    if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return o.refuse ? res(409, { error: o.refuse }) : res(200, {}); }
+    if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return o.refuse ? res(409, { error: o.refuse, ...(o.code ? { code: o.code } : {}) }) : res(200, {}); }
     return res(200, url.includes("/runs") ? { runs: url.includes("bucket=needs_approval") ? o.runs ?? [] : [], nextCursor: null } : approvals);
   }));
   mountInbox(host as any, cfg(), t).open();
@@ -73,6 +73,9 @@ describe("the card of an outside ask", () => {
       expect(done.texts()).toContain(`${t("inbox.outside.title")}: ⁨Orders⁩`);
     }
   });
+  it("what stands beside a finished job is said in every language, too", () => {
+    for (const locale of LOCALES) if (locale !== "en") for (const key of ["inbox.evidence", "inbox.unverified", "inbox.unchecked"]) expect(makeT(locale)(key), `${locale} ${key}`).not.toBe(en(key));
+  });
   it("its words stand there whole: no part of them has to be scrolled to", async () => {
     const ui = await inbox([ask()]);
     expect(ui.all().find(e => e.tag === "blockquote")!.style.cssText).not.toMatch(/height|overflow:/);
@@ -103,8 +106,85 @@ describe("the card of an outside ask", () => {
       expect(ui.posts).toHaveLength(2);
     } finally { clock.mockRestore(); }
   });
+  it("the first ask that arrives in an open list, too: what stood in its place is pushed down", async () => {
+    const rows: unknown[] = [];
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    let tick = () => {};
+    vi.stubGlobal("setInterval", (run: () => void) => { tick = run; return 1; });
+    try {
+      const ui = await inbox(rows);
+      const press = async () => { await (ui.button("inbox.approve")!.handlers.get("click") as (e: object) => unknown)({ detail: 1 }); await flush(); };
+      now += 60_000;
+      rows.push(ask());
+      tick(); await flush();
+      now += 300;
+      await press();
+      expect(ui.posts).toEqual([]);
+      now += 1000;
+      await press();
+      expect(ui.posts).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+  it("a line that grows above the buttons moves them as well: no press right after it", async () => {
+    let grow = () => {};
+    const seen: unknown[] = [], off = vi.fn();
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { grow = run; } observe(e: unknown) { seen.push(e); } disconnect = off; });
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const ui = await inbox([ask()]);
+      const press = async () => { await (ui.button("inbox.approve")!.handlers.get("click") as (e: object) => unknown)({ detail: 1 }); await flush(); };
+      expect(seen).toContain(ui.all().find(e => e.attrs.role === "status"));
+      now += 60_000;
+      grow();
+      now += 300;
+      await press();
+      expect(ui.posts).toEqual([]);
+      now += 1000;
+      await press();
+      expect(ui.posts).toHaveLength(1);
+      disposeActiveInbox();
+      expect(off).toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+  it.each(LOCALES)("%s: an ask its program took back is told as that, a yes on a paused run as still open", async locale => {
+    const t = makeT(locale), back = await inbox([ask()], { t, refuse: "Approval already decided", code: "APPROVAL_TAKEN_BACK" });
+    await back.press("inbox.reject");
+    expect(back.texts()).toContain(t("inbox.takenBack"));
+    expect(back.texts()).not.toContain(t("inbox.already"));
+    const paused = await inbox([ask({ type: "SPEND", outsideAsk: undefined, description: "Send mail" })], { t, refuse: "Run cannot be resumed from its current state" });
+    await paused.press("inbox.approve");
+    expect(paused.texts()).toContain(t("inbox.notWaiting"));
+    expect(paused.button("inbox.approve")!.disabled).toBe(false);
+    if (locale !== "en") for (const key of ["inbox.takenBack", "inbox.notWaiting"]) expect(t(key)).not.toBe(en(key));
+  });
+  it("a rejection after a yes that met a taken-back ask says the same, and sends nothing more", async () => {
+    const ui = await inbox([ask()], { refuse: "Approval already decided", code: "APPROVAL_TAKEN_BACK" });
+    const yes = ui.press("inbox.approve"), no = ui.press("inbox.reject");
+    await yes; await no; await flush();
+    expect(ui.texts()).toContain(en("inbox.takenBack"));
+    expect(ui.texts()).not.toContain(en("inbox.already"));
+    expect(ui.posts).toHaveLength(1);
+  });
+  it.each([["Approval expired", "inbox.gone"], ["Approval was closed by the system (the run was stopped or the approval expired)", "inbox.gone"],
+    ["Approval already decided", "inbox.already"], ["Fresh n8n approval required", "inbox.error"]] as const)("a refused rejection says who ended it, or that it is still open (%s)", async (refuse, key) => {
+    const ui = await inbox([ask({ type: "SPEND", outsideAsk: undefined, description: "Send mail" })], { refuse });
+    for (let i = 0; i < 2; i++) {
+      await ui.press("inbox.reject");
+      expect(ui.texts()).toContain(en(key));
+      if (key !== "inbox.already") expect(ui.texts()).not.toContain(en("inbox.already"));
+    }
+    expect(ui.posts).toHaveLength(key === "inbox.error" ? 2 : 1); // still open: it can be sent again
+  });
+  it("a run that changed while the decision was written: nobody decided it, by the code of the answer", async () => {
+    const ui = await inbox([ask()], { refuse: "Run state changed concurrently; retry", code: "RUN_NOT_READY" });
+    await ui.press("inbox.reject");
+    expect(ui.texts()).toContain(en("inbox.notWaiting"));
+    expect(ui.button("inbox.reject")!.disabled).toBe(false);
+  });
   it("a yes that is refused while the ask still waits is not told as decided", async () => {
-    for (const [refuse, key] of [["Run is not waiting for this approval", "inbox.error"], ["Approval already decided", "inbox.already"]] as const) {
+    for (const [refuse, key] of [["The ask is not what was asked", "inbox.error"], ["Run is not waiting for this approval", "inbox.notWaiting"], ["Approval already decided", "inbox.already"]] as const) {
       const ui = await inbox([ask()], { refuse });
       await ui.press("inbox.approve");
       expect(ui.texts()).toContain(en(key));

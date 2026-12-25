@@ -85,10 +85,11 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     const button = document.createElement("button");
     button.textContent = t("inbox.runSpend");
     const detail = document.createElement("div");
-    detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr";
+    detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
     detail.setAttribute("role", "status");
     button.addEventListener("click", async () => {
       detail.textContent = "";
+      detail.style.direction = "ltr"; // names, numbers and arrows; a sentence of ours follows the page
       if (disposed || !isCurrentSession(cfg, owner) || !cfg.token || !id || id === "." || id === "..") return;
       button.disabled = true;
       const read = readers.get(id) ?? runSpend(id);
@@ -101,6 +102,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         });
         if (!disposed && isCurrentSession(cfg, owner)) { text = read(data); if (text !== null) extras = runReceiptExtras(id, data, t); }
       } catch { /* No fallback to estimated run or step costs. */ }
+      if (text === null) detail.style.direction = "";
       if (!disposed && isCurrentSession(cfg, owner)) detail.textContent = [text ?? t("receipt.failed"), extras].filter(Boolean).join("\n");
       button.disabled = false;
     });
@@ -146,6 +148,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   let questionCards: string[] = [];
   let drawn: string[] = []; // what stands above and between the buttons, in order
   let movedAt = -Infinity;
+  // A message, a cost or a proof that arrives late moves the buttons as well, without a new list.
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { movedAt = performance.now(); });
+  for (const part of [head, msg, chatHost, body, ...(playbooks ? [playbooks.root] : [])]) sizes?.observe(part);
   function wordsField(key: "inbox.stopReason" | "inbox.answer", max: number) {
     const field = document.createElement("input");
     field.type = "text";
@@ -207,7 +212,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     agePlaces(asked);
     // Under the pointer another card may stand now: a press that was meant for the one before must not decide it.
     const places = [...[...buckets.working, ...buckets.needs_approval].map(r => r.id), ...pending.map(approvalFingerprint)];
-    if (drawn.some((place, i) => places[i] !== place)) movedAt = performance.now();
+    if (places.length > drawn.length || drawn.some((place, i) => places[i] !== place)) movedAt = performance.now(); // a first card pushes down what stood in its place
     drawn = places;
     body.replaceChildren(); // only the body is redrawn; Close + message line survive
     const nextReasons: typeof reasonRows = new Map();
@@ -271,6 +276,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       if (b === "needs_approval") {
         for (const a of pending) {
           const row = document.createElement("div");
+          row.style.cssText = "margin-block:0 20px"; // the buttons of one card do not touch the next card
           const label = document.createElement("span");
           label.textContent = questionOf(a, t);
           label.tabIndex = -1;
@@ -320,7 +326,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
               if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
-              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "rulesUnread");
+              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "notWaiting" || o.reason === "rulesUnread");
               if (again) {
                 btn.disabled = false;
                 if (keyboard && !kept()) decisions.get(JSON.stringify([card, d]))?.focus(); // perhaps drawn again meanwhile
@@ -410,6 +416,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       adviceRows.clear();
       reasonRows.clear();
       clearTimeout(placeTimer);
+      sizes?.disconnect();
       if (timer) clearInterval(timer);
       timer = undefined;
       panel.remove();

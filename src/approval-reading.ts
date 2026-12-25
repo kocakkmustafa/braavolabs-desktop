@@ -82,6 +82,15 @@ const SETTLED = new Set([
   "approval already decided", "approval was just decided by another admin", "approval expired",
   "approval was closed by the system (the run was stopped or the approval expired)",
 ]);
+/** Server answers (409) while its run does not wait, for example because it is paused. Rolled back: the approval is still open. */
+const NOT_WAITING = new Set([
+  "run is not waiting for this approval", "the run is not waiting for this yet; try again",
+  "run cannot be resumed from its current state", "wait for tool checkpoints and resume explicitly",
+]);
+/** RUN_NOT_READY is the code of the same, also for a run that changed while the decision was written. */
+export const notWaiting = (message: string, code?: unknown): boolean => code === "RUN_NOT_READY" || NOT_WAITING.has(message.trim().toLowerCase());
+/** Over, but nobody decided it: it expired or the system closed it. */
+export const noLongerWaits = (message: string): boolean => /^approval (expired$|was closed by the system)/i.test(message.trim());
 /** Server answers (409) after which the approval no longer waits. */
 export const settledElsewhere = (message: string): boolean => SETTLED.has(message.trim().toLowerCase());
 export const onlyRefusable = (message: string): boolean => ONLY_NO.has(message.trim().toLowerCase());
