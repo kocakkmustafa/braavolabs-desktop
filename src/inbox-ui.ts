@@ -111,8 +111,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   }
 
   // ONY-07: read only on request; never enables, blocks or sends a decision. Kept across polls while the same card is shown.
-  let adviceRows = new Map<string, { control: HTMLElement; off(): void; forget(): void }>();
-  let adviceOff = false; // the server offers none (404): no button until the inbox is opened again
+  let adviceRows = new Map<string, { control: HTMLElement; forget(): void }>();
   function adviceControl(id: string) {
     const control = document.createElement("div");
     const button = document.createElement("button");
@@ -132,17 +131,15 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
         // The time of the reading stands first: the numbers move on while the card waits.
         if (advice) text = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" }).format(new Date()) + " · " + approvalAdviceText(advice, t);
       } catch (error) { // Off, gone, forbidden or offline: no advice; the decision buttons stay as they are.
-        if (error instanceof ApiError && error.status === 404 && !disposed && isCurrentSession(cfg, owner)) {
-          adviceOff = true;
-          for (const shown of adviceRows.values()) shown.off();
-        }
+        // The server offers none for this card (404): the button goes until the inbox is opened again.
+        if (error instanceof ApiError && error.status === 404) button.remove();
       }
       if (disposed || mine !== reading) return;
       detail.textContent = isCurrentSession(cfg, owner) ? text : "";
       button.disabled = false;
     });
     control.append(button, detail);
-    return { control, off() { button.remove(); }, forget() { reading += 1; detail.textContent = ""; button.disabled = false; } };
+    return { control, forget() { reading += 1; detail.textContent = ""; button.disabled = false; } };
   }
 
   // OTO-03: a stop needs written words. The field outlives the redraws of the poll for as long as the question waits.
@@ -346,7 +343,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             });
             row.append(btn);
           }
-          if (!isOutside(a) && !adviceOff) { // no call of ours follows an outside ask, so there is nothing to read about one
+          if (!isOutside(a)) { // no call of ours follows an outside ask, so there is nothing to read about one
             const advice = adviceRows.get(card) ?? adviceControl(a.id);
             nextAdvice.set(card, advice);
             row.append(advice.control);
@@ -408,7 +405,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       void playbooks?.probe();
       if (chatOnly) return void pickRun();
       msg.textContent = "";
-      adviceOff = false;
+      adviceRows.clear();
       void refresh();
       timer ??= setInterval(() => { if (panel.style.display !== "none") void refresh(); }, POLL_MS);
     },

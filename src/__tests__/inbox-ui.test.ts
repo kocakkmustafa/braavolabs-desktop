@@ -206,10 +206,10 @@ describe("advice on a waiting approval (ONY-07)", () => {
       expect(panel.button("Check before deciding").disabled).toBe(false);
       expect(panel.button("Approve").disabled).toBe(false);
     });
-  it("takes the question away when the server offers no advice, and leaves the decision open", async () => {
+  it("takes the question off the card when the server offers no advice for it, and leaves the decision open", async () => {
     vi.useFakeTimers();
     const host = stubDom(); net(404, { error: "x" });
-    mountInbox(host as any, cfg(), t).open(); await vi.advanceTimersByTimeAsync(0);
+    const inbox = mountInbox(host as any, cfg(), t); inbox.open(); await vi.advanceTimersByTimeAsync(0);
     const panel = host.children[0];
     const asks = () => panel.all().filter(e => e.textContent === "Check before deciding").length;
     panel.button("Check before deciding").handlers.get("click")!(); await vi.advanceTimersByTimeAsync(0);
@@ -218,6 +218,8 @@ describe("advice on a waiting approval (ONY-07)", () => {
     expect(panel.button("Approve").disabled).toBe(false);
     await vi.advanceTimersByTimeAsync(30_000); // a poll draws the card again
     expect(asks()).toBe(0);
+    inbox.open(); await vi.advanceTimersByTimeAsync(0);
+    expect(asks()).toBe(1);
   });
   it("a failed decision also takes the readings off the screen, a running one included; a new one can be asked", async () => {
     const host = stubDom(); let release: (() => void) | undefined; let hold = false;
