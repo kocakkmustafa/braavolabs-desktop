@@ -1,6 +1,7 @@
 import { withinRequestBudget, boundedJson } from "./request-budget";
 import { redactSummary } from "./governance";
 import { modelQuestion, type ModelQuestion } from "./model-text";
+import { isRetiredModel, refusesTheModel } from "./retired-models";
 /**
  * Lane-A direct — single-shot BYOK completions straight to a provider's API,
  * bypassing the Braavolabs server entirely. A VERBATIM port of the CLI's
@@ -35,18 +36,21 @@ export function isDirectProvider(p: string): p is DirectProvider {
  */
 export const DIRECT_DEFAULT_MODEL: Record<DirectProvider, string> = {
   anthropic: "claude-sonnet-5-5",
-  openai: "gpt-4o-mini",
+  openai: "gpt-6-luna",
   groq: "llama-3.1-8b-instant",
 };
 
 export class DirectApiError extends Error {
   status: number;
   provider: DirectProvider;
-  constructor(provider: DirectProvider, status: number, message: string) {
+  /** The provider refused a model that it no longer offers: this is its name. */
+  retiredModel?: string;
+  constructor(provider: DirectProvider, status: number, message: string, retiredModel?: string) {
     super(message);
     this.name = "DirectApiError";
     this.status = status;
     this.provider = provider;
+    if (retiredModel) this.retiredModel = retiredModel;
   }
 }
 
@@ -97,6 +101,8 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
     body: (model, { messages }, maxOutputTokens) => ({
       model,
       ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
+      // GPT-6 thinks when nothing is said, and the output limit includes the thinking: an answer could end empty.
+      ...(/^gpt-6-(sol|luna)$/.test(model) ? { reasoning_effort: "none" } : {}),
       messages,
     }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
@@ -161,7 +167,9 @@ export async function directChat(
       });
       signal.throwIfAborted();
       if (!res.ok) {
-        throw new DirectApiError(provider, res.status, safe(json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`));
+        const reason = String(json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`);
+        const gone = isRetiredModel(provider, model) && refusesTheModel(res.status, reason);
+        throw new DirectApiError(provider, res.status, safe(reason), gone ? model : undefined);
       }
       const usage = o.maxOutputTokens ? usageOf(json) : undefined;
       return { content: sent.restore(maskExactKey(spec.parse(json))), model, provider, ...(usage ? { usage } : {}),

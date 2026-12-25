@@ -1527,6 +1527,7 @@
   "spendHold.unpriced": "Sunucu bu çağrının en çok ne tutacağını hesaplayamıyor. Çağrı gönderilmedi.",
   "spendHold.waiting": "Bir yönetici önceki bir çağrının maliyetini girene kadar ücretli çağrılar bekler. Bu çağrı gönderilmedi.",
   "spendHold.quota": "Çok fazla çağrı için yer ayrılmış. Bu çağrı gönderilmedi. Daha sonra yeniden deneyin.",
+  "direct.modelRetired": "“{model}” modeli artık sağlayıcısı tarafından sunulmuyor. Başka bir model seç.",
   "spendHold.unclear": "Sunucu bu çağrının bütçesini onaylamadı. Çağrı gönderilmedi.",
   "playbook.title": "Hazır işler",
   "playbook.note": "Onaylanmış bir çalıştırmadan kaydedilen işler. Her başlatma o çalıştırmanın sınırları içinde kalır.",

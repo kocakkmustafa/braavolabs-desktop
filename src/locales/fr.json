@@ -1527,6 +1527,7 @@
   "spendHold.unpriced": "Le serveur ne peut pas calculer ce que cet appel peut coûter. Il n’a pas été envoyé.",
   "spendHold.waiting": "Les appels payants attendent qu’un administrateur saisisse le coût d’un appel précédent. Cet appel n’a pas été envoyé.",
   "spendHold.quota": "Trop d’appels sont réservés. Cet appel n’a pas été envoyé. Réessayez plus tard.",
+  "direct.modelRetired": "Le modèle « {model} » n’est plus proposé par son fournisseur. Choisissez un autre modèle.",
   "spendHold.unclear": "Le serveur n’a pas confirmé le budget de cet appel. Il n’a pas été envoyé.",
   "playbook.title": "Tâches enregistrées",
   "playbook.note": "Tâches enregistrées à partir d’une exécution approuvée. Chaque lancement reste dans les limites de cette exécution.",

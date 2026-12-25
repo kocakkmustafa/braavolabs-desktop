@@ -1527,6 +1527,7 @@
   "spendHold.unpriced": "El servidor no puede calcular cuánto puede costar esta llamada. No se envió.",
   "spendHold.waiting": "Las llamadas pagas esperan hasta que un administrador ingrese el costo de una llamada anterior. Esta llamada no se envió.",
   "spendHold.quota": "Hay demasiadas llamadas reservadas. Esta llamada no se envió. Inténtalo más tarde.",
+  "direct.modelRetired": "El proveedor ya no ofrece el modelo “{model}”. Elige otro modelo.",
   "spendHold.unclear": "El servidor no confirmó el presupuesto para esta llamada. No se envió.",
   "playbook.title": "Trabajos guardados",
   "playbook.note": "Trabajos guardados desde una ejecución aprobada. Cada inicio respeta los límites de esa ejecución.",

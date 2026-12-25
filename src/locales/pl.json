@@ -1552,6 +1552,7 @@
   "spendHold.unpriced": "Serwer nie może obliczyć, ile może kosztować to wywołanie. Nie zostało wysłane.",
   "spendHold.waiting": "Płatne wywołania czekają, aż administrator wpisze koszt wcześniejszego wywołania. To wywołanie nie zostało wysłane.",
   "spendHold.quota": "Zarezerwowano zbyt wiele wywołań. To wywołanie nie zostało wysłane. Spróbuj później.",
+  "direct.modelRetired": "Model „{model}” nie jest już oferowany przez dostawcę. Wybierz inny model.",
   "spendHold.unclear": "Serwer nie potwierdził budżetu dla tego wywołania. Nie zostało wysłane.",
   "playbook.title": "Zapisane zadania",
   "playbook.note": "Zadania zapisane z zatwierdzonego uruchomienia. Każdy start mieści się w limitach tego uruchomienia.",

@@ -1552,6 +1552,7 @@
   "spendHold.unpriced": "Il server non riesce a calcolare quanto può costare questa chiamata. Non è stata inviata.",
   "spendHold.waiting": "Le chiamate a pagamento attendono che un amministratore inserisca il costo di una chiamata precedente. Questa chiamata non è stata inviata.",
   "spendHold.quota": "Troppe chiamate sono prenotate. Questa chiamata non è stata inviata. Riprova più tardi.",
+  "direct.modelRetired": "Il modello “{model}” non è più offerto dal suo fornitore. Scegli un altro modello.",
   "spendHold.unclear": "Il server non ha confermato il budget per questa chiamata. Non è stata inviata.",
   "playbook.title": "Lavori salvati",
   "playbook.note": "Lavori salvati da un’esecuzione approvata. Ogni avvio resta nei limiti di quell’esecuzione.",
