@@ -45,6 +45,7 @@ function platform(rules: () => Response, o: { card?: object; decide?: () => Resp
   const sent: string[] = [];
   let reads = 0;
   const fetchImpl = vi.fn(async (url: string, init: { method: string; body?: string }) => {
+    if (url.endsWith("/open")) return answer({ error: "Not found" }, 404); // an older platform
     if (init.method === "POST") { sent.push(JSON.parse(init.body!).decision); return o.decide?.() ?? answer({}); }
     if (url.endsWith("/ordered")) { reads++; expect(url).toBe("https://braavolabs.com/api/v1/approvals/ap1/ordered"); return rules(); }
     if (url.includes("/runs")) return answer({ runs: [], nextCursor: null });
@@ -186,7 +187,7 @@ describe("EK2-03 the inbox under ordered rules", () => {
     const usual = p.fetchImpl.getMockImplementation()!;
     p.fetchImpl.mockImplementation(async (url, init) => {
       const out = await usual(url, init);
-      if (init.method === "POST") await gate;
+      if (url.endsWith("/decide")) await gate;
       return out;
     });
     const d = createDecider({ cfg: cfg(), fetchImpl: p.fetchImpl, isOnline: () => true });
@@ -205,12 +206,12 @@ describe("EK2-03 the inbox under ordered rules", () => {
       const { method, path } = args.req;
       asked.push(`${method} ${path}`);
       const body = path.endsWith("/ordered") ? current : path.startsWith("/approvals?") ? [A] : {};
-      return { status: 200, statusText: "OK", body: JSON.stringify(body),
+      return { status: path.endsWith("/open") ? 404 : 200, statusText: "OK", body: JSON.stringify(body),
         headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" } };
     }) } });
     const d = createDecider({ cfg: cfg(), isOnline: () => true });
     expect(await d.decide(A, "APPROVED")).toEqual({ ok: true, decision: "APPROVED" });
-    expect(asked).toEqual(["GET /approvals?limit=100", "GET /approvals/ap1/ordered", "GET /approvals/ap1/ordered", "POST /approvals/ap1/decide"]);
+    expect(asked).toEqual(["GET /approvals?limit=100", "GET /approvals/ap1/ordered", "GET /approvals/ap1/ordered", "POST /approvals/ap1/open", "POST /approvals/ap1/decide"]);
   });
 
   it("a lost connection while the rules are read is offline, not a refusal", async () => {

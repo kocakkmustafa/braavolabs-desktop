@@ -31,6 +31,7 @@ function stubNet(approvals: unknown[], opts: { decide?: number; fail?: boolean }
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
     calls.push(`${init.method} ${url}`);
     if (opts.fail) throw new TypeError("fetch failed");
+    if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
     if (init.method === "POST") return res(opts.decide ?? 200, opts.decide && opts.decide >= 300 ? { error: "x" } : {});
     if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
     return res(200, approvals);
@@ -49,6 +50,7 @@ describe("inbox panel", () => {
     const sent: unknown[] = [];
     let shown: object = S;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
       if (init.method === "POST") { sent.push(JSON.parse(init.body)); return res(200, {}); }
       return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : [shown]);
     }));
@@ -84,6 +86,7 @@ describe("inbox panel", () => {
     let left: unknown[] = [A, { ...A, id: "a2", description: "Pay the bill" }];
     let refuse = false;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
       if (init.method === "POST") { if (refuse) throw new TypeError("offline"); left = left.slice(1); return res(200, {}); }
       return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : left);
     }));
@@ -177,6 +180,7 @@ describe("advice on a waiting approval (ONY-07)", () => {
       calls.push(`${init.method} ${new URL(url).pathname}`);
       if (url.includes("/advice")) return res(status, answer);
       if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+      if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
       return init.method === "POST" ? res(200, {}) : res(200, [A]);
     }));
     return calls;
@@ -194,7 +198,7 @@ describe("advice on a waiting approval (ONY-07)", () => {
     expect(calls.some(c => c.startsWith("POST"))).toBe(false);
     expect(panel.button("Approve").disabled).toBe(false);
     panel.button("Approve").handlers.get("click")!(); await flush();
-    expect(calls.filter(c => c.startsWith("POST"))).toEqual(["POST /api/v1/approvals/a1/decide"]);
+    expect(calls.filter(c => c.startsWith("POST"))).toEqual(["POST /api/v1/approvals/a1/open", "POST /api/v1/approvals/a1/decide"]);
   });
   it.each([[409, { error: "x" }], [403, { error: "x" }], [200, { ...body, approvalId: "a2" }], [200, {}]])(
     "says there is none on %i and leaves the decision open", async (status, answer) => {

@@ -365,11 +365,12 @@ export async function listRuns(
  */
 export async function listApprovals(
   cfg: Config,
-  q: { groupBy?: "run"; cursor?: string; limit?: number } = {},
+  q: { groupBy?: "run"; cursor?: string; limit?: number; status?: "REJECTED" } = {},
   o: JobsOpts = {},
 ): Promise<{ groups: any[]; items: any[]; nextCursor: string | null }> {
   const qs = new URLSearchParams();
   if (q.groupBy) qs.set("groupBy", q.groupBy);
+  if (q.status) qs.set("status", q.status);
   if (q.cursor) qs.set("cursor", q.cursor);
   if (q.limit !== undefined) qs.set("limit", String(q.limit));
   const query = qs.toString();
@@ -390,10 +391,15 @@ export async function listApprovals(
 export async function decideApproval(
   cfg: Config,
   id: string,
-  body: { decision: "APPROVED" | "REJECTED"; reason?: string; note?: string },
+  body: { decision: "APPROVED" | "REJECTED"; reason?: string; note?: string; window?: string },
   o: JobsOpts = {},
 ): Promise<any> {
   return apiFetch(`/approvals/${encodeURIComponent(id)}/decide`, { cfg, method: "POST", body, ...o });
+}
+
+/** POST /approvals/:id/open (OTO-02): how the card stands now, and a short window for a yes. Decides nothing; 404 where the platform has no such step. */
+export async function openApproval(cfg: Config, id: string, shown: string | undefined, o: JobsOpts = {}): Promise<unknown> {
+  return apiFetch(`/approvals/${encodeURIComponent(id)}/open`, { cfg, method: "POST", body: shown ? { shown } : {}, ...o });
 }
 
 /** GET /approvals/:id/advice (ONY-07) — information about a waiting approval; 404 while the platform does not offer it. */

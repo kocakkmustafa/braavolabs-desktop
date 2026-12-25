@@ -42,6 +42,7 @@ async function inbox(approvals: unknown[], runs: unknown[] = []) {
   vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
   const host = new El("div"), posts: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+    if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
     if (init.method === "POST") { posts.push(JSON.parse(init.body)); return res(200, {}); }
     return res(200, url.includes("/runs") ? { runs: url.includes("bucket=working") ? runs : [], nextCursor: null } : approvals);
   }));
@@ -103,8 +104,9 @@ describe("the inbox", () => {
   });
   it("a refused yes leaves the no possible", async () => {
     const posts: string[] = [];
-    const fetchImpl = vi.fn(async (_url: string, init: any) => {
+    const fetchImpl = vi.fn(async (url: string, init: any) => {
       if (init.method !== "POST") return res(200, [row()]);
+      if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
       posts.push(JSON.parse(init.body).decision);
       return posts.length === 1 ? res(409, { error: "not ready" }) : res(200, {});
     });

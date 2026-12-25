@@ -3,7 +3,9 @@
  * there): nobody approves content of which only the beginning is here, and an input value that the server keeps to itself is
  * named, never shown. Rejecting is always possible.
  */
+import { waitingLines } from "./approval-open";
 import { isolated } from "./bidi";
+import { getLocale } from "./i18n";
 import type { PlatformApproval } from "./inbox";
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -117,6 +119,9 @@ export function escapeTexts(a: PlatformApproval): { target: string | null; agent
 
 /** The lines below the question, as plain text. */
 export function readingLines(a: PlatformApproval, t: Say, usd: (n: number) => string): string[] {
+  return [...waitingLines(a, t, getLocale()), ...contentLines(a, t, usd)];
+}
+function contentLines(a: PlatformApproval, t: Say, usd: (n: number) => string): string[] {
   if (isOutside(a)) {
     const ask = outsideAsk(a);
     // The words come last, below the label that says whose they are: nothing of ours follows them.

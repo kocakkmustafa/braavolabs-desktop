@@ -19,10 +19,14 @@
  *  (d) Behind a flag, default OFF.
  *  (e) EK2-03, own flag, default OFF: before a connector card is approved, the platform's ordered rules for it are read. A rule
  *      that forbids the call, or one that cannot be read, sends no approval. Rejecting is always possible.
+ *  (f) OTO-02: an approval waits until a person decides. The platform opens the card before a yes and gives a short window for it
+ *      (`approval-open.ts`). The window lives in one press: it is not kept, and no yes is ever sent again by itself. A platform
+ *      without this step answers 404 and everything goes as in (a).
  */
 
 import { isWebhookTrigger, n8nReview, needsStopReason } from "./external-automation";
-import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns } from "./client";
+import { captureSession, isCurrentSession, ApiError, decideApproval, listApprovals, listRuns, openApproval } from "./client";
+import { blockedKey, CHANGED, goneKey, isClosed, OPEN_AGAIN, parseOpened, reading, stillOpenKey, type OpenedApproval } from "./approval-open";
 import type { Config } from "./config";
 import { governOrderedTool, isOrderedRulesEnabled, readOrderedCard } from "./ordered-verdict";
 import { contentCut, isOutside, noLongerWaits, notWaiting, onlyRefusable, settledElsewhere } from "./approval-reading";
@@ -74,6 +78,11 @@ export interface PlatformApproval {
   /** The question is longer than what the server sent. */
   descriptionCut?: unknown;
   expiresAt?: string | null;
+  createdAt?: string;
+  /** Waits until a person decides. Absent on every other card and from an older platform. */
+  openEnded?: boolean;
+  /** The value of the card as the platform showed it; goes back unchanged before a yes. */
+  shown?: string;
 }
 
 function stable(v: unknown): string {
@@ -105,7 +114,9 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "onlyNo" | "takenBack" | "notWaiting" | "error"; message?: string };
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "onlyNo" | "takenBack" | "notWaiting" | "error"; message?: string }
+  /** Nothing was sent. `say`: the sentence that tells why; the list is read again. */
+  | { ok: false; reason: "look"; say: string; message?: string };
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -159,6 +170,28 @@ async function fetchPending(id: string, d: DecideDeps, signal?: AbortSignal): Pr
   return null;
 }
 
+/** Why the platform closed a waiting card; null when it does not say. */
+async function whyGone(id: string, d: DecideDeps, signal: AbortSignal): Promise<string | null> {
+  try {
+    const { items } = await listApprovals(d.cfg, { limit: 100, status: "REJECTED" }, { fetchImpl: d.fetchImpl, save: d.save, signal });
+    const row = items.find((a: { id?: unknown }) => a?.id === id);
+    return row ? goneKey(row) : null;
+  } catch { return null; }
+}
+
+/** The card as it stands now. Null: this platform has no such step for it (older, switched off, another kind). */
+async function opened(seen: PlatformApproval, d: DecideDeps, signal: AbortSignal): Promise<OpenedApproval | null> {
+  let raw: unknown;
+  try { raw = await openApproval(d.cfg, seen.id, seen.shown, { fetchImpl: d.fetchImpl, save: d.save, signal }); }
+  catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+  const card = parseOpened(raw, seen.id);
+  if (!card) throw new ApiError(502, "Invalid approval card");
+  return card;
+}
+
 /** The platform's own refusal of an approval (EK2-03). */
 const RULES = new Map<string | undefined, "rules" | "rulesUnread">([["ORDERED_RULES_REFUSED", "rules"], ["ORDERED_RULES_BUSY", "rulesUnread"]]);
 
@@ -182,6 +215,7 @@ export function createDecider(d: DecideDeps) {
   type Running = { decision: "APPROVED" | "REJECTED"; withdrawn: boolean; outcome: Promise<DecideOutcome> };
   const inflight = new Map<string, Running>();
   const settled = new Map<string, "already" | "gone" | "takenBack">(); // and what a later decision is told
+  const onlyNo = new Map<string, string>(); // OTO-02: cards the platform takes no yes for, and why
 
   async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
     if (decision === "APPROVED" && contentCut(seen)) return { ok: false, reason: "cut" }; // nobody approves what is not here as a whole
@@ -198,14 +232,30 @@ export function createDecider(d: DecideDeps) {
       const connectorTool = decision === "APPROVED" && isOrderedRulesEnabled() && seen.metadata?.toolName?.startsWith("mcp_")
         ? seen.metadata.toolName : null;
       const session = external || connectorTool ? captureSession(d.cfg) : null;
-      const fingerprint = approvalFingerprint(seen);
+      const fingerprint = approvalFingerprint(seen), wasShown = seen.shown;
+      let window: string | null = null;
       if (decision === "APPROVED") {
         const now = await fetchPending(seen.id, d, signal);
-        if (!now || !isOpenNow(now, d.now?.() ?? Date.now())) return { ok: false, reason: "gone" };
+        if (!now || !isOpenNow(now, d.now?.() ?? Date.now())) {
+          const say = !now && seen.openEnded ? await whyGone(seen.id, d, signal) : null;
+          return say ? { ok: false, reason: "look", say } : { ok: false, reason: "gone" };
+        }
         if (approvalFingerprint(now) !== fingerprint || approvalFingerprint(seen) !== fingerprint ||
             (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
         const refused = connectorTool ? await orderedRefusal(now, connectorTool, d, signal) : null;
         if (refused) return { ok: false, reason: refused };
+        if (withdrawn()) return { ok: false, reason: "withdrawn" };
+        const card = seen.type === "INPUT" ? null : await opened(seen, d, signal);
+        if (card) {
+          if (card.blocked) {
+            onlyNo.set(seen.id, card.blocked);
+            return { ok: false, reason: "look", say: blockedKey(card.blocked) };
+          }
+          if (card.changed || seen.shown !== wasShown || (wasShown ? card.shown !== wasShown : reading(card.card) !== reading(seen)) || contentCut(card.card))
+            return { ok: false, reason: "look", say: CHANGED };
+          if (!card.window) return { ok: false, reason: "look", say: OPEN_AGAIN };
+          window = card.window;
+        }
         if (withdrawn()) return { ok: false, reason: "withdrawn" };
         if (session && !isCurrentSession(d.cfg, session)) return { ok: false, reason: "changed" };
       }
@@ -213,13 +263,16 @@ export function createDecider(d: DecideDeps) {
         d.cfg,
         seen.id,
         // The platform takes the words of a control decision as its reason, never as a note.
-        { decision, ...(controlReview ? { controlReview, ...(words ? { reason: words } : {}) } : note ? { note } : {}) },
+        { decision, ...(controlReview ? { controlReview, ...(words ? { reason: words } : {}) } : note ? { note } : {}), ...(window ? { window } : {}) },
         { fetchImpl: d.fetchImpl, save: d.save, signal },
       );
       settled.set(seen.id, "already");
       return { ok: true, decision };
     } catch (e) {
       if (e instanceof ApiError) {
+        // Still open, and nothing was sent. The next yes comes from a press, never from here.
+        const say = e.status === 409 ? stillOpenKey(e.code) : null;
+        if (say) return { ok: false, reason: "look", say, message: e.message };
         // A refused yes can leave the question open (a changed target, a job that is not ready): the no stays possible.
         if (e.status === 409 && decision === "APPROVED" && isOutside(seen) && onlyRefusable(e.message)) return { ok: false, reason: "onlyNo", message: e.message };
         if (e.status === 409 && e.code === "APPROVAL_TAKEN_BACK") { settled.set(seen.id, "takenBack"); return { ok: false, reason: "takenBack", message: e.message }; }
@@ -241,6 +294,10 @@ export function createDecider(d: DecideDeps) {
 
   const decider = {
     isSettled: (id: string) => settled.has(id),
+    /** The sentence that says why this card takes only a no; null while a yes is possible. */
+    onlyNo: (id: string): string | null => { const why = onlyNo.get(id); return why === undefined ? null : blockedKey(why); },
+    /** The inbox is opened again: what can change back is asked again. What is gone stays gone. */
+    askAgain(): void { for (const [id, why] of onlyNo) if (!isClosed(why)) onlyNo.delete(id); },
     decide(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", note?: string): Promise<DecideOutcome> {
       const told = settled.get(seen.id);
       if (told) return Promise.resolve({ ok: false, reason: told });

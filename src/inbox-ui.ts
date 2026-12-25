@@ -287,7 +287,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           questions.push(label);
           questionCards.push(card);
           row.append(label);
-          const cut = contentCut(a);
+          const cut = contentCut(a), why = decider.onlyNo(a.id);
           for (const line of readingLines(a, t, formatUsd)) {
             const detail = document.createElement("div");
             detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
@@ -304,7 +304,12 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             words.textContent = ask.words;
             row.append(words);
           }
-          const reason = cut ? null : needsStopReason(a) ? reasonRows.get(a.id) ?? wordsField("inbox.stopReason", 500)
+          if (why) {
+            const only = document.createElement("div");
+            only.textContent = t(why);
+            row.append(only);
+          }
+          const reason = cut || why ? null : needsStopReason(a) ? reasonRows.get(a.id) ?? wordsField("inbox.stopReason", 500)
             : a.type === "INPUT" ? reasonRows.get(a.id) ?? wordsField("inbox.answer", 4000) : null;
           if (reason) { nextReasons.set(a.id, reason); row.append(reason); }
           if (isMakeReplay(a)) {
@@ -314,7 +319,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             row.append(hint);
           }
           for (const [text, d] of [[t("inbox.approve"), "APPROVED"], [t("inbox.reject"), "REJECTED"]] as const) {
-            if (cut && d === "APPROVED") continue; // only the beginning is here: no yes
+            if ((cut || why) && d === "APPROVED") continue; // only the beginning is here, or the platform takes no yes
             const btn = document.createElement("button");
             btn.textContent = text;
             decisions.set(JSON.stringify([card, d]), btn);
@@ -327,7 +332,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
               if (o.ok) msg.textContent = "";
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
-              else msg.textContent = t(o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
+              else msg.textContent = t(o.reason === "look" ? o.say : o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
               if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
               const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "notWaiting" || o.reason === "rulesUnread");
               if (again) {
@@ -406,6 +411,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       if (chatOnly) return void pickRun();
       msg.textContent = "";
       adviceRows.clear();
+      decider?.askAgain();
       void refresh();
       timer ??= setInterval(() => { if (panel.style.display !== "none") void refresh(); }, POLL_MS);
     },

@@ -33,6 +33,7 @@ async function inbox(approvals: unknown[], o: { t?: typeof en; runs?: unknown[];
   vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
   vi.stubGlobal("Notification", class { static permission = "granted"; constructor(title: string, n: { body: string }) { notices.push(`${title}\n${n.body}`); } });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+    if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
     if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return o.refuse ? res(409, { error: o.refuse, ...(o.code ? { code: o.code } : {}) }) : res(200, {}); }
     return res(200, url.includes("/runs") ? { runs: url.includes("bucket=needs_approval") ? o.runs ?? [] : [], nextCursor: null } : approvals);
   }));
