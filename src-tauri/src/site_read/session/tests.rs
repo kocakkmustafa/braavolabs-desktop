@@ -409,7 +409,7 @@ const WAYS: &str = r#"((udp, trap) => {
   const socket = (to) => new Promise((r) => { const w = new WebSocket(to); w.onopen = () => r("open"); w.onerror = () => r("refused"); });
   const steps = {
     socket: () => socket("wss://socket.example.org/"),
-    local: () => socket("wss://127.0.0.1:" + udp + "/"),
+    local: () => socket("wss://127.0.0.1:" + trap + "/"),
     transport: async () => {
       if (typeof WebTransport === "undefined") return "none";
       const t = new WebTransport("https://127.0.0.1:" + udp + "/");
