@@ -44,7 +44,7 @@ async function bootFixture(blockRotationWrite = false, verify = async (_cfg: Con
     resolveTheme: vi.fn(), resolveStore: () => store, loadApiUrl: (fallback: string) => fallback,
     resolveKeyVault: () => ({}), resolveSpawnProbe: () => ({}), resolveGovernance: () => ({}),
     resolveMcpBridge: () => ({}), applyLocale: vi.fn(), detectLocale: () => "en", makeT: () => (key: string) => key,
-    onAccountClosed, onSessionEnded, endAccessOnSignOut: () => endAccessOnSignOut({ request: daemon }, null),
+    onAccountClosed, onSessionEnded, endAccessOnSignOut: () => endAccessOnSignOut({ request: daemon }),
     performSignOut: (c: Parameters<typeof performSignOut>[0], d: Parameters<typeof performSignOut>[1], logoutCall = revoke) => performSignOut(c, d, logoutCall),
     renderWorkspace: (value: typeof deps) => { deps = value; }, renderLogin,
     clearAllSessions, verifyHistoryIdentity: vi.fn(verify),

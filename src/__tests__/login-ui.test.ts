@@ -347,7 +347,7 @@ it("ignores the sign-out button retained by a disposed workspace", () => {
   // The real one with a background service that never answers: signing out does not wait for it.
   const request = vi.fn(() => new Promise<never>(() => {}));
   const ctx = { signOutBtn, performSignOut, cfg: {}, deps: {}, workspaceDisposed: false, daemonTransport: { request },
-    endAccessOnSignOut: (transport: Parameters<typeof endAccessOnSignOut>[0]) => endAccessOnSignOut(transport, null) };
+    endAccessOnSignOut: (transport: Parameters<typeof endAccessOnSignOut>[0]) => endAccessOnSignOut(transport) };
   runInNewContext(listener.getText(source), ctx);
   signOutBtn.fire("click");
   expect(performSignOut).toHaveBeenCalledOnce();
