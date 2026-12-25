@@ -468,6 +468,10 @@ textarea {
   background-repeat: no-repeat;
   border-radius: 10px;
 }
+/* A low window keeps its height for the messages. The element itself carries the size of the cell. */
+@media (max-height: 700px) {
+  .chat-presence .brand-motion-mascot { width: 44px !important; height: 44px !important; }
+}
 .brand-motion-coin { perspective: 140px; }
 .brand-motion-coin img {
   display: block;
@@ -629,8 +633,19 @@ textarea {
   gap: 9px;
   align-items: flex-end;
 }
+.composer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: 9px;
+  min-width: 0;
+  margin-inline-start: auto;
+}
 .composer textarea {
-  flex: 1;
+  /* Never narrower than this beside the controls: they go below it then. */
+  flex: 1 1 12rem;
+  min-width: 0;
   resize: none;
   min-height: 44px;
   max-height: 160px;
@@ -657,7 +672,8 @@ textarea {
 }
 .mode-toggle {
   display: inline-flex;
-  border-radius: 999px;
+  /* Half a button: the corner cuts no button when the lanes take two lines. */
+  border-radius: 16px;
   overflow: hidden;
 }
 .mode-toggle button {

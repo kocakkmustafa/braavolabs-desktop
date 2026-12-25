@@ -47,6 +47,7 @@ import { resolveTheme, THEMES } from "./theme";
 import type { Config } from "./config";
 import type { ModelSelection } from "./compare-selection";
 import { createCompareControls } from "./compare-controls";
+import { fillComposerRow } from "./composer-row";
 import { createKnowledgeControls } from "./knowledge-controls";
 import { saveApiUrl } from "./store";
 import {
@@ -1683,7 +1684,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     attachUi = createAttachUi({ t, tray: attachTray, locale: getLocale });
     for (const file of returned?.files ?? []) attachTray.add(file);
   }
-  bottomRow.append(...(attachUi ? [attachUi.anchor] : []), ta, enterHint, ...(micBtn ? [micBtn] : []), ...(waveBtn ? [waveBtn] : []), cancelBtn, sendBtn);
+  fillComposerRow(bottomRow, ta, [enterHint, micBtn, waveBtn, cancelBtn, sendBtn], attachUi?.anchor ?? null);
 
   composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, knowledgeControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
   chat.append(chatPresence, scroll, composer);
