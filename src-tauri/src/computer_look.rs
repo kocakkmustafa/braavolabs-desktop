@@ -51,9 +51,11 @@ impl std::fmt::Debug for Look {
 /// How a look, or the wish to have an app opened, ended on this computer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sight {
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only a Mac takes a picture or asks for one
     Picture(Look),
     Opened,
     /// The person said no. It ends looking for the attempt that asked.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // only a Mac takes a picture or asks for one
     Declined,
     /// This app may not be seen here now: it does not run as a trial, or that trial has the network on.
     NotShown,
@@ -389,10 +391,10 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
 
 // ── the pixels ──────────────────────────────────────────────────────────────
 
-#[cfg(any(test, native_computer))]
+#[cfg(any(test, target_os = "macos"))]
 pub use pixels::cover;
 
-#[cfg(any(test, native_computer))]
+#[cfg(any(test, target_os = "macos"))]
 mod pixels {
     use super::{Look, Rect};
     use crate::computer_frame::{encode_smooth, LONG_EDGE, MAX_SOURCE_PIXELS};

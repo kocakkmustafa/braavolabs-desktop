@@ -27,7 +27,9 @@ impl std::fmt::Debug for Picture {
 }
 
 #[cfg(any(test, native_computer))]
-pub use make::{encode_smooth, redacted, LONG_EDGE, MAX_SOURCE_PIXELS};
+pub use make::redacted;
+#[cfg(any(test, target_os = "macos"))]
+pub use make::{encode_smooth, LONG_EDGE, MAX_SOURCE_PIXELS};
 
 #[cfg(any(test, native_computer))]
 mod make {
@@ -143,6 +145,7 @@ mod make {
     }
 
     /// For the pixels of a window instead of flat blocks (`computer_look`).
+    #[cfg(any(test, target_os = "macos"))]
     pub fn encode_smooth(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
         encode_with(width, height, rgb, png::Filter::Adaptive)
     }

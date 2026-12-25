@@ -101,7 +101,7 @@ fn nothing_is_sent_once_nobody_wants_it() {
         lock(&dir, &server.api());
         let (_, s) = native_session(&state, &dir, &be).unwrap();
         let left = AtomicUsize::new(asked);
-        let wanted = || left.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok();
+        let wanted = || left.load(SeqCst) > 0 && left.fetch_sub(1, SeqCst) > 0;
         let out = run(executor_call(&state, &dir, &be, &gov(), &s, "POST", "/x", Some(&value!({})), Duration::from_secs(5), &wanted));
         assert_eq!((out.is_some(), server.hits().len()), (asked == 2, sent), "{asked}");
         // The new sign-in is kept, whatever became of the request.
