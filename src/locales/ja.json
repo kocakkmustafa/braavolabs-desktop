@@ -411,6 +411,7 @@
   "companion.refusedExpired": "承認を受け付けませんでした：依頼の期限が切れています。何も実行されていません。",
   "companion.waitingHere": "コンピューターでの確認をお待ちしています。",
   "companion.notConfirmed": "コンピューターで確認されませんでした。何も実行されていません。",
+  "companion.stillWaits": "コンピューターでまだ確認されていません。質問は開いたままです。",
   "companion.noLocalRequest": "承認を受け付けませんでした：コンピューター側でこの承認を待っているものはありません。",
   "companion.approvedHere": "コンピューターで確認されました。操作は1回だけ実行されます。",
   "gov.governedBadge": "管理対象",

@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Aprovação recusada: a solicitação expirou. Nada foi executado.",
   "companion.waitingHere": "Aguardando você confirmar no computador.",
   "companion.notConfirmed": "Não confirmado no computador. Nada foi executado.",
+  "companion.stillWaits": "Ainda não confirmado no computador. A pergunta continua aberta lá.",
   "companion.noLocalRequest": "Aprovação recusada: nada está aguardando por ela no computador.",
   "companion.approvedHere": "Confirmado no computador. A ação é executada uma vez.",
   "gov.governedBadge": "governado",

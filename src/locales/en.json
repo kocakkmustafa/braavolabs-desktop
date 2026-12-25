@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Approval refused: the request expired. Nothing ran.",
   "companion.waitingHere": "Waiting for you to confirm on the computer.",
   "companion.notConfirmed": "Not confirmed on the computer. Nothing ran.",
+  "companion.stillWaits": "Not confirmed on the computer yet. The question is still open there.",
   "companion.noLocalRequest": "Approval refused: nothing is waiting for it on the computer.",
   "companion.approvedHere": "Confirmed on the computer. The action runs once.",
   "gov.governedBadge": "governed",

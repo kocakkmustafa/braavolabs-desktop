@@ -453,10 +453,18 @@ export interface GateResult {
   token?: string;
 }
 
+/**
+ * The same question asked of the host once more, because a request of the host is good for a short time only.
+ * `quiet`: the person has just said yes to it and the host's own window opens next, so the phone gets no second card.
+ */
+export interface Renewal { actionId: string; quiet: boolean }
+
 /** The governance surface the UI drives. Backends: memory (dev/test) or Tauri host. */
 export interface Governance {
   /** Classify + audit an action. Returns a token immediately iff auto-allowed. */
-  request(kind: string, detail?: ActionDetail): Promise<GateResult>;
+  request(kind: string, detail?: ActionDetail, renews?: Renewal): Promise<GateResult>;
+  /** Did the phone say no to this request? Then nothing brings it back, whatever the host's window answers. */
+  declined?(actionId: string): boolean;
   /** Observe an existing host-prepared decision; must not create another grant. */
   observePrepared?(result: GateResult, detail?: ActionDetail): void;
   /** Resolve a pending approval → mint a one-time token. `origin` (default `local`) is what the ledger line says started it. */

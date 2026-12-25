@@ -411,6 +411,7 @@
   "companion.refusedExpired": "Onay geçersiz: istek zaman aşımına uğradı. Hiçbir şey çalışmadı.",
   "companion.waitingHere": "Bilgisayarda onaylaman bekleniyor.",
   "companion.notConfirmed": "Bilgisayarda onaylanmadı. Hiçbir şey çalışmadı.",
+  "companion.stillWaits": "Bilgisayarda henüz onaylanmadı. Soru orada hâlâ açık.",
   "companion.noLocalRequest": "Onay geçersiz: bilgisayarda bunu bekleyen bir şey yok.",
   "companion.approvedHere": "Bilgisayarda onaylandı. Eylem bir kez çalışır.",
   "gov.governedBadge": "denetimli",

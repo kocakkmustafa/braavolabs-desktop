@@ -411,6 +411,7 @@
   "companion.refusedExpired": "رُفضت الموافقة: انتهت مهلة الطلب. لم يُنفَّذ أي شيء.",
   "companion.waitingHere": "بانتظار تأكيدك على الكمبيوتر.",
   "companion.notConfirmed": "لم يتم التأكيد على الكمبيوتر. لم يُنفَّذ أي شيء.",
+  "companion.stillWaits": "لم يتم التأكيد على الكمبيوتر بعد. لا يزال السؤال مفتوحًا هناك.",
   "companion.noLocalRequest": "رُفضت الموافقة: لا شيء ينتظرها على الكمبيوتر.",
   "companion.approvedHere": "تم التأكيد على الكمبيوتر. سيُنفَّذ الإجراء مرة واحدة.",
   "gov.governedBadge": "خاضع للحوكمة",

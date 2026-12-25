@@ -411,6 +411,7 @@
   "companion.refusedExpired": "승인이 거부되었습니다: 요청이 만료되었습니다. 아무것도 실행되지 않았습니다.",
   "companion.waitingHere": "컴퓨터에서 확인하시기를 기다리는 중입니다.",
   "companion.notConfirmed": "컴퓨터에서 확인되지 않았습니다. 아무것도 실행되지 않았습니다.",
+  "companion.stillWaits": "컴퓨터에서 아직 확인되지 않았습니다. 질문은 그곳에 계속 열려 있습니다.",
   "companion.noLocalRequest": "승인이 거부되었습니다: 컴퓨터에서 이 승인을 기다리는 것이 없습니다.",
   "companion.approvedHere": "컴퓨터에서 확인되었습니다. 작업은 한 번만 실행됩니다.",
   "gov.governedBadge": "통제됨",
