@@ -1374,14 +1374,12 @@ impl ApiState {
 }
 
 /// One request below `/executor/v1` with the owner's bearer, refreshed once on a 401 like every
-/// other call. `None` = no answer. A 204 has a null body; so does an unreadable one.
+/// other call. `wanted` is asked right before every send. `None` = no answer. A 204 has a null body; so
+/// does an unreadable one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration, wanted: Wanted<'_>) -> Option<(u16, Value)> {
+pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
     native_call_while(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit, wanted).await
 }
-
-/// Asked right before every send.
-pub(crate) type Wanted<'a> = &'a (dyn Fn() -> bool + Send + Sync);
 
 /// One request of the native process itself to `route` below the API base, in the name of the
 /// signed-in person. The same rules as [`executor_call`].
@@ -1393,7 +1391,7 @@ pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn Secr
 /// The same, but nothing is sent once `wanted` is false: reading the key store and renewing the sign-in
 /// take time, and a Stop may come meanwhile.
 #[allow(clippy::too_many_arguments)]
-async fn native_call_while(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: Wanted<'_>) -> Option<(u16, Value)> {
+async fn native_call_while(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
     let method = Method::from_bytes(method.as_bytes()).ok()?;
     let url = resolve_url(&session.base, route).ok()?;
     let norm = normalized_api_path(&session.base, &url);
