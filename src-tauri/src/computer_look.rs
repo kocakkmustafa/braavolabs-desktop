@@ -307,7 +307,7 @@ pub struct Reading {
 
 pub const MAX_NODES: usize = 3000;
 /// Bytes of all texts of a window. More is not read in the time there is.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))] // read only where a window is read
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read only where a window is read; its one test needs a unix clock
 pub const MAX_TEXT: usize = 200_000;
 /// Wider than the element on every side.
 const MARGIN: f64 = 6.0;
