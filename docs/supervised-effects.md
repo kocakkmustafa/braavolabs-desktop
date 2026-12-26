@@ -123,11 +123,16 @@ A question to macOS can hang: the window list, the accessibility of a busy app, 
 - The page waits for no native call after a Stop either. The question for a picture leaves the screen with its step, the
   one macOS shows too, and a late yes gives nothing. Windows and Linux cannot close their own dialog; a yes there is
   thrown away.
-- Known limits. Linux: one character of a text can still go out, because the field is read once more after the last
-  question. Windows and Linux: the app of a step can still come forward for the reading of its field. macOS: the event
-  itself is made after the last question; no case is known where that hangs. The questions before a step's thread starts
-  (allowed apps, the two permissions) have no limit of their own; nothing is sent while they hang. After a Stop during
-  the reading of the place, the next step can be told "busy" for up to 10 s.
+- An app that does not say in time what kind of field has the focus counts as one that names no field: a signed text,
+  the text of an outside program and a text in the background are refused there. On Linux the last question is asked
+  again for every character, after its field was read; on Windows directly before every part.
+- Known limits. Linux: between that question and the character stand only short questions to the X server, which must
+  be done within a quarter of a second or the character is refused; a Stop in that moment can let this one character
+  out. A click, a key and a scroll on Windows and Linux still ask the system a little after the last question. There
+  the app of a step can also still come forward, for its window or for the reading of its field. macOS: the event
+  itself is made after the last question; no case is known where that hangs. The questions before a step's thread
+  starts (allowed apps, the two permissions) have no limit of their own; nothing is sent while they hang. After a Stop
+  during the reading of the place, the next step can be told "busy" for up to 10 seconds.
 
 ## The agent's own look (BIL-02 with BIL-04, OFF)
 

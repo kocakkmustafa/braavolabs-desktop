@@ -709,8 +709,10 @@ const ASK_AGAIN: Duration = Duration::from_millis(500);
 
 /// The window and the field with the keyboard are noted before `current` judges them. The window must be the
 /// same when the server is held. The app cannot answer while it is, so the field is asked just before that,
-/// for every character: a focus that moves takes one character with it, not a whole part.
-pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+/// for every character: a focus that moves takes one character with it, not a whole part. `go` is the last
+/// question and comes behind that, for every character too. It stands before the server is held, not inside:
+/// whoever holds what `go` reads could be waiting for the server.
+pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let x = X::open().ok_or(BUSY)?;
     let front = x.front_of(app).ok_or(crate::computer_review::MOVED)?;
     // A locked screen also takes the focus from the field: it is named first.
@@ -743,6 +745,7 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
             }
             here.still().map_err(|why| rest_refused(sent.get(), why))?;
             let answered = Instant::now();
+            go().map_err(|why| rest_refused(sent.get(), &why))?;
             x.alone(|| {
                 // Another program had the server meanwhile.
                 if answered.elapsed() > FRESH {

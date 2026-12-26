@@ -593,7 +593,7 @@ pub fn click(_app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Resul
     Ok(())
 }
 
-pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
     super::type_chunks(text, current, |s| {
         may_send()?;
         let events: Vec<INPUT> = match s {
@@ -603,6 +603,7 @@ pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String
             // The characters themselves, whatever keyboard layout is active.
             _ => s.encode_utf16().flat_map(|unit| [keyboard(0, unit, KEYEVENTF_UNICODE), keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect(),
         };
+        go()?;
         send(&events)?;
         std::thread::sleep(Duration::from_millis(if s.chars().any(char::is_control) { 60 } else { 8 }));
         Ok(())

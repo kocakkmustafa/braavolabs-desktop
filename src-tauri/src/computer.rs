@@ -1061,20 +1061,48 @@ pub mod host {
     }
 
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {
+        ax_read(el, name).ok().flatten()
+    }
+
+    /// As `ax_string`, with the error of macOS.
+    fn ax_read(el: CFTypeRef, name: &str) -> Result<Option<String>, i32> {
         let mut v: CFTypeRef = std::ptr::null();
         let attr = CFString::new(name);
         let err = unsafe { AXUIElementCopyAttributeValue(el, attr.as_concrete_TypeRef(), &mut v) };
-        if err != 0 || v.is_null() {
-            return None;
+        if err != 0 {
+            return Err(err);
         }
-        unsafe {
+        if v.is_null() {
+            return Ok(None);
+        }
+        Ok(unsafe {
             if CFGetTypeID(v) == CFString::type_id() {
                 Some(CFString::wrap_under_create_rule(v as CFStringRef).to_string())
             } else {
                 CFRelease(v);
                 None
             }
+        })
+    }
+
+    /// The app did not answer in time (`kAXErrorCannotComplete`). Its silence is no answer.
+    const SILENT: i32 = -25204;
+
+    /// Whether an element is a password field; `ask` reads one attribute. `None`: the app did not answer in time.
+    pub fn password_field(ask: impl Fn(&str) -> Result<Option<String>, i32>) -> Option<bool> {
+        for name in ["AXSubrole", "AXRole"] {
+            match ask(name) {
+                Err(SILENT) => return None,
+                Ok(Some(what)) if what == "AXSecureTextField" => return Some(true),
+                _ => {}
+            }
         }
+        Some(false)
+    }
+
+    /// As `password_field`, for an element of an app.
+    pub fn is_password_field(el: CFTypeRef) -> Option<bool> {
+        password_field(|name| ax_read(el, name))
     }
 
     /// True when the focused element is a password field, or without Accessibility. An app that does
@@ -1084,7 +1112,8 @@ pub mod host {
         !accessibility_granted() || focused_secure().unwrap_or(false)
     }
 
-    /// As `focused_is_secure`; `None` when the system does not name the focused element.
+    /// As `focused_is_secure`; `None` when the system does not name the focused element, or its app
+    /// does not answer in time.
     pub fn focused_secure() -> Option<bool> {
         if !accessibility_granted() {
             return None;
@@ -1101,10 +1130,9 @@ pub mod host {
             if err != 0 || focused.is_null() {
                 return None;
             }
-            let secure = ax_string(focused, "AXSubrole").as_deref() == Some("AXSecureTextField")
-                || ax_string(focused, "AXRole").as_deref() == Some("AXSecureTextField");
+            let secure = is_password_field(focused);
             CFRelease(focused);
-            Some(secure)
+            secure
         }
     }
 
@@ -1156,7 +1184,8 @@ pub mod host {
         let focused = ax_value(app.as_CFTypeRef(), "AXFocusedUIElement").ok_or(NO_FIELD)?;
         let el = focused.as_CFTypeRef();
         let role = ax_string(el, "AXRole").unwrap_or_default();
-        if role == "AXSecureTextField" || ax_string(el, "AXSubrole").as_deref() == Some("AXSecureTextField") {
+        // Not known is no yes.
+        if is_password_field(el).ok_or(NO_FIELD)? {
             return Err(PASSWORD);
         }
         if role.is_empty() || role == "AXApplication" {
@@ -1401,6 +1430,18 @@ mod tests {
 
     fn permit(secs: u64) -> EffectPermit {
         EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, place: None, background: false, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_that_does_not_answer_does_not_say_that_its_field_is_no_password_field() {
+        let field = |subrole: Result<&str, i32>, role: Result<&str, i32>| host::password_field(|name| if name == "AXSubrole" { subrole } else { role }.map(|s| Some(s.to_string())));
+        let (silent, none) = (Err(-25204), Err(-25212));
+        assert_eq!(field(Ok("AXSecureTextField"), Ok("AXTextField")), Some(true));
+        assert_eq!(field(none, Ok("AXSecureTextField")), Some(true));
+        assert_eq!(field(none, Ok("AXTextField")), Some(false), "most fields have no subrole");
+        assert_eq!(field(silent, Ok("AXTextField")), None);
+        assert_eq!(field(none, silent), None);
     }
 
     #[test]

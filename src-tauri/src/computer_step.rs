@@ -249,4 +249,30 @@ mod tests {
         // Both ways to act wait for the answer of the system only under `watched`.
         assert_eq!(lib.matches("computer_step::watched(").count(), 2);
     }
+
+    /// The other two systems do ask something before every part of a text; the last question comes behind that.
+    #[test]
+    fn a_text_on_windows_and_linux_asks_last_right_before_it_is_sent() {
+        let body = |source: &str| source.replace("\r\n", "\n").split_once("\npub fn type_text(").unwrap().1.split_once("\n}\n").unwrap().0.to_string();
+        let linux = body(include_str!("computer_x11.rs"));
+        let (before, after) = linux.split_once("go().map_err(|why| rest_refused(sent.get(), &why))?;\n").expect("asked for every character");
+        assert!(before.split_once("for c in part.chars() {").unwrap().1.contains("here.still()"));
+        assert!(after.trim_start().starts_with("x.alone(|| {"));
+        let windows = body(include_str!("computer_windows.rs"));
+        let (before, after) = windows.split_once("go()?;\n").expect("asked for every part");
+        assert!(before.contains("may_send()?;") && after.trim_start().starts_with("send(&events)?;"));
+    }
+
+    /// The trial app is noted before anything that can be slow, in both ways to act.
+    #[test]
+    fn an_app_that_is_stopped_before_its_step_begins_is_not_the_app_of_that_step() {
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        for command in ["\nasync fn dispatch_checked(", "\nasync fn computer_effect_apply("] {
+            let body = lib.split_once(command).unwrap().1.split_once("\n}\n").unwrap().0;
+            let noted = body.find(".pid_of(&input.app)").expect(command);
+            for slow in ["computer_allow(&app)", "host::accessibility_granted()", "background_line(&app"] {
+                assert!(noted < body.find(slow).expect(slow), "{command} {slow}");
+            }
+        }
+    }
 }
