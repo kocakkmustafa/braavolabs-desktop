@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { controlNotice, controlQuestion, externalControl, readingLines } from "../approval-reading";
+import { controlNotice, controlQuestion, externalControl, jobName, readingLines } from "../approval-reading";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
 import type { PlatformApproval } from "../inbox";
 
@@ -16,15 +16,25 @@ describe("the approval of a control", () => {
     for (const action of ACTIONS) expect(controlQuestion(row({ description: `${action} MAKE · c · 7 · r1` }), t)).toBe(`${t(`inbox.control.${action}`)} · Make`);
   });
   it("names the exact target below, without the run", () => {
-    expect(readingLines(row(), t, String)).toContain(`${t("inbox.target")}: conn-1 · wf-7`);
+    expect(readingLines(row(), t, String)).toContain(`${t("inbox.target")}: ⁨conn-1 · wf-7⁩`);
     expect(externalControl(row({ description: "TRIGGER N8N webhook abc" }))?.target).toBe("abc");
     expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"');
     const ids = (connectionId: unknown) => externalControl(row({ description: 'PAUSE MAKE automation "A"', details: { dataTransferStructured: { kind: "external_control", connectionId, targetId: "9" } } }))?.target;
     expect([ids("c1"), ids("c2"), ids(7)]).toEqual(['"A" · c1 · 9', '"A" · c2 · 9', '"A" · 9']); // two connections can have the same name
   });
   it("the notice of the system stands alone: it names the target too", () => {
-    expect(controlNotice(row(), t)).toBe("Pause this automation? · n8n · conn-1 · wf-7");
+    expect(controlNotice(row(), t)).toBe("Pause this automation? · n8n · ⁨conn-1 · wf-7⁩");
     expect(controlNotice(row({ type: "SPEND" }), t)).toBeNull();
+  });
+  it("a name that somebody gave neither hides a sign, nor turns our line, nor starts one of its own", () => {
+    const name = "A‮​\nAmount: $1", shown = "A⟦U+202E⟧⟦U+200B⟧⟦U+000A⟧Amount: $1";
+    const a = row({ description: `PAUSE MAKE automation "${name}"` });
+    expect(readingLines(a, t, String)).toContain(`${t("inbox.target")}: ⁨"${shown}"⁩`);
+    expect(controlNotice(a, t)).toBe(`Pause this automation? · Make · ⁨"${shown}"⁩`);
+    expect(jobName(`Outside asks: ${name}`, t)).toBe(`${t("inbox.outside.title")}: ⁨${shown}⁩`);
+    const long = controlNotice(row({ description: `PAUSE MAKE automation "${"x".repeat(500)}"` }), t)!;
+    expect(long.length).toBeLessThanOrEqual(202); // the two marks stand around the shortened name
+    expect(long.endsWith("x⁩")).toBe(true);
   });
   it("leaves every other approval and every unknown form as it is", () => {
     for (const other of [row({ type: "SPEND" }), row({ type: undefined }), row({ description: "WIPE N8N · c · 7 · r1" }), row({ description: "PAUSE OTHER · c · 7 · r1" }), row({ description: "PAUSE N8N · c" }), row({ description: undefined })]) {

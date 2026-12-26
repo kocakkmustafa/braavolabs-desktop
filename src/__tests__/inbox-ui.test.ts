@@ -43,6 +43,19 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("inbox panel", () => {
+  it("a count of which only the first runs are here says so, for waiting jobs too", async () => {
+    const host = stubDom();
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!url.includes("/runs")) return res(200, []);
+      const waits = url.includes("bucket=needs_approval"), works = url.includes("bucket=working");
+      return res(200, { runs: waits || works ? Array.from({ length: works ? 2 : 25 }, (_, i) => ({ id: `r${i}` })) : [], nextCursor: waits ? "next" : null });
+    }));
+    mountInbox(host as any, cfg(), t).open();
+    await flush();
+    const heads = host.all().filter(e => e.tag === "h3").map(e => e.textContent);
+    expect(heads).toContain(`${t("inbox.bucket.needs_approval")} (25+)`);
+    expect(heads).toContain(`${t("inbox.bucket.working")} (2)`);
+  });
   it("OTO-03: a stop asks for a reason, keeps the typed words over a redraw and sends them", async () => {
     const host = stubDom();
     const review = { approvalId: "s1", runId: "r1", userId: "u", connectionId: "c", targetId: "9", action: "STOP", revision: "a".repeat(64) };
