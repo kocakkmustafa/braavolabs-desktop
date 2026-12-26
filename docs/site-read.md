@@ -28,6 +28,12 @@ without it) and the build variable `BRAAVO_SITE_READ=1` for the native commands 
   authority value. `claim` waits for the answer and takes it; open the reader after that, so that the page of
   that moment is read. A "once" question has no saved permission: its taken answer is good for one read,
   under the role and revisions it was asked for.
+- **A question that waits** (platform switch `APPROVALS_WAIT`, off): it has no deadline. It stands in a row of its own
+  with Cancel, and on this computer with Answer; the rest of the pane stays usable, except asking, Refresh and the
+  choice of the task. `claim` asks every 2 seconds for a minute, then every 10; the phone can open the question only
+  while this computer asked within the last minute. Cancel, Stop, sign-out and the end of the app take it back
+  (`withdraw`); its id is noted on this computer until then, so the next start takes back what was left.
+  "Over" means that nobody refused it: its task ended, or the minutes of a yes ran out unused.
 - **Questions and claims go through the native process**, which adds the bound phone and the pairing handle
   for a phone question. The webview never sees that handle.
 - **A permission is used only for this run's principal.** One given under another role, revision, agent or run
@@ -44,6 +50,10 @@ without it) and the build variable `BRAAVO_SITE_READ=1` for the native commands 
   there is nothing to check later, so the native process itself asks and claims, and remembers that one read.
 - **An answer on this computer** is given in a native dialog and signed with this computer's key. Only a
   question this process asked itself can be answered.
+- **A yes means what is on the screen.** For a question that waits, native has it opened anew after the person's yes
+  (`POST /open`) and signs only the hash of that moment. When what it stands for is not what the last dialog stood
+  for, the dialog comes back and says so first. A dialog that closes by itself after two minutes is no answer then.
+  A "once" holds for the opening that was allowed and ends with it.
 - **No permission, no address.** `site_read_document` goes through the same check and writes a ledger line.
 - **Pinned document.** Only the top document of the connected page, on exactly the permitted origin. The
   document id is the frame id plus the loader id, so a new load of the same address is another document.

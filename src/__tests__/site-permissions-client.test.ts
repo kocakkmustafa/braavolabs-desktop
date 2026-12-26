@@ -500,3 +500,89 @@ it("the decision on this computer is only what the native question answered", as
   expect(await sites?.decide("d")).toBe(false);
   expect(invoke).toHaveBeenCalledWith("site_read_decide", { decisionId: "d" });
 });
+
+// ── a question that waits (platform switch APPROVALS_WAIT) ──
+const waiting = (decisionId: string, over: Record<string, unknown> = {}) => ({ asked: { decisionId, actionHash, expiresAt: Date.now() - 1, waits: true, shown: "s1", ...over } });
+const store = () => {
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) });
+  return kept;
+};
+
+it("a waiting question outlives its first opening and lost connections; a once holds for the opening that was allowed", async () => {
+  const kept = store();
+  const p = platform();
+  const allowedHash = "v1:" + "b".repeat(64), moved = { ...principal, policyRevision: "43" };
+  const granted = { actionHash: allowedHash, expiresAt: Date.now() + 60_000, principal: Object.fromEntries(Object.entries(moved).reverse()) };
+  const claim = vi.fn<(id: string) => Promise<unknown>>().mockRejectedValueOnce("no answer").mockResolvedValueOnce({ status: "pending" }).mockResolvedValue({ status: "claimed", granted });
+  const client = clientOf(p, { native: { ask: async () => waiting("w1"), claim } });
+  await client.ask({ origin, duration: "once", surface: "phone" });
+  expect([...kept.values()]).toEqual(['["w1"]']);
+  expect(await client.claim("w1", signal())).toBe(true);
+  expect(kept.size).toBe(0);
+  expect(client.unread("w1")).toBe(true);
+  p.state.principal = moved; // what the yes was given under, not what it was asked under
+  expect(await client.binding("w1", "dom")(signal())).toMatchObject({ actionHash: allowedHash, expiresAt: granted.expiresAt, policyRevision: "43" });
+});
+
+it("says over when nobody refused, and takes no once without the word of what was allowed", async () => {
+  store();
+  const p = platform();
+  const native = { ask: vi.fn(async () => waiting("w2")), claim: vi.fn(async (): Promise<unknown> => ({ status: "refused", over: true })) };
+  const client = clientOf(p, { native });
+  for (const [id, duration] of [["w2", "once"], ["w3", "task"]] as const) {
+    native.ask.mockResolvedValue(waiting(id));
+    await client.ask({ origin, duration, surface: "phone" });
+    expect(await client.claim(id, signal())).toBe("over");
+  }
+  native.ask.mockResolvedValue(waiting("w4"));
+  native.claim.mockResolvedValue({ status: "claimed" });
+  await client.ask({ origin, duration: "once", surface: "phone" });
+  await expect(client.claim("w4", signal())).rejects.toThrow("Answer lost");
+  expect(client.unread("w4")).toBe(false);
+});
+
+it("takes back what an earlier start left, but no question of this one", async () => {
+  const kept = store();
+  const p = platform();
+  const down = vi.fn(async () => reply({ error: "down" }, 503));
+  const native = { ask: async () => waiting("w5"), claim: async () => ({ status: "pending" }) };
+  await clientOf(p, { native }).ask({ origin, duration: "task", surface: "phone" });
+  const key = [...kept.keys()][0]!;
+  kept.set(key, '["old1","w5","../x"]');
+  await clientOf(p, { request: { fetchImpl: down } }).takeLeftBack();
+  expect(JSON.parse(kept.get(key)!)).toContain("old1"); // the server was not told
+  await clientOf(p).takeLeftBack(); // this stand-in answers 404: nothing waits there any more
+  expect(p.state.calls.filter((c) => c.path === "/withdraw").map((c) => c.body)).toEqual([{ decisionId: "old1" }]);
+  expect(kept.get(key)).toBe('["w5"]');
+  await clientOf(p).withdraw("w5");
+  expect(kept.size).toBe(0);
+});
+
+it("asks calmly after a minute, and at once when the person has answered here", async () => {
+  store();
+  vi.useFakeTimers();
+  try {
+    const claim = vi.fn(async (): Promise<unknown> => ({ status: "pending" }));
+    const client = clientOf(platform(), { pollMs: undefined, native: { ask: async () => waiting("w6"), claim } });
+    await client.ask({ origin, duration: "task", surface: "desktop" });
+    const got = client.claim("w6", signal());
+    await vi.advanceTimersByTimeAsync(62_000);
+    const before = claim.mock.calls.length;
+    expect(before).toBeGreaterThan(25);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(claim.mock.calls.length - before).toBeLessThanOrEqual(6);
+    expect(claim.mock.calls.length - before).toBeGreaterThanOrEqual(5); // the phone can open it only while we ask
+    claim.mockResolvedValue({ status: "claimed" });
+    client.hurry("w6");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await got).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it("passes the words of the native question on", async () => {
+  for (const [said, want] of [[true, true], [false, false], [null, false], ["later", "later"], ["over", "over"]] as const) {
+    const sites = await open(platform(), vi.fn(async (cmd: string) => (cmd === "site_read_revocations" ? [] : said)) as never);
+    expect(await sites.decide("d1")).toBe(want);
+  }
+});

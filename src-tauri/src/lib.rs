@@ -1899,9 +1899,14 @@ const APPROVAL_DIALOG_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 /// abnormal outcome — the sender dropped, or the timeout elapsing — resolves to
 /// `false` (deny): the gate is fail-closed by construction.
 async fn native_confirm(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, enforced_body: &str) -> bool {
+    native_answer(app, parent, enforced_body).await == Some(true)
+}
+
+/// The same with the difference between a no and a dialog that closed without an answer (`None`).
+async fn native_answer(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, enforced_body: &str) -> Option<bool> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     #[cfg(target_os = "macos")]
-    if let Some(window) = parent.filter(|_| from_outside(enforced_body)) { return confirm_outside(app, window, enforced_body).await; }
+    if let Some(window) = parent.filter(|_| from_outside(enforced_body)) { return Some(confirm_outside(app, window, enforced_body).await); }
 
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
@@ -1930,11 +1935,11 @@ async fn native_confirm(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, 
         });
 
     match tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await {
-        Ok(Ok(choice)) => choice,        // human clicked
-        Ok(Err(_)) => false,             // sender dropped → deny
+        Ok(Ok(choice)) => Some(choice),  // human clicked
+        Ok(Err(_)) => None,              // sender dropped → deny
         Err(_) => {                      // timed out → deny (fail-closed)
             if let Some(window) = parent { dismiss_approval_sheet(window); }
-            false
+            None
         }
     }
 }

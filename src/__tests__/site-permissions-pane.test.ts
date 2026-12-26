@@ -52,6 +52,7 @@ function rig(over: { permissions?: Record<string, unknown>; deps?: Partial<SiteP
     ask: vi.fn(async () => ({ decisionId: "d9", actionHash: "h", expiresAt: later })),
     decide: vi.fn(async () => true),
     claim: vi.fn(async () => true),
+    withdraw: vi.fn(async () => true),
     held: vi.fn(async () => entries),
     target: vi.fn(async () => ({ decisionId: "d1", grant: {} })),
     reader: vi.fn(async () => ({ read: async () => "<title>Prices</title><p>Pro $19</p><script>x</script>" })),
@@ -192,6 +193,99 @@ describe("site permissions pane (BIL-03)", () => {
     expect(r.text()).toContain(t("enroll.done"));
     expect(r.permissions.claim).not.toHaveBeenCalled();
     expect(readFileSync("src-tauri/src/computer_executor/key.rs", "utf8")).toContain(`NOT_CONNECTED: &str = "${NOT_CONNECTED}"`);
+  });
+
+  describe("a question that waits", () => {
+    /** The answer comes when the test says so. */
+    const rigged = async (over: Record<string, unknown> = {}) => {
+      let settleClaim!: (v: boolean | "over") => void, failClaim!: (e: unknown) => void;
+      const claim = vi.fn((_: string, s: AbortSignal) => new Promise<boolean | "over">((ok, no) => {
+        settleClaim = ok; failClaim = no;
+        s.addEventListener("abort", () => no(new Error("aborted")));
+      }));
+      const r = await make({ permissions: { ask: vi.fn(async () => ({ decisionId: "d9", actionHash: "h", expiresAt: later, waits: true, shown: "s1" })), claim, ...over } }, given());
+      r.site(SITE);
+      return { ...r, answer: async (v: boolean | "over") => { settleClaim(v); await settle(); }, fail: async (e: unknown) => { failClaim(e); await settle(); } };
+    };
+    const off = (r: { all(tag: string): El[] }, text: string) => r.all("button").find((b) => b.textContent === text)?.disabled;
+
+    it("for the phone: the pane stays usable, and the answer ends the wait", async () => {
+      const r = await rigged();
+      await r.press(t("sites.askPhone"));
+      expect(r.text()).toContain(t("sites.waitsPhone"));
+      expect(r.has(t("sites.answer"))).toBe(false);
+      expect([off(r, t("sites.askHere")), off(r, t("sites.askPhone")), off(r, t("sites.refresh")), r.all("select")[0].disabled]).toEqual([true, true, true, true]);
+      await r.press(t("sites.read")); // a permission given before
+      expect(r.text()).toContain("Pro $19");
+      await r.answer(true);
+      expect(r.text()).toContain(t("sites.granted", { origin: SITE }));
+      expect(r.text()).not.toContain(t("sites.waitsPhone"));
+      expect([off(r, t("sites.askHere")), off(r, t("sites.refresh"))]).toEqual([false, false]);
+      expect(r.permissions.withdraw).not.toHaveBeenCalled();
+    });
+
+    it("here: a dialog that closed by itself decides nothing, and it can be answered later", async () => {
+      const words: unknown[] = ["later", true];
+      const decide = vi.fn(async () => words.shift());
+      const r = await rigged({ decide });
+      await r.press(t("sites.askHere"));
+      expect(r.text()).toContain(t("sites.later"));
+      expect(r.text()).not.toContain(t("sites.refused"));
+      await r.press(t("sites.answer"));
+      expect(decide).toHaveBeenCalledTimes(2);
+      expect(off(r, t("sites.answer"))).toBe(true); // the yes is being taken
+      await r.answer(true);
+      expect(r.has(t("sites.answer"))).toBe(false);
+      expect(r.text()).toContain(t("sites.granted", { origin: SITE }));
+    });
+
+    it("says a refusal and an end that nobody chose in different words", async () => {
+      for (const [got, says] of [[false, "sites.refused"], ["over", "sites.over"]] as const) {
+        const r = await rigged();
+        await r.press(t("sites.askPhone"));
+        await r.answer(got);
+        expect(r.text()).toContain(t(says));
+      }
+    });
+
+    it("is taken back by Cancel, by Stop and by closing, and only then", async () => {
+      for (const end of ["cancel", "reset", "dispose"] as const) {
+        const r = await rigged();
+        await r.press(t("sites.askPhone"));
+        expect(r.permissions.withdraw).not.toHaveBeenCalled();
+        if (end === "cancel") await r.press(t("sites.cancel"), 1); else { r.pane[end](); await settle(); }
+        expect(r.permissions.withdraw, end).toHaveBeenCalledExactlyOnceWith("d9");
+        expect(r.text()).not.toContain(t("sites.failed"));
+      }
+    });
+
+    it("is taken back when it was cancelled before its answer had a number", async () => {
+      let asked!: (v: unknown) => void;
+      const r = await rigged({ ask: () => new Promise((ok) => { asked = ok; }) });
+      await r.press(t("sites.askPhone"));
+      await r.press(t("sites.cancel"));
+      asked({ decisionId: "d9", actionHash: "h", expiresAt: later, waits: true, shown: "s1" });
+      await settle();
+      expect(r.permissions.withdraw).toHaveBeenCalledExactlyOnceWith("d9");
+      expect(r.text()).not.toContain(t("sites.waitsPhone"));
+    });
+
+    it("stays while this computer is being connected and after an error", async () => {
+      let e: unknown = "the server asks for the code from the e-mail";
+      const r = await rigged({ decide: async () => { throw e; } });
+      await r.press(t("sites.askHere"));
+      expect(r.text()).toContain(t("enroll.why"));
+      expect(off(r, t("sites.answer"))).toBe(false);
+      e = "no answer";
+      await r.press(t("sites.answer"));
+      expect(r.text()).toContain(t("sites.failed"));
+      expect(r.text()).not.toContain(t("enroll.why"));
+      expect(off(r, t("sites.answer"))).toBe(false);
+      expect(r.permissions.withdraw).not.toHaveBeenCalled();
+      await r.fail(new Error("Session changed")); // nobody here can take an answer any more
+      expect(r.has(t("sites.answer"))).toBe(false);
+      expect(r.permissions.withdraw).toHaveBeenCalledOnce();
+    });
   });
 
   it("stops waiting when the person cancels", async () => {
