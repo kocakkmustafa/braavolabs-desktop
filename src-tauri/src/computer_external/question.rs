@@ -1,8 +1,9 @@
-//! The native question for a request from outside this app. The same words as `native_confirm`, but
+//! A native question with a sheet of its own: for a request from outside this app, for one that can be
+//! taken back, and for a website. The same words as `native_confirm`. Except for a website,
 //! Deny comes first, so Return never allows it. The dialog plugin cannot do that safely: with the
 //! buttons turned round it reports a sheet that was taken off the screen as its second button.
 
-use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSString};
 use std::{cell::RefCell, collections::HashMap, sync::atomic::{AtomicU64, Ordering::SeqCst}};
 use tokio::sync::oneshot;
@@ -12,18 +13,25 @@ pub struct Words {
     pub text: String,
     pub allow: String,
     pub deny: String,
+    /// Allow is the first button, as in the dialogs of the plugin.
+    pub allow_first: bool,
 }
 
 impl Words {
     /// The first button is the default.
     fn buttons(&self) -> [&str; 2] {
-        [&self.deny, &self.allow]
+        if self.allow_first { [&self.allow, &self.deny] } else { [&self.deny, &self.allow] }
     }
 }
 
-/// Only a press on the second button. A sheet that was ended from outside, or anything else, is no.
-fn allowed(response: NSModalResponse) -> bool {
-    response == NSAlertSecondButtonReturn
+/// The button that was pressed. A sheet that was ended from outside, by a Stop or by the time of
+/// another question, is no answer: nobody chose it.
+fn pressed(response: NSModalResponse, allow_first: bool) -> Option<bool> {
+    match response {
+        r if r == NSAlertFirstButtonReturn => Some(allow_first),
+        r if r == NSAlertSecondButtonReturn => Some(!allow_first),
+        _ => None,
+    }
 }
 
 type End = Box<dyn Fn()>;
@@ -47,7 +55,7 @@ impl Drop for Question {
     }
 }
 
-/// When the question cannot be shown, `answer` is dropped, and that is a no.
+/// When the question cannot be shown, or its sheet was ended without a press, `answer` is dropped.
 pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender<bool>) -> Question {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, SeqCst);
@@ -64,10 +72,11 @@ pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender
             alert.addButtonWithTitle(&NSString::from_str(button));
         }
         let answer = std::cell::Cell::new(Some(answer));
+        let allow_first = words.allow_first;
         let done = block2::RcBlock::new(move |response: NSModalResponse| {
             OPEN.with_borrow_mut(|open| open.remove(&id));
-            if let Some(answer) = answer.take() {
-                let _ = answer.send(allowed(response));
+            if let (Some(answer), Some(yes)) = (answer.take(), pressed(response, allow_first)) {
+                let _ = answer.send(yes);
             }
         });
         alert.beginSheetModalForWindow_completionHandler(parent, Some(&done));
@@ -87,16 +96,25 @@ pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_app_kit::{NSAlertFirstButtonReturn, NSAlertThirdButtonReturn};
+    use objc2_app_kit::NSAlertThirdButtonReturn;
 
     #[test]
     fn deny_is_the_default_and_only_the_second_button_allows() {
-        let words = Words { title: String::new(), text: String::new(), allow: "Allow".into(), deny: "Deny".into() };
-        assert_eq!(words.buttons(), ["Deny", "Allow"]);
-        assert!(allowed(NSAlertSecondButtonReturn));
+        let words = |allow_first| Words { title: String::new(), text: String::new(), allow: "Allow".into(), deny: "Deny".into(), allow_first };
+        assert_eq!(words(false).buttons(), ["Deny", "Allow"]);
+        assert_eq!(pressed(NSAlertSecondButtonReturn, false), Some(true));
+        assert_eq!(pressed(NSAlertFirstButtonReturn, false), Some(false));
+        // A website: the order of the plugin's dialogs.
+        assert_eq!(words(true).buttons(), ["Allow", "Deny"]);
+        assert_eq!(pressed(NSAlertFirstButtonReturn, true), Some(true));
+        assert_eq!(pressed(NSAlertSecondButtonReturn, true), Some(false));
+    }
+
+    #[test]
+    fn a_sheet_that_was_ended_from_outside_is_no_answer() {
         // 0, 1 and -1000 to -1002: cancel, OK, and a sheet that was stopped, aborted or continued.
-        for other in [NSAlertFirstButtonReturn, NSAlertThirdButtonReturn, 0, 1, -1000, -1001, -1002] {
-            assert!(!allowed(other), "{other}");
+        for other in [NSAlertThirdButtonReturn, 0, 1, -1000, -1001, -1002] {
+            assert_eq!((pressed(other, false), pressed(other, true)), (None, None), "{other}");
         }
     }
 }
