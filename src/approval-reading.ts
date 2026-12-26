@@ -73,13 +73,19 @@ export function externalControl(a: PlatformApproval): { action: string; platform
   const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
   const name = PLATFORMS.get(platform ?? "");
   if (!rest || !name || !CONTROLS.has(action!)) return null;
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation "(.+)"$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation (".+")$/s.exec(rest)?.[1];
   return target ? { action: action!, platform: name, target } : null;
 }
 /** The first line of such a control, in words. */
 export function controlQuestion(a: PlatformApproval, t: Say): string | null {
   const control = externalControl(a);
   return control && `${t(`inbox.control.${control.action}`)} · ${control.platform}`;
+}
+
+/** The same for the system notification, which stands alone: two controls must not read alike. */
+export function controlNotice(a: PlatformApproval, t: Say): string | null {
+  const control = externalControl(a);
+  return control && `${controlQuestion(a, t)} · ${control.target}`.slice(0, 200);
 }
 
 /** The server names the job that carries an outside ask in English: "Outside asks: <name of the connection>". */

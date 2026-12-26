@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { controlQuestion, externalControl, readingLines } from "../approval-reading";
+import { controlNotice, controlQuestion, externalControl, readingLines } from "../approval-reading";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
 import type { PlatformApproval } from "../inbox";
 
@@ -18,7 +18,11 @@ describe("the approval of a control", () => {
   it("names the exact target below, without the run", () => {
     expect(readingLines(row(), t, String)).toContain(`${t("inbox.target")}: conn-1 · wf-7`);
     expect(externalControl(row({ description: "TRIGGER N8N webhook abc" }))?.target).toBe("abc");
-    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe("Weekly report");
+    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"');
+  });
+  it("the notice of the system stands alone: it names the target too", () => {
+    expect(controlNotice(row(), t)).toBe("Pause this automation? · n8n · conn-1 · wf-7");
+    expect(controlNotice(row({ type: "SPEND" }), t)).toBeNull();
   });
   it("leaves every other approval and every unknown form as it is", () => {
     for (const other of [row({ type: "SPEND" }), row({ type: undefined }), row({ description: "WIPE N8N · c · 7 · r1" }), row({ description: "PAUSE OTHER · c · 7 · r1" }), row({ description: "PAUSE N8N · c" }), row({ description: undefined })]) {
@@ -32,6 +36,6 @@ describe("the approval of a control", () => {
   it("stands on the card and in the notice of the system", () => {
     const source = readFileSync(resolve(__dirname, "../inbox-ui.ts"), "utf8");
     expect(source).toContain("controlQuestion(a, t) ?? questionOf(a, t)");
-    expect(source).toContain("controlQuestion(a, t) ?? noticeOf(a, t)");
+    expect(source).toContain("controlNotice(a, t) ?? noticeOf(a, t)");
   });
 });
