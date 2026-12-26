@@ -323,3 +323,58 @@ describe("the phones allowed on this computer", () => {
     expect(new Set(LOCALES.map(l => sealedTexts(l).old)).size).toBe(LOCALES.length);
   });
 });
+
+describe("receipts inside a sealed session (MOB-07)", () => {
+  let bridge: RelayBridge | undefined;
+  afterEach(async () => { await bridge?.stop(); bridge = undefined; });
+  async function open(receipts: boolean) {
+    const host = identity(`executor.${COMPUTER}.hk1`), me = identity(phoneKid());
+    const relay = new Relay(host.kid);
+    relay.phones = [{ kid: me.kid, publicKey: me.publicKey }];
+    const handlers = { onSteer: vi.fn(() => "written"), onApprove: vi.fn(async () => {}), onReject: vi.fn(async () => {}), onKill: vi.fn(async () => "signalled"), currentTurnId: () => null };
+    const cfg: Config = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
+    bridge = new RelayBridge(sealTransport(createRelayTransport({ cfg, fetchImpl: relay.fetch, sealed: true, receipts }), {
+      cfg, fetchImpl: relay.fetch, phones: { allowed: () => me.publicKey, ask: () => {} }, receipts,
+      computer: { computerId: COMPUTER, keyId: "hk1", publicKey: host.publicKey },
+      sign: ({ sessionId, agreementPub, epoch }) => host.sign(`braavo.relay.agreement.v1\n${host.kid}\n${agreementPub}\n${sessionId}\n${epoch}`),
+    }), handlers as unknown as BridgeHandlers, { receipts });
+    await bridge.start({ surface: "desktop" });
+    await wait(() => relay.events.length > 0);
+    const p = phoneOn(relay, me, host);
+    await p.read();
+    relay.onEvent = e => { void p.phone.receive(e); };
+    await wait(() => p.phone.getState() === "open");
+    const told = () => p.shown.filter(s => s.event.type === "command-receipt").map(s => [s.event.commandId, s.event.outcome]);
+    return { relay, handlers, phone: p.phone, told, live: bridge };
+  }
+
+  it("message and the Stop that ends the session are answered sealed, in one size, and the relay reads none of it", async () => {
+    const s = await open(true);
+    await s.phone.steer({ message: "go", commandId: "cmd_00000001" });
+    await wait(() => s.told().length === 1);
+    s.handlers.onKill.mockImplementation(async () => { void s.live.stop(); return "signalled"; });
+    s.relay.command({ type: "kill", commandId: "cmd_00000002" });
+    await wait(() => s.told().length === 2);
+    expect(s.told()).toEqual([["cmd_00000001", "written"], ["cmd_00000002", "signalled"]]);
+    expect(JSON.stringify(s.relay.events)).not.toMatch(/command-receipt|cmd_0000|written|signalled/);
+    expect(new Set(s.relay.events.filter(e => e.type === "sealed").map(e => e.ct.length)).size).toBe(1);
+  });
+
+  it("a message that cannot be carried out because the phones cannot be read is told as not known", async () => {
+    const s = await open(true);
+    s.relay.peersStatus = 503;
+    await s.phone.steer({ message: "go", commandId: "cmd_00000001" });
+    await wait(() => s.told().length === 1);
+    expect(s.told()).toEqual([["cmd_00000001", "write_failed"]]);
+    expect(s.handlers.onSteer).not.toHaveBeenCalled();
+  });
+
+  it("off: nothing is answered", async () => {
+    const s = await open(false);
+    const before = s.relay.events.length;
+    await s.phone.steer({ message: "go", commandId: "cmd_00000001" });
+    await wait(() => s.handlers.onSteer.mock.calls.length === 1);
+    await new Promise(r => setTimeout(r, 60));
+    expect(s.relay.events).toHaveLength(before);
+  });
+});

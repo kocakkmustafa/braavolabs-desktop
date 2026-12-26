@@ -322,13 +322,16 @@ function initReducedMotion(): ReturnType<typeof resolvePrefs> {
   return prefs;
 }
 
+/** MOB-07 relay v2: what the phone is told about a Stop that is not certain, in the language of this computer. Given only by a phone's Stop. */
+interface StopWords { failedNative: string; failedComputer: string; failedBrowser: string; mayFinish?: string }
+
 /**
  * Stop everything this UI can actually reach today — honest scope:
  * approvals, local HTTP requests, managed native children, companion broadcast
  * and governed browser connection. Remote completion and descendants remain
  * unknown, and each independent cleanup proceeds even if another fails.
  */
-async function killEverything(gov: Governance): Promise<{ compare?: CompareStop; approvals: number; native: boolean; computer: "inactive" | "stopped" | "failed"; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
+async function killEverything(gov: Governance, words?: StopWords): Promise<{ compare?: CompareStop; approvals: number; native: boolean; computer: "inactive" | "stopped" | "failed"; browser: "inactive" | "requested" | "failed"; relay: "stopped" | "failed" | "inactive"; daemon: DaemonStopOutcome }> {
   stopEpoch++;
   stopsRunning += 1; // before the first await: from this moment the phone's prompts and approvals are refused
   try {
@@ -367,6 +370,7 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
         return "failed";
       }
     })();
+    const computerTold = words && settleWithin(computer, STOP_STEP_TIMEOUT_MS); // counted from now, not after the steps below
     // Begin disconnect immediately, even if another Stop step never answers.
     // Host acknowledgement can mean no session or a deferred drop, not a closed socket.
     const browser = (async () => {
@@ -400,6 +404,13 @@ async function killEverything(gov: Governance): Promise<{ compare?: CompareStop;
       const message = compare === "cancelled" ? "stop: Compare cancelled; in-flight calls may still finish and incur costs"
         : compare === "finished" ? "stop: Compare already finished" : "WARNING stop: Compare cancellation unconfirmed; server work may continue";
       await settleWithin(Promise.resolve().then(() => activeAuditSender === audit ? audit(message) : undefined), 900);
+    }
+    if (words && computerTold && audit) {
+      // Before the relay closes: afterwards nothing reaches the phone any more. A step without an answer counts as not confirmed.
+      const [ofComputer, ofBrowser] = await Promise.all([computerTold, browser]);
+      const lines = [words.mayFinish, !native && words.failedNative, !(ofComputer.ok && ofComputer.value !== "failed") && words.failedComputer, ofBrowser === "failed" && words.failedBrowser];
+      const text = lines.filter(Boolean).join(" ");
+      if (text) await settleWithin(Promise.resolve().then(() => activeAuditSender === audit ? audit(text) : undefined), 900);
     }
     let relay: "stopped" | "failed" | "inactive" = "inactive";
     if (stopRelay && activeRelayStopper === stopRelay) {
@@ -1570,7 +1581,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     chatMotionVersion += 1;
     stopDaemonTurn(true);
     dispatchController?.abort(); dispatchController = null;
-    clearCompareOperation(); dispatching = false; sendBtn.disabled = false;
+    clearCompareOperation(); dispatching = false; setCompTurn(null); sendBtn.disabled = false;
     for (const row of thinkingMotions.keys()) removeThinking(row);
     setChatMotion("idle", t("chat.stopped"));
     // The old run's finally will not free voice chat's lane (it no longer owns the workspace): drop a waiting sentence and listen.
@@ -1928,6 +1939,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let compBridge: RelayBridge | null = null;
   let startingCompanion: RelayBridge | null = null;
   let compMirror: MirroringGovernance | null = null;
+  // MOB-07 relay v2, OFF: receipts for the phone's messages and Stop, and the turn this computer is in.
+  const relayReceipts = import.meta.env.VITE_BRAAVO_RELAY_RECEIPTS === "1";
+  let compTurn: string | null = null;
+  const setCompTurn = (id: string | null) => { compTurn = id; compBridge?.emitTurn(id); };
   const companionEnv = (b: RelayBridge | null, owns: () => boolean): CompanionDecisionEnv => ({
     gov: deps.gov,
     ageMs: id => compMirror?.mirroredAgeMs(id) ?? null,
@@ -1990,8 +2005,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     };
     compToggle.disabled = true;
     try {
-      const plain = createRelayTransport(sealedCompanion ? { cfg, sealed: true } : { cfg });
-      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg, wanted) : plain;
+      const plain = createRelayTransport({ cfg, ...(sealedCompanion ? { sealed: true } : {}), ...(relayReceipts ? { receipts: true } : {}) });
+      const transport = sealedCompanion ? await sealedCompanion.seal(plain, cfg, wanted, relayReceipts) : plain;
       if (!current()) return;
       if (transport === null || (sealedCompanion && !wanted())) { compStatus.textContent = t("settings.companionOff"); return; } // stopped, or not connected: its own lines say so
       let gap = false;
@@ -2004,22 +2019,32 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
          * (b) mirror an audit line so the ledger and the phone both record
          *     that THIS dispatch was remote-initiated, not typed here.
          */
-        onSteer: (m) => {
-          if (!ownsBridge()) return;
+        onSteer: (m, opts) => {
+          if (!ownsBridge()) return "refused_not_running";
           if (stopsRunning > 0) { // BRA-231 PR-3: Stop is closing this session; a prompt now would start paid work behind it
             void b?.emitAudit("steer: refused — Stop is in progress on this computer").catch(() => {});
-            return;
+            return "refused_not_running";
           }
+          if (opts?.turnId && opts.turnId !== compTurn) return "refused_stale_turn"; // written for a turn that is over
           if (dispatching) {
             void b?.emitAudit("steer: refused — a dispatch is already running").catch(() => {});
-            return;
+            return "refused_busy";
           }
           void b?.emitAudit(`steer: remote prompt accepted (${mode})`).catch(() => {});
           nextDispatchRemote = true;
           if (mode !== "daemon") record("user", `↯ ${m}`); // ↯ marks remote origin in the transcript (the daemon stores its own)
+          const typedHere = ta.value;
           ta.value = m;
           void run();
+          if (!relayReceipts) return;
+          // run() marks the turn before its first await. Not marked: a check refused it (no company, no model, daemon offline).
+          if (dispatching) return "written";
+          nextDispatchRemote = false; // the next message typed here is not the phone's
+          ta.value = typedHere;
+          void b?.emitAudit("steer: not started — this computer has to be set up for it first").catch(() => {});
+          return "refused_program";
         },
+        currentTurnId: () => compTurn,
         // BRA-228: a companion decision only touches a request THIS bridge showed, once, while it can still be
         // approved; approve starts the host's native confirm (the human still clicks there); every refusal is
         // told to the phone. See companionApprove in relay-bridge.ts.
@@ -2033,12 +2058,23 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           await companionReject(companionEnv(b, ownsBridge), id);
         },
         onKill: async () => {
-          if (!ownsBridge()) return;
-          const result = await killEverything(deps.gov);
-          if (result.computer === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedComputer"));
-          if (result.browser === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedBrowser"));
+          if (!ownsBridge()) return "refused_not_running";
+          const stopping = relayReceipts
+            ? killEverything(deps.gov, { failedNative: t("kill.failedNative"), failedComputer: t("kill.failedComputer"), failedBrowser: t("kill.failedBrowser"),
+              mayFinish: dispatching ? t("chat.stopped") : undefined })
+            : killEverything(deps.gov);
+          const told = stopping.then(result => {
+            if (result.computer === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedComputer"));
+            if (result.browser === "failed" && !workspaceDisposed) notify(t, "error", t("kill.failedBrowser"));
+          });
+          if (!relayReceipts) return told;
+          // The signals are out. The receipt says that and no more: what could not be confirmed follows, then the end of the session.
+          void told.catch(() => {});
+          return "signalled";
         },
       }, {
+        receipts: relayReceipts,
+        onRegistered: () => { if (relayReceipts) b.emitTurn(compTurn); },
         onContinuityGap: () => {
           if (!ownsBridge()) return;
           gap = true;
@@ -2858,6 +2894,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     chatMotionVersion += 1;
     clearCompareOperation();
     dispatching = false;
+    setCompTurn(null);
     sendBtn.disabled = false;
     setChatMotion("idle", t("app.tagline"));
     for (const row of thinkingMotions.keys()) removeThinking(row);
@@ -2906,6 +2943,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     chatMotionVersion += 1;
     clearCompareOperation();
     dispatching = false;
+    setCompTurn(null);
     sendBtn.disabled = false;
     setChatMotion("idle", t("app.tagline"));
     for (const row of thinkingMotions.keys()) removeThinking(row);
@@ -2930,6 +2968,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     stopDispatch();
     clearCompareOperation();
     dispatching = false;
+    setCompTurn(null);
     sendBtn.disabled = false;
     setChatMotion("idle", t("app.tagline"));
     for (const row of thinkingMotions.keys()) removeThinking(row);
@@ -3167,6 +3206,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     };
     hint.style.display = "none";
     dispatching = true;
+    if (relayReceipts) setCompTurn(`run-${crypto.randomUUID()}`);
     sendBtn.disabled = true;
     if (!retry && !voiceTurn) ta.value = "";
     onItsWay = !retry && !voiceTurn && (runMode === "cascade" || runMode === "compare") ? text : "";
@@ -3501,6 +3541,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       if (ownsRun()) {
         clearCompareOperation();
         dispatching = false;
+        setCompTurn(null);
         sendBtn.disabled = false;
         syncChatTotal();
         scrollToEnd();

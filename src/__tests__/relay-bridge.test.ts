@@ -395,3 +395,67 @@ it("retires mirrored approvals and ignores late request replies on invalidation"
   expect(postCalls.filter(e => e.type === "approval-request")).toHaveLength(2);
   await bridge.stop();
 });
+
+describe("receipts (relay commands v2, MOB-07)", () => {
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  async function live(overrides: Partial<BridgeHandlers> = {}, receipts = true) {
+    const relay = fakeTransport();
+    const steered: unknown[][] = [];
+    const handlers: BridgeHandlers = {
+      onSteer: (...args) => { steered.push(args); return "written"; }, onApprove: async () => {}, onReject: async () => {},
+      onKill: async () => "signalled", currentTurnId: () => "run-1", ...overrides,
+    };
+    const bridge = new RelayBridge(relay.transport, handlers, { receipts });
+    await bridge.start({ surface: "desktop" });
+    const told = () => relay.postCalls.filter(e => e.type === "command-receipt");
+    return { relay, bridge, steered, told };
+  }
+  const steer = { type: "steer", message: "go", commandId: "cmd_00000001" };
+
+  it("a message is done once, however often it comes, and each time gets the same answer", async () => {
+    const f = await live();
+    f.relay.emitCmd({ ...steer, turnId: "run-0" });
+    f.relay.emitCmd({ ...steer, turnId: "run-0" });
+    await settle();
+    expect(f.steered).toEqual([["go", { turnId: "run-0" }]]);
+    const answer = { type: "command-receipt", commandId: "cmd_00000001", outcome: "written", turnId: "run-1" };
+    expect(f.told()).toEqual([answer, answer]);
+  });
+
+  it("a Stop is never taken for the repeat of a message, and a handler that failed is answered with nothing", async () => {
+    let stops = 0;
+    const f = await live({ onSteer: () => { throw new Error("broken"); }, onKill: async () => { stops++; return "signalled"; } });
+    f.relay.emitCmd(steer);
+    f.relay.emitCmd({ type: "kill", commandId: steer.commandId });
+    await settle();
+    expect(stops).toBe(1);
+    expect(f.told()).toEqual([expect.objectContaining({ outcome: "signalled" })]);
+  });
+
+  it("the answer of a Stop goes out before the session it ends", async () => {
+    let bridge!: RelayBridge;
+    const f = await live({ onKill: async () => { void bridge.stop(); return "signalled"; } });
+    bridge = f.bridge;
+    f.relay.emitCmd({ type: "kill", commandId: "cmd_00000002" });
+    await settle();
+    expect(f.relay.postCalls.map(e => e.type)).toEqual(["command-receipt", "status"]);
+    expect(f.relay.unsubscribed).toBe(true);
+  });
+
+  it("the turn is told once per change, the newest last", async () => {
+    const f = await live();
+    for (const id of ["run-1", "run-2", null, null]) f.bridge.emitTurn(id);
+    await settle();
+    expect(f.relay.postCalls).toEqual([{ type: "turn", turnId: "run-1" }, { type: "turn", turnId: null }]);
+  });
+
+  it("off: ids are ignored and nothing new is posted", async () => {
+    const f = await live({}, false);
+    f.relay.emitCmd({ ...steer, turnId: "run-0" });
+    f.relay.emitCmd(steer);
+    f.bridge.emitTurn("run-1");
+    await settle();
+    expect(f.steered).toEqual([["go"], ["go"]]);
+    expect(f.relay.postCalls).toEqual([]);
+  });
+});

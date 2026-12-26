@@ -73,9 +73,13 @@ export interface SealedTransportOptions {
   phones: Pick<DesktopPhones, "allowed" | "ask">;
   /** The server does not know the lasting keys of phones yet, so no phone can join. Told once. */
   onOldServer?(): void;
+  /** Relay commands v2: the host answers for messages it drops, and the receipt of the Stop that ends a session is still sealed. Default off. */
+  receipts?: boolean;
   fetchImpl?: Fetch;
 }
 
+/** With receipts on, how long an ended session can still seal what is on its way (the receipt of the Stop). It takes no command. */
+export const LAST_WORDS_MS = 10_000;
 const START_RETRY_MS = 1_000;
 const START_RETRY_MAX_MS = 60_000;
 
@@ -111,17 +115,26 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
     let over = false;
     let detach = () => {};
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const close = () => {
+    let lastWords: ReturnType<typeof setTimeout> | undefined;
+    const deaf = () => {
       over = true;
       clearTimeout(retry);
-      host.stop();
       detach();
+    };
+    const close = () => {
+      deaf();
+      clearTimeout(lastWords);
+      host.stop();
       if (listeners.get(sessionId) === close) listeners.delete(sessionId);
       if (hosts.get(sessionId) === host) hosts.delete(sessionId);
     };
     const finish = (why: SessionGone) => {
       if (over) return;
-      close();
+      if (o.receipts && why === "done") {
+        deaf();
+        lastWords = setTimeout(close, LAST_WORDS_MS);
+        (lastWords as { unref?: () => void }).unref?.();
+      } else close();
       options.onGone?.(why);
     };
     const host: SealedHost = new SealedHost({
@@ -145,6 +158,7 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
         return [];
       },
       onCommand: onCmd,
+      receipts: o.receipts,
       approvals,
       // The computer's key no longer counts: nothing more is sealed, but a Stop or a No must still arrive.
       onEnd: () => { if (!over) options.onGone?.("auth"); },
@@ -294,7 +308,7 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     late = true;
     return yes;
   };
-  async function begin(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
+  async function begin(plain: RelayTransport, cfg: Config, current: () => boolean, receipts: boolean): Promise<RelayTransport | null> {
     code?.dispose();
     code = undefined;
     pressAgain = oldServer = false;
@@ -313,7 +327,7 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
     shown = { computer: got, phones };
     draw();
     return sealTransport(plain, {
-      cfg, computer: got, phones,
+      cfg, computer: got, phones, receipts,
       onOldServer: () => { if (current()) { oldServer = true; draw(); } },
       sign: async input => await invoke("relay_sealed_sign", { computerId: got.computerId, ...input }) as string,
     });
@@ -324,10 +338,10 @@ export function mountSealedRelay(invoke: Invoke, locale: () => Locale, store: St
      * Seals `plain`. A computer that is not connected is never connected silently: the native question comes first,
      * and null means that nothing was started. `current` ends with the window, the account that asked or a Stop.
      */
-    async seal(plain: RelayTransport, cfg: Config, current: () => boolean): Promise<RelayTransport | null> {
+    async seal(plain: RelayTransport, cfg: Config, current: () => boolean, receipts = false): Promise<RelayTransport | null> {
       if (forgetting || code?.busy()) return null; // an answer is still on the way
       starting = true;
-      try { return await begin(plain, cfg, current); } finally { starting = false; }
+      try { return await begin(plain, cfg, current, receipts); } finally { starting = false; }
     },
   };
 }

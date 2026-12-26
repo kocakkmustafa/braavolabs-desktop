@@ -20,28 +20,28 @@ function local(name: string) {
   };
   visit(workspace); if (!found) throw Error(`Missing actual companion closure ${name}`); return found;
 }
-const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStopper=null;\n${["compBridge", "startingCompanion", "compMirror", "companionEnv", "baseGov", "syncComp", "stopActivity", "stopCompanion", "startCompanion"].map(local).join("\n")}\n({start:startCompanion,stop:stopCompanion,dispose:()=>{workspaceDisposed=true;return stopCompanion()},bridge:()=>compBridge,stopper:()=>activeRelayStopper});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const compiled = ts.transpileModule(`let workspaceDisposed=false,activeRelayStopper=null;\n${["compBridge", "startingCompanion", "compMirror", "compTurn", "setCompTurn", "companionEnv", "baseGov", "syncComp", "stopActivity", "stopCompanion", "startCompanion"].map(local).join("\n")}\n({start:startCompanion,stop:stopCompanion,dispose:()=>{workspaceDisposed=true;return stopCompanion()},bridge:()=>compBridge,stopper:()=>activeRelayStopper,turn:setCompTurn});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
-function fixture() {
+function fixture(relayReceipts = false) {
   const cfg: Config = { apiUrl: "https://synthetic.invalid/api/v1", token: "A-token" };
   const baseGov = { synthetic: "base" }, decorated = { synthetic: "decorated", mirroredAgeMs: vi.fn((_id: string) => 5 as number | null), forgetMirrored: vi.fn(), claimApproval: vi.fn((_id: string) => true), releaseApproval: vi.fn() };
   const deps = { gov: baseGov };
   const toggle = { disabled: false, classList: { toggle: vi.fn() } }, status = { textContent: "off" };
-  const bridges: { options: { onContinuityGap(): void }; handlers: any; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
+  const bridges: { options: { onContinuityGap(): void; onRegistered?(): void; receipts?: boolean }; handlers: any; emitTurn: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; emitAudit: ReturnType<typeof vi.fn> }[] = [];
   const register = vi.fn(async () => ({ sessionId: "synthetic-session" }));
   const companionApprove = vi.fn(async (_env: any, _id: string) => "approved"), companionReject = vi.fn(async (_env: any, _id: string) => "rejected");
-  const openApprovals = new Map(), killEverything = vi.fn(async () => ({ computer: "inactive", browser: "inactive" })), run = vi.fn(), record = vi.fn();
+  const openApprovals = new Map(), killEverything = vi.fn(async (..._args: unknown[]) => ({ computer: "inactive", browser: "inactive" })), run = vi.fn(), record = vi.fn();
   class Bridge {
-    handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {});
+    handlers: any; start = register; stop = vi.fn(async () => {}); emitAudit = vi.fn(async () => {}); emitTurn = vi.fn();
     constructor(_transport: unknown, handlers: any, readonly options: { onContinuityGap(): void }) { this.handlers = handlers; bridges.push(this); }
   }
   // The vm sandbox object: its properties are the script's globals, so a test can flip `stopsRunning` while a handler is live.
-  const sandbox: Record<string, unknown> = { activityEnabled: false, pairing: undefined, sealedCompanion: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
+  const sandbox: Record<string, unknown> = { relayReceipts, activityEnabled: false, pairing: undefined, sealedCompanion: undefined, cfg, deps, captureSession, isCurrentSession, compToggle: toggle, compStatus: status,
     t: (key: string) => key, createRelayTransport: vi.fn(), RelayBridge: Bridge, bridgeGovernance: () => decorated,
     activeSession: null, dispatching: false, mode: "compare", nextDispatchRemote: false, ta: { value: "" }, stopsRunning: 0, stopEpoch: 0,
     record, run, companionApprove, companionReject, openApprovals, killEverything,
   };
-  const ui = runInNewContext(compiled, sandbox) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown };
+  const ui = runInNewContext(compiled, sandbox) as { start(): Promise<void>; stop(): Promise<void>; dispose(): Promise<void>; bridge(): unknown; stopper(): unknown; turn(id: string | null): void };
   return { ...ui, sandbox, cfg, deps, baseGov, decorated, toggle, status, bridges, register, companionApprove, companionReject, openApprovals, killEverything, run, record };
 }
 
@@ -145,6 +145,70 @@ it("routes a current phone Stop once to workspace governance and ignores it afte
   invalidateSession(f.cfg);
   await onKill();
   expect(f.killEverything).toHaveBeenCalledOnce();
+});
+
+describe("receipts for the phone (VITE_BRAAVO_RELAY_RECEIPTS)", () => {
+  async function live(on = true) {
+    const f = fixture(on);
+    await f.start();
+    const [bridge] = f.bridges;
+    // run() marks the turn before its first await.
+    f.run.mockImplementation(() => { f.sandbox.dispatching = true; f.turn("run-1"); });
+    return { ...f, bridge, handlers: bridge.handlers, field: f.sandbox.ta as { value: string } };
+  }
+
+  it("says what became of a message: taken, busy, for a turn that is over, or while Stop is at work", async () => {
+    const f = await live();
+    expect(f.bridge.options.receipts).toBe(true);
+    expect(f.handlers.currentTurnId()).toBeNull();
+    expect(f.handlers.onSteer("go", { turnId: "run-0" })).toBe("refused_stale_turn");
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.handlers.onSteer("go")).toBe("written");
+    expect(f.handlers.currentTurnId()).toBe("run-1");
+    expect(f.bridge.emitTurn).toHaveBeenLastCalledWith("run-1");
+    expect(f.handlers.onSteer("more", { turnId: "run-1" })).toBe("refused_busy");
+    f.sandbox.stopsRunning = 1;
+    expect(f.handlers.onSteer("more")).toBe("refused_not_running");
+    expect(f.run).toHaveBeenCalledOnce();
+    f.bridge.emitTurn.mockClear();
+    f.bridge.options.onRegistered!();
+    expect(f.bridge.emitTurn).toHaveBeenCalledExactlyOnceWith("run-1");
+  });
+
+  it("a message the computer could not start is refused, and what its owner was typing stays", async () => {
+    const f = await live();
+    f.run.mockImplementation(() => {});
+    f.field.value = "my own draft";
+    expect(f.handlers.onSteer("go")).toBe("refused_program");
+    expect(f.field.value).toBe("my own draft");
+    expect(f.sandbox.nextDispatchRemote).toBe(false);
+  });
+
+  it("a Stop is signalled once the signals are out, before the steps are confirmed, and what may go on is said", async () => {
+    const f = await live();
+    f.killEverything.mockImplementation(() => new Promise(() => {}));
+    f.sandbox.dispatching = true;
+    expect(await f.handlers.onKill()).toBe("signalled");
+    expect(f.killEverything).toHaveBeenCalledExactlyOnceWith(f.decorated, {
+      failedNative: "kill.failedNative", failedComputer: "kill.failedComputer", failedBrowser: "kill.failedBrowser", mayFinish: "chat.stopped" });
+    f.sandbox.dispatching = false;
+    await f.handlers.onKill();
+    expect(f.killEverything.mock.calls[1]![1]).toMatchObject({ mayFinish: undefined });
+    await f.stop();
+    expect(await f.handlers.onKill()).toBe("refused_not_running");
+    expect(f.killEverything).toHaveBeenCalledTimes(2);
+  });
+
+  it("off: a message and a Stop are handled as before", async () => {
+    const f = await live(false);
+    f.run.mockImplementation(() => {});
+    expect(f.bridge.options.receipts).toBe(false);
+    expect(f.handlers.onSteer("go")).toBeUndefined();
+    expect(f.field.value).toBe("go");
+    f.bridge.options.onRegistered!();
+    expect(f.bridge.emitTurn).not.toHaveBeenCalled();
+    expect(f.sandbox.createRelayTransport).toHaveBeenCalledExactlyOnceWith({ cfg: f.cfg });
+  });
 });
 
 it("keeps a continuity warning during registration but ignores retired bridges", async () => {
