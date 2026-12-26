@@ -635,7 +635,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
             pendingRevision = undefined;
             forget.hidden = true;
             clearTimeout(previewExpiry);
-            const name = acting = selected.app.name ?? selected.app.bundleId;
+            const name = selected.app.name ?? selected.app.bundleId;
+            acting = name;
             const told = t("computer.work.unknown", { app: name });
             try { return await driver.dispatch(...args); }
             catch (e) {
