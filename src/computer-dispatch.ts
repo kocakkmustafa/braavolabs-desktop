@@ -5,7 +5,7 @@
 // every request against its own copy, and signs the settlement from what it saw itself.
 import type { ExternalSource } from "./computer-external";
 import { z } from "zod";
-import { NOT_BEHIND } from "./computer";
+import { MENU_OPEN, NOT_BEHIND } from "./computer";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { PICTURE_EVENT, REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
 import { waitingSteps } from "./computer-steps";
@@ -64,7 +64,7 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
   | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod"
-  | "phonePicture" | "notBehind" | "tookFocus" | "noLine" | "code" | "needsYes" | "notTaken";
+  | "phonePicture" | "notBehind" | "menuOpen" | "tookFocus" | "noLine" | "code" | "needsYes" | "notTaken";
 // The texts of src-tauri/src/computer_executor.rs, computer_executor/key.rs, computer_dispatch.rs, computer_review.rs and computer_look/; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
@@ -93,6 +93,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["an input method is active, or macOS does not name the keyboard", "inputMethod"],
   ["the phone did not have the picture of this window", "phonePicture"],
   [NOT_BEHIND, "notBehind"],
+  [MENU_OPEN, "menuOpen"],
   ["the app came to the front by itself, so background control stopped for this session", "tookFocus"],
   ["the step could not be written to the audit log", "noLine"],
   ["the server asks for the code from the e-mail", "code"],

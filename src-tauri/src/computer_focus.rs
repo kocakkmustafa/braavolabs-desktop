@@ -20,7 +20,11 @@
 //!     own switch and only moves the baseline.
 //!  5. Typing checks the *target app's* focused element for a secure field (the system-wide
 //!     focused element is the user's app, not the target). Unknown = refused.
-//!  6. A background action never shows UI of its own and falls back to nothing: no foreground
+//!  6. While a menu of the app is open nothing is done (`computer::check_no_menu`). It is asked before
+//!     the input begins and again right before each act. Typed keys would go to the menu. A click, a
+//!     scroll and "select all" name their element and cannot land in it, but the app is busy with its
+//!     menu and a person could not do them either. Only a look at the window goes on: it changes nothing.
+//!  7. A background action never shows UI of its own and falls back to nothing: no foreground
 //!     retry.
 
 use std::collections::HashSet;
@@ -122,6 +126,10 @@ impl Deliver {
     pub fn focused_is_secure(&self) -> bool {
         crate::computer::host::focused_is_secure()
     }
+    /// Nothing is done behind here, so there is nothing to ask.
+    pub fn no_menu(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -200,6 +208,7 @@ mod mac {
                     if size.is_some_and(|expected| expected != (win.width, win.height)) {
                         return Err("window resized since capture".into());
                     }
+                    computer::check_no_menu(&windows, win.owner_pid)?;
                     let point = bound_point(&win, captured, &host::screens(), x, y)?;
                     let own: Vec<_> = windows.into_iter().filter(|w| w.owner_pid == win.owner_pid).collect();
                     computer::check_not_covered(&own, win.id, point.0, point.1)?;
@@ -212,12 +221,23 @@ mod mac {
         /// An element outside the approved window, or one that cannot do it, is `NOT_BEHIND`.
         pub fn ready(&self, op: &str, at: Option<(f64, f64)>, value: Option<&str>, window: Option<u32>) -> Result<Option<Ready>, String> {
             let Deliver::Pid(bg) = self else { return Ok(None) };
-            let win = computer::pick_window(&host::list_windows(), &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid && window.map_or(true, |id| id == w.id)).ok_or(NOT_BEHIND)?;
+            let windows = host::list_windows();
+            // First: an app with an open menu can answer for the menu instead of the window.
+            computer::check_no_menu(&windows, bg.pid)?;
+            let win = computer::pick_window(&windows, &host::pids_of(&bg.target)).filter(|w| w.owner_pid == bg.pid && window.map_or(true, |id| id == w.id)).ok_or(NOT_BEHIND)?;
             let app = Ax::app(bg.pid).ok_or(NOT_BEHIND)?;
             let near = |a: f64, b: f64| (a - b).abs() < 1.0;
             let inside = |e: &Ax| e.window().is_some_and(|(x, y, w, h)| near(x, win.x) && near(y, win.y) && near(w, win.width) && near(h, win.height));
             let under = || at.and_then(|(x, y)| app.at(x, y)).filter(inside);
             Ok(Some(computer_act::ready(op, value, under, || app.focused().filter(inside), &pause)?))
+        }
+
+        /// Background: no menu of the app is open now. In front this is not asked.
+        pub fn no_menu(&self) -> Result<(), String> {
+            match self {
+                Deliver::Hid => Ok(()),
+                Deliver::Pid(bg) => bg.no_menu(),
+            }
         }
 
         pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
@@ -241,6 +261,7 @@ mod mac {
                 if self.focused_is_secure() {
                     return Err("typing into a password field is refused".into());
                 }
+                bg.no_menu()?; // last: a line end would choose in it
                 for down in [true, false] {
                     let e = CGEvent::new_keyboard_event(source()?, 0, down).map_err(|_| "key event")?;
                     e.set_flags(CGEventFlags::empty());
@@ -327,8 +348,12 @@ mod mac {
             // The focus is watched during the whole reading: the person may take it back before the end.
             let watch = || { pause(); let _ = self.guarded(|| ()); };
             // Also when the person went to the app meanwhile, nothing is done there any more.
-            let last = || { self.guarded(|| ())?; last() };
+            let last = || { self.guarded(|| ())?; last()?; self.no_menu() };
             self.guarded(|| computer_act::perform(act, &last, &watch))?
+        }
+
+        fn no_menu(&self) -> Result<(), String> {
+            Ok(computer::check_no_menu(&host::list_windows(), self.pid)?)
         }
 
         /// Nothing goes to an app that took the focus in this session, and one that takes it now ends it.
@@ -362,7 +387,8 @@ mod mac {
     fn bound_point(win: &computer::WindowInfo, captured: Option<u32>, screens: &[ScreenRect], x: f64, y: f64) -> Result<(f64, f64), String> {
         // Like authorize_point without the "covered by another app" refusal: the event is
         // addressed to the app's process, so the user's windows on top do not matter. One of the app
-        // itself does: a menu, a sheet or a panel would get it instead.
+        // itself does: a sheet or a panel would get it instead. An open menu ends the step wherever it
+        // is (`check_no_menu`).
         computer::check_bound_window(captured, win.id)?;
         let (sx, sy) = computer::window_point_to_screen(win, x, y).ok_or_else(|| "the point is outside the target window; the action was cancelled".to_string())?;
         computer::check_on_screen(screens, sx, sy)?;
@@ -425,6 +451,27 @@ mod tests {
             }
             assert_eq!((mac::POSTED.with(|n| n.get()), asked.get()), (0, 0), "nothing was sent, nothing was begun");
         }
+    }
+
+    /// A real menu needs a real screen, so where it is asked for is pinned in the source: before the input
+    /// begins, for a clean refusal, and as the last question before each act.
+    #[test]
+    fn an_open_menu_is_asked_for_first_and_right_before_every_act() {
+        let source = include_str!("computer_focus.rs").replace("\r\n", "\n");
+        let source = source.split_once("\n#[cfg(test)]\nmod tests {").unwrap().0;
+        let body = |name: &str| source.rsplit_once(&format!("fn {name}(")).unwrap().1.split_once("\n        }\n").unwrap().0.to_string();
+        let order = |text: &str, parts: [&str; 2]| assert!(text.find(parts[0]).expect(parts[0]) < text.find(parts[1]).expect(parts[1]), "{parts:?}");
+        order(&body("window_point"), ["check_no_menu(&windows, win.owner_pid)?;", "bound_point("]);
+        order(&body("ready"), ["check_no_menu(&windows, bg.pid)?;", "Ax::app("]);
+        let typed = body("type_text");
+        order(&typed, ["self.focused_is_secure()", "bg.no_menu()?;"]);
+        assert!(typed.split_once("bg.no_menu()?;").unwrap().1.split_once('\n').unwrap().1.trim_start().starts_with("for down in [true, false]"));
+        // A click, a scroll and "select all" all act here, and nothing comes between this and the act.
+        assert!(body("act").contains("let last = || { self.guarded(|| ())?; last()?; self.no_menu() };"));
+        assert_eq!(source.matches("computer_act::perform(").count(), 1);
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        assert_eq!(lib.matches("if background { return deliver.no_menu(); }").count(), 1, "a text and a shortcut, before they begin");
+        order(lib.split_once("\"type\" => {\n                    deliver").unwrap().1, [".no_menu()?;", "deliver.focused_is_secure()"]);
     }
 
     /// H check (manual, needs Accessibility for the test runner and a text field with the focus in the

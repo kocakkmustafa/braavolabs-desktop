@@ -1193,6 +1193,7 @@
   "computer.work.pictureShown": "El teléfono tiene la imagen de esta ventana.",
   "computer.work.phonePicture": "El teléfono no tenía la imagen de esta ventana, así que no se hizo clic. Vuelve a pedirlo y abre la pregunta en el teléfono.",
   "computer.work.notBehind": "Este paso no se puede hacer en segundo plano. Desactiva “Trabajar en segundo plano” y vuelve a pedirlo. No se hizo nada en este Mac.",
+  "computer.work.menuOpen": "Hay un menú abierto en {app}. No se hizo nada en este Mac. Cierra el menú y vuelve a iniciar el paso.",
   "computer.work.inFront": "Traer la app al frente e iniciar",
   "computer.work.tookFocus": "{app} pasó al frente por su cuenta, así que el trabajo en segundo plano se detuvo. Inicia una sesión nueva para continuar. No se hizo nada en este Mac.",
   "computer.work.noLine": "El paso no se pudo escribir en el registro de auditoría, así que no se hizo. Revisa el espacio libre de este Mac.",

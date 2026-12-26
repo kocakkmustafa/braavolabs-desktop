@@ -1218,6 +1218,7 @@
   "computer.work.pictureShown": "Ponsel memiliki gambar jendela ini.",
   "computer.work.phonePicture": "Ponsel tidak memiliki gambar jendela ini, jadi tidak ada yang diklik. Minta lagi dan buka pertanyaannya di ponsel.",
   "computer.work.notBehind": "Langkah ini tidak dapat dilakukan di latar belakang. Matikan “Bekerja di latar belakang” lalu minta lagi. Tidak ada yang dilakukan di Mac ini.",
+  "computer.work.menuOpen": "Ada menu yang terbuka di {app}. Tidak ada yang dilakukan di Mac ini. Tutup menunya lalu mulai lagi langkahnya.",
   "computer.work.inFront": "Bawa aplikasi ke depan dan mulai",
   "computer.work.tookFocus": "{app} maju ke depan dengan sendirinya, jadi pekerjaan di latar belakang dihentikan. Mulai sesi baru untuk melanjutkan. Tidak ada yang dilakukan di Mac ini.",
   "computer.work.noLine": "Langkah tidak dapat ditulis ke log audit, jadi tidak dilakukan. Periksa ruang kosong di Mac ini.",

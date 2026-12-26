@@ -1193,6 +1193,7 @@
   "computer.work.pictureShown": "Le téléphone a l’image de cette fenêtre.",
   "computer.work.phonePicture": "Le téléphone n’avait pas l’image de cette fenêtre : aucun clic n’a été fait. Refaites la demande et ouvrez la question sur le téléphone.",
   "computer.work.notBehind": "Cette étape est impossible en arrière-plan. Désactivez « Travailler en arrière-plan » et refaites la demande. Rien n’a été fait sur ce Mac.",
+  "computer.work.menuOpen": "Un menu est ouvert dans {app}. Rien n’a été fait sur ce Mac. Fermez le menu et relancez l’étape.",
   "computer.work.inFront": "Mettre l’app au premier plan et lancer",
   "computer.work.tookFocus": "{app} est passée d’elle-même au premier plan : le travail en arrière-plan s’est arrêté. Démarrez une nouvelle session pour continuer. Rien n’a été fait sur ce Mac.",
   "computer.work.noLine": "L’étape n’a pas pu être inscrite dans le journal d’audit : elle n’a pas été faite. Vérifiez l’espace libre sur ce Mac.",

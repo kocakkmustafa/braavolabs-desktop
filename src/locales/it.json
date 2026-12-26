@@ -1218,6 +1218,7 @@
   "computer.work.pictureShown": "Il telefono ha l’immagine di questa finestra.",
   "computer.work.phonePicture": "Il telefono non aveva l’immagine di questa finestra, quindi non è stato fatto alcun clic. Ripeti la richiesta e apri la domanda sul telefono.",
   "computer.work.notBehind": "Questo passaggio non si può fare in background. Disattiva “Lavora in background” e ripeti la richiesta. Su questo Mac non è stato fatto nulla.",
+  "computer.work.menuOpen": "In {app} è aperto un menu. Su questo Mac non è stato fatto nulla. Chiudi il menu e avvia di nuovo il passaggio.",
   "computer.work.inFront": "Porta l’app in primo piano e avvia",
   "computer.work.tookFocus": "{app} è passata da sola in primo piano, quindi il lavoro in background si è fermato. Avvia una nuova sessione per continuare. Su questo Mac non è stato fatto nulla.",
   "computer.work.noLine": "Non è stato possibile scrivere il passaggio nel registro di controllo, quindi non è stato eseguito. Controlla lo spazio libero su questo Mac.",
