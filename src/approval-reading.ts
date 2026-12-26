@@ -62,6 +62,32 @@ type Say = (key: string, values?: Record<string, string | number>) => string;
 export const questionOf = (a: PlatformApproval, t: Say): string =>
   isOutside(a) ? t("inbox.outside.title") : unknownKind(a) && !a.siteQuestion ? t("inbox.pending") : a.description ?? a.id;
 
+const CONTROLS = new Set(["PAUSE", "RESUME", "RETRY", "STOP", "TRIGGER"]);
+/**
+ * ENT-10: what the server's line of an n8n or Make control says ("PAUSE N8N · connection · target · run", "PAUSE MAKE
+ * webhook id", 'PAUSE MAKE automation "name"'), as on the web. Null for every other approval and for a form that is not
+ * known here: then the line itself is shown.
+ */
+export function externalControl(a: PlatformApproval): { action: string; platform: string; target: string } | null {
+  if (a.type !== "EXTERNAL_CONTROL" || typeof a.description !== "string") return null;
+  const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
+  const name = PLATFORMS.get(platform ?? "");
+  if (!rest || !name || !CONTROLS.has(action!)) return null;
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation (".+")$/s.exec(rest)?.[1];
+  return target ? { action: action!, platform: name, target } : null;
+}
+/** The first line of such a control, in words. */
+export function controlQuestion(a: PlatformApproval, t: Say): string | null {
+  const control = externalControl(a);
+  return control && `${t(`inbox.control.${control.action}`)} · ${control.platform}`;
+}
+
+/** The same for the system notification, which stands alone: two controls must not read alike. */
+export function controlNotice(a: PlatformApproval, t: Say): string | null {
+  const control = externalControl(a);
+  return control && `${controlQuestion(a, t)} · ${control.target}`.slice(0, 200);
+}
+
 /** The server names the job that carries an outside ask in English: "Outside asks: <name of the connection>". */
 export function jobName(name: string | null | undefined, t: Say): string | undefined {
   const label = /^Outside asks: (.+)$/su.exec(name ?? "")?.[1];
@@ -130,7 +156,8 @@ function contentLines(a: PlatformApproval, t: Say, usd: (n: number) => string): 
   }
   if (a.siteQuestion) return []; // why there is no yes here is said beside it
   if (unknownKind(a)) return [t("inbox.unknownKind"), ...(a.description ? [a.description] : [])];
-  const own = ownContent(a), hidden = hiddenFields(a), { target, agentText } = escapeTexts(a);
+  const own = ownContent(a), hidden = hiddenFields(a), { target: escape, agentText } = escapeTexts(a);
+  const target = escape ?? externalControl(a)?.target;
   const amount = a.amountUsd === null || a.amountUsd === undefined ? null : Number(a.amountUsd);
   return [
     amount === null ? null : t("inbox.amount", { value: Number.isFinite(amount) ? usd(amount) : String(a.amountUsd) }),

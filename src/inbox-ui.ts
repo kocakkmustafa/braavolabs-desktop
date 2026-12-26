@@ -3,7 +3,7 @@ import { runReceiptExtras } from "./receiptCoverage";
 import { chatLabels } from "./run-chat";
 import { formatUsd, getLocale } from "./i18n";
 import { blockedKey } from "./approval-open";
-import { contentCut, isOutside, jobName, noticeOf, outsideAsk, questionOf, readingLines } from "./approval-reading";
+import { contentCut, controlNotice, controlQuestion, isOutside, jobName, noticeOf, outsideAsk, questionOf, readingLines } from "./approval-reading";
 import { SCHEDULE_LOCATION } from "./scheduleDisclosure";
 import { chatPanel } from "./run-chat-ui";
 /** Minimal jobs inbox panel (BRA-P0-04i). With the inbox disabled only the on-demand chat picker is used. */
@@ -74,7 +74,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const notifier = chatOnly ? null : createNotifier(a => {
     try {
       const N = (globalThis as { Notification?: any }).Notification;
-      if (N?.permission === "granted") new N(t("inbox.pending"), { body: noticeOf(a, t) });
+      if (N?.permission === "granted") new N(t("inbox.pending"), { body: controlNotice(a, t) ?? noticeOf(a, t) });
     } catch { /* notification is best-effort */ }
   });
 
@@ -282,7 +282,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           const row = document.createElement("div");
           row.style.cssText = "margin-block:0 20px"; // the buttons of one card do not touch the next card
           const label = document.createElement("span");
-          label.textContent = questionOf(a, t);
+          label.textContent = controlQuestion(a, t) ?? questionOf(a, t);
           label.tabIndex = -1;
           const card = approvalFingerprint(a);
           questions.push(label);
