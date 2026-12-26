@@ -116,7 +116,7 @@ export function approvalFingerprint(a: PlatformApproval): string {
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
   | { ok: true; decision: "APPROVED" | "REJECTED" }
-  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "onlyNo" | "takenBack" | "notWaiting" | "error"; message?: string }
+  | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "onlyNo" | "takenBack" | "notWaiting" | "seat" | "error"; message?: string }
   /** Nothing was sent. `say`: the sentence that tells why; the list is read again. */
   | { ok: false; reason: "look"; say: string; message?: string };
 
@@ -287,6 +287,8 @@ export function createDecider(d: DecideDeps) {
           return { ok: false, reason, message: e.message };
         }
         if (e.status === 404) return { ok: false, reason: "gone", message: e.message };
+        // Nothing was decided: with a seat the same press goes through.
+        if (e.status === 403 && e.code === "SEAT_REQUIRED") return { ok: false, reason: "seat", message: e.message };
         return { ok: false, reason: RULES.get(e.code) ?? "error", message: e.message };
       }
       // Network failure / timeout: never approve locally. Anything else (e.g. unparseable 2xx): unknown outcome.
