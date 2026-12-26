@@ -1,0 +1,41 @@
+/** ENT-10, OTO-03: the approval of an n8n or Make control in words, with the exact target below it. */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { controlNotice, controlQuestion, externalControl, readingLines } from "../approval-reading";
+import { LOCALES, makeT, MESSAGES } from "../i18n";
+import type { PlatformApproval } from "../inbox";
+
+const t = makeT("en");
+const row = (over: object = {}): PlatformApproval => ({ id: "a1", runId: "r1", type: "EXTERNAL_CONTROL", status: "PENDING", description: "PAUSE N8N · conn-1 · wf-7 · r1", amountUsd: null, ...over });
+const ACTIONS = ["PAUSE", "RESUME", "RETRY", "STOP", "TRIGGER"];
+
+describe("the approval of a control", () => {
+  it("asks in words, with the platform", () => {
+    expect(controlQuestion(row(), t)).toBe("Pause this automation? · n8n");
+    for (const action of ACTIONS) expect(controlQuestion(row({ description: `${action} MAKE · c · 7 · r1` }), t)).toBe(`${t(`inbox.control.${action}`)} · Make`);
+  });
+  it("names the exact target below, without the run", () => {
+    expect(readingLines(row(), t, String)).toContain(`${t("inbox.target")}: conn-1 · wf-7`);
+    expect(externalControl(row({ description: "TRIGGER N8N webhook abc" }))?.target).toBe("abc");
+    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"');
+  });
+  it("the notice of the system stands alone: it names the target too", () => {
+    expect(controlNotice(row(), t)).toBe("Pause this automation? · n8n · conn-1 · wf-7");
+    expect(controlNotice(row({ type: "SPEND" }), t)).toBeNull();
+  });
+  it("leaves every other approval and every unknown form as it is", () => {
+    for (const other of [row({ type: "SPEND" }), row({ type: undefined }), row({ description: "WIPE N8N · c · 7 · r1" }), row({ description: "PAUSE OTHER · c · 7 · r1" }), row({ description: "PAUSE N8N · c" }), row({ description: undefined })]) {
+      expect(controlQuestion(other, t)).toBeNull();
+      expect(readingLines(other, t, String).join()).not.toContain(t("inbox.target"));
+    }
+  });
+  it("in every language", () => {
+    for (const locale of LOCALES) for (const action of ACTIONS) expect(MESSAGES[locale][`inbox.control.${action}`], `${locale} ${action}`).toBeTruthy();
+  });
+  it("stands on the card and in the notice of the system", () => {
+    const source = readFileSync(resolve(__dirname, "../inbox-ui.ts"), "utf8");
+    expect(source).toContain("controlQuestion(a, t) ?? questionOf(a, t)");
+    expect(source).toContain("controlNotice(a, t) ?? noticeOf(a, t)");
+  });
+});
