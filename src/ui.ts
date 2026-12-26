@@ -79,7 +79,7 @@ import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
 import { daemonConversationsFor, labelDaemonConversations } from "./daemon-owners";
-import { conversationDisplay, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
+import { conversationDisplay, type ChatTurn, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
 import { resolvePanelTransport } from "./company-panel/api";
@@ -1071,7 +1071,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     usage: id => chatConversationUsage(cfg, id),
   });
   /** After every change of the chat: the row under the newest answer, and the panel beside it. */
-  const syncChatTotal = () => renderConversationControl(scroll, inspectorBody, t, chatConversation, () => dispatching);
+  const syncChatTotal = (move = true) => renderConversationControl(scroll, inspectorBody, t, chatConversation, () => dispatching, move);
   let daemonTurn: { conversationId: string } | null = null;
   let daemonModelOptions: ModelOption[] = [];
   let migrationNote = "";
@@ -2492,7 +2492,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const lines = sessionLines(view, getLocale(), t);
         if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t, undefined, !!shownSum(view)), ...executorLines(result.body).map(k => t(k)));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
-        shown = true;
+        shown = "sessionId" in view;
       } catch { if (clearLocation === reset) reset(); }
     });
     if (jobs.length === 0) {
@@ -2956,11 +2956,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
    * Yazma kutusundaki taslağa dokunmaz, kullanıcı mesajını çoğaltmaz. Başka bir tur sürerken
    * false döner (kart yerinde kalır).
    */
-  const retryLast = (text: string, retryMode: Mode): boolean => {
+  const retryLast = (text: string, retryMode: Mode, turn?: ChatTurn): boolean => {
     if (dispatching || workspaceDisposed || !text) return false;
     // run() ön denetimlerde (boş şirket, model/çevrimdışı hatası) dağıtıma geçmeden çıkabilir;
     // dağıtım başlayınca dispatching eşzamanlı olarak true olur, kart yalnız o zaman silinir.
-    void run({ text, mode: retryMode });
+    void run({ text, mode: retryMode, turn });
     return dispatching as boolean;
   };
   // Hedef kart oluşturulurken bir kez seçilir: etiket ve tıklama hiçbir zaman ayrışmaz.
@@ -3105,7 +3105,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     }
   };
 
-  const run = async (retry?: { text: string; mode: Mode }, voiceTurn?: { text: string; token: number }, trustedSend = false) => {
+  const run = async (retry?: { text: string; mode: Mode; turn?: ChatTurn }, voiceTurn?: { text: string; token: number }, trustedSend = false) => {
     if (workspaceDisposed || dispatching || stopsRunning) return;
     const runMode = retry?.mode ?? mode;
     const text = retry?.text ?? voiceTurn?.text ?? ta.value.trim();
@@ -3203,8 +3203,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       scroll.append(el("div", "msg-user", text));
       if (sentFiles.length) scroll.append(renderSentChips(sentFiles, t, getLocale()));
     }
-    const chatTurn = chatConversation.begin();
-    syncChatTotal();
+    const chatTurn = chatConversation.begin(retry?.turn);
+    syncChatTotal(false); // it moves once, under the answer
     scrollToEnd();
 
     try {
@@ -3250,7 +3250,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           // The budget refused it before any call: the conversation is still good.
           if (refusal) throw new Error(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
-          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) {
+          if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404)) {
             chatConversation.drop(conversationId); // its close could only fail from now on
           }
           throw e;
@@ -3488,7 +3488,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       const msg = redactSummary(e instanceof ApiError ? `${e.status} · ${e.message}` : String(e));
       setRunMotion("error", msg);
       recordRun("error", msg);
-      renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
+      renderErrorCard(scroll, msg, () => retryLast(wire, runMode, chatTurn));
     } finally {
       if (onItsWay === text) onItsWay = "";
       awakeEnd?.();
@@ -3792,8 +3792,9 @@ function renderConversationControl(scroll: HTMLElement, inspector: HTMLElement, 
     btn.addEventListener("click", () => {
       if (btn.disabled || isBusy()) return;
       const done = conv.closeAndTotal();
-      btn.disabled = true;
-      void done.then(() => renderConversationControl(scroll, inspector, t, conv, isBusy, false)); // a question may be on its way below
+      const redraw = () => renderConversationControl(scroll, inspector, t, conv, isBusy, false); // in its place: a question may be on its way below
+      redraw();
+      void done.then(redraw);
     });
     // The status line stands there before its text, so a screen reader says it.
     const out = el("span", "st-text conv-total");
@@ -4663,8 +4664,6 @@ function kv(k: string, v: string, escalated = false): HTMLElement {
   return row;
 }
 
-/** `noTotal`: say that the total of the chat is not known. With chat conversations on, the chat itself gives the total,
- *  and a line beside it that knows none would contradict it. */
 /** What is known of the usage. `.chat-unknown` is hidden while the row under the answer speaks of the total (renderConversationControl). */
 function usageLine(usage?: { inputTokens: number; outputTokens: number }): HTMLElement {
   const { last, total } = chatUsageParts(getLocale(), usage);

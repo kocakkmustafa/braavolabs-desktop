@@ -1205,4 +1205,43 @@ describe("actual chat total", () => {
     await f.run();
     expect(f.rows()).toHaveLength(0);
   });
+  it("a question that got no answer is not said to be in the total; asked again it is there once", async () => {
+    for (const again of [false, true]) {
+      const f = chatFixture();
+      await f.run();
+      f.cascade.mockRejectedValueOnce(new Error("offline"));
+      await f.send("cascade");
+      if (again) { expect(f.retries.at(-1)!()).toBe(true); await vi.waitFor(() => expect(f.sent).toHaveLength(2)); await vi.waitFor(() => expect(f.sendBtn.disabled).toBe(false)); }
+      await f.close();
+      expect(f.said()).toBe(again ? `${TOTAL} (2 calls)` : `${TOTAL} (2 calls)\n${PARTIAL}`);
+    }
+  });
+  it("a question asked again keeps its first call outside a total that does not hold it", async () => {
+    const f = chatFixture(); f.server.openFails = true;
+    f.cascade.mockRejectedValueOnce(new Error("offline"));
+    await f.run(); f.server.openFails = false;
+    expect(f.retries.at(-1)!()).toBe(true);
+    await vi.waitFor(() => expect(f.button()).toBeDefined()); await vi.waitFor(() => expect(f.sendBtn.disabled).toBe(false));
+    await f.close();
+    expect(f.said()).toBe(`${TOTAL} (2 calls)\n${PARTIAL}`);
+  });
+  it("a failed close is not said again under another conversation, and is said anew when it fails anew", async () => {
+    const f = chatFixture(), held = delayed<void>();
+    f.server.closeFails = true;
+    await f.run(); await f.close();
+    f.server.closing = held.promise; f.button()!.click();
+    expect(f.line().textContent).toBe(""); // so that the same words are news to a screen reader
+    held.resolve(); await vi.waitFor(() => expect(f.line().textContent).toBe("Could not close the chat. Try again."));
+    f.server.closed = FIRST; await f.send("cascade");
+    expect(f.retries.at(-1)!()).toBe(true);
+    await vi.waitFor(() => expect(f.rows()).toHaveLength(1));
+    expect(f.said()).toBe("Close chat and show total");
+  });
+  it("a refused question does not cost the chat its conversation", async () => {
+    const f = chatFixture();
+    await f.run();
+    f.cascade.mockRejectedValueOnce(new client.ApiError(400, "Invalid input"));
+    await f.send("cascade"); await f.send("cascade");
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, FIRST]);
+  });
 });

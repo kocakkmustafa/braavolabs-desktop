@@ -45,10 +45,10 @@ it("EK1-04: a session total that is taken away after its time is not called unkn
     visit(source);
     const say = makeT("en"), t = say;
     const output = { textContent: "", isConnected: true, replaceChildren(...n: { text: string }[]) { this.textContent = n.map(x => x.text).join("|"); } };
-    const apiFetch = vi.fn(async () => ({ status: 200, body: {} }));
+    const apiFetch = vi.fn(async (): Promise<{ status: number; body: unknown }> => ({ status: 200, body: { sessionId: "s_1" } }));
     const press = runInNewContext(`let clearLocation = () => {}; const surface = "company";(${ts.transpileModule(`(${listener})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.trim().replace(/;$/, "")})`, {
       anchor: { value: "run_1" }, cfg: {}, deps: {}, captureSession: () => ({ token: "x" }), isCurrentSession: () => true, usageId: () => true, output, t, apiFetch,
-      sessionLines: (view: unknown) => [view ? "Session total" : say("usage.sessionUnknown")], sessionUsage: (_: string, body: unknown) => body, shownSum: () => null,
+      sessionLines: (view: unknown) => [view && "sessionId" in (view as object) ? "Session total" : say("usage.sessionUnknown")], sessionUsage: (_: string, body: unknown) => body, shownSum: () => null,
       sessionReceiptExtras: () => [], executorLines: () => [], getLocale: () => "en", document: { hidden: false }, navigator: { onLine: true },
       el: (_: string, __: string, said: string) => ({ text: said }), AbortController, setInterval, clearInterval, Date,
     }) as () => Promise<void>;
@@ -59,6 +59,9 @@ it("EK1-04: a session total that is taken away after its time is not called unkn
     apiFetch.mockRejectedValueOnce(new Error("offline"));
     await press();
     expect(output.textContent).toBe(say("usage.sessionUnknown")); // never shown: that is still what is known
+    apiFetch.mockResolvedValueOnce({ status: 200, body: {} }); // nothing in it to show
+    await press(); await vi.advanceTimersByTimeAsync(15_500);
+    expect(output.textContent).toBe(say("usage.sessionUnknown"));
   } finally { vi.useRealTimers(); }
   for (const locale of LOCALES.filter(l => l !== "en")) for (const key of ["usage.sessionExpired", "chat.convPartial"]) expect(makeT(locale)(key), `${locale} ${key}`).not.toBe(makeT("en")(key));
 });

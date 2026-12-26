@@ -77,7 +77,7 @@ export interface ConversationApi {
   usage(id: string): Promise<unknown>;
 }
 
-/** One question on the screen: the conversation its call went out with, if any, and whether an answer came. */
+/** One question on the screen: the conversation its call went out with, if any, and whether an answer to it came. */
 export interface ChatTurn { id: string | null; answered: boolean }
 
 /** What the row under the newest answer says; null: there is no row. */
@@ -95,8 +95,13 @@ export function createChatConversation(api: ConversationApi) {
   let turns: ChatTurn[] = [];
   return {
     id: () => current,
-    /** A question now stands on the screen. Until its call carries a conversation id, no total holds it. */
-    begin(): ChatTurn {
+    /**
+     * A question now stands on the screen. Until its call carries a conversation id, no total holds it. `again`: the question
+     * it repeats; it goes when its call belongs to the conversation that is still open, whose total holds whatever it cost.
+     */
+    begin(again?: ChatTurn): ChatTurn {
+      failed = false; // what was said about an earlier close is over
+      if (again && again.id !== null && again.id === current) turns = turns.filter(turn => turn !== again);
       const turn: ChatTurn = { id: null, answered: false };
       turns.push(turn);
       return turn;
@@ -113,7 +118,7 @@ export function createChatConversation(api: ConversationApi) {
       return id;
     },
     /** The server refuses this conversation: it cannot be used or closed any more. */
-    drop(id: string): void { if (current === id) current = null; },
+    drop(id: string): void { if (current === id) { current = null; failed = false; } },
     /** Another chat is on the screen. `older`: it already shows messages, which no total from here on holds. */
     reset(older = false): void {
       current = null; opening = null; closing = null; failed = false; result = null;
@@ -123,7 +128,7 @@ export function createChatConversation(api: ConversationApi) {
     row(): ConversationRow | null {
       if (current && (closing || turns.some(turn => turn.id === current && turn.answered))) return { kind: "open", closing: closing !== null, failed };
       const shown = result;
-      return shown && { kind: "closed", total: shown.total, partial: turns.some(turn => turn.id !== shown.id) };
+      return shown && { kind: "closed", total: shown.total, partial: turns.some(turn => turn.id !== shown.id || !turn.answered) };
     },
     /** Close, then read the usage. "failed" only when the close itself failed (retryable). */
     async closeAndTotal(): Promise<ConversationTotal | "failed"> {
