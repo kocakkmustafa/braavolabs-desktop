@@ -936,6 +936,7 @@ pub mod host {
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn AXIsProcessTrusted() -> u8;
+        fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
         fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
         fn AXUIElementCreateSystemWide() -> CFTypeRef;
         fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
@@ -950,6 +951,23 @@ pub mod host {
             stride: usize, space: core_graphics::sys::CGColorSpaceRef, info: u32) -> core_graphics::sys::CGContextRef;
         fn CGContextDrawImage(context: core_graphics::sys::CGContextRef, rect: core_graphics::geometry::CGRect, image: core_graphics::sys::CGImageRef);
         fn CGContextRelease(context: core_graphics::sys::CGContextRef);
+    }
+
+    use crate::computer_step::ran;
+    /// How long `open` and one picture may take.
+    const OPEN: Duration = Duration::from_secs(5);
+    const CAPTURE: Duration = Duration::from_secs(10);
+
+    /// No question to an app waits longer than this. It counts for all elements in this process that have no limit
+    /// of their own (AXUIElement.h, AXUIElementSetMessagingTimeout).
+    pub fn limit_accessibility() {
+        // SAFETY: a created element is owned once; nothing is asked of any app.
+        unsafe {
+            let all = AXUIElementCreateSystemWide();
+            if all.is_null() { return; }
+            AXUIElementSetMessagingTimeout(all, 2.0);
+            CFRelease(all);
+        }
     }
 
     pub fn accessibility_granted() -> bool {
@@ -968,11 +986,9 @@ pub mod host {
     }
     pub fn open_settings(pane: &str) -> Result<(), String> {
         let anchor = super::settings_anchor(pane);
-        Command::new("/usr/bin/open")
-            .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
-            .status()
-            .map_err(|e| e.to_string())
-            .map(|_| ())
+        let mut open = Command::new("/usr/bin/open");
+        open.arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"));
+        ran(&mut open, OPEN).map(|_| ()).ok_or_else(|| crate::computer_review::SLOW.into())
     }
 
     /// (bundle id, name) of the frontmost app.
@@ -1002,12 +1018,14 @@ pub mod host {
 
     /// Bring the approved app forward (LaunchServices, no Automation prompt) and wait until
     /// it really is frontmost. False when it does not get there within 1.5 s.
-    pub fn bring_forward(bundle_id: &str) -> bool {
+    /// `may` is asked last before that: a Stop can have come while macOS was slow to say what is in front.
+    pub fn bring_forward(bundle_id: &str, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
-            return true;
+            return Ok(true);
         }
-        if Command::new("/usr/bin/open").args(["-b", bundle_id]).status().map(|s| !s.success()).unwrap_or(true) {
-            return false;
+        may()?;
+        if !ran(Command::new("/usr/bin/open").args(["-b", bundle_id]), OPEN).is_some_and(|s| s.success()) {
+            return Ok(false);
         }
         let until = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < until {
@@ -1015,30 +1033,31 @@ pub mod host {
             if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
                 // Let the window settle before the event lands.
                 std::thread::sleep(Duration::from_millis(150));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     /// The same for one process: never opens or starts anything.
-    pub fn bring_forward_pid(pid: i32) -> bool {
+    pub fn bring_forward_pid(pid: i32, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
         let front = || NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
         if front() {
-            return true;
+            return Ok(true);
         }
-        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return false };
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return Ok(false) };
+        may()?;
         app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
         let until = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
             if front() {
                 std::thread::sleep(Duration::from_millis(150));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {
@@ -1229,6 +1248,9 @@ pub mod host {
     /// The supervised path encodes both frames identically in memory. No
     /// fallback to a display capture, another window or a temporary file.
     pub fn supervised_frame(id: u32) -> Option<Vec<u8>> {
+        crate::computer_step::within(CAPTURE, move || frame_now(id))?
+    }
+    fn frame_now(id: u32) -> Option<Vec<u8>> {
         use core_foundation::data::{CFData, CFDataCreateMutable};
         use core_graphics::window::{CGWindowListCreateImage, kCGWindowImageBoundsIgnoreFraming, kCGWindowListOptionIncludingWindow};
         use std::ptr::null;
@@ -1270,7 +1292,7 @@ pub mod host {
     pub fn screenshot_window(bundle_id: &str) -> Result<(Vec<u8>, WindowInfo), String> {
         let win = target_window(bundle_id)?;
         let tmp = PrivateTemp::create().map_err(|e| format!("temp file: {e}"))?;
-        let ok = Command::new("/usr/sbin/screencapture").args(capture_args(win.id, tmp.path())).status().map_err(|e| e.to_string())?.success();
+        let ok = ran(Command::new("/usr/sbin/screencapture").args(capture_args(win.id, tmp.path())), CAPTURE).ok_or(crate::computer_review::SLOW)?.success();
         if !ok {
             return Err("screencapture failed".into());
         }

@@ -10,6 +10,7 @@ import { renderStepReview, tauriListen, type Listen, type StepReview } from "./c
 import { isSight, waitingSteps, type WaitingStep } from "./computer-steps";
 import { createEnrollCode } from "./enroll-code";
 import type { Translator } from "./i18n";
+import { untilStopped } from "./until-stopped";
 
 export type StepResult = "applied" | "denied" | "unconfirmed" | "stalled" | "failed";
 export interface StepProgress {
@@ -52,6 +53,8 @@ export interface WorkScreenDeps {
 }
 /** How often the next picture is looked for while a yes holds. */
 export const FOLLOW_MS = 2_000;
+/** How long after a Stop native may still say how a look or an opening ended. */
+export const LAST_WORD_MS = 1_000;
 /** The yes that is followed. No authority: only where to look for the next step. */
 interface Follow { control: string; app: string; missed?: boolean }
 
@@ -179,11 +182,11 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     render();
     let result: StepResult = "failed";
     try {
-      if (looking) await looking; // never two at once
+      if (looking) await untilStopped(looking, mine.signal, undefined); // never two at once
       const chosen = { runId: step.runId, stepId: step.stepId, app: step.app, op: step.op, step: step.step };
       // The phone cannot say that a program from outside asks: this Mac asks first, natively, and names it.
       const no = (e: unknown) => { why = refusalOf(e); return false; };
-      const allowed = !mine.signal.aborted && (!source || !!deps.askHere && await deps.askHere(chosen, source, mine.signal).then(() => !mine.signal.aborted, no));
+      const allowed = !mine.signal.aborted && (!source || !!deps.askHere && await untilStopped(deps.askHere(chosen, source, mine.signal), mine.signal, undefined).then(() => !mine.signal.aborted, no));
       if (!allowed) result = "denied";
       else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
@@ -213,7 +216,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     outside.textContent = "";
     reading.replaceChildren(); // it may be private
     const none = result === "stalled" || (result === "denied" && why !== "unknown") || (result === "unconfirmed" && untouched);
-    const ended: StepOutcome = result === "applied" ? { ok: true } : { ok: false, sent: !none, reason: none ? `the step was not done: ${result === "stalled" ? "expired" : why}` : "it is not known whether the step ran" };
+    const ended: StepOutcome = result === "applied" ? { ok: true } : { ok: false, sent: !none, reason: none ? `the step was not done: ${result === "stalled" ? "expired" : result === "denied" && mine.signal.aborted ? "stopped" : why}` : "it is not known whether the step ran" };
     steps = steps?.filter(s => s !== step); // never start the same offer twice from one list
     if (disposed) return ended;
     cancel.hidden = !follow;
@@ -250,7 +253,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       return SIGHT_ENDS.find(e => e === end) ?? "unknown";
     } catch (e) {
       return refusalOf(e);
-    } finally { watched = null; }
+    } finally { if (watched === step.app) watched = null; }
   }
 
   /** "Nothing was done" is said only where that is certain. */
@@ -306,8 +309,8 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     say(t(open ? "computer.look.opening" : "computer.look.asking", { app }));
     render();
     if (held) cancel.focus();
-    if (looking) await looking;
-    let end = await ask(step, control, false, () => !mine.signal.aborted);
+    if (looking) await untilStopped(looking, mine.signal, undefined);
+    let end = await untilStopped(ask(step, control, false, () => !mine.signal.aborted), mine.signal, "unknown" as const, LAST_WORD_MS);
     mine.signal.removeEventListener("abort", stopNative);
     running = seeing = undefined;
     steps = steps?.filter(s => s !== step);

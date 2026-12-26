@@ -53,7 +53,7 @@ impl TrialState {
     /// The app that may be driven now, beside the user's own list. Control goes by bundle id, so not
     /// while another copy with the same id is open: that one is the user's.
     pub fn driven(&self) -> Option<String> {
-        let (id, pid) = self.slot().run.as_ref().filter(|r| r.pid != 0).map(|r| (r.bundle_id.clone(), r.pid))?;
+        let (id, pid) = self.slot().run.as_ref().filter(|r| r.live()).map(|r| (r.bundle_id.clone(), r.pid))?;
         alone(&computer::host::pids_of(&id), pid).then_some(id)
     }
 
@@ -64,13 +64,13 @@ impl TrialState {
 
     /// The process of the trial with this bundle id: another copy of the app is not it.
     pub fn pid_of(&self, bundle_id: &str) -> Option<i32> {
-        self.slot().run.as_ref().filter(|r| r.pid != 0 && r.bundle_id == bundle_id).map(|r| r.pid)
+        self.slot().run.as_ref().filter(|r| r.live() && r.bundle_id == bundle_id).map(|r| r.pid)
     }
 
     /// The process an agent may look at now, and how long its trial still runs: only a trial that cannot
     /// reach the network, and not while another copy of the app is open.
     pub fn seen_process(&self, bundle_id: &str) -> Option<(i32, Duration)> {
-        let (pid, left) = self.slot().run.as_ref().filter(|r| r.pid != 0 && r.bundle_id == bundle_id && !r.network)
+        let (pid, left) = self.slot().run.as_ref().filter(|r| r.live() && r.bundle_id == bundle_id && !r.network)
             .map(|r| (r.pid, TRIAL_MAX.saturating_sub(r.started.elapsed())))?;
         let open = computer::host::pids_of(bundle_id);
         (!left.is_zero() && open.contains(&pid) && alone(&open, pid)).then_some((pid, left))
@@ -81,15 +81,15 @@ impl TrialState {
         self.pid_of(bundle_id).or_else(|| computer::host::pids_of(bundle_id).first().copied())
     }
 
-    /// Ends the run and waits until its process is gone.
-    pub fn stop_and_wait(&self) {
+    /// Ends the run and waits a moment for its process to go. `false`: it was told to, and is still there.
+    pub fn stop_and_wait(&self) -> bool {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
             match self.slot().run.as_ref() {
                 Some(r) => r.stop.store(true, SeqCst),
-                None => return,
+                None => return true,
             }
-            if Instant::now() > until { return; }
+            if Instant::now() > until { return false; }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -130,6 +130,10 @@ impl TrialState {
 }
 
 impl Run {
+    /// Its process may still be seen or acted on: not once it was told to end.
+    fn live(&self) -> bool {
+        self.pid != 0 && !self.stop.load(SeqCst)
+    }
     fn view(&self) -> RunView {
         RunView { name: self.name.clone(), bundle_id: self.bundle_id.clone(), network: self.network, remaining_secs: TRIAL_MAX.saturating_sub(self.started.elapsed()).as_secs() }
     }

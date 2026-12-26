@@ -5,11 +5,12 @@
  * Stop). The test button takes one governed screenshot of an allowed app.
  */
 import { createHandoff, type Supervisor, type Ticket, type Target } from "./computer-handoff";
+import { untilStopped } from "./until-stopped";
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
 import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
-import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
+import { createDispatchTurn, nativeDispatchPort, refusalOf, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { looksOn } from "./computer-look";
 import { stopAfterSleep } from "./sleep-signal";
@@ -158,6 +159,9 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let target: { sessionId: string; id: string } | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
+  // A click that was handed to native and not answered yet. Whoever ends it here cannot know how it ended.
+  let acting: { name: string } | undefined;
+  let unsure = ""; // said until native tells, or the person goes on
   const clearPreview = () => {
     preview++;
     clearTimeout(previewExpiry);
@@ -174,7 +178,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     previewApp = "";
     shot.hidden = true;
     shot.removeAttribute("src");
-    say("");
+    if (acting) unsure = t("computer.work.unknown", { app: acting.name });
+    say(unsure, !!unsure);
   };
   const expirePreview = () => {
     clearPreview();
@@ -446,6 +451,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       start.addEventListener("click", async () => {
         if (disposed || stopping || stopFailed || deps.stopping?.() || start.disabled || !sessionBox.contains(start)) return;
         start.disabled = true;
+        unsure = "";
         try {
           await invoke("computer_session_start", { generation: s.generation, ts: Date.now() });
           if (sessionBox.contains(start)) await refresh();
@@ -524,8 +530,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   }
 
+  const said = (why: string) => (refusalOf(why) === "slow" ? t("computer.work.slow") : why);
   async function screenshot(app: TargetApp, behind = background): Promise<void> {
     if (disposed || stopping || stopFailed || deps.stopping?.() || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
+    unsure = "";
     clearPreview();
     previewApp = app.bundleId;
     forget.hidden = false;
@@ -569,7 +577,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         return;
       }
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
-    } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : message(e), true); }
+    } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : said(message(e)), true); }
     finally {
       if (current()) recordOutcome?.(shot.hidden ? "missing" : "shown");
       if (current() && shot.hidden) {
@@ -604,6 +612,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const until = deadline;
       const behind = background;
       if (!until || now() >= until) { expirePreview(); return; }
+      unsure = "";
       clearPreview();
       armExpiry(until);
       pendingRevision = selected.revision;
@@ -626,7 +635,19 @@ export function createComputerPane(deps: ComputerPaneDeps) {
             pendingRevision = undefined;
             forget.hidden = true;
             clearTimeout(previewExpiry);
-            return driver.dispatch(...args);
+            const name = selected.app.name ?? selected.app.bundleId;
+            const mine = { name };
+            acting = mine;
+            const told = t("computer.work.unknown", { app: name });
+            try { return await driver.dispatch(...args); }
+            catch (e) {
+              // Ended here before native answered. Native says "stopped" only where nothing was sent.
+              if (!disposed && !current() && message(e) === "stopped" && unsure === told) {
+                unsure = "";
+                if (status.textContent === told) say(t("computer.work.stopped"), true);
+              }
+              throw e;
+            } finally { if (acting === mine) acting = undefined; }
           },
         }, behind);
         if (!current()) return;
@@ -641,7 +662,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
         if (current()) say(why === "preview changed" ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
           : why === MENU_OPEN ? t("computer.work.menuOpen", { app: selected.app.name ?? selected.app.bundleId })
-          : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId }) : why, true);
+          : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId })
+          : said(why), true);
       }
       finally {
         if (request === preview) {
@@ -730,7 +752,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     // The phone may take minutes, so the wait comes before the turn and its 60 s. The turn checks
     // the whole pane again.
     waiting = true;
-    const released = await effects.next(control, step, signal, progress.refused, progress.show).finally(() => { waiting = false; });
+    const released = await untilStopped(effects.next(control, step, signal, progress.refused, progress.show), signal, null).finally(() => { waiting = false; });
     if (!released) return "denied" as const;
     const go = !signal.aborted && current();
     if (go) progress.released?.();
@@ -749,11 +771,16 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (!effectsOn() || waiting || signal.aborted || !current()) return "denied" as const;
     waiting = true;
     let click: StepRef | null = null;
+    // A stop takes the question for this picture off the screen, and its yes finds nothing any more. Native
+    // hears it too: a picture that is already being taken ends, and no app comes forward for it.
+    const end = () => { clearPreview(); effects.stop(); };
     try {
-      await screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name }, !!look.background);
+      signal.addEventListener("abort", end, { once: true });
+      await untilStopped(screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name }, !!look.background), signal, undefined)
+        .finally(() => signal.removeEventListener("abort", end));
       if (signal.aborted || !current()) return "denied" as const;
       if (clickTarget?.app.bundleId !== bundle) { progress.refused?.("noPicture"); return "denied" as const; }
-      click = await effects.look(control, look, signal, progress.refused, progress.point, progress.picture);
+      click = await untilStopped(effects.look(control, look, signal, progress.refused, progress.point, progress.picture), signal, null);
     } finally { waiting = false; }
     if (!click) return "denied" as const;
     if (signal.aborted || !current()) {

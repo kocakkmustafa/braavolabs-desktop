@@ -324,8 +324,8 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       let now = 0;
       const gov = { request: vi.fn(async () => ({ actionId: "a" + gov.request.mock.calls.length, decision: "require-approval", reason: "r", ...answers.shift() })), reject: vi.fn(async (_id: string) => {}), approve: vi.fn(async (id: string) => ({ token: "for " + id })) };
       const modal = vi.fn(async (..._a: unknown[]) => { const [took, outcome] = person.shift()!; now += took; return outcome; });
-      const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => now } }) as (...a: any[]) => Promise<any>;
-      return { gov, modal, pass: (ms: number) => { now += ms; }, run: (kind ="command.run") => gate({ gov, t: (k: string) => k }, kind, { summary: "x" }) };
+      const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { reasonWords: (_t: unknown, r: string) => r, stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => now } }) as (...a: any[]) => Promise<any>;
+      return { gov, modal, pass: (ms: number) => { now += ms; }, run: (kind ="command.run", signal?: AbortSignal) => gate({ gov, t: (k: string) => k }, kind, { summary: "x" }, undefined, 0, () => true, signal) };
     }
     const HOUR = 3_600_000, yes = { approved: true };
 
@@ -346,6 +346,18 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       expect(await g.run()).toEqual({ ok: false, reason: "gov.rejectedByUser" });
       expect(g.modal.mock.calls[1][3]).toBe("now outside the folder");
       expect(g.gov.approve).not.toHaveBeenCalled();
+    });
+    it("a stop takes the open question of the host away, and a late yes to it gives nothing", async () => {
+      const stop = new AbortController();
+      const g = gateWith([{}], [[900, yes]]);
+      let answer!: (v: { token: string }) => void;
+      g.gov.approve.mockReturnValueOnce(new Promise(r => { answer = r; }));
+      const out = g.run("computer.read", stop.signal);
+      await vi.waitFor(() => expect(g.gov.approve).toHaveBeenCalledTimes(1));
+      stop.abort();
+      expect(g.gov.reject.mock.calls).toEqual([["a1"]]);
+      answer({ token: "late" });
+      expect(await out).toEqual({ ok: false, reason: "gov.resolvedElsewhere" });
     });
     it("an action the host refuses by now does not run", async () => {
       const g = gateWith([{}, { decision: "deny" }], [[HOUR, yes]]);
@@ -399,7 +411,7 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
       const modal = (_d: unknown, id: string, _x: unknown, _r: string, waits: boolean) => new Promise(resolve => {
         open.set(id, Object.assign((o: CompanionOutcome) => { open.delete(id); resolve(o); }, { waits }));
       });
-      const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => clock.now } }) as (...a: any[]) => Promise<any>;
+      const gate = runInNewContext(code("declineReason", "gateForToken") + ";gateForToken", { reasonWords: (_t: unknown, r: string) => r, stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: modal, Date: { now: () => clock.now } }) as (...a: any[]) => Promise<any>;
       const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
       return {
         clock, bridge, approve, open, audits, owner, windows, r, hold, tick, env, mirror,
@@ -517,7 +529,7 @@ describe("approval modal lifetime and decline reasons (actual ui.ts code)", () =
     [{ approved: false }, "gov.rejectedByUser"],
   ])("a declined approval says why (%j → %s) and never runs the action", async (outcome, reason) => {
     const gov = { ...createMemoryGovernance(), request: vi.fn(async () => ({ actionId: "a1", kind: "command.run", decision: "require-approval", reason: "r" })), reject: vi.fn(async () => {}), approve: vi.fn(), consume: vi.fn() };
-    const gate = runInNewContext(`${code("declineReason", "gateAction", "gateForToken")};[gateAction, gateForToken]`, { stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: vi.fn(async () => outcome) }) as Array<(...a: any[]) => Promise<any>>;
+    const gate = runInNewContext(`${code("declineReason", "gateAction", "gateForToken")};[gateAction, gateForToken]`, { reasonWords: (_t: unknown, r: string) => r, stopsRunning: 0, stopEpoch: 0, APPROVAL_LIFETIME_MS, showApprovalModal: vi.fn(async () => outcome) }) as Array<(...a: any[]) => Promise<any>>;
     for (const fn of gate) {
       expect(await fn({ gov, t: (k: string) => k }, "expired" in outcome ? "computer.read" : "command.run", { summary: "x" })).toEqual({ ok: false, reason });
     }

@@ -814,6 +814,27 @@ describe("supervised preview step", () => {
     if (error) expect(f.root.all().some(n => n.textContent.includes("Click sent"))).toBe(false);
     f.pane.dispose();
   });
+  // A native call that never answers, then a Stop.
+  it.each([
+    ["stopped", "Stopped. Nothing was done on this Mac."],
+    [UNSEEN, "It is not known whether the step happened."],
+  ])("a Stop while a click hangs says at once that it may have run, and native's late word (%s) counts", async (late, text) => {
+    const f = await preview(1, true);
+    const answer = deferred<never>();
+    f.dispatch.mockReturnValueOnce(answer.promise);
+    const shown = (what: string) => f.root.all().some(n => n.textContent.includes(what));
+    const sent = f.dispatch.mock.calls.length;
+    const click = f.click();
+    await vi.waitFor(() => expect(f.dispatch).toHaveBeenCalledTimes(sent + 1));
+    expect(await f.pane.stop()).toBe(true);
+    await f.pane.refresh();
+    expect(shown("It is not known whether the step happened.")).toBe(true);
+    answer.resolve(Promise.reject(late) as never);
+    await click;
+    expect(shown(text)).toBe(true);
+    expect(shown("Click sent")).toBe(false);
+    f.pane.dispose();
+  });
   it("reviews ordered outcomes across verified handoffs without replay or sensitive payloads", async () => {
     const f = await preview(1, true);
     expect(f.text()).toContain("1 / 1 · Preview shown");
@@ -1212,6 +1233,41 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.press("Start on this Mac");
     return w;
   }
+  // A native call that never answers, then "Stop waiting": nothing here waits for it.
+  it.each(["computer_dispatch", "computer_executor_look", "computer_executor_offers", "computer_executor_next"])("ends a click step at once while %s never answers", async (hangs) => {
+    const answer = deferred<unknown>();
+    let lists = 0;
+    const w = await clickPane(cmd => (cmd !== hangs || (cmd === "computer_executor_offers" && !lists++) ? undefined : answer.promise));
+    await wait(() => expect(w.calls.filter(c => c === hangs)).toHaveLength(hangs === "computer_executor_offers" ? 2 : 1));
+    w.press("Stop waiting");
+    await w.shows("Stopped. Nothing was done on this Mac.");
+    expect(w.button("Stop waiting")!.hidden).toBe(true);
+    // Native hears it in every phase: also a picture that is being taken ends there, and brings no app forward.
+    expect(w.calls).toContain("computer_executor_stop");
+    // The late answer leads to nothing.
+    const work = structuredClone(vector.work);
+    work.step.input.app = "com.example.mail";
+    answer.resolve({ computerId: work.computerId, connectionId: "link", startWithinMs: 15_000, work, ...image, app: "com.example.mail", x: 3, y: 4 });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(w.calls.filter(c => c.startsWith("computer_effect_"))).toEqual([]);
+    await w.shows("Stopped. Nothing was done on this Mac.");
+    w.end();
+  });
+  it("takes the question for the picture away with the step, and a late yes on it takes none", async () => {
+    const yes = deferred<typeof approved>();
+    let signal: AbortSignal | undefined;
+    const w = await clickPane(undefined, w => { w.gate.mockImplementation((...args: unknown[]) => { signal = args[2] as AbortSignal; return yes.promise; }); });
+    await wait(() => expect(signal).toBeDefined());
+    expect(signal!.aborted).toBe(false);
+    w.press("Stop waiting");
+    expect(signal!.aborted).toBe(true);
+    await w.shows("Stopped. Nothing was done on this Mac.");
+    yes.resolve(approved);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(w.calls).not.toContain("computer_dispatch");
+    expect(w.calls).not.toContain("computer_executor_look");
+    w.end();
+  });
   // BIL-07: front or background is said to the gate, to native with the picture, and to the phone with each step.
   it.each([true, false])("says in every request whether the click runs in the background: %s", async (on) => {
     const w = await clickPane(undefined, w => { expect(w.box()!.checked).toBe(false); if (on) w.behind(true); });
@@ -1358,6 +1414,7 @@ describe("one supervised computer turn (synthetic only)", () => {
       const pane = createComputerPane({ t: makeT("en"), gate: vi.fn(), now: () => 5,
         invoke: async (cmd: string) => cmd === "computer_status" ? structuredClone(status) : cmd === "app_trial_status" ? { available, network: false, run: null, ended: null } : null });
       await pane.refresh();
+      await new Promise(r => setTimeout(r)); // the first answer about trials is read beside it
       const start = (pane.element as unknown as NodeStub).all().find(n => n.tag === "button" && n.textContent === makeT("en")("computer.start"))!;
       expect(start.disabled).toBe(!available);
       pane.dispose();

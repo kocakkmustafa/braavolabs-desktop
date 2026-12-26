@@ -214,6 +214,7 @@ import { isSetupDone, isSetupEnabled } from "./setup";
 import { starterSource } from "./starter-demo";
 import { mountSetup, pairingSteps } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
+import { actionWords, reasonWords } from "./action-words";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
 import { createBrowserPane } from "./browser-pane";
 import { openSitePermissionsPane } from "./site-permissions-pane";
@@ -3894,7 +3895,7 @@ async function gateForToken(
   const retired = async () => { if (res.decision === "require-approval") await gov.reject(res.actionId); return interrupted(); };
   if (stopped()) return retired();
   if (prepared) { try { gov.observePrepared?.(prepared, detail); } catch { /* non-authoritative mirror */ } }
-  if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
+  if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: reasonWords(t, res.reason) }) };
   let token = res.token;
   // A question waits for the person. Two kinds keep the host's lifetime: a picture or click of the computer pane, whose
   // screen moves on, and a request the host prepared itself, which only the host can make again.
@@ -3919,7 +3920,7 @@ async function gateForToken(
   const taken = (id: string) => stopped() ? interrupted() : { ok: false as const, reason: t(gov.declined?.(id) ? "gov.rejectedByUser" : "gov.resolvedElsewhere") };
   while (res.decision === "require-approval") {
     const asked = Date.now();
-    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason, waits, signal, takeOver);
+    const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason, waits, signal, takeOver, kind);
     const phone = outcome.phone;
     let told: PhoneYesResult = "refused";
     try {
@@ -3936,15 +3937,19 @@ async function gateForToken(
         const next = await again(true);
         if (!next) return taken(before.actionId);
         res = next;
-        if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
+        if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: reasonWords(t, res.reason) }) };
         if (res.decision !== "require-approval") { token = res.token; told = "approved"; break; }
         if (res.reason !== before.reason) { told = "waits"; continue; }
       }
       const shown = Date.now();
       let failed = false;
       token = undefined;
+      // The question of the host goes with the step that was stopped, and a yes that comes later finds nothing.
+      const withdraw = () => { void gov.reject(res.actionId).catch(() => undefined); };
+      signal?.addEventListener("abort", withdraw, { once: true });
       try { token = (await (phone ? gov.approve(res.actionId, "phone") : gov.approve(res.actionId))).token; } catch { failed = true; }
-      if (stopped()) return interrupted();
+      finally { signal?.removeEventListener("abort", withdraw); }
+      if (stopped() || signal?.aborted) return interrupted();
       if (gov.declined?.(res.actionId)) { token = undefined; return taken(res.actionId); }
       // Nobody said no: the window closed by itself, or the companion that opened it is gone. The question stands again.
       const closed = !token && Date.now() - shown >= APPROVAL_LIFETIME_MS - slack;
@@ -3955,7 +3960,7 @@ async function gateForToken(
         const next = await again(false);
         if (!next) { told = "refused"; return taken(before); }
         res = next;
-        if (res.decision === "deny") { told = "refused"; return { ok: false, reason: t("gov.denied", { reason: res.reason }) }; }
+        if (res.decision === "deny") { told = "refused"; return { ok: false, reason: t("gov.denied", { reason: reasonWords(t, res.reason) }) }; }
         if (res.decision !== "require-approval") { token = res.token; told = "approved"; }
         continue;
       }
@@ -3982,6 +3987,7 @@ function showApprovalModal(
   reason: string,
   waits: boolean,
   signal?: AbortSignal, takeOver?: () => void,
+  kind?: string,
 ): Promise<ApprovalOutcome> {
   const { t, root } = deps;
   return new Promise<ApprovalOutcome>((resolve) => {
@@ -3996,9 +4002,9 @@ function showApprovalModal(
 
     const detailBox = el("div", "approve-detail");
     const actionRow = el("div", "approve-kv");
-    actionRow.append(el("span", "approve-k", t("gov.approveAction")), el("span", "approve-v", detail.summary ?? ""));
+    actionRow.append(el("span", "approve-k", t("gov.approveAction")), el("span", "approve-v", kind ? actionWords(t, kind, detail) : detail.summary ?? ""));
     const reasonRow = el("div", "approve-kv");
-    reasonRow.append(el("span", "approve-k", t("gov.approveReason")), el("span", "approve-v mono", reason));
+    reasonRow.append(el("span", "approve-k", t("gov.approveReason")), el("span", "approve-v", kind ? reasonWords(t, reason) : reason));
     detailBox.append(actionRow, reasonRow);
     card.append(detailBox);
     // BRA-228: where the request is only good for the host's approval lifetime, say so and reject on time (fail-closed).

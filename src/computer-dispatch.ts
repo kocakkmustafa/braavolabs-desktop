@@ -64,7 +64,7 @@ export interface StepRef { runId: string; stepId: string; app: string; op: strin
  * here. In all others nothing happened on this computer. */
 export type Refusal = "unknown" | "phone" | "off" | "expired" | "stopped" | "gone" | "unreachable" | "busy" | "refused"
   | "noPicture" | "noWindow" | "noField" | "password" | "tooLong" | "unshown" | "moved" | "keyboard" | "inputMethod"
-  | "phonePicture" | "notBehind" | "menuOpen" | "tookFocus" | "noLine" | "code" | "needsYes" | "notTaken";
+  | "phonePicture" | "notBehind" | "menuOpen" | "tookFocus" | "noLine" | "code" | "needsYes" | "notTaken" | "slow";
 // The texts of src-tauri/src/computer_executor.rs, computer_executor/key.rs, computer_dispatch.rs, computer_review.rs and computer_look/; a test keeps them equal.
 export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["no platform dispatch key is pinned in this build", "off"],
@@ -100,6 +100,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
   ["looks are off in this build", "off"],
   ["this look needs a yes on this computer first", "needsYes"],
   ["the server refused the answer", "notTaken"],
+  ["this computer did not answer in time", "slow"],
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
@@ -174,6 +175,7 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen,
         refused?.("expired");
         return null;
       } catch (e) {
+        if (signal.aborted) return null; // stopped natively already; a later step may hold the place now
         drop();
         refused?.(refusalOf(e));
         return null;
@@ -206,6 +208,8 @@ export function nativeDispatchPort(invoke: Invoke, listen: Listen = tauriListen,
       signal.addEventListener("abort", stop, { once: true });
       try {
         const released = (await invoke("computer_executor_next", { controlId, step: named(step), ...from(step) })) as Released;
+        // The user stopped, and nobody waits here any more. Work that came all the same holds the one place.
+        if (signal.aborted) { drop(); return null; }
         if (!read || shown) return released;
         drop();
         refused?.("unshown");
