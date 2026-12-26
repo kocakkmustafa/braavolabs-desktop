@@ -8,7 +8,7 @@ import { createHandoff, type Supervisor, type Ticket, type Target } from "./comp
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
+import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { looksOn } from "./computer-look";
@@ -72,7 +72,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     try { return globalThis.localStorage?.getItem("bv.flags.computerBackground") === "1"; }
     catch { return false; }
   })();
-  let background = false; // the person's choice, for this pane only
+  let background = false; // the person's choice, for one session: a Stop or any other end of it takes it back
+  let backgroundOf = ""; // that session; a handover keeps its id
   let behindBox: HTMLInputElement | undefined;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
@@ -284,6 +285,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (stopPending) return stopPending;
     if (disposed) return Promise.resolve(false);
     stopping = true;
+    background = false;
     work?.stop();
     handoffPending = undefined;
     statusRequest++;
@@ -323,6 +325,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const ready = permitted && (s.allowApps.length > 0 || !!trial?.available());
     if (s.session && active(s.session)) {
       session.id = s.session.controlId ?? s.session.id;
+      if (backgroundOf !== s.session.id) background = false;
+      backgroundOf = s.session.id;
       review?.setActive(permitted && s.allowApps.length > 0);
       session.readGranted = s.session.readGranted;
       session.readBehind = s.session.readBehind || undefined;
@@ -636,6 +640,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         const why = message(e);
         // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
         if (current()) say(why === "preview changed" ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
+          : why === MENU_OPEN ? t("computer.work.menuOpen", { app: selected.app.name ?? selected.app.bundleId })
           : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId }) : why, true);
       }
       finally {

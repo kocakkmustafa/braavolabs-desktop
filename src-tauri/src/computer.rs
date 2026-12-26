@@ -653,6 +653,26 @@ pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64
     }
 }
 
+/// Where macOS puts a menu that is open: kCGPopUpMenuWindowLevel of CGWindowLevel.h. That is a pop-up
+/// button's list, a context menu, a menu of the menu bar and the completions of a text; a submenu never
+/// stands there without the menu it belongs to. Everything else has a level of its own and is no menu:
+/// palettes and torn-off menus (3), panels (8, 19), the menu bar and an icon in it (24, 25), overlays
+/// (102), tooltips (AppKit gives them 103), help (200).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
+pub const MENU_LAYER: i32 = 101;
+
+/// BIL-07: while the process `pid` has a menu open, nothing is done in its windows from behind. The menu
+/// has the keyboard, and a person could press nothing beside it without closing it first. An empty list
+/// is one that could not be read (something is always on the screen), and then nobody knows.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
+pub fn check_no_menu(windows: &[WindowInfo], pid: i32) -> Result<(), &'static str> {
+    if windows.is_empty() {
+        return Err(crate::computer_review::NOT_BEHIND);
+    }
+    let open = |w: &WindowInfo| w.owner_pid == pid && w.layer == MENU_LAYER && w.on_screen && w.alpha > 0.0;
+    if windows.iter().any(open) { Err(crate::computer_review::MENU_OPEN) } else { Ok(()) }
+}
+
 /// The screen point must lie on one of the displays.
 #[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
 pub fn check_on_screen(screens: &[ScreenRect], sx: f64, sy: f64) -> Result<(), &'static str> {
@@ -1717,6 +1737,45 @@ mod tests {
         assert_eq!(check_not_covered(&[list2[0].clone(), list2[1].clone(), list2[3].clone()], 2, 350.0, 250.0), Ok(()));
         // Nothing at the point at all: refuse (fail closed).
         assert!(check_not_covered(&list2, 2, 5000.0, 5000.0).is_err());
+    }
+
+    /// BIL-07: the menu covers nothing of the point. It is open, and that is enough.
+    #[test]
+    fn an_open_menu_of_the_app_ends_a_step_in_the_background() {
+        use crate::computer_review::{MENU_OPEN, NOT_BEHIND};
+        let window = at(1, 10, 0, 0.0, 0.0, 520.0, 612.0);
+        let with = |more: &[WindowInfo]| check_no_menu(&[more, std::slice::from_ref(&window)].concat(), 10);
+        let menu = at(2, 10, 101, 366.0, 180.0, 134.0, 80.0);
+        assert!(check_not_covered(&[menu.clone(), window.clone()], 1, 440.0, 69.0).is_ok(), "the look for covers lets this point pass");
+        let open = [
+            ("a list, a context menu, one of the menu bar, completions", vec![menu.clone()]),
+            ("with a submenu", vec![at(3, 10, 101, 500.0, 200.0, 90.0, 60.0), menu.clone()]),
+            ("under a tooltip", vec![at(4, 10, 103, 400.0, 60.0, 80.0, 20.0), menu.clone()]),
+            ("fading", vec![WindowInfo { alpha: 0.2, ..menu.clone() }]),
+        ];
+        for (what, list) in open {
+            assert_eq!(with(&list), Err(MENU_OPEN), "{what}");
+        }
+        assert_eq!(with(&[]), Ok(()));
+        for (what, layer) in [("another window", 0), ("a palette or a torn-off menu", 3), ("a panel", 8), ("a utility", 19), ("the menu bar", 24), ("an icon in the menu bar", 25), ("an overlay", 102), ("a tooltip", 103), ("help", 200)] {
+            assert_eq!(with(&[at(2, 10, layer, 400.0, 60.0, 80.0, 20.0)]), Ok(()), "{what} is no menu");
+        }
+        for (what, w) in [("of another app", WindowInfo { owner_pid: 99, ..menu.clone() }), ("not on the screen", WindowInfo { on_screen: false, ..menu.clone() }), ("not to be seen", WindowInfo { alpha: 0.0, ..menu })] {
+            assert_eq!(with(&[w]), Ok(()), "a menu {what}");
+        }
+        assert_eq!(check_no_menu(&[], 10), Err(NOT_BEHIND), "a list that could not be read");
+    }
+
+    /// The header allows Apple to move the levels, so the number is compared with what this macOS says.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_layer_is_the_one_of_this_macos() {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGWindowLevelForKey(key: i32) -> i32;
+        }
+        const POP_UP_MENU: i32 = 11; // kCGPopUpMenuWindowLevelKey
+        assert_eq!(unsafe { CGWindowLevelForKey(POP_UP_MENU) }, MENU_LAYER);
     }
 
     #[test]

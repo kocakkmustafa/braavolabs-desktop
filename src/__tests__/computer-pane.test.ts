@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NOT_BEHIND, UNSEEN } from "../computer";
+import { MENU_OPEN, NOT_BEHIND, UNSEEN } from "../computer";
 import { createComputerPane, type ComputerStatus } from "../computer-pane";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
@@ -792,6 +792,7 @@ describe("supervised preview step", () => {
   it.each([
     [undefined, "Click sent"],
     [NOT_BEHIND, "This step cannot be done in the background."],
+    [MENU_OPEN, "A menu is open in Notes. Nothing was done on this Mac."],
     [UNSEEN, "It is not known whether the step happened."],
     ["com.example.notes took focus during a background action; background control stopped for this session", "It is not known whether the step happened."],
   ])("a click on the picture in the background asks once and tells how it ended: %s", async (error, text) => {
@@ -1276,6 +1277,42 @@ describe("one supervised computer turn (synthetic only)", () => {
     expect(w.box()!.checked).toBe(true);
     w.end();
   });
+  // The box belongs to one session: whoever starts the next one is asked anew.
+  it.each(["Stop here", "a Stop that did not go through this pane", "the end of its time"])("a new session starts without the background after %s", async (how) => {
+    const w = await workPane();
+    w.behind(true);
+    if (how === "Stop here") {
+      const before = w.f.state.session;
+      w.f.state.session = null;
+      await w.pane.stop();
+      w.f.state.session = before; // whatever the host calls the next one
+    } else {
+      if (how === "the end of its time") {
+        await vi.advanceTimersByTimeAsync(120_001);
+        expect(w.box()).toBeUndefined();
+      }
+      w.f.state.session = { ...w.f.state.session!, id: "next", controlId: "next" };
+    }
+    await w.pane.refresh();
+    expect(w.box()!.checked).toBe(false);
+    w.press("Check for tasks");
+    await w.shows("Type a text in Mail.");
+    w.press("Start on this Mac");
+    await wait(() => expect(w.sent.length).toBe(1));
+    expect(w.sent[0][1]).not.toHaveProperty("background");
+    w.end();
+  });
+  it("keeps the choice when control was taken and given back in the same session", async () => {
+    const w = await workPane();
+    w.behind(true);
+    w.f.state.session = { ...w.f.state.session!, controlId: "mine", manual: true };
+    await w.pane.refresh();
+    expect(w.box()).toBeUndefined();
+    w.f.state.session = { ...w.f.state.session!, controlId: "back", manual: false };
+    await w.pane.refresh();
+    expect(w.box()!.checked).toBe(true);
+    w.end();
+  });
   it("takes its picture first for a click an agent asked for, then runs the click like any other", async () => {
     const w = await clickPane();
     await w.shows("Done. The step was carried out once.");
@@ -1614,6 +1651,23 @@ describe("programs outside this app (BIL-11)", () => {
     await vi.waitFor(() => expect(w.calls.some(c => c[0] === "computer_external_reply")).toBe(true), 3_000);
     expect(w.calls.some(c => c[0] === "computer_executor_stop")).toBe(true);
     expect(w.calls.some(c => c[0] === "computer_executor_next")).toBe(false);
+    w.pane.dispose();
+  });
+
+  it.each(["Stop", "a takeover by hand", "the end of its time"])("after %s the program reads that control stopped, in the next session too, and never that the user refused", async (how) => {
+    const w = await outside();
+    w.gate.mockImplementationOnce(() => new Promise<never>(() => undefined));
+    void w.ask();
+    await vi.waitFor(() => expect(w.gate).toHaveBeenCalledOnce());
+    const session = w.state.session!;
+    w.state.session = how === "a takeover by hand" ? { ...session, manual: true } : null;
+    if (how === "Stop") await w.pane.stop(); else await w.pane.refresh();
+    await flush();
+    w.state.session = { ...session, id: "next", controlId: "next" };
+    await w.pane.refresh();
+    await flush();
+    expect(await w.ask({ sessionId: "next" })).toMatchObject({ ok: false, code: "busy", reason: "computer control just stopped; wait" });
+    expect(w.gate).toHaveBeenCalledOnce();
     w.pane.dispose();
   });
 

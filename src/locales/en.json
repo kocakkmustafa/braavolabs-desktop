@@ -1194,6 +1194,7 @@
   "computer.work.pictureShown": "The phone has the picture of this window.",
   "computer.work.phonePicture": "The phone did not have the picture of this window, so nothing was clicked. Ask again and open the question on the phone.",
   "computer.work.notBehind": "This step cannot be done in the background. Turn “Work in the background” off and ask again. Nothing was done on this Mac.",
+  "computer.work.menuOpen": "A menu is open in {app}. Nothing was done on this Mac. Close the menu and start the step again.",
   "computer.work.inFront": "Bring the app to the front and start",
   "computer.work.tookFocus": "{app} came to the front by itself, so background work stopped. Start a new session to go on. Nothing was done on this Mac.",
   "computer.work.noLine": "The step could not be written to the audit log, so it was not done. Check the free space on this Mac.",

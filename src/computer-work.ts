@@ -161,10 +161,11 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     if (disposed || working || running || !step.app || !step.op || isSight(step) || deps.appName(step.app) === null || gone?.aborted) return { ok: false, sent: false, reason: "the step cannot start now" };
     const mine = new AbortController();
     running = mine;
-    round++;
+    const turn = ++round;
     const app = deps.appName(step.app) ?? step.app;
     let why = "refused" as Refusal; // set by the callback below
     let untouched = false;
+    let guessed = ""; // "not known", said before native had answered
     let asked = ""; // the point the phone is asked about
     let seen = false; // it has the picture; that can be known before the point is
     const leave = () => mine.abort();
@@ -187,7 +188,14 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       else result = await deps.start(step.app, { ...chosen, ...(source ? { externalSource: source } : {}) }, mine.signal, {
         released: () => { if (!disposed) { cancel.hidden = true; say(t("computer.work.running")); } },
         refused: (reason) => { why = reason; },
-        nothingSent: (reason) => { untouched = true; why = reason; },
+        nothingSent: (reason) => {
+          untouched = true; why = reason;
+          // A turn that was ended here does not wait for native. When native then says that it sent
+          // nothing, that is known after all, as long as nothing else was said meanwhile.
+          if (disposed || !guessed || turn !== round || status.textContent !== guessed) return;
+          say(t(`computer.work.${why}`, { app }), true);
+          unsure = status.textContent;
+        },
         point: ({ x, y }) => {
           if (disposed || running !== mine) return;
           asked = t("computer.work.point", { app, x: String(x), y: String(y) });
@@ -215,7 +223,10 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     else if (result === "denied") say(t(`computer.work.${mine.signal.aborted && why !== "unknown" ? "stopped" : why}`, { app }), true);
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
-    else say(t("computer.work.unknown", { app }), true);
+    else {
+      say(t("computer.work.unknown", { app }), true);
+      guessed = status.textContent ?? "";
+    }
     if (result !== "applied") unsure = status.textContent ?? "";
     if (none && why === "code") code.ask();
     if (result === "denied" && why === "notBehind" && !mine.signal.aborted && deps.inFront) offerFront(step);

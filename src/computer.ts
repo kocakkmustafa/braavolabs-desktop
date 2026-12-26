@@ -162,6 +162,7 @@ export interface ComputerDriver {
 export const worksBehind = (op: string, keys?: string): boolean =>
   op === "key" ? keys === "cmd+a" : ["type", "screenshot", "look", "click", "scroll"].includes(op);
 export const NOT_BEHIND = "this step cannot be done in the background";
+export const MENU_OPEN = "a menu of the app is open";
 /** It was sent, and the app showed no change (`UNSEEN` in computer_act.rs). Never "done", and never "nothing was done". */
 export const UNSEEN = "it was not seen whether this step changed anything";
 
