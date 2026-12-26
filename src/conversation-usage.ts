@@ -101,7 +101,7 @@ export function createChatConversation(api: ConversationApi) {
      */
     begin(again?: ChatTurn): ChatTurn {
       failed = false; // what was said about an earlier close is over
-      if (again && again.id !== null && again.id === current) turns = turns.filter(turn => turn !== again);
+      if (again && !again.answered && again.id !== null && again.id === current) turns = turns.filter(turn => turn !== again);
       const turn: ChatTurn = { id: null, answered: false };
       turns.push(turn);
       return turn;

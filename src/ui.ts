@@ -3251,7 +3251,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           if (refusal) throw new Error(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
           if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404)) {
-            chatConversation.drop(conversationId); // its close could only fail from now on
+            chatConversation.drop(conversationId);
+            syncChatTotal(false); // here too: a stopped question draws nothing any more
           }
           throw e;
         }
