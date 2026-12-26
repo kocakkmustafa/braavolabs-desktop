@@ -6581,7 +6581,10 @@ impl computer_executor::Port for ExecutorPort {
     fn capture(&self, app: &str) -> Result<computer_executor::Shown, &'static str> {
         let shown = self.control.as_ref().and_then(|id| self.app.state::<ComputerState>().shown(id, app)).ok_or(computer_executor::NO_CAPTURE)?;
         // Named like the window of a scroll. Another window in front is not the one in the picture.
+        #[cfg(target_os = "macos")]
         let place = self.place_in_time(app, "scroll")?;
+        #[cfg(not(target_os = "macos"))]
+        let place = computer_review::place(app, "scroll")?;
         // The title is the one recorded with the picture: a window that has another one now shows something else.
         if place.window_id != shown.window_id || place.window_title != shown.window_title { return Err(computer_review::MOVED); }
         Ok(shown)
