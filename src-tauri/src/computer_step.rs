@@ -246,6 +246,20 @@ mod tests {
         assert!(mac.contains("Deliver::Hid => { go()?; host::key(press) }"));
         assert!(mac.contains("Deliver::Hid => { go()?; host::scroll(x, y, dx, dy) }"));
         assert_eq!(mac.matches("post_to_pid(").count(), 1);
+        // Linux reads the field again before every character, so the last question comes behind that, every time.
+        let linux = include_str!("computer_x11.rs").replace("\r\n", "\n");
+        let typed = linux.split_once("\npub fn type_text(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let (before, after) = typed.split_once("go().map_err(|why| rest_refused(sent.get(), &why))?;\n").expect("asked for every character");
+        assert!(before.split_once("for c in part.chars() {").unwrap().1.contains("here.still()"));
+        assert!(after.trim_start().starts_with("x.alone(|| {"));
+        // The trial app is noted before anything that can be slow, in both ways to act.
+        for command in ["\nasync fn computer_dispatch(", "\nasync fn computer_effect_apply("] {
+            let body = lib.split_once(command).unwrap().1.split_once("\n}\n").unwrap().0;
+            let noted = body.find(".pid_of(&input.app)").expect(command);
+            for slow in ["computer_allow(", "accessibility_granted()", "background_line(", ".begin_effect("] {
+                assert!(body.find(slow).map_or(true, |at| noted < at), "{command} {slow}");
+            }
+        }
         // Both ways to act wait for the answer of the system only under `watched`.
         assert_eq!(lib.matches("computer_step::watched(").count(), 2);
     }
