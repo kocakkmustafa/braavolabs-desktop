@@ -251,7 +251,7 @@ mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let body = |name: &str| lib.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
         for (name, order) in [
-            ("\nasync fn approve_action(", &["while_wanted(native_confirm(", "while_open(&outside, rec.outside_call.as_deref(), asked)", "if !approved", "gate.tokens.insert("][..]),
+            ("\nasync fn approve_action(", &["while_wanted(native_confirm_while(", "while_open(&outside, rec.outside_call.as_deref(), asked)", "if !approved", "gate.tokens.insert("][..]),
             ("\nasync fn computer_external_step(", &["executor.now()", "outside.open(", "outside.asks_for(&call, &step)", "step_text(", "PINNED.is_empty()", "computer_executor::waiting(", ".is(&step)", "while_wanted(native_confirm(", "answer == Some(true) && outside.pass("][..]),
             ("\nfn outside_step(", &["outside.names_run(&step.run_id)", "return Ok(None)", "outside.open(source)", "outside.take_pass(call, step)"][..]),
             ("\nasync fn computer_executor_next(", &["executor.now()", "outside_step(&app, external_source.as_ref(), &step)?", ".begin(&call)", "executor.acquire("][..]),

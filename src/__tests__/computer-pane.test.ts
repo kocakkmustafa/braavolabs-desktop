@@ -1242,6 +1242,8 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.press("Stop waiting");
     await w.shows("Stopped. Nothing was done on this Mac.");
     expect(w.button("Stop waiting")!.hidden).toBe(true);
+    // Native hears it in every phase: also a picture that is being taken ends there, and brings no app forward.
+    expect(w.calls).toContain("computer_executor_stop");
     // The late answer leads to nothing.
     const work = structuredClone(vector.work);
     work.step.input.app = "com.example.mail";

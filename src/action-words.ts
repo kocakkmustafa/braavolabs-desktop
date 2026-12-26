@@ -1,6 +1,6 @@
 // What a question for approval says, in the user's language. For the screen only: the summary that is
 // signed, shown by the host and written to the audit log stays as it is. Built from the fields the token
-// is bound to, never from what an agent wrote about its own step. What is not known here is shown raw.
+// is bound to (but for the name of the app, see appOf), never from what an agent wrote about its own step. What is not known here is shown raw.
 import type { ActionDetail } from "./governance";
 import type { Translator } from "./i18n";
 import { isSpawnVendor, VENDOR_SPECS } from "./spawn";
@@ -22,7 +22,10 @@ const REASONS: Readonly<Record<string, string>> = {
 };
 export const reasonWords = (t: Translator, reason: string): string => (Object.hasOwn(REASONS, reason) ? t(`gov.reason.${REASONS[reason]}`) : reason);
 
-/** The name the summary gives the app: "<what> in <name>". The bundle id where it says none. */
+/**
+ * The name the summary gives the app: "<what> in <name>". The bundle id where it says none. The token is
+ * bound to the bundle id, not to this name; the dialog of the system shows the bundle id.
+ */
 function appOf(detail: ActionDetail): string {
   const id = detail.app ?? "";
   if (!detail.interactKind) return id;

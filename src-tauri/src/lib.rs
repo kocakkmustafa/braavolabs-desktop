@@ -1846,11 +1846,11 @@ async fn approve_action(
     // A program outside this app that hangs up or is removed, or a Stop, takes its question away: that is a no.
     let outside = app.state::<computer_external::ExternalState>();
     let asked = async {
+        // A step at the computer can be stopped while its question is open: then exactly this question goes,
+        // whichever other one is on top. Everything else is asked as before.
+        if !rec.kind.starts_with("computer.") { return native_confirm(&app, Some(&window), &rec.dialog_text).await; }
         let open = || gov.0.lock().is_ok_and(|gate| gate.dialogs.contains(&action_id));
-        if let Some(yes) = computer_external::while_wanted(native_confirm(&app, Some(&window), &rec.dialog_text), open).await { return yes; }
-        // The step was stopped: its question goes too. Not while another one is open, which could be the one on top.
-        if gov.0.lock().is_ok_and(|gate| gate.dialogs.is_empty()) { dismiss_approval_sheet(&window); }
-        false
+        computer_external::while_wanted(native_confirm_while(&app, &window, &rec.dialog_text), open).await == Some(true)
     };
     let approved = computer_external::while_open(&outside, rec.outside_call.as_deref(), asked).await;
 
@@ -5955,11 +5955,23 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
     assert!(state.0.lock().unwrap().session.as_ref().unwrap().read_granted);
 }
 
+/// What was noted when the command came in, before anything could hang.
+#[cfg(native_computer)]
+#[derive(Clone, Copy, Default)]
+struct Started {
+    /// `ExecutorState::now`, for a picture the page takes for a step: "Stop waiting" ends that too.
+    since: Option<u64>,
+    /// The process of a trial app: after "Stop the app" nothing goes to it, nor to the app that comes to
+    /// the front in its place.
+    #[cfg(target_os = "macos")]
+    tried: Option<i32>,
+}
+
 /// The native action itself, shared by the token path (`computer_dispatch`) and the supervised
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
 #[cfg(native_computer)]
 #[allow(clippy::too_many_arguments)]
-fn native_action(worker_app: &AppHandle, target: String, session_id: String, outside: Option<&Outside>, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, step: &computer_step::Step, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, outside: Option<&Outside>, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, started: Started, step: &computer_step::Step, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
             #[cfg(target_os = "macos")]
             host::limit_accessibility();
@@ -5978,6 +5990,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             if let (Some(p), Some((_, frame))) = (&permit, &preview) { frame.is_picture(p.png_sha256.as_deref())?; }
             let until = permit.as_ref().map(computer::EffectPermit::deadline);
             let current = || -> Result<(), String> {
+                step.may(|_| Ok(()))?; // a thread that was left behind does nothing more
                 // Typing checks its window once, before the first character: half a text is worse.
                 if op_owned != "type" { computer_dispatch::in_time(until)?; }
                 // A long text must not go on for an account or an assignment that is gone.
@@ -5996,21 +6009,21 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if !cfg!(target_os = "macos") && op_owned != "type" { computer_dispatch::in_time(until)?; }
                 Ok(())
             };
-            // The process of a trial app when the step began: after "Stop the app" nothing goes to it, nor to
-            // the app that comes to the front in its place.
-            #[cfg(target_os = "macos")]
-            let tried = worker_app.state::<trial::TrialState>().pid_of(&target);
             // The very last question before each input. It asks macOS nothing, so a Stop that came while
             // one of the questions above hung still ends the step here.
-            let go = || step.go(|begun| {
+            let known = |begun: bool| -> Result<(), String> {
+                if started.since.is_some_and(|since| worker_app.state::<computer_executor::ExecutorState>().now() != since) { return Err(computer_review::STOPPED.into()); }
                 if op_owned != "type" || !begun { computer_dispatch::in_time(until)?; }
                 if permit.is_some() { worker_app.state::<computer_executor::ExecutorState>().may_go_on()?; }
                 if outside.is_some_and(|o| !worker_app.state::<computer_external::ExternalState>().is_open(&o.call)) { return Err("the program took its request back".into()); }
                 state.in_session(&session_id, |_| ())?;
                 #[cfg(target_os = "macos")]
-                if tried.is_some() && worker_app.state::<trial::TrialState>().pid_of(&target) != tried { return Err("app no longer allowed".into()); }
+                if started.tried.is_some() && worker_app.state::<trial::TrialState>().pid_of(&target) != started.tried { return Err("app no longer allowed".into()); }
                 Ok(())
-            });
+            };
+            let go = || step.go(known);
+            // The same before an app is brought to the front, which is no input.
+            let may = || step.may(known);
             // What the drivers for Windows and Linux ask last before a key or a scroll; macOS has asked it already.
             let still = || if cfg!(target_os = "macos") && !background { Ok(()) } else { current() };
             current()?;
@@ -6019,12 +6032,13 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             let deliver = computer_focus::Deliver::begin(&target, &stable_id, background, &op_owned, value.as_deref())?;
             // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
             #[cfg(target_os = "macos")]
-            let forward = || Ok::<_, String>(match trial::tried_process(worker_app, &target)? {
-                Some(open) => open.is_some_and(host::bring_forward_pid),
-                None => host::bring_forward(&target),
-            });
+            let forward = || match trial::tried_process(worker_app, &target)? {
+                Some(Some(open)) => host::bring_forward_pid(open, may),
+                Some(None) => Ok(false),
+                None => host::bring_forward(&target, may),
+            };
             #[cfg(not(target_os = "macos"))]
-            let forward = || Ok::<_, String>(host::bring_forward(&target));
+            let forward = || { may()?; Ok::<_, String>(host::bring_forward(&target)) };
             if !background && !forward()? {
                 return Err(format!("{target} did not come to the front; the action was cancelled"));
             }
@@ -6267,6 +6281,12 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
     };
     // An outside request is checked again here, whatever the page says about it.
     let source = input.external_source.clone();
+    #[cfg(native_computer)]
+    let started = Started {
+        since: (op == "screenshot" && source.is_none()).then(|| app.state::<computer_executor::ExecutorState>().now()),
+        #[cfg(target_os = "macos")]
+        tried: app.state::<trial::TrialState>().pid_of(&input.app),
+    };
     let mut detail = input.detail(kind);
     detail.outside_call = source.as_ref().and_then(|s| app.state::<computer_external::ExternalState>().open(s));
     if !detail.outside_ok(kind) || (source.is_some() && input.background) || source.is_some() != detail.outside_call.is_some() {
@@ -6339,6 +6359,9 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         let outside = source.clone().zip(detail.outside_call.clone()).map(|(source, call)| Outside { source, call, revision: input.revision.clone() });
         let background = input.background;
         // Whatever comes of it, the capture before it is no longer the one a click may use.
+        let executor = app.state::<computer_executor::ExecutorState>();
+        // Only the page's own picture hangs on "Stop waiting"; a program outside has its own way to end.
+        let kept = || started.since.map_or(true, |since| executor.now() == since);
         let new_capture = || if op == "screenshot" { app.state::<computer_executor::ExecutorState>().new_capture(); };
         if op == "screenshot" {
             // A yes to a look in one way is no yes to a look in the other. A look from outside opens nothing for
@@ -6353,16 +6376,18 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let (worker_step, call) = (step.clone(), detail.outside_call.clone());
-        let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, outside.as_ref(), supervised, background, None, &worker_step, op_owned, x, y, value));
+        let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, outside.as_ref(), supervised, background, None, started, &worker_step, op_owned, x, y, value));
         let work = async { work.await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))) };
-        let wanted = || state.in_control(&input.session_id) && call.as_ref().map_or(true, |c| app.state::<computer_external::ExternalState>().is_open(c));
+        let wanted = || state.in_control(&input.session_id) && kept() && call.as_ref().map_or(true, |c| app.state::<computer_external::ExternalState>().is_open(c));
         let result = computer_step::watched(&step, work, wanted, computer_step::LIMIT).await;
         // Something was sent and then came the stop, or macOS fell silent: never "nothing was done".
         let result = result.map_err(|e| if [computer_review::SLOW, computer_review::STOPPED].contains(&e.as_str()) && step.begun() { computer_act::UNSEEN.into() } else { e });
         // The session of a stopped step is gone. How the step itself ended is what the pane has to know.
         let own = result.as_ref().err().cloned();
         let result = state.finish_action_for(&input.session_id, kind == "computer.read", source.as_ref(), result).map_err(|e| own.unwrap_or(e));
-        new_capture(); // a question asked while the capture was made is about none that is left
+        // A question asked while the capture was made is about none that is left. After a stop the question
+        // that is open now belongs to a later step.
+        if kept() { new_capture(); }
         match &result {
             Ok(_) => audit("success", ""),
             Err(e) => audit("error", e),
@@ -6515,6 +6540,7 @@ struct ExecutorPort {
     control: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
 impl ExecutorPort {
     /// Where the keyboard is, or that the app and macOS did not say so in time.
     fn place_in_time(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
@@ -6582,9 +6608,9 @@ impl computer_executor::Port for ExecutorPort {
         // Windows and Linux know a focus only for the app in front, so the app the person starts a step for
         // comes forward before its field is read. macOS reads it where it is.
         // It waits for that app and for its answer about the field; other work goes on meanwhile.
-        if cfg!(target_os = "macos") {
-            return self.place_in_time(app, op);
-        }
+        #[cfg(target_os = "macos")]
+        return self.place_in_time(app, op);
+        #[cfg(not(target_os = "macos"))]
         tokio::task::block_in_place(|| {
             if op != "scroll" && !computer::host::bring_forward(app) {
                 return Err(computer_review::NO_WINDOW);
@@ -6932,12 +6958,17 @@ async fn computer_effect_apply(
         let background = permit.background;
         behind.store(background, std::sync::atomic::Ordering::SeqCst);
         let written = if background { background_line(&app, &gov, "computer.effect", &line(true), ts) } else { Ok(()) };
+        let started = Started {
+            since: None, // the executor itself says whether this step may go on
+            #[cfg(target_os = "macos")]
+            tried: app.state::<trial::TrialState>().pid_of(&input.app),
+        };
         let step = std::sync::Arc::new(computer_step::Step::default());
         let worker_step = step.clone();
         // A click needs the one unspent supervised preview; its revision rides in `value`.
         let result = match written {
             Ok(()) => {
-                let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, None, true, background, Some(permit), &worker_step, op, x, y, value));
+                let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, None, true, background, Some(permit), started, &worker_step, op, x, y, value));
                 let work = async { work.await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))) };
                 computer_step::watched(&step, work, || state.in_control(&input.control_id) && executor.may_go_on().is_ok(), computer_step::LIMIT).await
             }

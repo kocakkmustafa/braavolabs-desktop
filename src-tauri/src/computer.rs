@@ -1018,12 +1018,14 @@ pub mod host {
 
     /// Bring the approved app forward (LaunchServices, no Automation prompt) and wait until
     /// it really is frontmost. False when it does not get there within 1.5 s.
-    pub fn bring_forward(bundle_id: &str) -> bool {
+    /// `may` is asked last before that: a Stop can have come while macOS was slow to say what is in front.
+    pub fn bring_forward(bundle_id: &str, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
-            return true;
+            return Ok(true);
         }
+        may()?;
         if !ran(Command::new("/usr/bin/open").args(["-b", bundle_id]), OPEN).is_some_and(|s| s.success()) {
-            return false;
+            return Ok(false);
         }
         let until = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < until {
@@ -1031,30 +1033,31 @@ pub mod host {
             if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
                 // Let the window settle before the event lands.
                 std::thread::sleep(Duration::from_millis(150));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     /// The same for one process: never opens or starts anything.
-    pub fn bring_forward_pid(pid: i32) -> bool {
+    pub fn bring_forward_pid(pid: i32, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
         let front = || NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
         if front() {
-            return true;
+            return Ok(true);
         }
-        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return false };
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return Ok(false) };
+        may()?;
         app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
         let until = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
             if front() {
                 std::thread::sleep(Duration::from_millis(150));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {

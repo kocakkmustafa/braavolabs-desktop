@@ -45,6 +45,13 @@ impl Step {
         Ok(())
     }
 
+    /// The same question before something that is no input, such as bringing an app to the front.
+    pub fn may(&self, still: impl FnOnce(bool) -> Result<(), String>) -> Result<(), String> {
+        let inner = self.inner();
+        if inner.over { return Err(STOPPED.into()); }
+        still(inner.begun)
+    }
+
     /// Something may have been sent.
     pub fn begun(&self) -> bool {
         self.inner().begun
@@ -73,6 +80,7 @@ pub async fn watched<T>(step: &Step, work: impl std::future::Future<Output = Res
 }
 
 /// What `ask` answers within `limit`. It runs on a thread of its own, which is left behind when it hangs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn within<T: Send + 'static>(limit: Duration, ask: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (answer, found) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().name("computer-ask".into()).spawn(move || { let _ = answer.send(ask()); }).ok()?;
@@ -108,6 +116,7 @@ mod tests {
     use std::sync::{mpsc, Arc};
 
     /// A step as `native_action` does it: a slow question to the system, then the last question, then the act.
+    #[allow(clippy::type_complexity)]
     fn step_behind(step: &Arc<Step>, inputs: u32) -> (mpsc::Sender<()>, Arc<AtomicU32>, std::thread::JoinHandle<Result<(), String>>, tokio::sync::oneshot::Receiver<Result<(), String>>) {
         let (answer, system) = mpsc::channel::<()>();
         let (tell, told) = tokio::sync::oneshot::channel();
@@ -177,6 +186,9 @@ mod tests {
             step.go(|begun| { assert!(begun); Ok(()) }).unwrap();
             let step = Step::default();
             assert!(step.go(|_| Err("no".into())).is_err() && !step.begun(), "a no is no input");
+            assert!(step.may(|_| Ok(())).is_ok() && !step.begun(), "nor is an app that comes to the front");
+            step.close();
+            assert_eq!(step.may(|_| Ok(())), Err(STOPPED.to_string()));
         });
     }
 
@@ -209,11 +221,20 @@ mod tests {
     fn nothing_is_asked_of_the_system_between_the_last_question_and_an_input() {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let native = lib.split_once("\nfn native_action(").unwrap().1.split_once("\nasync fn computer_dispatch(").unwrap().0;
-        let go = native.split_once("let go = || step.go(|begun| {").unwrap().1.split_once("\n            });\n").unwrap().0;
-        for needed in ["in_time(until)?", "may_go_on()?", "is_open(&o.call)", "in_session(&session_id", "pid_of(&target) != tried"] {
+        let go = native.split_once("let known = |begun: bool| -> Result<(), String> {").unwrap().1.split_once("\n            };\n").unwrap().0;
+        for needed in ["in_time(until)?", "may_go_on()?", "is_open(&o.call)", "in_session(&session_id", "pid_of(&target) != started.tried", ".now() != since"] {
             assert!(go.contains(needed), "{needed}");
         }
-        assert!(!go.contains("host::") && !go.contains("computer_allow") && !go.contains("computer_review"), "it never asks the system");
+        assert!(!go.contains("host::") && !go.contains("computer_allow") && !go.replace("computer_review::STOPPED", "").contains("computer_review"), "it never asks the system");
+        assert!(native.contains("let go = || step.go(known);") && native.contains("let may = || step.may(known);"));
+        // Nor before an app is brought to the front, and a thread that was left behind is refused everywhere.
+        assert!(native.split_once("let current = || -> Result<(), String> {").unwrap().1.trim_start().starts_with("step.may(|_| Ok(()))?;"));
+        assert!(native.contains("host::bring_forward_pid(open, may)") && native.contains("host::bring_forward(&target, may)"));
+        let host = include_str!("computer.rs").replace("\r\n", "\n");
+        for (name, act) in [("pub fn bring_forward(", "if !ran("), ("pub fn bring_forward_pid(", "app.activateWithOptions(")] {
+            let body = host.split_once(name).unwrap().1.split_once("\n    }\n").unwrap().0;
+            assert!(body.split_once(act).unwrap().0.trim_end().ends_with("may()?;"), "{name}");
+        }
         for input in ["deliver.click(", "deliver.type_text(", "deliver.key(", "deliver.scroll("] {
             assert_eq!(native.matches(input).count(), 1, "{input}");
             assert!(native.split_once(input).unwrap().1.split_once(")?;\n                    Ok(ComputerOut").unwrap().0.ends_with(", go"), "{input}");

@@ -120,6 +120,7 @@ impl Deliver {
     pub fn key(&self, press: crate::computer_keys::Press, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::key(&self.0, &press, || { current()?; go() })
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::scroll(&self.0, x, y, dx, dy, || { current()?; go() })
     }
@@ -281,6 +282,7 @@ mod mac {
             }
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
                 Deliver::Hid => { go()?; host::scroll(x, y, dx, dy) }

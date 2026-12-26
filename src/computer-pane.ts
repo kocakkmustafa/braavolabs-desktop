@@ -160,7 +160,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   // A click that was handed to native and not answered yet. Whoever ends it here cannot know how it ended.
-  let acting: string | undefined;
+  let acting: { name: string } | undefined;
   let unsure = ""; // said until native tells, or the person goes on
   const clearPreview = () => {
     preview++;
@@ -178,7 +178,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     previewApp = "";
     shot.hidden = true;
     shot.removeAttribute("src");
-    if (acting) unsure = t("computer.work.unknown", { app: acting });
+    if (acting) unsure = t("computer.work.unknown", { app: acting.name });
     say(unsure, !!unsure);
   };
   const expirePreview = () => {
@@ -636,7 +636,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
             forget.hidden = true;
             clearTimeout(previewExpiry);
             const name = selected.app.name ?? selected.app.bundleId;
-            acting = name;
+            const mine = { name };
+            acting = mine;
             const told = t("computer.work.unknown", { app: name });
             try { return await driver.dispatch(...args); }
             catch (e) {
@@ -646,7 +647,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
                 if (status.textContent === told) say(t("computer.work.stopped"), true);
               }
               throw e;
-            } finally { acting = undefined; }
+            } finally { if (acting === mine) acting = undefined; }
           },
         }, behind);
         if (!current()) return;
@@ -770,11 +771,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (!effectsOn() || waiting || signal.aborted || !current()) return "denied" as const;
     waiting = true;
     let click: StepRef | null = null;
+    // A stop takes the question for this picture off the screen, and its yes finds nothing any more. Native
+    // hears it too: a picture that is already being taken ends, and no app comes forward for it.
+    const end = () => { clearPreview(); effects.stop(); };
     try {
-      // A stop takes the question for this picture off the screen, and its yes finds nothing any more.
-      signal.addEventListener("abort", clearPreview, { once: true });
+      signal.addEventListener("abort", end, { once: true });
       await untilStopped(screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name }, !!look.background), signal, undefined)
-        .finally(() => signal.removeEventListener("abort", clearPreview));
+        .finally(() => signal.removeEventListener("abort", end));
       if (signal.aborted || !current()) return "denied" as const;
       if (clickTarget?.app.bundleId !== bundle) { progress.refused?.("noPicture"); return "denied" as const; }
       click = await untilStopped(effects.look(control, look, signal, progress.refused, progress.point, progress.picture), signal, null);

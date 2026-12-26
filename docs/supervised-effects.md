@@ -115,12 +115,19 @@ A question to macOS can hang: the window list, the accessibility of a busy app, 
   question hung still ends the step there, however late that question is answered.
 - The command answers within about 50 ms of a Stop, also when its thread still hangs. That thread is left behind; its
   late answer leads to no input. The same after 20 s without a sign of life: "this computer did not answer in time".
+- An app is not opened or brought to the front either: that is asked directly before it too. "Stop waiting" also ends the
+  picture that is taken for a step's click.
 - Limits: 2 s for each accessibility question (set for the whole app), 5 s for `open`, 10 s for a picture and for the
   place that is shown on the phone. The status of the pane is read off the main thread, because a Stop arrives there.
 - When an input had begun, the end is told as "not known", never as "nothing was done".
 - The page waits for no native call after a Stop either. The question for a picture leaves the screen with its step, the
   one macOS shows too, and a late yes gives nothing. Windows and Linux cannot close their own dialog; a yes there is
   thrown away.
+- Known limits. Linux: one character of a text can still go out, because the field is read once more after the last
+  question. Windows and Linux: the app of a step can still come forward for the reading of its field. macOS: the event
+  itself is made after the last question; no case is known where that hangs. The questions before a step's thread starts
+  (allowed apps, the two permissions) have no limit of their own; nothing is sent while they hang. After a Stop during
+  the reading of the place, the next step can be told "busy" for up to 10 s.
 
 ## The agent's own look (BIL-02 with BIL-04, OFF)
 
