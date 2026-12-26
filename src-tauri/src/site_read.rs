@@ -490,25 +490,40 @@ pub async fn site_read_claim(app: AppHandle, window: tauri::WebviewWindow, asks:
 }
 
 /// The person decides here about a question asked here. The dialog is native and names the site and
-/// how long it lasts; an approval is signed with this computer's key. False: refused or no answer.
+/// how long it lasts; an approval is signed with this computer's key. False: refused, or no answer to a
+/// question that does not wait. "later": nothing was decided and it still waits. "over": too late.
 #[tauri::command]
-pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, executor: State<'_, crate::computer_executor::ExecutorState>, decision_id: String) -> Result<bool, String> {
+pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, Governance>, browser: State<'_, BrowserHostState>, asks: State<'_, Asks>, executor: State<'_, crate::computer_executor::ExecutorState>, decision_id: String) -> Result<Value, String> {
     admit(&window)?;
     let epoch = browser.stop_epoch()?;
     let session = Session::open(&app)?;
     let open = asks.open(&session, &decision_id, crate::now_ms()).ok_or("not asked here")?;
-    let yes = crate::native_confirm(&app, Some(&window), &dialog(&open)).await;
+    let still = || browser.stop_epoch() == Ok(epoch);
+    let word = asks.put(&session, &decision_id, &crate::now_ms, |open, changed| {
+        let (app, window, going) = (&app, &window, still());
+        // Stopped before it came back changed: no new dialog.
+        async move { if going { crate::native_answer(app, Some(window), &dialog(&open, changed)).await } else { None } }
+    }).await?;
     // Stop, or a site browser that closed meanwhile: not taken, and not told as a refusal either.
     let stopped = || {
         let _ = ledger(&app, &gov, "site.permission", "stopped", &summary(&decision_id, None, Some(&open.origin)));
         Err("stopped while the question was open".into())
     };
-    if yes && browser.stop_epoch() != Ok(epoch) {
+    if word != server::Word::No && !still() {
         return stopped();
     }
-    // It may have ended while the dialog was open.
-    let yes = yes && asks.open(&session, &decision_id, crate::now_ms()).as_ref() == Some(&open);
-    let client = if yes {
+    let unanswered = |outcome: &str, word: &str| {
+        let _ = ledger(&app, &gov, "site.permission", outcome, &summary(&decision_id, None, Some(&open.origin)));
+        Ok(json!(word))
+    };
+    let signed = match word {
+        server::Word::Later => return unanswered("still-waiting", "later"),
+        server::Word::Over => return unanswered("over", "over"),
+        server::Word::Yes(open) => Some(open),
+        server::Word::No => None,
+    };
+    let yes = signed.is_some();
+    let client = if let Some(open) = signed {
         let dir = crate::config_dir(&app)?;
         let backend = crate::make_backend(&dir);
         let (owner, port) = crate::executor_port(&app, &dir, backend.as_ref(), None)?;
@@ -521,7 +536,7 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
         None
     };
     // Signing took time: Stop still wins.
-    if yes && browser.stop_epoch() != Ok(epoch) {
+    if yes && !still() {
         return stopped();
     }
     let done = server::decide(&session, &decision_id, client).await;
@@ -531,15 +546,21 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
         (false, _) => "decision-not-taken",
     };
     let _ = ledger(&app, &gov, "site.permission", outcome, &summary(&decision_id, None, Some(&open.origin)));
-    if yes && !done {
+    if lost(done, yes, asks.waits(&decision_id)) {
         return Err("the server did not take the decision".into());
     }
-    Ok(yes)
+    Ok(json!(yes))
+}
+
+/// The person has to hear that their answer did not arrive. A no to a question that waits counts too: it is still open.
+fn lost(done: bool, yes: bool, waits: bool) -> bool {
+    !done && (yes || waits)
 }
 
 /// The dialog text. The site is JSON-quoted like every effective value.
-fn dialog(open: &server::Open) -> String {
-    format!("{}\nSite: {}\n{}", crate::native_presentation::message("en", "site_permission"), json!(open.origin), crate::native_presentation::message("en", open.lasts))
+fn dialog(open: &server::Open, changed: bool) -> String {
+    let first = if changed { format!("{}\n", crate::native_presentation::message("en", "site_changed")) } else { String::new() };
+    format!("{first}{}\nSite: {}\n{}", crate::native_presentation::message("en", "site_permission"), json!(open.origin), crate::native_presentation::message("en", open.lasts))
 }
 
 /// Id of the page's top document when it is on the permitted origin, else null.

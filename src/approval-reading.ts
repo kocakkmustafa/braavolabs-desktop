@@ -60,7 +60,7 @@ export function outsideAsk(a: PlatformApproval): { program: string; words: strin
 type Say = (key: string, values?: Record<string, string | number>) => string;
 /** The first line of a card. The words of an outside program, or of a kind that is not known here, are never a line of ours. */
 export const questionOf = (a: PlatformApproval, t: Say): string =>
-  isOutside(a) ? t("inbox.outside.title") : unknownKind(a) ? t("inbox.pending") : a.description ?? a.id;
+  isOutside(a) ? t("inbox.outside.title") : unknownKind(a) && !a.siteQuestion ? t("inbox.pending") : a.description ?? a.id;
 
 const CONTROLS = new Set(["PAUSE", "RESUME", "RETRY", "STOP", "TRIGGER"]);
 /**
@@ -97,7 +97,7 @@ export function jobName(name: string | null | undefined, t: Say): string | undef
 /** What the system notification says: it can be read on a locked screen, so the program's name at most, never its words. */
 export function noticeOf(a: PlatformApproval, t: Say): string {
   const name = outsideAsk(a)?.program;
-  return isOutside(a) ? [t("inbox.outside.title"), name].filter(Boolean).join(": ") : unknownKind(a) ? t("inbox.unknownKind") : (a.description ?? a.id).slice(0, 120);
+  return isOutside(a) ? [t("inbox.outside.title"), name].filter(Boolean).join(": ") : a.siteQuestion ? t("inbox.pending") : unknownKind(a) ? t("inbox.unknownKind") : (a.description ?? a.id).slice(0, 120);
 }
 
 /** Server answers (409) that leave the ask open but take no yes: it can still be rejected. */
@@ -154,6 +154,7 @@ function contentLines(a: PlatformApproval, t: Say, usd: (n: number) => string): 
     return ask ? [t("inbox.outside.note"), t("inbox.outside.effect"), `${t("inbox.outside.program")}: ${ask.program}`, `${t("inbox.outside.words")}:`]
       : [t("inbox.outside.note"), t("inbox.outside.missing")];
   }
+  if (a.siteQuestion) return []; // why there is no yes here is said beside it
   if (unknownKind(a)) return [t("inbox.unknownKind"), ...(a.description ? [a.description] : [])];
   const own = ownContent(a), hidden = hiddenFields(a), { target: escape, agentText } = escapeTexts(a);
   const target = escape ?? externalControl(a)?.target;

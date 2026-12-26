@@ -1,5 +1,5 @@
 //! The server half: `Asks`, `Live` and the way from the question to the end of a permission.
-use super::super::server::{self, Asks, Live, Server, Use};
+use super::super::server::{self, Asks, Live, Server, Use, Word};
 use super::*;
 
 /// A scripted platform: every POST is logged, the answers are taken in order per route.
@@ -163,7 +163,7 @@ fn the_phone_is_asked_natively_and_is_never_decided_here() {
             asks.ask(&s, question(|v| v["duration"] = json!(lasts)), NOW).await.unwrap();
             let open = asks.open(&s, "d2", NOW).unwrap();
             assert_eq!((open.origin.as_str(), open.lasts, open.action_hash.as_str()), (ORIGIN, words, hash().as_str()));
-            let text = dialog(&open);
+            let text = dialog(&open, false);
             assert!(text.contains(&format!("Site: \"{ORIGIN}\"")) && text.lines().count() == 3, "{text}");
             assert!(asks.open(&s, "d2", NOW + 60_000).is_none() && asks.open(&s, "d2", 0).is_none());
         }
@@ -223,4 +223,183 @@ pub(crate) async fn whole_path<S: Server + Sync>(server: &S, now: u64, proof: Va
     assert!(rig.used(live(), &page, Use::Read).await.is_err());
     assert!(rig.untouched(), "the very next use is refused before the page");
     assert_eq!(rig.outcomes().iter().filter(|o| *o == "server-denied").count(), 3);
+}
+
+// ── a question that waits (platform switch APPROVALS_WAIT) ───────────────────
+
+const DAYS: u64 = 5 * 86_400_000;
+
+fn other_hash() -> String {
+    format!("v1:{}", "b".repeat(64))
+}
+
+fn waits(id: &str) -> Value {
+    let mut v = asked(id);
+    v["asked"]["waits"] = json!(true);
+    v["asked"]["shown"] = json!("s1");
+    v
+}
+
+fn opened(shown: &str, at: u64) -> Value {
+    json!({ "opened": { "state": "open", "origin": ORIGIN, "duration": "once", "actionHash": other_hash(), "expiresAt": at + 60_000, "shown": shown } })
+}
+
+/// A dialog that gives these answers one after the other and notes whether it said that something changed.
+async fn put(s: &Script, asks: &Asks, at: u64, answers: &[Option<bool>], seen: &Mutex<Vec<bool>>) -> Result<Word, &'static str> {
+    let left = Mutex::new(answers.iter().copied());
+    asks.put(s, "d1", &|| at, |_, changed| {
+        seen.lock().unwrap().push(changed);
+        let answer = left.lock().unwrap().next().expect("one dialog too many");
+        async move { answer }
+    }).await
+}
+
+async fn waiting(s: &Script) -> Asks {
+    let asks = Asks::default();
+    s.say("/request", 200, waits("d1"));
+    asks.ask(s, question(|_| {}), NOW).await.unwrap();
+    asks
+}
+
+#[test]
+fn a_yes_days_later_signs_the_hash_of_that_moment() {
+    run(async {
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s1", NOW + DAYS));
+        let Ok(Word::Yes(open)) = put(&s, &asks, NOW + DAYS, &[Some(true)], &seen).await else { panic!() };
+        assert_eq!((open.origin.as_str(), open.action_hash), (ORIGIN, other_hash()));
+        assert_eq!(*seen.lock().unwrap(), [false]);
+    });
+}
+
+#[test]
+fn a_yes_to_what_changed_meanwhile_is_asked_again() {
+    run(async {
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s2", NOW)).say("/open", 200, opened("s2", NOW));
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true), Some(true)], &seen).await, Ok(Word::Yes(_))));
+        assert_eq!(*seen.lock().unwrap(), [false, true]);
+        // And its second look can be a no.
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s2", NOW));
+        assert_eq!(put(&s, &asks, NOW, &[Some(true), Some(false)], &seen).await, Ok(Word::No));
+        // The sentence stands on a line of its own before the question.
+        let text = dialog(&asks.open(&s, "d1", NOW).unwrap(), true);
+        assert!(text.starts_with(crate::native_presentation::message("en", "site_changed")) && text.lines().count() == 4, "{text}");
+    });
+}
+
+#[test]
+fn a_dialog_that_closed_by_itself_decides_nothing_when_the_question_waits() {
+    run(async {
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        assert_eq!(put(&s, &asks, NOW, &[None], &seen).await, Ok(Word::Later));
+        assert_eq!(s.routes(), ["request"]);
+        // The next look asks the server first, and says so when something changed since the last dialog.
+        s.say("/open", 200, opened("s2", NOW)).say("/open", 200, opened("s2", NOW));
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(_))));
+        assert_eq!(*seen.lock().unwrap(), [false, true]);
+        // One that does not wait: as before, a no and no further request.
+        let (s, asks) = (Script::default(), Asks::default());
+        s.say("/request", 200, asked("d1")).say("/request", 200, asked("d1"));
+        asks.ask(&s, question(|_| {}), NOW).await.unwrap();
+        assert_eq!(put(&s, &asks, NOW, &[None], &seen).await, Ok(Word::No));
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(o)) if o.action_hash == hash()));
+        assert!(put(&s, &asks, NOW + 60_000, &[], &seen).await.is_err());
+        assert_eq!(s.routes(), ["request"]);
+    });
+}
+
+#[test]
+fn a_change_is_said_until_a_dialog_with_it_was_answered() {
+    run(async {
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s2", NOW)).say("/open", 200, opened("s2", NOW)).say("/open", 200, opened("s2", NOW));
+        // Yes to what it was; the dialog that says it changed closes by itself.
+        assert_eq!(put(&s, &asks, NOW, &[Some(true), None], &seen).await, Ok(Word::Later));
+        // The next try says it again, and its yes counts.
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(_))));
+        assert_eq!(*seen.lock().unwrap(), [false, true, true]);
+        // Also when the platform stopped letting questions wait in between.
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s2", NOW)).say("/open", 404, json!({})).say("/open", 404, json!({}));
+        assert_eq!(put(&s, &asks, NOW, &[Some(true), None], &seen).await, Ok(Word::Later));
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(_))));
+        assert_eq!(*seen.lock().unwrap(), [false, true, true]);
+    });
+}
+
+#[test]
+fn an_answer_that_did_not_arrive_is_told() {
+    run(async {
+        let asks = waiting(&Script::default()).await;
+        assert!(asks.waits("d1") && !asks.waits("d2"));
+        assert!(lost(false, false, true) && lost(false, true, true) && lost(false, true, false));
+        // A question with an end is over either way: as before.
+        assert!(!lost(false, false, false) && !lost(true, false, true) && !lost(true, true, true));
+    });
+}
+
+#[test]
+fn without_a_fresh_opening_a_yes_signs_nothing() {
+    run(async {
+        for (status, body, want) in [
+            (200, json!({ "opened": { "state": "later" } }), Ok(Word::Later)), (200, json!({ "opened": { "state": "over" } }), Ok(Word::Over)),
+            (200, json!({ "opened": null }), Ok(Word::Over)), (200, json!({}), Err("bad answer")), (503, json!({}), Err("no answer")),
+            (200, { let mut v = opened("s1", NOW); v["opened"]["origin"] = json!("https://example.com"); v }, Err("bad answer")),
+            (200, { let mut v = opened("s1", NOW); v["opened"]["duration"] = json!("always"); v }, Err("bad answer")),
+            (200, opened("s1", NOW - 60_000), Err("bad answer")),
+        ] {
+            let (s, seen) = (Script::default(), Mutex::default());
+            let asks = waiting(&s).await;
+            s.say("/open", status, body);
+            assert_eq!(put(&s, &asks, NOW, &[Some(true)], &seen).await, want);
+        }
+        // The platform lets no question wait any more: its first opening holds until its end, and no longer.
+        for (at, good) in [(NOW, true), (NOW + 60_000, false)] {
+            let (s, seen) = (Script::default(), Mutex::default());
+            let asks = waiting(&s).await;
+            s.say("/open", 404, json!({}));
+            let got = put(&s, &asks, at, &[Some(true)], &seen).await;
+            assert_eq!(matches!(got, Ok(Word::Yes(ref o)) if o.action_hash == hash()), good, "{got:?}");
+        }
+    });
+}
+
+#[test]
+fn a_waiting_question_is_kept_and_its_once_holds_for_the_opening_that_was_allowed() {
+    run(async {
+        let s = Script::default();
+        let asks = waiting(&s).await;
+        // Later questions do not push it out, neither by the clock nor by their number.
+        for n in 0..40 {
+            let mut other = asked(&format!("x{n}"));
+            other["asked"]["expiresAt"] = json!(NOW + DAYS + 60_000 + n);
+            s.say("/request", 200, other);
+            asks.ask(&s, question(|_| {}), NOW + DAYS).await.unwrap();
+        }
+        let at = NOW + DAYS;
+        let granted = json!({ "actionHash": other_hash(), "expiresAt": at + 60_000, "principal": { "role": "MEMBER" } });
+        s.say("/claim", 200, json!({ "status": "claimed", "granted": granted }));
+        assert_eq!(asks.claim(&s, "d1").await.unwrap(), json!({ "status": "claimed", "granted": granted }));
+        let live = Live { server: &s, asks: &asks, now: &|| at };
+        assert!(!live.allowed(&target(|_| {}), Use::Read).await, "the first opening");
+        let one = target(|v| { v["actionHash"] = json!(other_hash()); v["expiresAt"] = json!(at + 60_000); });
+        assert!(live.allowed(&one, Use::Read).await && !live.allowed(&one, Use::Read).await);
+        // Nobody refused it: the word is passed on.
+        let asks = waiting(&s).await;
+        s.say("/claim", 200, json!({ "status": "refused", "over": true }));
+        assert_eq!(asks.claim(&s, "d1").await.unwrap(), json!({ "status": "refused", "over": true }));
+        // Without the word of what it stood for it is no waiting question.
+        let mut bad = waits("d2");
+        bad["asked"].as_object_mut().unwrap().remove("shown");
+        s.say("/request", 200, bad);
+        assert!(asks.ask(&s, question(|_| {}), NOW).await.is_err());
+    });
 }
