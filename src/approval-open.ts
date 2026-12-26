@@ -20,7 +20,7 @@ export function parseOpened(raw: unknown, id: string): OpenedApproval | null {
 
 /** What it asked about is gone: the server closes the card, at once or a little later. */
 const CLOSED = new Set(["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone"]);
-const STAYS = new Set(["plan_changed", "connection_changed", "asks_off", "not_yours"]);
+const STAYS = new Set(["plan_changed", "connection_changed", "asks_off", "not_yours", "other_device"]);
 export const isClosed = (blocked: string): boolean => CLOSED.has(blocked);
 /** Why only a no is possible now. A value this version does not know has the general sentence. */
 export const blockedKey = (value: string): string => WORDS + (CLOSED.has(value) || STAYS.has(value) ? value : "onlyNo");

@@ -75,6 +75,8 @@ export interface PlatformApproval {
   additionalText?: unknown;
   /** OTO-02: who asks from outside, and its words. Read by `approval-reading.ts` alone. */
   outsideAsk?: unknown;
+  /** OTO-02: a site question that waits. It is allowed only on the computer or phone that asked. */
+  siteQuestion?: { surface?: unknown; mine?: unknown } | null;
   /** The question is longer than what the server sent. */
   descriptionCut?: unknown;
   expiresAt?: string | null;
