@@ -10,3 +10,4 @@ Off by default. A build has it only with both `VITE_BRAAVO_SEALED_RELAY=1` (page
 - The server names the phones, but a phone reads only after the owner allowed it in Settings, Companion. Compare the letters there with the letters the phone shows. The list is kept per computer key in the page's local storage (public keys only).
 - `relay-sealed-core.ts` and `relay-sealed-host.ts` are the same files, byte for byte, as in the CLI; the phone app has the same core. Change them together.
 - Crypto: `@noble/curves`, `@noble/ciphers`, `@noble/hashes`, exact versions, because X25519 is not in every webview.
+- With `VITE_BRAAVO_RELAY_RECEIPTS=1` turns and receipts travel sealed as well, all in one size (docs/companion-receipts.md).

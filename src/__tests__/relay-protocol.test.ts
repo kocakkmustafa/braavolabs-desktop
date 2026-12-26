@@ -4,6 +4,7 @@ import {
   redactStructuredId,
   redactSessionEventInput,
   redactControlCommand,
+  parseControlCommand,
   SessionRegistrationSchema,
   SessionEventInputSchema,
   ControlCommandSchema,
@@ -164,5 +165,30 @@ describe("ControlCommandSchema", () => {
     expect(ControlCommandSchema.safeParse({ type: "steer" }).success).toBe(false); // missing message
     expect(ControlCommandSchema.safeParse(null).success).toBe(false);
     expect(ControlCommandSchema.safeParse("just a string").success).toBe(false);
+  });
+});
+
+describe("relay commands v2 (MOB-07)", () => {
+  const steer = { type: "steer", message: "go" }, commandId = "cmd_00000001";
+
+  it("off: the ids are dropped like any unknown field", () => {
+    expect(parseControlCommand({ ...steer, commandId, turnId: "t1" }, false)).toEqual(steer);
+    expect(parseControlCommand({ type: "kill", commandId }, false)).toEqual({ type: "kill" });
+  });
+
+  it("on: a message with a bad id is ignored as a whole; a Stop never is", () => {
+    expect(parseControlCommand({ ...steer, commandId, turnId: "t1" }, true)).toEqual({ ...steer, commandId, turnId: "t1" });
+    expect(parseControlCommand(steer, true)).toEqual(steer);
+    for (const bad of [{ commandId: "short" }, { commandId: 7 }, { commandId, turnId: "" }, { commandId, turnId: "a b" }, { turnId: null }])
+      expect(parseControlCommand({ ...steer, ...bad }, true), JSON.stringify(bad)).toBeNull();
+    expect(parseControlCommand({ type: "kill", commandId, turnId: 5 }, true)).toEqual({ type: "kill", commandId });
+    expect(parseControlCommand({ type: "kill", commandId: "short" }, true)).toEqual({ type: "kill" });
+    expect(parseControlCommand({ type: "approve", actionId: "a", commandId }, true)).toEqual({ type: "approve", actionId: "a" });
+    expect(parseControlCommand({ type: "teleport", commandId }, true)).toBeNull();
+  });
+
+  it("the redaction leaves the ids of a receipt alone", () => {
+    const receipt = { type: "command-receipt" as const, commandId: "c".repeat(40), outcome: "written" as const };
+    expect(redactSessionEventInput(receipt)).toEqual(receipt);
   });
 });

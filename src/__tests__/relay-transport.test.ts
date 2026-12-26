@@ -143,6 +143,16 @@ describe("createRelayTransport — subscribeCommands (fetch+SSE)", () => {
     unsubscribe();
   });
 
+  it.each([true, false])("receipts %s: the ids of a command are kept only when the switch is on", async receipts => {
+    const chunks = ["id: 1\ndata: {\"type\":\"steer\",\"message\":\"hi\",\"commandId\":\"cmd_00000001\",\"turnId\":\"t1\",\"sessionId\":\"sess_1\",\"seq\":1,\"ts\":\"now\"}\n\n"];
+    const transport = createRelayTransport({ cfg: baseCfg(), receipts, fetchImpl: vi.fn(async () => ({ ...resp(200, {}), body: fakeBody(chunks) })) });
+    const received: unknown[] = [];
+    const unsubscribe = transport.subscribeCommands("sess_1", raw => received.push(raw));
+    await vi.waitFor(() => { expect(received).toHaveLength(1); });
+    expect(received).toEqual([{ type: "steer", message: "hi", ...(receipts ? { commandId: "cmd_00000001", turnId: "t1" } : {}) }]);
+    unsubscribe();
+  });
+
   it("unsubscribe() aborts the underlying request signal", async () => {
     let capturedSignal: AbortSignal | undefined;
     const fetchImpl = vi.fn(async (_url: string, init: any) => {

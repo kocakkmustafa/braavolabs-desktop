@@ -30,9 +30,10 @@
  * BridgeHandlers into the app's real approval flow is a headed session.
  */
 import {
-  ControlCommandSchema,
+  parseControlCommand,
   redactSessionEventInput,
-  type ControlCommand,
+  type ReceiptOutcome,
+  type RelayCommand,
   type SessionEventInput,
   type SessionEventState,
   type SessionRegistration,
@@ -59,8 +60,13 @@ export interface RelayTransport {
    * of whatever the transport already checked; a fake test transport can
    * push anything). Returns an unsubscribe function.
    */
-  subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, options?: SubscribeOptions): () => void;
+  subscribeCommands(sessionId: string, onCmd: OnCommand, options?: SubscribeOptions): () => void;
 }
+
+/** Whether the phone that sent a message still counts, asked right before a message that had to wait is used. No answer is a no. */
+export type StillAllowed = () => Promise<boolean>;
+/** `stillAllowed` is given by a transport that knows the sender (the sealed one). It is never read from the payload. */
+export type OnCommand = (raw: unknown, stillAllowed?: StillAllowed) => void;
 
 /**
  * Why the SERVER stopped serving a command stream for good: `404` (session unknown/expired — relay
@@ -98,6 +104,11 @@ export interface RelayBridgeOptions {
   onSessionId?: (id: string | null) => void;
   /** The highest command `seq` delivered for the current session, so a resume can skip handled commands. */
   onCommandSeq?: (sessionId: string, seq: number) => void;
+  /**
+   * MOB-07 relay v2 (VITE_BRAAVO_RELAY_RECEIPTS=1): keep `commandId` / `turnId` on commands, never execute a `commandId` twice,
+   * and post a receipt for each handling. Off: commands are handled exactly as before and no new event is posted.
+   */
+  receipts?: boolean;
   /** After every (re-)registration or resume, e.g. to push a fresh panel snapshot to the phone. */
   onRegistered?: () => void;
 }
@@ -106,6 +117,10 @@ export interface RelayBridgeOptions {
 const MIN_REGISTER_GAP_MS = 30_000;
 const RECOVER_BACKOFF_FIRST_S = 30;
 const RECOVER_BACKOFF_MAX_S = 300;
+/** Seen command ids kept for de-duplication (oldest forgotten first). */
+const MAX_SEEN_COMMANDS = 500;
+/** How long `stop()` waits for receipt / turn posts that are still on their way. */
+const STOP_FLUSH_MS = 2_000;
 
 // ── injected local handlers ─────────────────────────────────────────────
 
@@ -114,13 +129,16 @@ const RECOVER_BACKOFF_MAX_S = 300;
  * action. Provided by the app's wiring layer (main.ts), NOT implemented in
  * this module — RelayBridge only calls these. `onSteer` is synchronous
  * (injects a message into the run loop's input queue); the others are
- * async side effects.
+ * async side effects. What a handler returns goes into the command's receipt.
  */
 export interface BridgeHandlers {
-  onSteer(message: string): void;
+  /** `turnId` is set only with receipts ON. */
+  onSteer(message: string, opts?: { turnId?: string }): void | ReceiptOutcome;
   onApprove(actionId: string): Promise<void>;
   onReject(actionId: string): Promise<void>;
-  onKill(): Promise<void>;
+  onKill(): Promise<void | ReceiptOutcome>;
+  /** The computer's current turn after a command was handled (goes into its receipt). */
+  currentTurnId?(): string | null;
 }
 
 // ── the bridge ───────────────────────────────────────────────────────────
@@ -147,6 +165,11 @@ export class RelayBridge {
   private attachedAt = 0;
   /** Backoff for sessions the server keeps ending right after they were registered (a `done` storm). */
   private rapidGoneS = 0;
+  private readonly seen = new Map<string, Promise<{ outcome: ReceiptOutcome; turnId?: string } | null>>();
+  private readonly pending = new Set<Promise<unknown>>();
+  private turnNext: { turnId: string | null } | null = null;
+  private turnLast: string | null | undefined;
+  private turnSending = false;
 
   constructor(transport: RelayTransport, handlers: BridgeHandlers, private options: RelayBridgeOptions = {}) {
     this.transport = transport;
@@ -169,6 +192,7 @@ export class RelayBridge {
     this.unsubscribe = null;
     this.sessionId = null;
     this.lastReg = reg;
+    this.turnLast = undefined;
     this.recovering = false;
     this.clearTimer();
     const stored = startOptions.resumeSessionId ?? null;
@@ -202,6 +226,13 @@ export class RelayBridge {
     ++this.generation; // Also cancels a registration that has not returned yet.
     this.recovering = false;
     this.clearTimer();
+    // The new generation already keeps every further command out. Session and subscription go after the last
+    // receipts: a sealed session can only seal them while it is open.
+    if (this.pending.size) {
+      const generation = this.generation;
+      await this.flush();
+      if (generation !== this.generation) return;
+    }
     const sessionId = this.sessionId;
     this.sessionId = null;
     this.unsubscribe?.();
@@ -209,6 +240,22 @@ export class RelayBridge {
     this.options.onSessionId?.(null); // a cleanly ended session must never be resumed
     if (!sessionId) return;
     try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort mirror */ }
+  }
+
+  /** Counted before the work starts: a Stop's handler may end the bridge right away, and its receipt still has to go out. */
+  private track(work: () => Promise<unknown>): void {
+    let done!: () => void;
+    const open = new Promise<void>((resolve) => { done = resolve; });
+    this.pending.add(open);
+    void work().catch(() => undefined).finally(() => { this.pending.delete(open); done(); });
+  }
+
+  /** Receipts and turn posts still on their way, bounded. */
+  private async flush(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_FLUSH_MS); });
+    await Promise.race([(async () => { while (this.pending.size) await Promise.all([...this.pending]); })(), limit]);
+    clearTimeout(timer);
   }
 
   private attach(sessionId: string, generation: number): void {
@@ -319,9 +366,31 @@ export class RelayBridge {
    * on this one's handler finishing).
    */
   private dispatch(raw: unknown): void {
-    const parsed = ControlCommandSchema.safeParse(raw);
-    if (!parsed.success) return;
-    void this.runHandler(parsed.data);
+    const cmd = parseControlCommand(raw, this.options.receipts === true);
+    if (!cmd) return;
+    const { commandId } = cmd;
+    if (commandId === undefined) { void this.runHandler(cmd); return; }
+    this.track(() => this.receive(cmd, commandId));
+  }
+
+  /**
+   * v2: one execution per `commandId`; each delivery of it gets the (stored) receipt. A Stop must never be lost, so only
+   * an earlier Stop with the same id counts as its repeat, never another command that happens to carry that id.
+   */
+  private async receive(cmd: RelayCommand, commandId: string): Promise<void> {
+    const key = `${cmd.type} ${commandId}`;
+    let handled = this.seen.get(key) ?? (cmd.type === "kill" ? undefined : this.seen.get(`kill ${commandId}`));
+    if (!handled) {
+      handled = this.runHandler(cmd).then((outcome) => {
+        if (!outcome) return null;
+        const turnId = this.handlers.currentTurnId?.();
+        return { outcome, ...(turnId ? { turnId } : {}) };
+      });
+      this.seen.set(key, handled);
+      if (this.seen.size > MAX_SEEN_COMMANDS) this.seen.delete(this.seen.keys().next().value as string);
+    }
+    const receipt = await handled;
+    if (receipt) await this.post({ type: "command-receipt", commandId, ...receipt });
   }
 
   /**
@@ -330,12 +399,11 @@ export class RelayBridge {
    * bridge / the command subscription. The command stream keeps delivering
    * regardless of any single handler's outcome.
    */
-  private async runHandler(cmd: ControlCommand): Promise<void> {
+  private async runHandler(cmd: RelayCommand): Promise<ReceiptOutcome | void> {
     try {
       switch (cmd.type) {
         case "steer":
-          this.handlers.onSteer(cmd.message);
-          break;
+          return cmd.turnId ? this.handlers.onSteer(cmd.message, { turnId: cmd.turnId }) : this.handlers.onSteer(cmd.message);
         case "approve":
           await this.handlers.onApprove(cmd.actionId);
           break;
@@ -343,8 +411,7 @@ export class RelayBridge {
           await this.handlers.onReject(cmd.actionId);
           break;
         case "kill":
-          await this.handlers.onKill();
-          break;
+          return await this.handlers.onKill();
       }
     } catch {
       // Swallowed by design — see the doc comment above. A failed handler
@@ -395,6 +462,27 @@ export class RelayBridge {
   /** Mirror a redacted agent-turn summary — never the raw transcript. */
   emitAgentTurn(summary: string): Promise<void> {
     return this.post({ type: "agent-turn", summary });
+  }
+
+  /**
+   * v2: tell the phone the computer's current turn (`null`: none open). Only with receipts ON. Posted one at a time and
+   * only the latest value is kept while one is on its way, so an older turn can never arrive after a newer one.
+   */
+  emitTurn(turnId: string | null): void {
+    if (!this.options.receipts || !this.sessionId) return;
+    this.turnNext = { turnId };
+    if (this.turnSending) return;
+    this.turnSending = true;
+    this.track(async () => {
+      try {
+        while (this.turnNext) {
+          const next = this.turnNext; this.turnNext = null;
+          if (next.turnId === this.turnLast) continue;
+          this.turnLast = next.turnId;
+          await this.post({ type: "turn", turnId: next.turnId });
+        }
+      } finally { this.turnSending = false; }
+    });
   }
 
   /** Mirror the session's lifecycle state. */

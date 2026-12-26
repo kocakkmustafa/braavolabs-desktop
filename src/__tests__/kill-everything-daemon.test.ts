@@ -16,7 +16,7 @@ const compiled = ts.transpileModule(fn.getText(source), { compilerOptions: { tar
 
 afterEach(() => { vi.useRealTimers(); });
 
-interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown>; aborts?: Record<string, () => void>; settle?: () => Promise<void> }
+interface Opts { dispatch?: (hard: boolean) => Promise<string>; computer?: () => Promise<boolean>; phone?: boolean; audit?: () => Promise<void>; invalidate?: () => Promise<void>; relay?: () => Promise<void>; browser?: () => Promise<unknown>; aborts?: Record<string, () => void>; settle?: () => Promise<void>; words?: Record<string, string | undefined> }
 function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {}) {
   const order: string[] = [];
   const ctx: Record<string, unknown> = {
@@ -33,9 +33,9 @@ function run(daemon: (() => Promise<DaemonStopOutcome>) | null, opts: Opts = {})
     Date, Promise,
     globalThis: opts.browser ? { __TAURI__: { core: { invoke: (cmd: string) => { order.push(cmd); return opts.browser!(); } } } } : {},
   };
-  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void>; settle(...line: unknown[]): Promise<void> }) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
+  const killEverything = runInNewContext(`${compiled}\nkillEverything`, ctx) as (gov: { invalidate(): Promise<void>; settle(...line: unknown[]): Promise<void> }, words?: Record<string, string | undefined>) => Promise<{ approvals: number; native: boolean; browser: string; relay: string; daemon: DaemonStopOutcome }>;
   const settle = vi.fn(async (..._line: unknown[]) => {});
-  const start = () => killEverything({ settle: opts.settle ?? settle, invalidate: opts.invalidate ?? (async () => { order.push("native"); }) });
+  const start = () => killEverything({ settle: opts.settle ?? settle, invalidate: opts.invalidate ?? (async () => { order.push("native"); }) }, ...(opts.words ? [opts.words] : []));
   return { order, ctx, start, settle, result: start() };
 }
 
@@ -152,6 +152,44 @@ describe("killEverything + daemon (actual ui.ts function)", () => {
     // 4 s native and browser together + 1.5 s phone + 8 s daemon + 1.5 s phone + 0.9 s Compare audit + 4 s relay = 19.9 s: a step that lost its limit would show here
     expect(elapsed).toBeGreaterThanOrEqual(19_000);
     expect(ctx.stopsRunning).toBe(0);
+  });
+});
+
+describe("what a phone's Stop could not confirm (MOB-07)", () => {
+  const words = { failedNative: "native?", failedComputer: "computer?", failedBrowser: "browser?" };
+  const never = () => new Promise<never>(() => {});
+  /** What the phone is told besides the lines every Stop sends. */
+  function stopped(opts: Opts) {
+    const lines: string[] = [];
+    const r = run(async () => ({ kind: "stopped", runs: 0, approvals: 0 }), { ...opts, audit: async (...line: unknown[]) => { lines.push(String(line[0])); r.order.push("line"); } });
+    return { ...r, lines, extra: () => lines.filter(l => !l.includes("stop:")) };
+  }
+
+  it("is said before the relay goes: a step that failed or did not answer, and work that may go on", async () => {
+    vi.useFakeTimers();
+    const s = stopped({ words: { ...words, mayFinish: "may go on" }, invalidate: never, computer: async () => false, browser: async () => { throw new Error("offline"); } });
+    await vi.advanceTimersByTimeAsync(STOP_STEP_TIMEOUT_MS + 100);
+    await s.result;
+    expect(s.extra()).toEqual(["may go on native? computer? browser?"]);
+    expect(s.order.slice(-2)).toEqual(["line", "relay"]);
+  });
+
+  it("nothing is said when each step was confirmed, and nothing changes for a Stop on this computer", async () => {
+    const fine = stopped({ words, computer: async () => true, browser: async () => undefined });
+    await fine.result;
+    expect(fine.extra()).toEqual([]);
+    const here = stopped({ computer: async () => false, browser: async () => { throw new Error("offline"); } });
+    await here.result;
+    expect(here.extra()).toEqual([]);
+  });
+
+  it("a computer step without an answer is told as not confirmed, and the relay still ends", async () => {
+    vi.useFakeTimers();
+    const s = stopped({ words, computer: never, browser: async () => undefined });
+    void s.result;
+    await vi.advanceTimersByTimeAsync(STOP_STEP_TIMEOUT_MS + 100);
+    expect(s.extra()).toEqual(["computer?"]);
+    expect(s.order.at(-1)).toBe("relay");
   });
 });
 
