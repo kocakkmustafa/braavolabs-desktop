@@ -35,15 +35,15 @@ const DECISION_TIMEOUT_MS = 120_000;
 const COOLDOWN_MS = 10_000;
 
 /** Why the caller's signal ended when it was this Mac and not the program. Any other end is a closed connection. */
-export const CONTROL_STOPPED = "computer control was stopped";
+export const CONTROL_STOPPED = "computer control stopped";
 /** What a program reads while it has to wait: how its last request ended, in words that are true for every way there.
- * Not who decided it, nor whether the session was stopped, ran out or was taken over. */
+ * Not who decided it, nor whether the session was stopped, ran out, was taken over or could not be read. */
 const WAIT = {
   no: "the last request was not allowed; wait",
   never: "the last request asked for something that is never allowed; wait",
   late: "the last request was not answered in time; wait",
   left: "the connection of the last request was closed; wait",
-  stopped: "computer control was just stopped; wait",
+  stopped: "computer control just stopped; wait",
   notDone: "the last step was not done; wait",
   unknown: "it is not known whether the last step ran; wait",
 } as const;
@@ -149,9 +149,10 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
   const seen = new Map<string, number>();
   let busy = false;
   const pauses = new Map<string, { until: number; why: string }>(); // by program: one that is refused does not hold up the others
-  /** The end of the session or of the connection is the reason when there was one: the rest only followed from it. */
+  /** An end of the session or of the connection is the reason when there was one: a no or "not done" only followed from
+   * it. That a step may have run is said in any case, because the program may not have got that answer. */
   const pause = (who: string, why: keyof typeof WAIT, gone: AbortSignal) => {
-    const ended = !gone.aborted ? why : gone.reason === CONTROL_STOPPED ? "stopped" : "left";
+    const ended = !gone.aborted || why === "unknown" ? why : gone.reason === CONTROL_STOPPED ? "stopped" : "left";
     pauses.set(who, { until: deps.now() + COOLDOWN_MS, why: WAIT[ended] });
   };
   const goneBecause = (gone: AbortSignal) => gone.reason === CONTROL_STOPPED ? CONTROL_STOPPED : "the program is gone";

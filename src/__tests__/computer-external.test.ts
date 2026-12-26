@@ -128,14 +128,16 @@ describe("external computer intake", () => {
   // Only the kind of the end, in words that are true for it. Who decided it is not the program's business.
   it.each<[string, string, { over?: Partial<ExternalDeps>; act?: unknown; end?: (c: AbortController) => void; ms?: number }]>([
     ["a no", "the last request was not allowed; wait", { over: { gate: vi.fn(async () => ({ ok: false as const, reason: "rejected" })) } }],
-    ["a Stop", "computer control was just stopped; wait", { end: c => c.abort(CONTROL_STOPPED) }],
+    ["a Stop", "computer control just stopped; wait", { end: c => c.abort(CONTROL_STOPPED) }],
     ["a lost connection", "the connection of the last request was closed; wait", { end: c => c.abort() }],
     ["no answer", "the last request was not answered in time; wait", { ms: 120_000 }],
     ["a key that is never sent", "the last request asked for something that is never allowed; wait", { act: { op: "key", keys: "cmd+space", revision: 3 } }],
     ["a step that was not done", "the last step was not done; wait", { act: { op: "step", runId: "r", stepId: "s" }, over: { signedStep: async () => ({ ok: false, sent: false, reason: "x" }) } }],
     ["a step nobody saw the end of", "it is not known whether the last step ran; wait", { act: { op: "step", runId: "r", stepId: "s" }, over: { signedStep: async () => ({ ok: false, sent: true, reason: "x" }) } }],
     ["a step that broke", "it is not known whether the last step ran; wait", { act: { op: "step", runId: "r", stepId: "s" }, over: { signedStep: async () => { throw new Error("x"); } } }],
-    ["a Stop during a step", "computer control was just stopped; wait", { act: { op: "step", runId: "r", stepId: "s" }, end: c => c.abort(CONTROL_STOPPED),
+    ["a lost connection while a step may have run", "it is not known whether the last step ran; wait", { act: { op: "step", runId: "r", stepId: "s" }, end: c => c.abort(),
+      over: { signedStep: (_s, _w, gone) => new Promise(r => { gone.addEventListener("abort", () => r({ ok: false, sent: true, reason: "x" })); }) } }],
+    ["a Stop during a step", "computer control just stopped; wait", { act: { op: "step", runId: "r", stepId: "s" }, end: c => c.abort(CONTROL_STOPPED),
       over: { signedStep: (_s, _w, gone) => new Promise(r => { gone.addEventListener("abort", () => r({ ok: false, sent: false, reason: "x" })); }) } }],
   ])("the pause after %s says what ended: %s", async (_name, reason, { over, act, end, ms }) => {
     vi.useFakeTimers();

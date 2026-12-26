@@ -1653,19 +1653,19 @@ describe("programs outside this app (BIL-11)", () => {
     w.pane.dispose();
   });
 
-  it("after a Stop the program reads that control was stopped, in the next session too, and never that the user refused", async () => {
+  it.each(["Stop", "a takeover by hand", "the end of its time"])("after %s the program reads that control stopped, in the next session too, and never that the user refused", async (how) => {
     const w = await outside();
     w.gate.mockImplementationOnce(() => new Promise<never>(() => undefined));
     void w.ask();
     await vi.waitFor(() => expect(w.gate).toHaveBeenCalledOnce());
     const session = w.state.session!;
-    w.state.session = null;
-    await w.pane.stop();
+    w.state.session = how === "a takeover by hand" ? { ...session, manual: true } : null;
+    if (how === "Stop") await w.pane.stop(); else await w.pane.refresh();
     await flush();
     w.state.session = { ...session, id: "next", controlId: "next" };
     await w.pane.refresh();
     await flush();
-    expect(await w.ask({ sessionId: "next" })).toMatchObject({ ok: false, code: "busy", reason: "computer control was just stopped; wait" });
+    expect(await w.ask({ sessionId: "next" })).toMatchObject({ ok: false, code: "busy", reason: "computer control just stopped; wait" });
     expect(w.gate).toHaveBeenCalledOnce();
     w.pane.dispose();
   });
