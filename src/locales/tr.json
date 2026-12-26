@@ -1194,6 +1194,7 @@
   "computer.work.pictureShown": "Bu pencerenin resmi telefonda.",
   "computer.work.phonePicture": "Bu pencerenin resmi telefonda olmadığı için hiçbir yere tıklanmadı. Yeniden isteyin ve soruyu telefonda açın.",
   "computer.work.notBehind": "Bu adım arka planda yapılamaz. “Arka planda çalış” seçeneğini kapatıp yeniden isteyin. Bu Mac’te hiçbir şey yapılmadı.",
+  "computer.work.menuOpen": "{app} uygulamasında bir menü açık. Bu Mac’te hiçbir şey yapılmadı. Menüyü kapatıp adımı yeniden başlatın.",
   "computer.work.inFront": "Uygulamayı öne getir ve başlat",
   "computer.work.tookFocus": "{app} kendiliğinden öne geçti, bu yüzden arka planda çalışma durdu. Devam etmek için yeni bir oturum başlatın. Bu Mac’te hiçbir şey yapılmadı.",
   "computer.work.noLine": "Adım denetim kaydına yazılamadığı için yapılmadı. Bu Mac’teki boş alanı denetleyin.",

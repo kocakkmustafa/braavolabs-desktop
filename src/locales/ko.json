@@ -1219,6 +1219,7 @@
   "computer.work.pictureShown": "휴대폰에 이 창의 그림이 있습니다.",
   "computer.work.phonePicture": "휴대폰에 이 창의 그림이 없어서 아무것도 클릭하지 않았습니다. 다시 요청하고 휴대폰에서 질문을 여세요.",
   "computer.work.notBehind": "이 단계는 백그라운드에서 할 수 없습니다. ‘백그라운드에서 작업’을 끄고 다시 요청하세요. 이 Mac에서는 아무것도 하지 않았습니다.",
+  "computer.work.menuOpen": "{app}에 메뉴가 열려 있습니다. 이 Mac에서는 아무것도 하지 않았습니다. 메뉴를 닫고 단계를 다시 시작하세요.",
   "computer.work.inFront": "앱을 앞으로 가져와 시작",
   "computer.work.tookFocus": "{app} 앱이 스스로 앞으로 나와서 백그라운드 작업을 중지했습니다. 계속하려면 새 세션을 시작하세요. 이 Mac에서는 아무것도 하지 않았습니다.",
   "computer.work.noLine": "단계를 감사 로그에 쓸 수 없어서 실행하지 않았습니다. 이 Mac의 여유 공간을 확인하세요.",

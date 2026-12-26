@@ -6001,7 +6001,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             // counts as a password field.
             let signed = permit.is_some() || outside.is_some();
             let in_front = || -> Result<(), String> {
-                if background { return Ok(()); } // computer_focus has its own guard
+                if background { return deliver.no_menu(); } // computer_focus guards the focus itself
                 if host::frontmost().map_or(true, |(id, _)| id != target) { return Err(format!("{target} is no longer in front")); }
                 if op_owned == "type" && host::focused_secure().unwrap_or(signed || !cfg!(target_os = "macos")) { return Err("typing into a password field is refused".into()); }
                 // A single character is text too; off macOS a tree often names no field at all.
@@ -6135,6 +6135,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "type" => {
+                    deliver.no_menu()?; // first: an app can name its open menu as the focus
                     if deliver.focused_is_secure() {
                         return Err("typing into a password field is refused".into());
                     }

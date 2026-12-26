@@ -1194,6 +1194,7 @@
   "computer.work.pictureShown": "O celular tem a imagem desta janela.",
   "computer.work.phonePicture": "O celular não tinha a imagem desta janela, então nada foi clicado. Peça de novo e abra a pergunta no celular.",
   "computer.work.notBehind": "Este passo não pode ser feito em segundo plano. Desative “Trabalhar em segundo plano” e peça de novo. Nada foi feito neste Mac.",
+  "computer.work.menuOpen": "Há um menu aberto em {app}. Nada foi feito neste Mac. Feche o menu e inicie a etapa de novo.",
   "computer.work.inFront": "Trazer o app para a frente e iniciar",
   "computer.work.tookFocus": "{app} veio para a frente por conta própria, então o trabalho em segundo plano parou. Inicie uma nova sessão para continuar. Nada foi feito neste Mac.",
   "computer.work.noLine": "O passo não pôde ser gravado no registro de auditoria, então não foi feito. Verifique o espaço livre neste Mac.",

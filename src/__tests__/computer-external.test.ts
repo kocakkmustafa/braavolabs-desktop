@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createExternalComputerIntake, externalComputerDriver, NOTHING_SENT, type ExternalComputerDriver, type ExternalDeps, type ExternalSource } from "../computer-external";
+import { CONTROL_STOPPED, createExternalComputerIntake, externalComputerDriver, NOTHING_SENT, type ExternalComputerDriver, type ExternalDeps, type ExternalSource } from "../computer-external";
 import type { ComputerAction } from "../computer";
 import { createMemoryGovernance, type ActionDetail } from "../governance";
 
@@ -123,6 +123,36 @@ describe("external computer intake", () => {
     expect(await s.handle(base({ requestId: "o", issuedAtMs: t, source: { kind: "mcp", label: "other" } }))).toMatchObject({ code: "denied" });
     t += 10_000;
     expect(await s.handle(base({ requestId: "c", issuedAtMs: t }))).toMatchObject({ code: "denied" });
+  });
+
+  // Only the kind of the end, in words that are true for it. Who decided it is not the program's business.
+  it.each<[string, string, { over?: Partial<ExternalDeps>; act?: unknown; end?: (c: AbortController) => void; ms?: number }]>([
+    ["a no", "the last request was not allowed; wait", { over: { gate: vi.fn(async () => ({ ok: false as const, reason: "rejected" })) } }],
+    ["a Stop", "computer control just stopped; wait", { end: c => c.abort(CONTROL_STOPPED) }],
+    ["a lost connection", "the connection of the last request was closed; wait", { end: c => c.abort() }],
+    ["no answer", "the last request was not answered in time; wait", { ms: 120_000 }],
+    ["a key that is never sent", "the last request asked for something that is never allowed; wait", { act: { op: "key", keys: "cmd+space", revision: 3 } }],
+    ["a step that was not done", "the last step was not done; wait", { act: { op: "step", runId: "r", stepId: "s" }, over: { signedStep: async () => ({ ok: false, sent: false, reason: "x" }) } }],
+    ["a step nobody saw the end of", "it is not known whether the last step ran; wait", { act: { op: "step", runId: "r", stepId: "s" }, over: { signedStep: async () => ({ ok: false, sent: true, reason: "x" }) } }],
+    ["a step that broke", "it is not known whether the last step ran; wait", { act: { op: "step", runId: "r", stepId: "s" }, over: { signedStep: async () => { throw new Error("x"); } } }],
+    ["a lost connection while a step may have run", "it is not known whether the last step ran; wait", { act: { op: "step", runId: "r", stepId: "s" }, end: c => c.abort(),
+      over: { signedStep: (_s, _w, gone) => new Promise(r => { gone.addEventListener("abort", () => r({ ok: false, sent: true, reason: "x" })); }) } }],
+    ["a Stop during a step", "computer control just stopped; wait", { act: { op: "step", runId: "r", stepId: "s" }, end: c => c.abort(CONTROL_STOPPED),
+      over: { signedStep: (_s, _w, gone) => new Promise(r => { gone.addEventListener("abort", () => r({ ok: false, sent: false, reason: "x" })); }) } }],
+  ])("the pause after %s says what ended: %s", async (_name, reason, { over, act, end, ms }) => {
+    vi.useFakeTimers();
+    try {
+      let t = NOW;
+      const s = setup({ now: () => t, gate: vi.fn(() => new Promise<never>(() => undefined)), ...over });
+      const gone = new AbortController();
+      const first = s.handle(base({ requestId: "a", ...(act ? { action: act } : {}) }), gone.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      end?.(gone);
+      await vi.advanceTimersByTimeAsync(ms ?? 0);
+      expect(await first).toMatchObject({ ok: false });
+      t += 9_999;
+      expect(await s.handle(base({ requestId: "b", issuedAtMs: t }))).toEqual({ ok: false, requestId: "b", code: "busy", reason });
+    } finally { vi.useRealTimers(); }
   });
 
   it("future-dated ids and a flooded id set cannot replay an old request", async () => {

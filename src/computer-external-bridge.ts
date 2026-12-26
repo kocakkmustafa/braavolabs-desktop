@@ -2,7 +2,7 @@
 // back. OFF: the computer pane makes one only behind its flag (no barrier: that is the native build switch), and it listens only while the user's
 // own session is live. Native authenticates the program and names it; nothing here does.
 import { z } from "zod";
-import { createExternalComputerIntake, type ExternalDeps, type ExternalOutcome } from "./computer-external";
+import { CONTROL_STOPPED, createExternalComputerIntake, type ExternalDeps, type ExternalOutcome } from "./computer-external";
 import { tauriListen, type Listen } from "./computer-step-review";
 
 export const REQUEST_EVENT = "computer-external-request";
@@ -33,7 +33,7 @@ export function createExternalBridge(deps: ExternalBridgeDeps) {
   let turn: Promise<void> = Promise.resolve();
   let is: "open" | "closed" | "failed" = "closed";
   const tell = (now: typeof is) => { is = now; if (!disposed) deps.state?.(now); };
-  const endAll = () => { for (const c of open.values()) c.abort(); open.clear(); };
+  const endAll = () => { for (const c of open.values()) c.abort(CONTROL_STOPPED); open.clear(); };
 
   async function answer(raw: unknown): Promise<void> {
     const event = requestEvent.safeParse(raw);

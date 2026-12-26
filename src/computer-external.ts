@@ -34,6 +34,20 @@ const FUTURE_SKEW_MS = 5_000;
 const DECISION_TIMEOUT_MS = 120_000;
 const COOLDOWN_MS = 10_000;
 
+/** Why the caller's signal ended when it was this Mac and not the program. Any other end is a closed connection. */
+export const CONTROL_STOPPED = "computer control stopped";
+/** What a program reads while it has to wait: how its last request ended, in words that are true for every way there.
+ * Not who decided it, nor whether the session was stopped, ran out, was taken over or could not be read. */
+const WAIT = {
+  no: "the last request was not allowed; wait",
+  never: "the last request asked for something that is never allowed; wait",
+  late: "the last request was not answered in time; wait",
+  left: "the connection of the last request was closed; wait",
+  stopped: "computer control just stopped; wait",
+  notDone: "the last step was not done; wait",
+  unknown: "it is not known whether the last step ran; wait",
+} as const;
+
 // The number of the program's own latest screenshot. The host refuses an input without it.
 const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const by = z.number().int().min(-5_000).max(5_000);
@@ -134,14 +148,21 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
   // id -> expiry. Kept until the request could no longer be fresh; a full set refuses, never evicts.
   const seen = new Map<string, number>();
   let busy = false;
-  const pauseUntil = new Map<string, number>(); // by program: one that is refused does not hold up the others
+  const pauses = new Map<string, { until: number; why: string }>(); // by program: one that is refused does not hold up the others
+  /** An end of the session or of the connection is the reason when there was one: a no or "not done" only followed from
+   * it. That a step may have run is said in any case, because the program may not have got that answer. */
+  const pause = (who: string, why: keyof typeof WAIT, gone: AbortSignal) => {
+    const ended = !gone.aborted || why === "unknown" ? why : gone.reason === CONTROL_STOPPED ? "stopped" : "left";
+    pauses.set(who, { until: deps.now() + COOLDOWN_MS, why: WAIT[ended] });
+  };
+  const goneBecause = (gone: AbortSignal) => gone.reason === CONTROL_STOPPED ? CONTROL_STOPPED : "the program is gone";
 
   const refuse = (requestId: string | null, code: ExternalRefusal, reason: string, source?: string): ExternalOutcome => {
     deps.audit(`external computer request refused: ${code}${source ? ` (${source})` : ""}`);
     return { ok: false, requestId, code, reason };
   };
 
-  /** `gone` aborts when the program hung up or the user stopped: an approval that comes later does nothing. */
+  /** `gone` aborts when the program hung up or, with CONTROL_STOPPED, when the session ended: an approval that comes later does nothing. */
   return async function handle(raw: unknown, gone: AbortSignal = new AbortController().signal): Promise<ExternalOutcome> {
     if (!deps.enabled) return refuse(null, "off", "external computer control is off");
     const asked = sessionRequest.safeParse(raw);
@@ -161,7 +182,8 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
       if (!local?.active) return refuse(req.requestId, "no-session", "the user has no live computer session", who);
       return { ok: true, requestId: req.requestId, session: { id: local.id, apps: [...local.allowApps] } };
     }
-    if (t < (pauseUntil.get(who) ?? 0)) return refuse(req.requestId, "busy", "the user just refused a request; wait", who);
+    const paused = pauses.get(who);
+    if (paused && t < paused.until) return refuse(req.requestId, "busy", paused.why, who);
     if (busy) return refuse(req.requestId, "busy", "another external request is waiting for the user", who);
 
     if (!local?.active) return refuse(req.requestId, "no-session", "the user has no live computer session", who);
@@ -170,25 +192,25 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
 
     if (deps.hostNamesSource() !== true) return refuse(req.requestId, "host-unready", "this app version cannot show where the request comes from", who);
 
-    if (gone.aborted) return refuse(req.requestId, "denied", "the program is gone", who);
+    if (gone.aborted) return refuse(req.requestId, "denied", goneBecause(gone), who);
 
     const app: TargetApp = { bundleId: req.app.bundleId };
     if (req.action.op === "step") {
       const blocked = blockedReason(app);
-      if (blocked) pauseUntil.set(who, deps.now() + COOLDOWN_MS);
+      if (blocked) pause(who, "never", gone);
       if (blocked) return refuse(req.requestId, "blocked", blocked, who);
       if (!deps.signedStep) return refuse(req.requestId, "off", "steps approved on the phone are off", who);
       busy = true;
       try {
         const out = await deps.signedStep({ runId: req.action.runId, stepId: req.action.stepId, app: app.bundleId }, { ...req.source }, gone);
         if (!out.ok) {
-          pauseUntil.set(who, deps.now() + COOLDOWN_MS); // the phone too is not asked again and again
+          pause(who, out.sent ? "unknown" : "notDone", gone); // the phone too is not asked again and again
           return refuse(req.requestId, out.sent ? "unconfirmed" : "denied", out.reason, who);
         }
         deps.audit(`external computer request ran: signed step in ${app.bundleId} (${who})`);
         return { ok: true, requestId: req.requestId, result: { ok: true } };
       } catch {
-        pauseUntil.set(who, deps.now() + COOLDOWN_MS);
+        pause(who, "unknown", gone);
         return refuse(req.requestId, "unconfirmed", "it is not known whether the step ran", who);
       } finally {
         busy = false;
@@ -206,6 +228,7 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     // once the action started, its own result is reported, never "timed out".
     let waiting = true;
     let sent = false;
+    let late = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const driver = {
       dispatch: async (a: ComputerAction, target: TargetApp, sessionId: string, token: string | null): Promise<ComputerResult> => {
@@ -221,13 +244,13 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
     try {
       const over = new Promise<{ ok: false; reason: string }>(r => {
         const end = (reason: string) => { if (waiting) { waiting = false; asking.abort(); r({ ok: false, reason }); } };
-        timer = setTimeout(() => end("timed out waiting for the user"), DECISION_TIMEOUT_MS);
-        gone.addEventListener("abort", () => end("the program is gone"), { once: true });
+        timer = setTimeout(() => { late = true; end("timed out waiting for the user"); }, DECISION_TIMEOUT_MS);
+        gone.addEventListener("abort", () => end(goneBecause(gone)), { once: true });
       });
       const out = await Promise.race([governedComputer(act, app, session, gate, driver), over]).finally(() => clearTimeout(timer));
       if (!out.ok) {
-        pauseUntil.set(who, deps.now() + COOLDOWN_MS);
         const blocked = /cannot be controlled|Braavo browser|finance or identity|never sent|needs the target app/.test(out.reason);
+        pause(who, blocked ? "never" : late ? "late" : "no", gone);
         return refuse(req.requestId, blocked ? "blocked" : "denied", out.reason, who);
       }
       if (!out.result.ok) return refuse(req.requestId, "denied", "the action did not complete", who);
