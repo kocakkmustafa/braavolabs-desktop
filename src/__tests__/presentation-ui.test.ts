@@ -1,4 +1,4 @@
-import { chatUsage } from "../sessionUsage";
+import { chatUsageParts } from "../sessionUsage";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -16,7 +16,7 @@ class Node {
   addEventListener(key: string, callback: () => unknown) { this.handlers[key] = callback; }
 }
 const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const names = ["themeSelector", "languageSelector", "kv", "renderCascadeInspector", "renderCompareInspector"];
+const names = ["themeSelector", "languageSelector", "kv", "usageLine", "renderCascadeInspector", "renderCompareInspector"];
 const code = ts.transpileModule(names.map(name => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(source)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function fixture(locale: typeof LOCALES[number] = "en", persist = true) {
   applyLocale(locale);
@@ -26,7 +26,7 @@ function fixture(locale: typeof LOCALES[number] = "en", persist = true) {
   const el = (tag: string, cls = "", text = "") => { const n = new Node(tag, cls); n.textContent = text; nodes.push(n); return n; };
   const reload = vi.fn(), invalidate = vi.fn().mockResolvedValue(undefined), stop = vi.fn();
   const ui = runInNewContext(`${code};({${names.join(",")}})`, {
-    el, chatUsage, resolveTheme: () => theme, THEMES, LOCALES, LOCALE_NAMES, getLocale, saveLocale,
+    el, chatUsageParts, resolveTheme: () => theme, THEMES, LOCALES, LOCALE_NAMES, getLocale, saveLocale,
     activeDispatchStopper: stop, location: { reload }, formatNumber, formatUsd,
   }) as Record<string, (...args: any[]) => Node>;
   return { ui, nodes, theme, root, invalidate, reload, stop, deps: { t: makeT(locale), gov: { invalidate } } };

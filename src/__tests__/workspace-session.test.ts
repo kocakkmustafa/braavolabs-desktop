@@ -1,4 +1,4 @@
-import { chatUsage } from "../sessionUsage";
+import { chatUsageParts } from "../sessionUsage";
 import { settleWithin } from "../hard-stop";
 import { HoldRefused, spendRefusal, withSpendHold, type HeldCall } from "../direct-holds";
 import { formatUsd, makeT, type Locale } from "../i18n";
@@ -38,6 +38,7 @@ const compiled = ts.transpileModule(`${gates}\nlet mode='cascade', dispatching=f
 ${local("draft")}
 ${local("dispatchController")}
 ${local("compareOperation")}\n${local("clearCompareOperation")}\n${local("stopDaemonTurn")}\n${local("stopDispatch")}
+${local("syncChatTotal")}
 ${local("cancelCurrentCompare")}\n${local("record")}\n${local("daemonLoadVersion")}\n${local("loadDaemonConversation")}\n${local("startNewSession")}\n${local("loadSession")}\n${local("daemonErrorText")}\n${local("runDaemonTurn")}\n${local("run")}\n${local("retryLast")}\n${local("seeDetails")}\n({ run, draft, typed:()=>run(undefined,undefined,true), retry:retryLast, seeDetails, cancel:cancelCurrentCompare, newChat:startNewSession, load:loadSession, loadDaemon:loadDaemonConversation, stop:stopDispatch, setStopping:n=>{stopsRunning=n}, setVoice:v=>{voiceChat=v}, dispose:()=>{workspaceDisposed=true;clearCompareOperation()}, setMode:(value)=>{mode=value} });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function delayed<T>() {
   let resolve!: (value: T) => void;
@@ -115,7 +116,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     renderErrorCard: (_scroll: unknown, message: string, retry?: () => boolean) => { retries.push(retry); renderErrorCard(message); }, renderCascadeAnswer, renderCascadeInspector() {}, renderPlainAnswer, renderCompareAnswer, renderCompareInspector() {}, renderSourceInspector() {}, speakButton: () => null,
     renderStatusCard: (_s: unknown, _t: unknown, detail: string, see: unknown) => renderStatusCard(detail, see), changesPathInput, showTab,
     bumpActivity() {}, refreshSavings, removeThinking: (row: ReturnType<typeof element>) => row.remove(),
-    isChatConversationsEnabled: () => false, chatConversation: { ensure: async () => null, id: () => null, forget() {} }, renderConversationControl() {}, ApiError: client.ApiError,
+    isChatConversationsEnabled: () => false, chatConversation: createChatConversation({ open: async () => null, close: async () => null, usage: async () => null }), renderConversationControl() {}, ApiError: client.ApiError,
     toCascadeView, toCompareView, cascade, startCompare, pollCompare, cancelCompare,
     resolveOllamaHost: () => "http://localhost:11434", resolveOllamaModel, ollamaChat,
     isDirectProvider: () => true, resolveDirectModel: () => "synthetic-model", directChat,
@@ -124,7 +125,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     withSpendHold: (c: HeldCall, send: Parameters<typeof withSpendHold>[1]) => withSpendHold({ ...c, fetchImpl: fetchImpl as never, wait: async () => {} }, send),
     OllamaUnreachableError: class extends Error {}, DirectApiError: class extends Error {},
     isolated: (text: string) => text, daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
-    attachTray, composeWire, wireExceeds, renderSentChips, chatUsage, getLocale: () => "en",
+    attachTray, composeWire, wireExceeds, renderSentChips, chatUsageParts, usageLine: element, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
     ...extra(cfg, fetchImpl),
   }) as { draft(): { owner: string; text: string } | null; run(): Promise<void>; typed(): Promise<void>; retry(text: string, mode: string): boolean; seeDetails: { target(): string; label(target: string): string; open(target: string): void }; cancel(): void; newChat(): void; load(id: string): void; loadDaemon(id: string): Promise<void>; stop(hard?: boolean): Promise<string> | undefined; setStopping(n: number): void; setVoice(v: unknown): void; dispose(): void; setMode(mode: string): void };
@@ -1008,9 +1009,12 @@ it("never uses the choice for a programmatic dispatch", async () => {
 // conversation controller and client calls. The server is synthetic and the flag is ON.
 class Node {
   children: Node[] = []; parent: Node | null = null; attrs: Record<string, string> = {}; style: Record<string, string> = {};
-  disabled = false; type = ""; textContent = ""; private handlers = new Map<string, () => void>();
+  disabled = false; hidden = false; type = ""; textContent = ""; private handlers = new Map<string, () => void>();
   constructor(readonly tag: string, public className = "") {}
-  append(...c: Node[]) { for (const x of c) { x.parent = this; this.children.push(x); } }
+  append(...c: Node[]) { for (const x of c) { x.parent?.drop(x); x.parent = this; this.children.push(x); } }
+  drop(x: Node) { this.children = this.children.filter(c => c !== x); }
+  set innerHTML(_: string) { this.children = []; }
+  get lastElementChild(): Node | null { return this.children.at(-1) ?? null; }
   replaceChildren() { this.children = []; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
@@ -1018,19 +1022,25 @@ class Node {
   click() { this.handlers.get("click")!(); }
   all(): Node[] { return [this, ...this.children.flatMap(c => c.all?.() ?? [])]; } // a text node has no children
   querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
-  querySelectorAll(selector: string) { return this.all().filter(n => n.className === selector.slice(1)); }
+  querySelectorAll(selector: string) { return this.all().filter(n => n.className?.split(" ").includes(selector.slice(1))); }
+  /** What a person can read here: nothing that is hidden. */
+  read(): string[] { return this.hidden ? [] : [this.textContent, ...this.children.flatMap(c => c.read?.() ?? [c.textContent])].filter(Boolean); }
 }
 const makeNode = (tag: string, cls?: string, text?: string) => { const n = new Node(tag, cls); if (text !== undefined) n.textContent = text; return n; };
 const controlSource = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderConversationControl")!.getText(source);
 const control = runInNewContext(`${ts.transpileModule(controlSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}\nrenderConversationControl;`,
   { el: makeNode, conversationDisplay }) as unknown;
+const inspectorNames = ["renderCascadeInspector", "renderCompareInspector", "renderSourceInspector", "usageLine"];
+const inspectors = (locale: Locale) => runInNewContext(`${ts.transpileModule(source.statements.filter(n => ts.isFunctionDeclaration(n) && inspectorNames.includes(n.name!.text)).map(n => n.getText(source)).join("\n"),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}\n({ renderCascadeInspector, renderCompareInspector, renderSourceInspector, usageLine });`,
+  { el: makeNode, kv: () => makeNode("div"), chatUsageParts, getLocale: () => locale, formatNumber: String, formatUsd: String }) as Record<string, unknown>;
 const FIRST = "11111111-1111-4111-8111-111111111111", SECOND = "22222222-2222-4222-8222-222222222222";
 
 function chatFixture(locale: Locale = "en") {
   const ids = [FIRST, SECOND];
-  const server = { calls: 2, unknown: false, closeFails: false, closed: null as string | null };
+  const server = { calls: 2, unknown: false, closeFails: false, closed: null as string | null, openFails: false, gone: false, closing: Promise.resolve(), reading: Promise.resolve() };
   const sent: any[] = [];
-  const scroll = new Node("div");
+  const scroll = new Node("div"), inspectorBody = new Node("div");
   const f = fixture("cascade", (cfg, fetchImpl) => {
     const o = { fetchImpl, save: () => {} };
     const answer = (body: unknown, status = 200) => ({ ok: status < 300, status, json: async () => body });
@@ -1038,8 +1048,11 @@ function chatFixture(locale: Locale = "en") {
     fetchImpl.mockImplementation(async (url: string, init: any) => {
       const path = new URL(url).pathname.replace("/api/v1", "");
       const body = init?.body ? JSON.parse(init.body) : undefined;
-      if (path === "/research/conversations") return answer({ id: ids[opened++] }, 201);
+      if (path === "/research/conversations") return server.openFails ? answer({ error: "unavailable" }, 503) : answer({ id: ids[opened++] }, 201);
       const [, id, action] = /^\/research\/conversations\/([^/]+)\/(close|usage)$/.exec(path) ?? [];
+      if (action === "close") await server.closing;
+      if (action === "usage") await server.reading;
+      if (action === "close" && server.gone) return answer({ error: "Conversation not found" }, 404);
       if (action === "close") return server.closeFails ? answer({ error: "unavailable" }, 500) : answer({ id, closed: true });
       if (action === "usage") return answer(server.unknown
         ? { version: "conversation-usage.v1", conversationId: id, closed: true, status: "unknown", reason: "call-open", openCalls: 1, totalMicroUsd: null, calls: null, tokens: null }
@@ -1049,16 +1062,19 @@ function chatFixture(locale: Locale = "en") {
       return answer({ answer: "A-answer", attempts: [] });
     });
     return {
-      t: makeT(locale), el: makeNode, scroll, isChatConversationsEnabled: () => true, renderConversationControl: control,
+      t: makeT(locale), el: makeNode, scroll, inspectorBody, getLocale: () => locale, ...inspectors(locale), isChatConversationsEnabled: () => true, renderConversationControl: control,
       chatConversation: createChatConversation({ open: () => client.openChatConversation(cfg, o),
         close: id => client.closeChatConversation(cfg, id, o), usage: id => client.chatConversationUsage(cfg, id, o) }),
     };
   });
   const rows = () => scroll.querySelectorAll(".conv-row");
-  const button = () => scroll.all().find(n => n.tag === "button" && n.textContent === makeT(locale)("chat.convClose"));
+  const button = () => scroll.all().find(n => n.tag === "button" && !n.hidden && n.textContent === makeT(locale)("chat.convClose"));
   const line = () => rows()[0]!.all().find(n => n.attrs.role === "status")!;
   const close = async () => { button()!.click(); await vi.waitFor(() => expect(line().textContent).not.toBe("")); };
-  return { ...f, server, sent, rows, button, line, close };
+  const send = async (mode: string, text = "again") => { f.setMode(mode); f.ta.value = text; await f.run(); };
+  /** Everything a person reads about the total of this chat, beside the answers and in the panel. */
+  const said = () => [...rows().flatMap(n => n.read()), ...inspectorBody.read()].join(" | ");
+  return { ...f, server, sent, scroll, rows, button, line, close, send, said };
 }
 
 describe("actual chat total", () => {
@@ -1105,5 +1121,127 @@ describe("actual chat total", () => {
     expect(f.retries.at(-1)!()).toBe(true);
     await vi.waitFor(() => expect(f.rows()).toHaveLength(1));
     expect(f.sent.at(-1)).toEqual({ prompt: "A-prompt", conversationId: SECOND });
+  });
+
+  const TOTAL = "Chat total: $0.0123", PARTIAL = "Not every message above is counted in this total.", UNKNOWN = "Cost and tokens unknown";
+  it("a total that holds every answer says nothing more", async () => {
+    const f = chatFixture();
+    await f.run(); await f.send("cascade"); await f.close();
+    expect(f.said()).toBe("Chat total: $0.0123 (2 calls)");
+  });
+  it("close, send, close: the second total does not hold the first answer", async () => {
+    const f = chatFixture(); f.server.calls = 1;
+    await f.run(); await f.close(); await f.send("cascade"); await f.close();
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, SECOND]);
+    expect(f.said()).toBe(`${TOTAL} (1 call)\n${PARTIAL}`);
+  });
+  it("the next conversation does not open: the total stands under the new answer and does not claim it", async () => {
+    const f = chatFixture();
+    await f.run(); await f.close(); f.server.openFails = true;
+    await f.send("cascade");
+    expect(f.sent.at(-1).conversationId).toBeUndefined();
+    expect(f.said()).toBe(`${TOTAL} (2 calls)\n${PARTIAL}`);
+    expect(f.scroll.lastElementChild).toBe(f.rows()[0]);
+  });
+  it.each(["compare", "local", "direct", "daemon"])("cascade, %s, close: the other answer is not in the total", async mode => {
+    const f = chatFixture();
+    await f.run(); await f.send(mode); await f.close();
+    expect(f.said()).toContain(TOTAL); expect(f.said()).toContain(PARTIAL); expect(f.said()).not.toContain(UNKNOWN);
+  });
+  it.each(["compare", "local", "direct", "daemon"])("cascade, close, %s: the total stays, says what it leaves out, and nothing beside it says unknown", async mode => {
+    const f = chatFixture();
+    await f.run(); await f.close(); await f.send(mode);
+    expect(f.said()).toContain(TOTAL); expect(f.said()).toContain(PARTIAL); expect(f.said()).not.toContain(UNKNOWN);
+    if (mode === "daemon") expect(f.said()).toMatch(/Last request.*1 \/ 2/); // its own figures stay
+  });
+  it("a saved chat is opened, one question sent, closed: the old answers are not in the total", async () => {
+    const f = chatFixture();
+    await f.run();
+    f.load("synthetic-session");
+    expect(f.rows()).toHaveLength(0);
+    await f.send("cascade"); await f.close();
+    expect(f.said()).toContain(TOTAL); expect(f.said()).toContain(PARTIAL);
+  });
+  it.each(["closing", "reading"] as const)("a question sent while the chat is closing (%s) loses neither the total nor leaves a dead button", async step => {
+    const f = chatFixture(), held = delayed<void>();
+    await f.run();
+    f.server[step] = held.promise;
+    f.button()!.click();
+    await f.send("cascade");
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, undefined]);
+    held.resolve();
+    await vi.waitFor(() => expect(f.said()).toBe(`${TOTAL} (2 calls)\n${PARTIAL}`));
+    expect(f.button()).toBeUndefined();
+    expect(f.rows()).toHaveLength(1);
+  });
+  it("a new chat begun while the old one closes gets its own conversation and never the old total", async () => {
+    const f = chatFixture(), held = delayed<void>();
+    await f.run();
+    f.server.closing = held.promise;
+    f.button()!.click(); f.newChat();
+    await f.send("cascade");
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, SECOND]);
+    held.resolve(); await new Promise(done => setTimeout(done, 5));
+    expect(f.said()).toBe("Close chat and show total");
+    await f.close();
+    expect(f.said()).toBe(`${TOTAL} (2 calls)`);
+  });
+  it("a conversation the server no longer has cannot be closed again: the total is unknown and the button goes", async () => {
+    const f = chatFixture(); f.server.gone = true;
+    await f.run(); await f.close();
+    expect(f.said()).toBe("Chat total: unknown. The cost could not be confirmed.");
+  });
+  it("without a total in the chat the panel says unknown, and says it again when the total is gone", async () => {
+    const f = chatFixture();
+    await f.send("compare");
+    expect(f.said()).toBe(`Chat total · ${UNKNOWN}`);
+    await f.send("cascade");
+    expect(f.said()).toBe("Close chat and show total");
+    f.server.closed = FIRST; await f.send("cascade");
+    expect(f.said()).toBe(`Chat total · ${UNKNOWN}`);
+  });
+  it("a question that got no answer brings no button of its own", async () => {
+    const f = chatFixture(); f.cascade.mockRejectedValueOnce(new Error("offline"));
+    await f.run();
+    expect(f.rows()).toHaveLength(0);
+  });
+  it("a question that got no answer is not said to be in the total; asked again it is there once", async () => {
+    for (const again of [false, true]) {
+      const f = chatFixture();
+      await f.run();
+      f.cascade.mockRejectedValueOnce(new Error("offline"));
+      await f.send("cascade");
+      if (again) { expect(f.retries.at(-1)!()).toBe(true); await vi.waitFor(() => expect(f.sent).toHaveLength(2)); await vi.waitFor(() => expect(f.sendBtn.disabled).toBe(false)); }
+      await f.close();
+      expect(f.said()).toBe(again ? `${TOTAL} (2 calls)` : `${TOTAL} (2 calls)\n${PARTIAL}`);
+    }
+  });
+  it("a question asked again keeps its first call outside a total that does not hold it", async () => {
+    const f = chatFixture(); f.server.openFails = true;
+    f.cascade.mockRejectedValueOnce(new Error("offline"));
+    await f.run(); f.server.openFails = false;
+    expect(f.retries.at(-1)!()).toBe(true);
+    await vi.waitFor(() => expect(f.button()).toBeDefined()); await vi.waitFor(() => expect(f.sendBtn.disabled).toBe(false));
+    await f.close();
+    expect(f.said()).toBe(`${TOTAL} (2 calls)\n${PARTIAL}`);
+  });
+  it("a failed close is not said again under another conversation, and is said anew when it fails anew", async () => {
+    const f = chatFixture(), held = delayed<void>();
+    f.server.closeFails = true;
+    await f.run(); await f.close();
+    f.server.closing = held.promise; f.button()!.click();
+    expect(f.line().textContent).toBe(""); // so that the same words are news to a screen reader
+    held.resolve(); await vi.waitFor(() => expect(f.line().textContent).toBe("Could not close the chat. Try again."));
+    f.server.closed = FIRST; await f.send("cascade");
+    expect(f.retries.at(-1)!()).toBe(true);
+    await vi.waitFor(() => expect(f.rows()).toHaveLength(1));
+    expect(f.said()).toBe("Close chat and show total");
+  });
+  it("a refused question does not cost the chat its conversation", async () => {
+    const f = chatFixture();
+    await f.run();
+    f.cascade.mockRejectedValueOnce(new client.ApiError(400, "Invalid input"));
+    await f.send("cascade"); await f.send("cascade");
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, FIRST]);
   });
 });
