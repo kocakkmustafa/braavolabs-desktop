@@ -1248,8 +1248,8 @@ fn the_commands_keep_their_order() {
     assert!(up.find("computer_executor::stuck(").unwrap() < asked && asked < up.find("computer_executor::give_up(").unwrap());
     assert_eq!((up.matches("native_confirm").count(), up.matches("Some(true) => {}").count()), (1, 1));
     // The plugin's sheet would stay on the screen; this one closes with its future.
-    assert!(part("\nasync fn native_confirm_while(", "\n}\n").contains("#[cfg(target_os = \"macos\")]\n    { confirm_outside("));
-    assert!(part("\nasync fn confirm_outside(", "\n}\n").contains("let _question = computer_external::question::show("));
+    assert!(part("\nasync fn native_confirm_while(", "\n}\n").contains("#[cfg(target_os = \"macos\")]\n    { ask_sheet(app, window, enforced_body, false).await == Some(true) }"));
+    assert!(part("\nasync fn ask_sheet(", "\n}\n").contains("let _question = computer_external::question::show("));
     // A look is refused in a build without its switch before anything is read, and no outside program starts one.
     let look = include_str!("../computer_look/app.rs").replace("\r\n", "\n");
     let see = look.split_once("\npub async fn computer_executor_see(").unwrap().1.split_once("\n}\n").unwrap().0;

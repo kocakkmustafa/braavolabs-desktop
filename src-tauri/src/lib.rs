@@ -1875,7 +1875,8 @@ async fn approve_action(
 /// Close a still-open approval sheet after Kill or expiry. A late click was
 /// already fail-closed (the gate is no longer current), but a lingering
 /// Allow/Deny sheet misleads the user. Dismissing it resolves the pending
-/// `native_confirm` as deny. macOS shows the parented dialog as a sheet; other
+/// `native_confirm` as deny, and a question of `ask_sheet` as not answered: the
+/// sheet on top may be one that nobody meant to close. macOS shows the parented dialog as a sheet; other
 /// platforms keep their app-modal dialog behaviour.
 fn dismiss_approval_sheet(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
@@ -1910,11 +1911,27 @@ async fn native_confirm(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, 
     native_answer(app, parent, enforced_body).await == Some(true)
 }
 
+/// The question about a website, with a press of a button told from an end that nobody chose (`None`).
+/// The sheet of the dialog plugin says Deny when a Stop, or the time of another question, takes it off the
+/// screen. What an end means is up to the caller: a question that waits goes on waiting.
+async fn native_site_answer(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    { ask_sheet(app, window, enforced_body, true).await }
+    #[cfg(not(target_os = "macos"))]
+    { native_answer(app, Some(window), enforced_body).await }
+}
+
+/// Whether an Allow was pressed after its question had ended. Windows and Linux keep the dialog on the
+/// screen then, and the person must not believe that it counted.
+fn allowed_too_late(sent: Result<(), bool>) -> bool {
+    sent == Err(true)
+}
+
 /// The same with the difference between a no and a dialog that closed without an answer (`None`).
 async fn native_answer(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, enforced_body: &str) -> Option<bool> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     #[cfg(target_os = "macos")]
-    if let Some(window) = parent.filter(|_| from_outside(enforced_body)) { return Some(confirm_outside(app, window, enforced_body).await); }
+    if let Some(window) = parent.filter(|_| from_outside(enforced_body)) { return ask_sheet(app, window, enforced_body, false).await; }
 
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
@@ -1935,11 +1952,17 @@ async fn native_answer(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, e
     if let Some(window) = parent {
         dialog = dialog.parent(window);
     }
+    let late = (app.clone(), parent.cloned(), text("allowed_late").to_string());
     dialog
         .show(move |ok| {
-            // Dropped receiver (timed-out caller) just means the send fails —
-            // harmless; the timeout branch already denied.
-            let _ = tx.send(ok);
+            // Dropped receiver (timed-out caller) just means the send fails: the timeout branch already
+            // denied. An Allow that comes then is told, never counted.
+            if allowed_too_late(tx.send(ok)) {
+                let (app, parent, words) = late;
+                let mut told = app.dialog().message(words).title("Braavolabs").kind(MessageDialogKind::Info);
+                if let Some(window) = &parent { told = told.parent(window); }
+                told.show(|_| {});
+            }
         });
 
     match tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await {
@@ -1962,15 +1985,16 @@ fn from_outside(enforced_body: &str) -> bool {
 /// dialog plugin would stay, with an Allow that does nothing. Windows and Linux cannot close theirs.
 async fn native_confirm_while(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
     #[cfg(target_os = "macos")]
-    { confirm_outside(app, window, enforced_body).await }
+    { ask_sheet(app, window, enforced_body, false).await == Some(true) }
     #[cfg(not(target_os = "macos"))]
     { native_confirm(app, Some(window), enforced_body).await }
 }
 
-/// The same question with Deny as the default, for a request from outside this app and for a question
-/// that can be taken back.
+/// The same question on a sheet of its own. Deny is the default for a request from outside this app and
+/// for a question that can be taken back; `allow_first` keeps the order of the other dialogs.
+/// `None`: the time ended, or something else took it off the screen.
 #[cfg(target_os = "macos")]
-async fn confirm_outside(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
+async fn ask_sheet(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str, allow_first: bool) -> Option<bool> {
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
     let text = |key| native_presentation::message(&locale, key);
@@ -1980,8 +2004,9 @@ async fn confirm_outside(app: &AppHandle, window: &tauri::WebviewWindow, enforce
         text: format!("{}\n\n{}\n\n{}", text("intro"), native_presentation::body(&locale, enforced_body), text("question")),
         allow: text("Allow").into(),
         deny: text("Deny").into(),
+        allow_first,
     }, tx);
-    matches!(tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await, Ok(Ok(true)))
+    tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await.ok()?.ok()
 }
 
 #[tauri::command]
@@ -4639,6 +4664,29 @@ mod governance_tests {
         assert!(gate.dialog_reject_origin.is_empty());
         gate.dialogs.insert("act_9".into());
         assert_eq!(gate.take_dialog_origin("act_9", "local"), "local");
+    }
+
+    #[test]
+    fn an_allow_after_the_end_of_its_question_is_told() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(!allowed_too_late(tx.send(true)), "it was in time");
+        drop(rx);
+        for (pressed, told) in [(true, true), (false, false)] {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            drop(rx);
+            assert_eq!(allowed_too_late(tx.send(pressed)), told, "{pressed}");
+        }
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let body = source.split_once("\nasync fn native_answer(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(body.contains("if allowed_too_late(tx.send(ok)) {") && body.contains("text(\"allowed_late\")"));
+    }
+
+    #[test]
+    fn a_website_is_asked_on_a_sheet_that_tells_a_press_from_an_end() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let body = source.split_once("\nasync fn native_site_answer(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(body.contains("#[cfg(target_os = \"macos\")]\n    { ask_sheet("));
+        assert!(include_str!("site_read.rs").contains("crate::native_site_answer(app, window, &dialog(&open, changed)).await"));
     }
 
     #[test]
