@@ -339,6 +339,7 @@ export class RelayBridge {
       this.lastRegisteredAt = Date.now();
       this.sessionId = sessionId;
       this.commandSeq = 0;
+      this.turnLast = undefined; // the new session was told no turn yet
       this.authDelayS = 0;
       this.recovering = false;
       this.options.onSessionId?.(sessionId);
