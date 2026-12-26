@@ -258,7 +258,7 @@
   "keys.add": "追加",
   "keys.remove": "削除",
   "keys.stored": "ローカルに保存され、Braavolabsサーバーには送信されません。Directは選択したプロバイダーに送信します。",
-  "keys.backup.show": "サーバーの予備を表示",
+  "keys.backup.show": "サーバーの予備プロバイダーを表示",
   "keys.backup.hint": "上限に達すると、番号の小さい順に試します。空欄にすると無効になります。予備の利用には料金がかかる場合があります。",
   "keys.backup.none": "サーバーにプロバイダーがありません。",
   "keys.backup.default": "既定",

@@ -258,7 +258,7 @@
   "keys.add": "Ekle",
   "keys.remove": "Sil",
   "keys.stored": "Yerelde saklanır; Braavolabs sunucusuna gönderilmez. Direct seçilen sağlayıcıya gönderir.",
-  "keys.backup.show": "Sunucu yedeklerini göster",
+  "keys.backup.show": "Sunucudaki yedek sağlayıcıları göster",
   "keys.backup.hint": "Kota bittiğinde küçük sıra önce denenir. Boş bırakarak kapatın. Yedekler ücretli olabilir.",
   "keys.backup.none": "Sunucuda sağlayıcı yok.",
   "keys.backup.default": "Varsayılan",
