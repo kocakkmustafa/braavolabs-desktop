@@ -7,7 +7,7 @@
 // here. The server ends ALL saved permissions of a user with one revoke, so this
 // client drops all of them too and lists again.
 import { z } from "zod";
-import { apiFetch, captureSession, isCurrentSession, type RequestOpts } from "./client";
+import { ApiError, apiFetch, captureSession, isCurrentSession, type RequestOpts } from "./client";
 import type { Config } from "./config";
 import { listTrustedSites, type SiteReadHost, siteReader } from "./site-read";
 import { createSiteReadHost, type SiteTrustTransport } from "./site-read-host";
@@ -81,10 +81,18 @@ const allowed = z.object({ allowed: z.boolean() });
 const revoked = z.object({ revoked: z.boolean() });
 const asked = z.object({
   asked: z
-    .object({ decisionId: id, actionHash: hash, expiresAt: time, phoneApprovalId: id.optional() })
+    .object({ decisionId: id, actionHash: hash, expiresAt: time, phoneApprovalId: id.optional(),
+      waits: z.literal(true).optional(), shown: z.string().optional() })
     .nullable(),
 });
-const answered = z.object({ status: z.enum(["pending", "claimed", "refused", "used"]) });
+const answered = z.object({
+  status: z.enum(["pending", "claimed", "refused", "used"]),
+  /** Nobody refused it: its task is over, or the minutes of a yes ended before it was taken. */
+  over: z.literal(true).optional(),
+  /** What the yes to a waiting question was given under: its hash and minutes are made when it is opened. */
+  granted: z.object({ actionHash: hash, expiresAt: time, principal }).optional(),
+});
+const withdrawn = z.object({ withdrawn: z.boolean() });
 
 export interface SiteContext {
   companyId: string;
@@ -98,17 +106,42 @@ export type Asked = NonNullable<z.infer<typeof asked>["asked"]>;
 /** Not an authority: a page of 200 each, so 50 pages hold far more than a person can grant. */
 const MAX_PAGES = 50;
 const POLL_MS = 2000;
+/** A question that waits (platform switch APPROVALS_WAIT) is asked after quickly for a minute, then
+ *  calmly. The phone can open it only while this computer asked within the last minute. */
+const CALM_MS = 10_000;
+const QUICK_FOR_MS = 60_000;
 
-const pause = (ms: number, signal: AbortSignal) =>
+/** Waiting questions of this start. Any other one that is noted on this computer was left by an earlier start. */
+const alive = new Set<string>();
+const notedKey = (cfg: Config, user: { tenantId: string; userId: string }) => `bv.siteQuestions:${cfg.apiUrl}:${user.tenantId}:${user.userId}`;
+const noted = (key: string): string[] => {
+  try {
+    const got: unknown = JSON.parse(globalThis.localStorage?.getItem(key) ?? "[]");
+    return Array.isArray(got) ? got.filter((v) => id.safeParse(v).success) : [];
+  } catch {
+    return [];
+  }
+};
+const note = (key: string, ids: string[]) => {
+  try {
+    if (ids.length) globalThis.localStorage?.setItem(key, JSON.stringify(ids));
+    else globalThis.localStorage?.removeItem(key);
+  } catch { /* The hourly look of the platform still closes it with its task. */ }
+};
+
+const pause = (ms: number, signal: AbortSignal, early?: (go: () => void) => void) =>
   new Promise<void>((resolve, reject) => {
     const stop = () => {
       clearTimeout(timer);
       reject(signal.reason ?? new Error("Request aborted"));
     };
-    const timer = setTimeout(() => {
+    const go = () => {
+      clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       resolve();
-    }, ms);
+    };
+    const timer = setTimeout(go, ms);
+    early?.(go);
     signal.addEventListener("abort", stop, { once: true });
     if (signal.aborted) stop();
   });
@@ -136,6 +169,14 @@ export function sitePermissionsClient(deps: {
   let grants = new Map<string, Extract<Entry, { verified: true }> & { check: z.infer<typeof kept> }>();
   // When the question about it ends. Until then a lost answer is asked for again.
   const deadline = new Map<string, number>();
+  // Waiting questions: when their quick asking began, and how to ask at once.
+  const quick = new Map<string, { since: number; now?: () => void }>();
+  const key = notedKey(cfg, user);
+  const settled = (decisionId: string) => {
+    quick.delete(decisionId);
+    alive.delete(decisionId);
+    note(key, noted(key).filter((v) => v !== decisionId));
+  };
   // Rises with every revoke: an answer given before it is not used after it.
   let revokes = 0;
   // Revokes the server did not confirm. Nothing saved is used before they are done.
@@ -233,15 +274,20 @@ export function sitePermissionsClient(deps: {
     for (;;) {
       signal.throwIfAborted();
       try {
-        const { status } = deps.native
+        const got = deps.native
           ? await own(answered, () => deps.native?.claim(decisionId))
           : await post(answered, "/claim", { decisionId }, signal);
-        if (status !== "pending") return status;
+        if (got.status !== "pending") {
+          settled(decisionId);
+          return got;
+        }
       } catch (e) {
         const final = !isCurrentSession(cfg, session) || String(e).includes("not asked here");
         if (final || signal.aborted || Date.now() >= (deadline.get(decisionId) ?? 0)) throw e;
       }
-      await pause(deps.pollMs ?? POLL_MS, signal);
+      const mine = quick.get(decisionId);
+      const calm = !!mine && Date.now() - mine.since > QUICK_FOR_MS;
+      await pause(calm ? CALM_MS : (deps.pollMs ?? POLL_MS), signal, (go) => { if (mine) mine.now = go; });
     }
   }
 
@@ -315,22 +361,57 @@ export function sitePermissionsClient(deps: {
       const reply = deps.native
         ? await own(asked, () => deps.native?.ask(body))
         : await post(asked, "/request", body, signal);
-      if (reply.asked) deadline.set(reply.asked.decisionId, reply.asked.expiresAt);
+      if (reply.asked) deadline.set(reply.asked.decisionId, reply.asked.waits ? Infinity : reply.asked.expiresAt);
+      if (reply.asked?.waits) {
+        quick.set(reply.asked.decisionId, { since: Date.now() });
+        alive.add(reply.asked.decisionId);
+        note(key, [...noted(key), reply.asked.decisionId]);
+      }
       if (reply.asked && duration === "once") once.set(reply.asked.decisionId, { ...reply.asked, origin, who, state: "asked" });
       return reply.asked;
     },
-    /** Waits for the answer and takes it. Open the reader after it, so that the page of that moment is read. */
-    async claim(decisionId: string, signal: AbortSignal): Promise<boolean> {
+    /** The person has just answered here: a waiting question is asked after at once. */
+    hurry(decisionId: string) {
+      const mine = quick.get(decisionId);
+      if (!mine) return;
+      mine.since = Date.now();
+      mine.now?.();
+    },
+    /** Takes a waiting question back. Rejects when the server could not be told: the next `takeLeftBack` tries again. */
+    async withdraw(decisionId: string): Promise<boolean> {
+      quick.delete(decisionId);
+      alive.delete(decisionId);
+      const done = await post(withdrawn, "/withdraw", { decisionId }).then((r) => r.withdrawn, (e) => {
+        if (e instanceof ApiError && e.status === 404) return false; // nothing waits there any more
+        throw e;
+      });
+      settled(decisionId);
+      return done;
+    },
+    /** Questions of an earlier start, and those whose end the server was not told: nobody here waits for them. */
+    async takeLeftBack() {
+      for (const decisionId of noted(key)) if (!alive.has(decisionId)) await this.withdraw(decisionId).catch(() => undefined);
+    },
+    /** Waits for the answer and takes it. Open the reader after it, so that the page of that moment is read. "over": nobody refused it. */
+    async claim(decisionId: string, signal: AbortSignal): Promise<boolean | "over"> {
       const single = once.get(decisionId);
       if (single && single.state !== "asked") return false;
-      const status = await answer(decisionId, signal);
+      const { status, over, granted } = await answer(decisionId, signal);
       if (single) {
         if (single.state !== "asked") return false; // ended here meanwhile
+        if (status === "claimed" && single.waits) {
+          if (!granted) {
+            single.state = "over";
+            throw new Error("Answer lost");
+          }
+          Object.assign(single, { actionHash: granted.actionHash, expiresAt: granted.expiresAt, who: JSON.stringify(granted.principal) });
+        }
         single.state = status === "claimed" ? "granted" : "over";
         // The yes was taken, its reply was lost: it cannot be used, but it was no refusal.
         if (status === "used") throw new Error("Answer lost");
-        return status === "claimed";
+        return over ? "over" : status === "claimed";
       }
+      if (over) return "over";
       if (status !== "used") return status === "claimed";
       // Taken before, for example by a claim whose reply was lost: the list knows.
       return (await list(signal)).entries.some((e) => e.decisionId === decisionId);
@@ -393,6 +474,7 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
   };
   // Unreadable: nothing is read from a page until it can be compared, but a permission can still be ended.
   const revokesFinished = await compare().catch(() => false);
+  void client.takeLeftBack();
   const hostFor = async (binding: CurrentBinding) => {
     if (!compared) await compare();
     return createSiteReadHost({ transport: client.transport, ...(await nativeSiteReadPorts(invoke, client.user, binding, client.grant)) });
@@ -403,8 +485,16 @@ export async function openSitePermissions(invoke: Invoke, client: SitePermission
     claim: client.claim,
     held: client.held,
     unread: client.unread,
-    /** The native question about something asked with `ask` for this computer. False: refused. */
-    decide: async (decisionId: string) => (await invoke("site_read_decide", { decisionId })) === true,
+    withdraw: client.withdraw,
+    /**
+     * The native question about something asked with `ask` for this computer. False: refused. For one
+     * that waits also "later" (nothing was decided) and "over"; `claim` then gets the answer at once.
+     */
+    async decide(decisionId: string): Promise<boolean | "later" | "over"> {
+      const got = await invoke("site_read_decide", { decisionId });
+      if (got !== "later") client.hurry(decisionId);
+      return got === "later" || got === "over" ? got : got === true;
+    },
     /** Everything the native process needs to check a saved permission itself. Rejects when it does not hold now. */
     async target(decisionId: string) {
       const now = await client.binding(decisionId, "dom")(new AbortController().signal);

@@ -125,7 +125,7 @@ describe("a yes", () => {
       expect(ui.button("inbox.approve")).toBeDefined();
       expect(ui.button("inbox.reject")).toBeDefined();
     });
-  it.each(["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone", "plan_changed", "connection_changed", "asks_off", "not_yours", "later_value"])(
+  it.each(["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone", "plan_changed", "connection_changed", "asks_off", "not_yours", "other_device", "later_value"])(
     "%s: its own sentence, no yes any more, and the no works", async blocked => {
       const p = platform({ open: () => [200, opening({ blocked, window: null })] }), ui = await inbox(p);
       await ui.press("inbox.approve");
@@ -138,6 +138,14 @@ describe("a yes", () => {
       await ui.open(); // asked again only where it can change back
       expect(!!ui.button("inbox.approve")).toBe(!(blocked === "run_over" || blocked.endsWith("_gone")));
     });
+  it.each([[true, "other_device"], [false, "not_yours"]])("a site question (mine: %s) offers no yes here, says where, and can be refused", async (mine, word) => {
+    const p = platform({ list: [card({ type: "SITE_PERMISSION", description: "Site permission", amountUsd: null, siteQuestion: { surface: "phone", mine } })] }), ui = await inbox(p);
+    expect(ui.texts()).toEqual(expect.arrayContaining(["Site permission", en(`inbox.waiting.${word}`)]));
+    expect(ui.texts()).not.toContain(en("inbox.unknownKind"));
+    expect(ui.button("inbox.approve")).toBeUndefined();
+    await ui.press("inbox.reject");
+    expect(p.posts).toEqual([{ op: "decide", body: { decision: "REJECTED" } }]);
+  });
   it("a rejection given while the card is opened wins", async () => {
     let let_go = () => {};
     const gate = new Promise<void>(done => { let_go = done; });

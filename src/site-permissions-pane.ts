@@ -52,6 +52,19 @@ interface OwnBrowser {
   refused: { host: string; times: number }[];
 }
 
+/** A question that waits until the person answers (platform switch APPROVALS_WAIT). Nothing else is held meanwhile. */
+interface Waiting {
+  decisionId: string;
+  origin: string;
+  duration: Duration;
+  surface: "desktop" | "phone";
+  /** The permissions it was asked with. Another task cannot be chosen while it waits. */
+  mine: SitePermissions;
+  stop: AbortController;
+  /** The native dialog about it is open, or a yes was given and is being taken. */
+  answering: boolean;
+}
+
 /** What a person types: an address or a bare name. The exact HTTPS origin of it, or null. */
 export function siteOrigin(text: string): string | null {
   const raw = text.trim();
@@ -144,6 +157,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   buttons.append(askHere, askPhone, cancel, again);
   const status = el("div", "cp-sub");
   status.setAttribute("role", "status");
+  const questionRow = el("div", "sp-question");
   const result = el("div", "bp-result");
   result.hidden = true;
 
@@ -191,7 +205,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   const keyRow = el("div", "cp-inline");
   keyRow.append(forget);
 
-  root.append(form, buttons, status, codeBox, result, el("div", "company-name", t("sites.held")), heldNote, held, own, keyRow);
+  root.append(form, buttons, status, questionRow, codeBox, result, el("div", "company-name", t("sites.held")), heldNote, held, own, keyRow);
 
   let permissions: SitePermissions | null = null;
   /** The last one that was there. Ending needs no task, so it works while another one is chosen. */
@@ -205,6 +219,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   /** A "once" that was allowed and not read yet. */
   let single: { decisionId: string; origin: string } | null = null;
   let waiting: AbortController | null = null;
+  let question: Waiting | null = null;
   let busy = false;
   let disposed = false;
   let openBrowser: OwnBrowser | null = null;
@@ -225,11 +240,12 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     status.className = error ? "cp-error" : "cp-sub";
   };
   const sync = () => {
-    const ready = !busy && !disposed && !!context && !!permissions;
+    const ready = !busy && !disposed && !question && !!context && !!permissions;
     askHere.disabled = !ready;
     askPhone.disabled = !ready || lasts.value === "always";
     cancel.hidden = !waiting;
-    again.disabled = forget.disabled = runPick.disabled = agentPick.disabled = busy || disposed;
+    forget.disabled = busy || disposed;
+    again.disabled = runPick.disabled = agentPick.disabled = busy || disposed || !!question;
     for (const b of [...held.querySelectorAll("button"), ...ownRow.querySelectorAll("button")]) {
       // Ending is always possible, also while a question is open.
       if (!b.hasAttribute("data-end")) b.disabled = busy || disposed;
@@ -406,11 +422,19 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     let listed = false;
     try {
       const asked = await mine.ask({ origin, duration, surface }, stop.signal);
-      if (disposed || stop.signal.aborted) return;
+      if (disposed || stop.signal.aborted) {
+        if (asked?.waits) void mine.withdraw(asked.decisionId).catch(() => undefined);
+        return;
+      }
       if (!asked) return say(t(surface === "phone" ? "sites.nobodyPhone" : "sites.nobody"), true);
+      if (asked.waits) {
+        listed = true;
+        say("");
+        return wait({ decisionId: asked.decisionId, origin, duration, surface, mine, stop, answering: false });
+      }
       if (surface === "desktop" && !(await mine.decide(asked.decisionId))) return say(stop.signal.aborted ? "" : t("sites.refused"));
       if (disposed || stop.signal.aborted) return;
-      const yes = await mine.claim(asked.decisionId, stop.signal);
+      const yes = (await mine.claim(asked.decisionId, stop.signal)) === true;
       if (disposed || (stop.signal.aborted && duration === "once")) return;
       if (yes && duration === "once") single = { decisionId: asked.decisionId, origin };
       // Taken in the very moment of the cancel: it holds, so it is said.
@@ -421,14 +445,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       await list().catch(() => undefined);
     } catch (e) {
       if (disposed || stop.signal.aborted) return;
-      const first = notConnected(e);
-      if (!first && !wantsCode(e)) throw e;
       // Nothing was allowed. Once connected, the person asks again.
-      say(t(first ? "callerGrants.hereNot" : "enroll.why"));
-      code = createEnrollCode({ t, invoke, now: Date.now, connected: () => say("") });
-      codeBox.append(code.element);
-      if (first) void code.connect();
-      else code.ask();
+      if (!connectFirst(e)) throw e;
     } finally {
       waiting = null;
       if (stop.signal.aborted && !disposed && !listed) say("");
@@ -436,6 +454,94 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       if (!listed) await list().catch(() => undefined);
     }
   });
+
+  /** The key of this computer signs nothing yet: offers the way to connect it. False: it failed for another reason. */
+  const connectFirst = (e: unknown): boolean => {
+    const first = notConnected(e);
+    if (!first && !wantsCode(e)) return false;
+    say(t(first ? "callerGrants.hereNot" : "enroll.why"));
+    code = createEnrollCode({ t, invoke, now: Date.now, connected: () => say("") });
+    codeBox.append(code.element);
+    if (first) void code.connect();
+    else code.ask();
+    return true;
+  };
+
+  // ── a question that waits ──
+  const showQuestion = () => redraw(questionRow, () => {
+    const q = question;
+    if (!q) return;
+    const acts = [button(t("sites.cancel"), () => takeBack(q))];
+    if (q.surface === "desktop") {
+      const answer = button(t("sites.answer"), () => answerHere(q));
+      answer.disabled = q.answering;
+      acts.unshift(answer);
+    }
+    questionRow.append(row(q.origin, `${t(`sites.${q.duration}`)} · ${t(q.surface === "phone" ? "sites.waitsPhone" : "sites.waitsHere")}`, ...acts));
+  });
+  const wait = (q: Waiting) => {
+    question = q;
+    showQuestion();
+    // The button that asked is off now: the keyboard goes to the question.
+    refocus ??= () => {
+      refocus = null;
+      const has = document.activeElement;
+      if (!has?.isConnected || has === document.body || has === began) [...questionRow.querySelectorAll("button")].find((b) => !b.disabled)?.focus();
+    };
+    void follow(q);
+    if (q.surface === "desktop") void answerHere(q);
+  };
+  const drop = (q: Waiting) => {
+    if (question !== q) return false;
+    question = null;
+    endCode();
+    if (!disposed) showQuestion();
+    return true;
+  };
+  /** The one place that takes the answer, wherever it was given. */
+  const follow = async (q: Waiting) => {
+    let got: boolean | "over";
+    try {
+      got = await q.mine.claim(q.decisionId, q.stop.signal);
+    } catch {
+      if (!drop(q)) return;
+      void q.mine.withdraw(q.decisionId).catch(() => undefined);
+      if (!disposed) say(t("sites.failed"), true);
+      return void list().catch(() => undefined);
+    }
+    const open = drop(q);
+    // Taken in the very moment of the cancel: a saved one holds, so it is said. One read is not used.
+    if (disposed || (!open && (got !== true || q.duration === "once"))) return;
+    if (got === true && q.duration === "once") single = { decisionId: q.decisionId, origin: q.origin };
+    say(got === true ? t("sites.granted", { origin: q.origin }) : t(got === "over" ? "sites.over" : "sites.refused"));
+    show();
+    await list().catch(() => undefined);
+  };
+  const answerHere = async (q: Waiting) => {
+    if (question !== q || q.answering || deps.stopping?.()) return;
+    endCode();
+    q.answering = true;
+    showQuestion();
+    let word: Awaited<ReturnType<SitePermissions["decide"]>> | null = null;
+    try {
+      word = await q.mine.decide(q.decisionId);
+      if (question === q) say(word === "later" ? t("sites.later") : "");
+    } catch (e) {
+      if (question === q && !connectFirst(e)) say(t("sites.failed"), true);
+    }
+    // After a yes or a no `follow` ends it. Otherwise the person can answer again.
+    if (question !== q || (word !== null && word !== "later")) return;
+    q.answering = false;
+    showQuestion();
+  };
+  /** Cancelled, stopped or closed here: the question goes with it. */
+  const takeBack = (q: Waiting) => {
+    if (!drop(q)) return;
+    q.stop.abort();
+    if (!disposed) say("");
+    // Not told: it is noted, and the next look at the permissions tells the server.
+    void q.mine.withdraw(q.decisionId).catch(() => undefined).then(() => (disposed ? undefined : list().catch(() => undefined)));
+  };
 
   const clear = () => {
     result.hidden = true;
@@ -559,11 +665,13 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     reset() {
       stops++;
       waiting?.abort();
+      if (question) takeBack(question);
       clear();
     },
     dispose() {
       disposed = true;
       waiting?.abort();
+      if (question) takeBack(question);
       clearTimeout(look);
       clearTimeout(later);
       endCode();

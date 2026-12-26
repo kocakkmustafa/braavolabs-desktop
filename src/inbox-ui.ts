@@ -2,6 +2,7 @@ import { runSpend } from "./runSpend";
 import { runReceiptExtras } from "./receiptCoverage";
 import { chatLabels } from "./run-chat";
 import { formatUsd, getLocale } from "./i18n";
+import { blockedKey } from "./approval-open";
 import { contentCut, isOutside, jobName, noticeOf, outsideAsk, questionOf, readingLines } from "./approval-reading";
 import { SCHEDULE_LOCATION } from "./scheduleDisclosure";
 import { chatPanel } from "./run-chat-ui";
@@ -287,7 +288,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
           questions.push(label);
           questionCards.push(card);
           row.append(label);
-          const cut = contentCut(a), why = decider.onlyNo(a.id);
+          const cut = contentCut(a), why = decider.onlyNo(a.id) ?? (a.siteQuestion ? blockedKey(a.siteQuestion.mine === true ? "other_device" : "not_yours") : null);
           for (const line of readingLines(a, t, formatUsd)) {
             const detail = document.createElement("div");
             detail.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
