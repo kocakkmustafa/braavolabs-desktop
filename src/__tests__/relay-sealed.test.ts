@@ -62,7 +62,7 @@ class Relay {
       this.registered.push(JSON.parse(init.body));
       return json(201, { sessionId: this.sessionId, ...(this.sealing ? { sealed: true } : {}) });
     }
-    if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones, ...(this.old ? {} : { you: null }) });
+    if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones, ...(this.old ? {} : { you: null }), now: new Date().toISOString() });
     if (at.pathname.endsWith("/events") && this.readersChanged > 0) { this.readersChanged--; return json(409, { error: "refused", code: "SEALED_READERS_CHANGED" }); }
     if (at.pathname.endsWith("/events") && this.failEvents > 0) { this.failEvents--; return json(503, { error: "busy" }); }
     if (at.pathname.endsWith("/events")) { this.push(JSON.parse(init.body)); return json(202, { success: true }); }
@@ -360,13 +360,26 @@ describe("receipts inside a sealed session (MOB-07)", () => {
     expect(new Set(s.relay.events.filter(e => e.type === "sealed").map(e => e.ct.length)).size).toBe(1);
   });
 
-  it("a message that cannot be carried out because the phones cannot be read is told as not known", async () => {
+  it("a message that cannot be carried out because the phones cannot be read is told as certainly not taken", async () => {
     const s = await open(true);
     s.relay.peersStatus = 503;
     await s.phone.steer({ message: "go", commandId: "cmd_00000001" });
     await wait(() => s.told().length === 1);
-    expect(s.told()).toEqual([["cmd_00000001", "write_failed"]]);
+    expect(s.told()).toEqual([["cmd_00000001", "refused_not_taken"]]);
     expect(s.handlers.onSteer).not.toHaveBeenCalled();
+  });
+
+  it("a new time on this computer makes no message old", async () => {
+    const s = await open(true);
+    const real = Date.now.bind(Date);
+    await s.phone.steer({ message: "one", commandId: "cmd_00000001" });
+    await wait(() => s.told().length === 1);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + 11 * 60_000);
+    try {
+      await s.phone.steer({ message: "two", commandId: "cmd_00000002" });
+      await wait(() => s.told().length === 2);
+    } finally { clock.mockRestore(); }
+    expect(s.told()).toEqual([["cmd_00000001", "written"], ["cmd_00000002", "written"]]);
   });
 
   it("off: nothing is answered", async () => {

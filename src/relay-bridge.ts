@@ -327,6 +327,7 @@ export class RelayBridge {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
+    this.lastRegisteredAt = Math.min(this.lastRegisteredAt, Date.now()); // a clock set back must not add to the wait
     const gapMs = Math.max(MIN_REGISTER_GAP_MS, this.rapidGoneS * 1000) - (Date.now() - this.lastRegisteredAt);
     if (gapMs > 0) { this.scheduleRecover(generation, gapMs, previousDelayS); return; }
     try {
@@ -339,6 +340,7 @@ export class RelayBridge {
       this.lastRegisteredAt = Date.now();
       this.sessionId = sessionId;
       this.commandSeq = 0;
+      this.turnLast = undefined; // the new session was told no turn yet
       this.authDelayS = 0;
       this.recovering = false;
       this.options.onSessionId?.(sessionId);

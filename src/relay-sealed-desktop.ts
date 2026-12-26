@@ -116,6 +116,8 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
     let detach = () => {};
     let retry: ReturnType<typeof setTimeout> | undefined;
     let lastWords: ReturnType<typeof setTimeout> | undefined;
+    /** Named by the server with every list of phones; NaN from one that does not name it. */
+    let serverTime: number | undefined;
     const deaf = () => {
       over = true;
       clearTimeout(retry);
@@ -152,11 +154,13 @@ export function sealTransport(plain: RelayTransport, o: SealedTransportOptions):
       async post(frame) { await api(path(sessionId, "events"), { method: "POST", body: frame }); },
       async peers() {
         const res = await api(path(sessionId, "sealed-peers"));
+        serverTime = Date.parse(String(res?.now));
         if (res?.host?.kid !== kid || !Array.isArray(res.phones)) throw new ApiError(404, "Invalid sealed session");
         if (Object.hasOwn(res, "you")) return res.phones as SealedPeer[];
         if (!toldOld) { toldOld = true; o.onOldServer?.(); }
         return [];
       },
+      serverTime: () => serverTime,
       onCommand: onCmd,
       receipts: o.receipts,
       approvals,
