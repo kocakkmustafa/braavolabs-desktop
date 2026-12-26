@@ -185,6 +185,9 @@ import {
 import {
   RelayBridge,
   bridgeGovernance,
+  type PhoneYes,
+  type PhoneYesResult,
+  type SettleApproval,
   companionApprove,
   companionReject,
   APPROVAL_LIFETIME_MS,
@@ -228,6 +231,8 @@ export interface ApprovalOutcome {
   expired?: boolean;
   /** The phone approved but the native confirm on this computer did not (BRA-228). */
   notConfirmed?: boolean;
+  /** The yes came from the phone, to a question that waits: it goes the way of a yes at the desk and hears what became of it. */
+  phone?: PhoneYes;
 }
 
 /** Why an approval did not go ahead, in words the user can act on. */
@@ -242,7 +247,7 @@ function declineReason(outcome: ApprovalOutcome, t: (key: string, vars?: Record<
  * failing locally would be worse than not offering it), and the kill switch
  * (fail-closed, no token).
  */
-const openApprovals = new Map<string, (o: ApprovalOutcome) => void>();
+const openApprovals = new Map<string, SettleApproval>();
 
 /** Settle every open approval. Used by the kill switch and by teardown. */
 function settleAllApprovals(outcome: ApprovalOutcome): number {
@@ -1924,6 +1929,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     gov: deps.gov,
     ageMs: id => compMirror?.mirroredAgeMs(id) ?? null,
     forget: id => compMirror?.forgetMirrored(id),
+    current: (id, choice) => compMirror?.currentId(id, choice) ?? id,
+    decline: id => compMirror?.declineMirrored(id),
     claim: id => compMirror?.claimApproval(id) ?? false,
     release: id => compMirror?.releaseApproval(id),
     owns,
@@ -3353,7 +3360,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               } catch (e) {
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
+                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError && e.retiredModel ? t("direct.modelRetired", { model: e.retiredModel }) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
                 setRunMotion("error", msg);
                 renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
                 recordRun("error", msg);
@@ -3864,45 +3871,71 @@ async function gateForToken(
   // A question waits for the person. Two kinds keep the host's lifetime: a picture or click of the computer pane, whose
   // screen moves on, and a request the host prepared itself, which only the host can make again.
   const waits = !prepared && !signal && !takeOver && !kind.startsWith("computer.");
+  // The host's window stays open as long as one request of the host is good. So a yes that comes later than this asks the
+  // host anew first, else the window outlives its request and an Allow in it is lost. And a window that closed later than
+  // its time less this closed by itself: a no takes the click of a person.
+  const slack = 1_000;
+  // The same question once more. Null: a Stop, or the phone said no meanwhile.
+  const again = async (quiet: boolean): Promise<Awaited<ReturnType<Governance["request"]>> | null> => {
+    const old = res.actionId;
+    gov.renewing?.(old, true);
+    try {
+      await gov.reject(old).catch(() => undefined); // it may be gone already
+      if (stopped() || gov.declined?.(old)) return null;
+      const next = await gov.request(kind, detail, { actionId: old, quiet });
+      if (!stopped() && !gov.declined?.(old)) return next;
+      if (next.decision === "require-approval") await gov.reject(next.actionId);
+      return null;
+    } finally { gov.renewing?.(old, false); }
+  };
+  const taken = (id: string) => stopped() ? interrupted() : { ok: false as const, reason: t(gov.declined?.(id) ? "gov.rejectedByUser" : "gov.resolvedElsewhere") };
   while (res.decision === "require-approval") {
     const asked = Date.now();
     const outcome = await showApprovalModal(deps, res.actionId, detail, res.reason, waits, signal, takeOver);
-    if (stopped()) { await gov.reject(res.actionId); return interrupted(); }
-    // A yes from the phone that came after the host's request had lapsed: nothing was granted, so it is asked again.
-    const lapsed = waits && !!outcome.expired;
-    if (!outcome.approved && !lapsed) {
-      await gov.reject(res.actionId);
-      return { ok: false, reason: declineReason(outcome, t) };
-    }
-    if (outcome.token) { token = outcome.token; break; } // The companion already obtained the host grant.
-    if (lapsed || (waits && Date.now() - asked >= APPROVAL_LIFETIME_MS / 2)) {
-      // The host's request lives for two minutes only. After a long wait the host looks at the same action once more, as
-      // if it were new; its own window then shows all of it. If its answer is another one now, the person reads that first.
-      const before = res.reason;
-      await gov.reject(res.actionId).catch(() => undefined); // it may be gone already
+    const phone = outcome.phone;
+    let told: PhoneYesResult = "refused";
+    try {
+      if (stopped()) { await gov.reject(res.actionId); return interrupted(); }
+      if (!outcome.approved) {
+        await gov.reject(res.actionId);
+        return { ok: false, reason: declineReason(outcome, t) };
+      }
+      if (outcome.token) { token = outcome.token; break; } // The companion already obtained the host grant.
+      if (waits && Date.now() - asked >= slack) {
+        // The host looks at the same action once more, as if it were new; its own window then shows all of it. If its
+        // answer is another one now, the person reads that first.
+        const before = res;
+        const next = await again(true);
+        if (!next) return taken(before.actionId);
+        res = next;
+        if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
+        if (res.decision !== "require-approval") { token = res.token; told = "approved"; break; }
+        if (res.reason !== before.reason) { told = "waits"; continue; }
+      }
+      const shown = Date.now();
+      let failed = false;
+      token = undefined;
+      try { token = (await (phone ? gov.approve(res.actionId, "phone") : gov.approve(res.actionId))).token; } catch { failed = true; }
       if (stopped()) return interrupted();
-      res = await gov.request(kind, detail);
-      if (stopped()) return retired();
-      if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
-      if (res.decision !== "require-approval") { token = res.token; break; }
-      if (lapsed || res.reason !== before) continue;
-    }
-    const shown = Date.now();
-    let failed = false;
-    token = undefined;
-    try { token = (await gov.approve(res.actionId)).token; } catch { failed = true; }
-    // The host's own window closes by itself after its time and answers like a no. Nobody said no: the question stands again.
-    if (!token && waits && !stopped() && Date.now() - shown >= APPROVAL_LIFETIME_MS - 1_000) {
-      await gov.reject(res.actionId).catch(() => undefined);
-      if (stopped()) return interrupted();
-      res = await gov.request(kind, detail);
-      if (stopped()) return retired();
-      if (res.decision === "deny") return { ok: false, reason: t("gov.denied", { reason: res.reason }) };
-      if (res.decision !== "require-approval") token = res.token;
-      continue;
-    }
-    if (failed) return { ok: false, reason: t("gov.resolvedElsewhere") };
-    break;
+      if (gov.declined?.(res.actionId)) { token = undefined; return taken(res.actionId); }
+      // Nobody said no: the window closed by itself, or the companion that opened it is gone. The question stands again.
+      const closed = !token && Date.now() - shown >= APPROVAL_LIFETIME_MS - slack;
+      if (waits && (closed || (token && phone && !phone.owns()))) {
+        token = undefined;
+        told = "waits";
+        const before = res.actionId;
+        const next = await again(false);
+        if (!next) { told = "refused"; return taken(before); }
+        res = next;
+        if (res.decision === "deny") { told = "refused"; return { ok: false, reason: t("gov.denied", { reason: res.reason }) }; }
+        if (res.decision !== "require-approval") { token = res.token; told = "approved"; }
+        continue;
+      }
+      if (failed) return { ok: false, reason: t("gov.resolvedElsewhere") };
+      told = token ? "approved" : "not-confirmed";
+      if (!token && phone) return { ok: false, reason: declineReason({ approved: false, notConfirmed: true }, t) };
+      break;
+    } finally { phone?.tell(told); }
   }
   if (stopped()) return interrupted();
   if (!token) return { ok: false, reason: t("gov.rejectedByUser") };
@@ -3976,7 +4009,7 @@ function showApprovalModal(
     };
     // Registered so a companion decision (with its already-minted token) or the
     // kill switch can settle this modal without a local click.
-    openApprovals.set(actionId, close);
+    openApprovals.set(actionId, Object.assign(close, { waits }));
     rejectBtn.addEventListener("click", () => close({ approved: false }));
     approveBtn.addEventListener("click", () => close({ approved: true }));
     overlay.addEventListener("click", (e) => {
