@@ -91,7 +91,8 @@ version 1 of either is refused.
 
 ## In the background (BIL-07, OFF)
 
-With `bv.flags.computerBackground` = `1` the session box has a box "Work in the background". A step started with
+With `bv.flags.computerBackground` = `1` the session box has a box "Work in the background". It holds for that session: a Stop or any other end
+of it takes it back, and the next session starts with the box off. A step started with
 it does not bring the app to the front. It is part of every approval: the token of the native dialog is bound to
 it, and for a step from the platform the phone is asked for exactly that and the signed review or question says
 so. Native takes it from what was approved, not from the start screen, so a step approved for the front never runs

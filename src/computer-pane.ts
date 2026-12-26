@@ -72,7 +72,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     try { return globalThis.localStorage?.getItem("bv.flags.computerBackground") === "1"; }
     catch { return false; }
   })();
-  let background = false; // the person's choice, for this pane only
+  let background = false; // the person's choice, for one session: a Stop or any other end of it takes it back
+  let backgroundOf = ""; // that session; a handover keeps its id
   let behindBox: HTMLInputElement | undefined;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag);
@@ -284,6 +285,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     if (stopPending) return stopPending;
     if (disposed) return Promise.resolve(false);
     stopping = true;
+    background = false;
     work?.stop();
     handoffPending = undefined;
     statusRequest++;
@@ -323,6 +325,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     const ready = permitted && (s.allowApps.length > 0 || !!trial?.available());
     if (s.session && active(s.session)) {
       session.id = s.session.controlId ?? s.session.id;
+      if (backgroundOf !== s.session.id) background = false;
+      backgroundOf = s.session.id;
       review?.setActive(permitted && s.allowApps.length > 0);
       session.readGranted = s.session.readGranted;
       session.readBehind = s.session.readBehind || undefined;
