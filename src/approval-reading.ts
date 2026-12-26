@@ -77,8 +77,9 @@ export function externalControl(a: PlatformApproval): { action: string; platform
   const name = PLATFORMS.get(platform ?? "");
   if (!rest || !name || !CONTROLS.has(action!)) return null;
   const label = /^automation (".+")$/s.exec(rest)?.[1];
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? (label && label + idsOf(a));
-  return target ? { action: action!, platform: name, target } : null;
+  const webhook = /^webhook (.+)$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? webhook ?? (label && label + idsOf(a));
+  return target ? { action: action === "TRIGGER" && webhook ? "TRIGGER_WEBHOOK" : action!, platform: name, target } : null;
 }
 /** The ids behind a name that somebody gave: two connections can have the same name. */
 function idsOf(a: PlatformApproval): string {
