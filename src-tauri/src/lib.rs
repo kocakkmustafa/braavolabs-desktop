@@ -6914,6 +6914,9 @@ async fn computer_effect_apply(
 ) -> Result<computer::Settlement, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
+    // Noted before anything that can be slow: an app that is stopped meanwhile is not the one of this step.
+    #[cfg(target_os = "macos")]
+    let tried = app.state::<trial::TrialState>().pid_of(&input.app);
     let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome, why: None };
     let behind = std::sync::atomic::AtomicBool::new(executor.held().is_some_and(|held| held.3));
     let line = |behind: bool| format!("{} {} {} in {}{}", input.approval_id, input.action_hash, input.op, input.app, if behind { BEHIND } else { "" });
@@ -6961,7 +6964,7 @@ async fn computer_effect_apply(
         let started = Started {
             since: None, // the executor itself says whether this step may go on
             #[cfg(target_os = "macos")]
-            tried: app.state::<trial::TrialState>().pid_of(&input.app),
+            tried,
         };
         let step = std::sync::Arc::new(computer_step::Step::default());
         let worker_step = step.clone();

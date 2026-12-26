@@ -225,7 +225,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const ask = el("button", "set-btn", t("computer.ask"));
       ask.addEventListener("click", () => void invoke("computer_request_access", { kind: key }).then(refresh, e => say(message(e), true)));
       const open = el("button", "set-btn", t("computer.openSettings"));
-      open.addEventListener("click", () => void invoke("computer_open_settings", { pane: key }).catch(e => say(message(e), true)));
+      open.addEventListener("click", () => void invoke("computer_open_settings", { pane: key }).catch(e => say(said(message(e)), true)));
       row.append(ask, open);
       card.append(row);
       if (key === "screen") card.append(el("p", "cp-hint", t("computer.restartNote")));

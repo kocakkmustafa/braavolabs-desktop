@@ -115,7 +115,7 @@ impl Deliver {
         crate::computer::host::click(&self.0, x, y, kind, || { current()?; go() })
     }
     pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::type_text(&self.0, text, || { current()?; go() })
+        crate::computer::host::type_text(&self.0, text, current, go)
     }
     pub fn key(&self, press: crate::computer_keys::Press, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
         crate::computer::host::key(&self.0, &press, || { current()?; go() })
@@ -149,22 +149,6 @@ mod mac {
     extern "C" {
         fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
         fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
-        fn CFGetTypeID(cf: CFTypeRef) -> usize;
-        fn CFStringGetTypeID() -> usize;
-    }
-
-    fn ax_text(el: CFTypeRef, name: &str) -> Option<String> {
-        let mut v: CFTypeRef = std::ptr::null();
-        let attr = CFString::new(name);
-        let err = unsafe { AXUIElementCopyAttributeValue(el, attr.as_concrete_TypeRef(), &mut v) };
-        if err != 0 || v.is_null() {
-            return None;
-        }
-        unsafe {
-            let s = if CFGetTypeID(v) == CFStringGetTypeID() { Some(CFString::wrap_under_get_rule(v as CFStringRef).to_string()) } else { None };
-            CFRelease(v);
-            s
-        }
     }
 
     /// How one action is delivered. `Hid` is the foreground path of BIL-02, unchanged.
@@ -310,7 +294,7 @@ mod mac {
                     // No focused element in the target: the event would land nowhere useful.
                     return true;
                 }
-                let secure = ax_text(focused, "AXSubrole").as_deref() == Some("AXSecureTextField") || ax_text(focused, "AXRole").as_deref() == Some("AXSecureTextField");
+                let secure = host::is_password_field(focused).unwrap_or(true);
                 CFRelease(focused);
                 secure
             }
