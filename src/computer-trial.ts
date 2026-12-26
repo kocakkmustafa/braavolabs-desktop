@@ -1,6 +1,7 @@
 // BIL-04: the user starts the app the agent is building, isolated and for at most 10 minutes, so that
 // the agent can test it on the governed computer_* path. Hidden without bv.flags.appTrial, and only the
 // native build switch protects. The app is chosen and confirmed natively: this page names neither.
+import { settleWithin } from "./hard-stop";
 import type { Translator } from "./i18n";
 
 const ENDS = ["stopped", "time", "session", "closed"] as const;
@@ -33,6 +34,8 @@ export interface TrialDeps {
 }
 /** While an app runs. Native decides when it ends; this only shows it. */
 export const TRIAL_POLL_MS = 1_000;
+/** Native waits 5 s for the app to go. Nothing here waits longer than this for an answer. */
+export const TRIAL_ANSWER_MS = 7_000;
 
 export function createTrialScreen(deps: TrialDeps) {
   const { t, invoke } = deps;
@@ -66,6 +69,8 @@ export function createTrialScreen(deps: TrialDeps) {
   let state: TrialStatus | undefined;
   let working = false;
   let disposed = false;
+  let ending = false; // "Stop the app" waits for nothing else that is on its way here
+  let asked = 0;
   let reads = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
@@ -79,16 +84,20 @@ export function createTrialScreen(deps: TrialDeps) {
     if (run) running.textContent = t("computer.trial.running", { name: run.name, minutes: String(Math.floor(run.remainingSecs / 60)), seconds: String(Math.floor(run.remainingSecs % 60)).padStart(2, "0") });
     running.title = run?.bundleId ?? "";
     hint.hidden = !!run || !!deps.control();
-    start.disabled = working || !deps.control();
-    stop.disabled = network.disabled = working;
+    start.disabled = working || ending || !deps.control();
+    stop.disabled = ending;
+    network.disabled = working || ending;
     network.checked = !!state?.network;
   }
 
   async function read(): Promise<void> {
     clearTimeout(timer);
+    const mine = ++asked;
+    const answer = await settleWithin(invoke("app_trial_status").then(trialStatus), TRIAL_ANSWER_MS);
+    if (disposed || mine !== asked) return; // a newer question is on its way
+    if (!answer.ok) throw new Error("no trial status");
+    const next = answer.value;
     const before = state;
-    const next = trialStatus(await invoke("app_trial_status"));
-    if (disposed) return;
     state = next;
     render();
     if (next.available && !before?.available) deps.onAvailable?.();
@@ -108,9 +117,9 @@ export function createTrialScreen(deps: TrialDeps) {
     return t(`computer.trial.${/session first|changed or expired/.test(message) ? "needSession" : /already open/.test(message) ? "open" : /Developer folder|symbolic link|hidden folders/.test(message) ? "place" : /cannot be controlled|driven only through/.test(message) ? "blocked" : "failed"}`);
   };
   async function work(act: () => Promise<void>, starting = false): Promise<void> {
-    if (disposed || working) return;
+    if (disposed || working || ending) return;
     const focused = document.activeElement;
-    const held = focused === start || focused === stop;
+    const held = focused === start;
     working = true;
     say("");
     render();
@@ -135,7 +144,22 @@ export function createTrialScreen(deps: TrialDeps) {
     reads = 0;
     deps.after();
   }, true);
-  const end = () => work(async () => { await invoke("app_trial_stop"); });
+  async function end(): Promise<void> {
+    if (disposed || ending) return;
+    const held = document.activeElement === stop;
+    ending = true;
+    say("");
+    render();
+    const out = await settleWithin(invoke("app_trial_stop"), TRIAL_ANSWER_MS);
+    const known = await read().then(() => true, () => false);
+    ending = false;
+    if (disposed) return;
+    render();
+    if (held) (state?.run ? stop : start).focus();
+    // False: it was told to end and is still there.
+    if ((!out.ok || out.value === false) && (state?.run || !known)) say(t(!out.ok && out.reason === "error" ? "computer.failed" : "computer.trial.stillThere"), true);
+    if (!known) schedule();
+  }
   const setNetwork = (on: boolean) => work(async () => { await invoke("app_trial_network", { on, ts: now() }); });
 
   return {

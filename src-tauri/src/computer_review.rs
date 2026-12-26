@@ -35,6 +35,8 @@ pub const MENU_OPEN: &str = "a menu of the app is open";
 pub const TOOK_FOCUS: &str = "the app came to the front by itself, so background control stopped for this session";
 /// What the executor says when the step was ended here before its input.
 pub const STOPPED: &str = "stopped";
+/// macOS or the app gave no answer; what comes later is thrown away.
+pub const SLOW: &str = "this computer did not answer in time";
 
 /// The focused field as the app names it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -125,7 +127,7 @@ impl Place {
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
     let native = native.strip_prefix(PART_SENT).unwrap_or(native);
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, TOOK_FOCUS, STOPPED].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
         _ if native.starts_with("background control stopped") => Some(TOOK_FOCUS),
@@ -158,6 +160,8 @@ impl Review {
 #[cfg(native_computer)]
 pub fn place(app: &str, op: &str) -> Result<Place, &'static str> {
     use crate::computer::host;
+    #[cfg(target_os = "macos")]
+    host::limit_accessibility();
     let window = host::target_window(app).map_err(|_| NO_WINDOW)?;
     let app_name = host::running_apps().into_iter().find(|(id, _)| id == app).map(|(_, name)| name).unwrap_or_default();
     // A scroll goes to a window, keys go to a focus: each is named by its own title.
@@ -246,7 +250,7 @@ pub(crate) mod tests {
     fn the_person_is_told_why_nothing_was_sent_in_fixed_words_only() {
         assert_eq!(why(&format!("{PART_SENT}{MOVED}")), Some(MOVED));
         for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), (NO_KEY, Some(NO_KEY)), (INPUT_METHOD, Some(INPUT_METHOD)), ("com.apple.Notes is no longer in front", Some(MOVED)),
-            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), (MENU_OPEN, Some(MENU_OPEN)), ("stopped", Some(STOPPED)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
+            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), (MENU_OPEN, Some(MENU_OPEN)), ("stopped", Some(STOPPED)), (SLOW, Some(SLOW)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
             ("this key combination opens a launcher and is refused in background mode", Some(NOT_BEHIND)), ("background control stopped: the app took focus earlier in this session; start a new session", Some(TOOK_FOCUS)), ("", None)] {
             assert_eq!(why(native), said, "{native}");
         }
@@ -284,14 +288,14 @@ pub(crate) mod tests {
         for (op, input) in [("\"type\" => {", "deliver.type_text("), ("\"key\" => {", "deliver.key("), ("                _ => {", "deliver.scroll(")] {
             assert!(native.find(op).unwrap() > forward);
             let before = after(op).split_once(input).unwrap().0;
-            let (gate, begun) = (before.rfind("exact_place()?;").expect(op), before.find("begun.store(true").unwrap());
+            let (gate, begun) = (before.rfind("exact_place()?;").expect(op), before.find("may_begin()?;").unwrap());
             assert!(gate < begun, "{op}");
         }
         assert!(native.contains("|| { no_method()?; current()?; in_front()?; same_place() }"));
         assert_eq!(native.matches("!computer_review::has_keyboard(p, &op_owned)").count(), 2, "both checks ask who has the keyboard");
         // A scroll looks for a window over its point last, after the slower reading of the place.
         let scroll = after("                _ => {").split_once("deliver.scroll(").unwrap().0;
-        let order = ["exact_place()?;", "current()?;", "if locate()? != (px, py)", "begun.store(true"].map(|s| scroll.rfind(s).expect(s));
+        let order = ["exact_place()?;", "current()?;", "if locate()? != (px, py)", "may_begin()?;"].map(|s| scroll.rfind(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         // No key the person holds joins the input, and the title is that of the window with the focus.
         let host = include_str!("computer.rs").replace("\r\n", "\n");
@@ -306,7 +310,7 @@ pub(crate) mod tests {
         let apply = part("\nasync fn computer_effect_apply(", "\npub fn run()");
         assert!(apply.contains("let background = permit.background;"));
         assert!(apply.contains("native_action(&worker_app, target, control, None, true, background, Some(permit),"));
-        assert!(apply.find("background_line(&app").unwrap() < apply.find("Ok(()) => tauri::async_runtime::spawn_blocking").unwrap());
+        assert!(apply.find("background_line(&app").unwrap() < apply.find("Ok(()) => {\n                let work = tauri::async_runtime::spawn_blocking").unwrap());
         assert_eq!(apply.matches("native_action(").count(), 1);
         let token = part("\nasync fn computer_dispatch(", "\n#[derive(Deserialize, Clone)]");
         // What does not work there is refused before the yes is spent, and no yes is asked for.
@@ -318,7 +322,7 @@ pub(crate) mod tests {
         // In the background the element is looked at before the input begins: a refusal is then no "not known".
         for (arm, input) in [("\"click\" | \"double_click\"", "deliver.click("), ("\"key\" => {", "deliver.key("), ("                _ => {", "deliver.scroll(")] {
             let (before, act) = native.split_once(arm).unwrap().1.split_once(input).unwrap();
-            assert!(before.find("deliver.ready(").expect(arm) < before.find("begun.store(true").unwrap_or(before.len()), "{arm}");
+            assert!(before.find("deliver.ready(").expect(arm) < before.find("may_begin()?;").unwrap_or(before.len()), "{arm}");
             assert!(act.split_once(';').unwrap().0.contains("act.as_ref()"), "{arm}");
         }
         // The title belongs to the picture, and a new capture ends the question about the one before.

@@ -111,17 +111,17 @@ impl Deliver {
     pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
         crate::computer::host::window_point(target, captured, size, x, y)
     }
-    pub fn click(&self, x: f64, y: f64, kind: &str, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::click(&self.0, x, y, kind, current)
+    pub fn click(&self, x: f64, y: f64, kind: &str, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::click(&self.0, x, y, kind, || { current()?; go() })
     }
-    pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::type_text(&self.0, text, current)
+    pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::type_text(&self.0, text, || { current()?; go() })
     }
-    pub fn key(&self, press: crate::computer_keys::Press, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::key(&self.0, &press, current)
+    pub fn key(&self, press: crate::computer_keys::Press, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::key(&self.0, &press, || { current()?; go() })
     }
-    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-        crate::computer::host::scroll(&self.0, x, y, dx, dy, current)
+    pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, _act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        crate::computer::host::scroll(&self.0, x, y, dx, dy, || { current()?; go() })
     }
     pub fn focused_is_secure(&self) -> bool {
         crate::computer::host::focused_is_secure()
@@ -240,9 +240,9 @@ mod mac {
             }
         }
 
-        pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
-                Deliver::Hid => host::click(x, y, kind, current),
+                Deliver::Hid => host::click(x, y, kind, || { current()?; go() }),
                 Deliver::Pid(bg) => bg.act(act, || {
                     current()?;
                     // Still the same element under the point.
@@ -250,18 +250,19 @@ mod mac {
                         Some(Act::Press { on, .. }) if Ax::app(bg.pid).and_then(|app| app.at(x, y)).as_ref() == Some(on) => Ok(()),
                         _ => Err("target moved".into()),
                     }
-                }, &current),
+                }, &current, &go),
             }
         }
 
-        pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::type_text(text, current) };
+        pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
+            let Deliver::Pid(bg) = self else { return host::type_text(text, || { current()?; go() }) };
             // Same chunking and Stop checks as the foreground path.
             computer::type_chunks(text, current, |s| {
                 if self.focused_is_secure() {
                     return Err("typing into a password field is refused".into());
                 }
-                bg.no_menu()?; // last: a line end would choose in it
+                bg.no_menu()?; // last of what the system is asked: a line end would choose in it
+                go()?;
                 for down in [true, false] {
                     let e = CGEvent::new_keyboard_event(source()?, 0, down).map_err(|_| "key event")?;
                     e.set_flags(CGEventFlags::empty());
@@ -273,17 +274,17 @@ mod mac {
             })
         }
 
-        pub fn key(&self, press: crate::computer_keys::Press, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        pub fn key(&self, press: crate::computer_keys::Press, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
-                Deliver::Hid => host::key(press),
-                Deliver::Pid(bg) => bg.act(act, || Ok(()), current),
+                Deliver::Hid => { go()?; host::key(press) }
+                Deliver::Pid(bg) => bg.act(act, || Ok(()), current, go),
             }
         }
 
-        pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, act: Option<&Ready>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
-                Deliver::Hid => host::scroll(x, y, dx, dy),
-                Deliver::Pid(bg) => bg.act(act, || Ok(()), current),
+                Deliver::Hid => { go()?; host::scroll(x, y, dx, dy) }
+                Deliver::Pid(bg) => bg.act(act, || Ok(()), current, go),
             }
         }
 
@@ -341,14 +342,14 @@ mod mac {
         }
 
         /// One action of an element that is ready, and its result read back. `last` is asked directly before
-        /// it, after all that waits for the app. Whether the app took the focus is asked before the result counts.
-        fn act(&self, act: Option<&Ready>, first: impl Fn() -> Result<(), String>, last: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        /// it, after all that waits for the app, and `go` behind that: it asks the system nothing. Whether the app took the focus is asked before the result counts.
+        fn act(&self, act: Option<&Ready>, first: impl Fn() -> Result<(), String>, last: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             let act = act.ok_or(NOT_BEHIND)?;
             first()?;
             // The focus is watched during the whole reading: the person may take it back before the end.
             let watch = || { pause(); let _ = self.guarded(|| ()); };
             // Also when the person went to the app meanwhile, nothing is done there any more.
-            let last = || { self.guarded(|| ())?; last()?; self.no_menu() };
+            let last = || { self.guarded(|| ())?; last()?; self.no_menu()?; go() };
             self.guarded(|| computer_act::perform(act, &last, &watch))?
         }
 
@@ -440,11 +441,11 @@ mod tests {
             let current = || { asked.set(asked.get() + 1); Ok(()) };
             let press = crate::computer_keys::Press { flags: 0x0010_0000, code: 0, board: 40 }; // cmd+a
             let ended = [
-                behind.click(40.0, 40.0, "click", None, current),
-                behind.click(40.0, 40.0, "double_click", None, current),
-                behind.click(40.0, 40.0, "right_click", None, current),
-                behind.scroll(40.0, 40.0, 0, 300, None, current),
-                behind.key(press, None, current),
+                behind.click(40.0, 40.0, "click", None, current, current),
+                behind.click(40.0, 40.0, "double_click", None, current, current),
+                behind.click(40.0, 40.0, "right_click", None, current, current),
+                behind.scroll(40.0, 40.0, 0, 300, None, current, current),
+                behind.key(press, None, current, current),
             ];
             for end in ended {
                 assert_eq!(end.unwrap_err(), crate::computer_review::NOT_BEHIND);
@@ -465,9 +466,9 @@ mod tests {
         order(&body("ready"), ["check_no_menu(&windows, bg.pid)?;", "Ax::app("]);
         let typed = body("type_text");
         order(&typed, ["self.focused_is_secure()", "bg.no_menu()?;"]);
-        assert!(typed.split_once("bg.no_menu()?;").unwrap().1.split_once('\n').unwrap().1.trim_start().starts_with("for down in [true, false]"));
+        assert!(typed.split_once("bg.no_menu()?;").unwrap().1.split_once('\n').unwrap().1.trim_start().starts_with("go()?;\n                for down in [true, false]"));
         // A click, a scroll and "select all" all act here, and nothing comes between this and the act.
-        assert!(body("act").contains("let last = || { self.guarded(|| ())?; last()?; self.no_menu() };"));
+        assert!(body("act").contains("let last = || { self.guarded(|| ())?; last()?; self.no_menu()?; go() };"));
         assert_eq!(source.matches("computer_act::perform(").count(), 1);
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         assert_eq!(lib.matches("if background { return deliver.no_menu(); }").count(), 1, "a text and a shortcut, before they begin");
@@ -487,7 +488,7 @@ mod tests {
         println!("frontmost before: {before:?}");
         assert_ne!(before.as_deref(), Some(target.as_str()), "put another app in front first");
         let d = Deliver::begin(&target, "smoke", true, "type", None).expect("target running");
-        d.type_text("hello", || Ok(())).expect("text");
+        d.type_text("hello", || Ok(()), || Ok(())).expect("text");
         let after = host::frontmost().map(|f| f.0);
         println!("frontmost after: {after:?}");
         assert_eq!(before, after, "focus moved");

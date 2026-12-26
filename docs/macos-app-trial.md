@@ -26,6 +26,9 @@ question follow, and another app than the one it asked for is refused. It can th
   with that id is open, the trial does not allow it to be driven; a tick the user set themselves still counts.
 - One run at a time, at most 10 minutes. It belongs to the control session: Stop, a sign-out or a new
   session ends it, a takeover does not. The end kills the process group and then removes the private folders.
+- "Stop the app" waits for no other call. From that moment nothing is sent to the app. Native waits at most 5 s for the
+  process to go and says when it is still there; the place for a trial stays taken until it is gone, which is watched
+  without a limit on a thread of its own. The programs that check the bundle and the sandbox have 10 s each.
 - The app may be driven while it runs. It is not added to the user's own list of allowed apps.
 - An app that was tried once is never opened by Braavolabs afterwards, also not when the user ticked it: an
   action brings only an open process of it to the front and otherwise fails. Its id is kept in `app-trial.json`;

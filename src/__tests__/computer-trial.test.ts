@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTrialScreen, TRIAL_POLL_MS, trialStatus, type TrialStatus } from "../computer-trial";
+import { createTrialScreen, TRIAL_ANSWER_MS, TRIAL_POLL_MS, trialStatus, type TrialStatus } from "../computer-trial";
 import type { Translator } from "../i18n";
 
 // The words themselves are checked by the i18n tests.
@@ -108,6 +108,29 @@ describe("trying the app the agent builds", () => {
     expect(document.activeElement).toBe(s.find("button", "computer.trial.start"));
   });
 
+  it("Stop the app waits for nothing that hangs here, and has a limit itself", async () => {
+    const s = setup();
+    await s.screen.refresh();
+    await s.press("computer.trial.start");
+    s.act.app_trial_network = () => new Promise(() => undefined);
+    s.box().handlers.get("change")!(); // never answered
+    await flush();
+    expect(s.box().disabled).toBe(true);
+    s.act.app_trial_stop = () => new Promise(() => undefined);
+    await s.press("computer.trial.stop");
+    expect(s.calls("app_trial_stop")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(TRIAL_ANSWER_MS);
+    expect(s.text()).toContain("computer.trial.stillThere");
+    // It can be pressed again, and native's "still there" is said too.
+    s.act.app_trial_stop = async () => false;
+    await s.press("computer.trial.stop");
+    expect(s.calls("app_trial_stop")).toHaveLength(2);
+    expect(s.text()).toContain("computer.trial.stillThere");
+    s.act.app_trial_stop = async () => { s.native.run = null; s.native.ended = "stopped"; return true; };
+    await s.press("computer.trial.stop");
+    expect(s.text()).toContain("computer.trial.ended.stopped");
+    expect(s.text()).not.toContain("computer.trial.stillThere");
+  });
   it("a stop that fails is not called a failed start", async () => {
     const s = setup();
     await s.screen.refresh();

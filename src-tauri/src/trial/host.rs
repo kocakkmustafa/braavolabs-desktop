@@ -6,6 +6,7 @@
 //! Recording and Accessibility grants of Braavolabs itself.
 
 use std::ffi::{CStr, CString};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
@@ -148,11 +149,17 @@ fn no_symlinks(path: &Path, home: &Path) -> Result<std::fs::Metadata, Refusal> {
     last
 }
 
+/// How long a small program of macOS may take here.
+const TOOL: Duration = Duration::from_secs(10);
+
 fn plutil(plist: &Path, key: &str) -> Option<String> {
-    let out = Command::new("/usr/bin/plutil").args(["-extract", key, "raw", "-o", "-"]).arg(plist).stdin(Stdio::null()).output().ok()?;
-    let s = String::from_utf8(out.stdout).ok()?;
+    let out = Command::new("/usr/bin/plutil").args(["-extract", key, "raw", "-o", "-"]).arg(plist).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // One value of a plist fits into the pipe, so nobody has to read while it runs.
+    let (status, mut child) = crate::computer_step::ended(out, TOOL)?;
+    let mut s = String::new();
+    child.stdout.take()?.take(4096).read_to_string(&mut s).ok()?;
     let s = s.trim();
-    (out.status.success() && !s.is_empty() && s.len() <= 200).then(|| s.to_string())
+    (status.success() && !s.is_empty() && s.len() <= 200).then(|| s.to_string())
 }
 
 pub fn random_name() -> Result<String, String> {
@@ -289,8 +296,8 @@ unsafe extern "C" {
 /// This macOS knows every rule of the profile. If not, `sandbox-exec` starts nothing, which would look
 /// like an app that closed by itself.
 fn accepted(profile: &str) -> Result<(), String> {
-    let tried = Command::new("/usr/bin/sandbox-exec").args(["-p", profile, "--", "/usr/bin/true"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    if tried.is_ok_and(|s| s.success()) { Ok(()) } else { Err("this macOS does not accept the protection of the trial; the app was not started".into()) }
+    let tried = crate::computer_step::ran(Command::new("/usr/bin/sandbox-exec").args(["-p", profile, "--", "/usr/bin/true"]).stdout(Stdio::null()).stderr(Stdio::null()), TOOL);
+    if tried.is_some_and(|s| s.success()) { Ok(()) } else { Err("this macOS does not accept the protection of the trial; the app was not started".into()) }
 }
 
 /// Start `argv` in its own process group with exactly `env`, no open files of ours, `/dev/null` for
@@ -397,6 +404,8 @@ pub fn launch(app: &TrialApp, how: Launch, stop: Arc<AtomicBool>, wanted: impl F
             let exe = app.path.join("Contents/MacOS").join(&app.executable);
             let argv = [c(b"/usr/bin/sandbox-exec")?, c(b"-p")?, c(rules.as_bytes())?, c(b"--")?, c(exe.as_os_str().as_bytes())?];
             let env = private.env(std::env::var("LANG").ok().as_deref()).into_iter().map(|(k, v)| c(format!("{k}={v}").as_bytes())).collect::<Result<Vec<_>, _>>()?;
+            // The checks above can take long. What was stopped meanwhile does not start.
+            if stop.load(SeqCst) || !wanted() { return Err("stopped before the start".into()); }
             Ok((spawn(&argv, &env, &c(private.home().as_os_str().as_bytes())?)?, private))
         };
         let (pid, private) = match start() {

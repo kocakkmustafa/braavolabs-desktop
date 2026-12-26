@@ -93,6 +93,7 @@ mod computer_external; // BIL-11: programs outside this app; nothing listens wit
 mod computer_focus;
 #[cfg(any(test, native_computer))]
 mod computer_keys; // BIL-02 f: the key that gives the approved character on this keyboard
+mod computer_step; // a stop does not wait for a call that macOS has not answered
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
 mod computer_look; // BIL-02 with BIL-04: the agent's own look at a trial app; only the switch of the build opens it
@@ -1844,7 +1845,14 @@ async fn approve_action(
     // webview's free-text summary — the human confirms what actually runs.
     // A program outside this app that hangs up or is removed, or a Stop, takes its question away: that is a no.
     let outside = app.state::<computer_external::ExternalState>();
-    let approved = computer_external::while_open(&outside, rec.outside_call.as_deref(), native_confirm(&app, Some(&window), &rec.dialog_text)).await;
+    let asked = async {
+        let open = || gov.0.lock().is_ok_and(|gate| gate.dialogs.contains(&action_id));
+        if let Some(yes) = computer_external::while_wanted(native_confirm(&app, Some(&window), &rec.dialog_text), open).await { return yes; }
+        // The step was stopped: its question goes too. Not while another one is open, which could be the one on top.
+        if gov.0.lock().is_ok_and(|gate| gate.dialogs.is_empty()) { dismiss_approval_sheet(&window); }
+        false
+    };
+    let approved = computer_external::while_open(&outside, rec.outside_call.as_deref(), asked).await;
 
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
     let dialog_current = gate.dialogs.remove(&action_id);
@@ -5341,14 +5349,20 @@ fn with_trial(mut allowed: Vec<String>, trial: Option<String>) -> Vec<String> {
 }
 
 /// Permissions, running apps (with why some can never be controlled), the allow list and the session.
+/// Never on the main thread: a Stop arrives there, and macOS can take its time with these answers.
 #[tauri::command]
-fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerStatus {
-    let (generation, session) = state.0.lock().map(|slot| {
-        (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
-    }).unwrap_or_default();
-    let (stored, driven) = (computer_allow_stored(&app), app.state::<trial::TrialState>().driven());
+async fn computer_status(app: AppHandle) -> Result<ComputerStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || read_status(&app)).await.map_err(|e| e.to_string())
+}
+
+fn read_status(app: &AppHandle) -> ComputerStatus {
+    let (stored, driven) = (computer_allow_stored(app), app.state::<trial::TrialState>().driven());
     let trial_app = driven.filter(|t| !stored.contains(t));
     let allow_apps = with_trial(stored, trial_app.clone());
+    // Read last, so that it is not older than what took long.
+    let now = || app.state::<ComputerState>().0.lock().map(|slot| {
+        (slot.generation.to_string(), slot.session.as_ref().map(|x| x.view()))
+    }).unwrap_or_default();
     #[cfg(native_computer)]
     if computer_platform::enabled() {
         let apps = computer::host::running_apps()
@@ -5358,17 +5372,20 @@ fn computer_status(app: AppHandle, state: State<'_, ComputerState>) -> ComputerS
                 ComputerApp { bundle_id, name, blocked }
             })
             .collect();
-        return ComputerStatus { generation, supported: true, accessibility: computer::host::accessibility_granted(), screen_recording: computer::host::screen_granted(), apps, allow_apps, trial_app, session, platform: computer_platform::report(), external_source: cfg!(target_os = "macos") };
+        let (accessibility, screen_recording) = (computer::host::accessibility_granted(), computer::host::screen_granted());
+        let (generation, session) = now();
+        return ComputerStatus { generation, supported: true, accessibility, screen_recording, apps, allow_apps, trial_app, session, platform: computer_platform::report(), external_source: cfg!(target_os = "macos") };
     }
+    let (generation, session) = now();
     ComputerStatus { generation, supported: false, accessibility: false, screen_recording: false, apps: vec![], allow_apps, trial_app, session, platform: computer_platform::report(), external_source: false }
 }
 
 /// Ask macOS to list Braavolabs under Accessibility or Screen Recording (its own prompt).
 #[tauri::command]
-fn computer_request_access(kind: String) -> Result<bool, String> {
+async fn computer_request_access(kind: String) -> Result<bool, String> {
     #[cfg(native_computer)]
     if computer_platform::enabled() {
-        return Ok(if kind == "screen" { computer::host::request_screen() } else { computer::host::request_accessibility() });
+        return tauri::async_runtime::spawn_blocking(move || if kind == "screen" { computer::host::request_screen() } else { computer::host::request_accessibility() }).await.map_err(|e| e.to_string());
     }
     let _ = kind;
     Err(computer_platform::unsupported_message(computer_platform::current_os()))
@@ -5392,10 +5409,10 @@ const NO_CAPTURE: &str = "the screen is locked or another program holds it; noth
 const NO_INPUT: &str = NO_CAPTURE;
 
 #[tauri::command]
-fn computer_open_settings(pane: String) -> Result<(), String> {
+async fn computer_open_settings(pane: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        computer::host::open_settings(&pane)
+        tauri::async_runtime::spawn_blocking(move || computer::host::open_settings(&pane)).await.map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -5915,7 +5932,7 @@ fn an_outside_input_is_checked_against_its_picture_before_it_begins() {
     let native = lib.split_once("\nfn native_action(").unwrap().1.split_once("\nasync fn computer_dispatch(").unwrap().0;
     for (op, input) in [("\"click\" | \"double_click\"", "Ok(())"), ("\"type\" => {", "deliver.type_text("), ("\"key\" => {", "deliver.key("), ("                _ => {", "deliver.scroll(")] {
         let part = native.split_once(op).unwrap().1.split_once(input).unwrap().0;
-        assert!(part.find("same_picture()?;").expect(op) < part.find("begun.store(true").unwrap(), "{op}");
+        assert!(part.find("same_picture()?;").expect(op) < part.find("may_begin()?;").unwrap(), "{op}");
     }
     assert!(native.contains("op_owned == \"click\" || (outside.is_some() && op_owned != \"screenshot\")"));
     let checked = lib.split_once("\nasync fn dispatch_checked(").unwrap().1;
@@ -5942,9 +5959,10 @@ fn computer_stop_retires_late_screenshots_without_granting_the_next_session() {
 /// effect path. Callers spend their authority first; every window, frame and focus check lives here.
 #[cfg(native_computer)]
 #[allow(clippy::too_many_arguments)]
-fn native_action(worker_app: &AppHandle, target: String, session_id: String, outside: Option<&Outside>, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, begun: &std::sync::atomic::AtomicBool, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
+fn native_action(worker_app: &AppHandle, target: String, session_id: String, outside: Option<&Outside>, supervised: bool, background: bool, permit: Option<computer::EffectPermit>, step: &computer_step::Step, op_owned: String, x: Option<i64>, y: Option<i64>, value: Option<String>) -> Result<ComputerOut, String> {
             use computer::host;
-            use std::sync::atomic::Ordering::SeqCst;
+            #[cfg(target_os = "macos")]
+            host::limit_accessibility();
             // Check after queueing and again after bringing the target forward.
             // Do not hold the session mutex while calling the OS or blocking Stop.
             let state = worker_app.state::<ComputerState>();
@@ -5973,11 +5991,26 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 }
                 // Off macOS no permission stands behind an input: the screen can be locked, or show another session.
                 if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err("the screen is locked or in use by another session".into()); }
-                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && begun.load(SeqCst)))) { return Err("preview changed".into()); }
+                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && step.begun()))) { return Err("preview changed".into()); }
                 // There the questions above can take seconds, so the time is read once more behind them.
                 if !cfg!(target_os = "macos") && op_owned != "type" { computer_dispatch::in_time(until)?; }
                 Ok(())
             };
+            // The process of a trial app when the step began: after "Stop the app" nothing goes to it, nor to
+            // the app that comes to the front in its place.
+            #[cfg(target_os = "macos")]
+            let tried = worker_app.state::<trial::TrialState>().pid_of(&target);
+            // The very last question before each input. It asks macOS nothing, so a Stop that came while
+            // one of the questions above hung still ends the step here.
+            let go = || step.go(|begun| {
+                if op_owned != "type" || !begun { computer_dispatch::in_time(until)?; }
+                if permit.is_some() { worker_app.state::<computer_executor::ExecutorState>().may_go_on()?; }
+                if outside.is_some_and(|o| !worker_app.state::<computer_external::ExternalState>().is_open(&o.call)) { return Err("the program took its request back".into()); }
+                state.in_session(&session_id, |_| ())?;
+                #[cfg(target_os = "macos")]
+                if tried.is_some() && worker_app.state::<trial::TrialState>().pid_of(&target) != tried { return Err("app no longer allowed".into()); }
+                Ok(())
+            });
             // What the drivers for Windows and Linux ask last before a key or a scroll; macOS has asked it already.
             let still = || if cfg!(target_os = "macos") && !background { Ok(()) } else { current() };
             current()?;
@@ -6061,7 +6094,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             // From here on something may have been sent, and a program that is cut off is told so.
             let may_begin = || -> Result<(), String> {
                 if outside.is_some_and(|o| !worker_app.state::<computer_external::ExternalState>().begin(&o.call)) { return Err("the program took its request back".into()); }
-                Ok(())
+                // Those drivers do small things of their own before they ask, such as moving the pointer.
+                if cfg!(target_os = "macos") { Ok(()) } else { go() }
             };
             let point = || -> Result<(f64, f64), String> { Ok((x.ok_or("x is required")? as f64, y.ok_or("y is required")? as f64)) };
             // An input method (Japanese, Chinese) could change the approved text. The question
@@ -6129,9 +6163,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                         }
                         if locate()? != (px, py) { return Err("target moved".into()); }
                         current()?;
-                        may_begin()?; begun.store(true, SeqCst); // the pointer moves next
-                        Ok(())
-                    })?;
+                        may_begin()?;
+                        Ok(()) // the pointer moves next
+                    }, go)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "type" => {
@@ -6145,8 +6179,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                     in_front()?;
                     computer_dispatch::in_time(until)?;
-                    may_begin()?; begun.store(true, SeqCst);
-                    deliver.type_text(value.as_deref().unwrap_or(""), || { first_again()?; between() })?;
+                    may_begin()?;
+                    deliver.type_text(value.as_deref().unwrap_or(""), || { first_again()?; between() }, go)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 "key" => {
@@ -6159,9 +6193,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     exact_place()?;
                     current()?;
                     in_front()?;
-                    may_begin()?; begun.store(true, SeqCst);
+                    may_begin()?;
                     // On Windows and Linux the driver asks this again, bound to the window it sends to.
-                    deliver.key(press, act.as_ref(), || { in_front()?; exact_place()?; still() })?;
+                    deliver.key(press, act.as_ref(), || { in_front()?; exact_place()?; still() }, go)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
                 _ => {
@@ -6182,8 +6216,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     current()?;
                     // Last: a window may have come over the point while the place was read.
                     if locate()? != (px, py) { return Err("target moved".into()); }
-                    may_begin()?; begun.store(true, SeqCst);
-                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), act.as_ref(), || { in_front()?; still()?; if locate()? == (px, py) { still() } else { Err("target moved".into()) } })?;
+                    may_begin()?;
+                    deliver.scroll(px, py, dx.clamp(-5000, 5000), dy.clamp(-5000, 5000), act.as_ref(), || { in_front()?; still()?; if locate()? == (px, py) { still() } else { Err("target moved".into()) } }, go)?;
                     Ok(ComputerOut { ok: true, ..Default::default() })
                 }
             }
@@ -6209,16 +6243,16 @@ async fn computer_dispatch(
     input: ComputerInput,
     ts: Option<u64>,
 ) -> Result<ComputerOut, String> {
-    let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let step = std::sync::Arc::new(computer_step::Step::default());
     let outside = input.external_source.is_some();
-    dispatch_checked(app, &gov, &state, token, input, ts, begun.clone()).await.map_err(|e| {
-        if outside && !begun.load(std::sync::atomic::Ordering::SeqCst) { format!("{NOTHING_SENT}{e}") } else { e }
+    dispatch_checked(app, &gov, &state, token, input, ts, step.clone()).await.map_err(|e| {
+        if outside && !step.begun() { format!("{NOTHING_SENT}{e}") } else { e }
     })
 }
 
-/// Everything between a request to act and the act. `begun` is set right before the first input.
+/// Everything between a request to act and the act. `step` knows whether an input began.
 #[cfg_attr(not(native_computer), allow(unused_variables))]
-async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerState, token: Option<String>, input: ComputerInput, ts: Option<u64>, begun: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<ComputerOut, String> {
+async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerState, token: Option<String>, input: ComputerInput, ts: Option<u64>, step: std::sync::Arc<computer_step::Step>) -> Result<ComputerOut, String> {
     let ts = ts.unwrap_or(0);
     let op = input.op.as_str();
     let kind = match op {
@@ -6318,10 +6352,16 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         let worker_app = app.clone();
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
-        let result = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, outside.as_ref(), supervised, background, None, &begun, op_owned, x, y, value))
-        .await
-        .unwrap_or_else(|e| Err(format!("native worker ended: {e}")));
-        let result = state.finish_action_for(&input.session_id, kind == "computer.read", source.as_ref(), result);
+        let (worker_step, call) = (step.clone(), detail.outside_call.clone());
+        let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, outside.as_ref(), supervised, background, None, &worker_step, op_owned, x, y, value));
+        let work = async { work.await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))) };
+        let wanted = || state.in_control(&input.session_id) && call.as_ref().map_or(true, |c| app.state::<computer_external::ExternalState>().is_open(c));
+        let result = computer_step::watched(&step, work, wanted, computer_step::LIMIT).await;
+        // Something was sent and then came the stop, or macOS fell silent: never "nothing was done".
+        let result = result.map_err(|e| if [computer_review::SLOW, computer_review::STOPPED].contains(&e.as_str()) && step.begun() { computer_act::UNSEEN.into() } else { e });
+        // The session of a stopped step is gone. How the step itself ended is what the pane has to know.
+        let own = result.as_ref().err().cloned();
+        let result = state.finish_action_for(&input.session_id, kind == "computer.read", source.as_ref(), result).map_err(|e| own.unwrap_or(e));
         new_capture(); // a question asked while the capture was made is about none that is left
         match &result {
             Ok(_) => audit("success", ""),
@@ -6475,6 +6515,14 @@ struct ExecutorPort {
     control: Option<String>,
 }
 
+impl ExecutorPort {
+    /// Where the keyboard is, or that the app and macOS did not say so in time.
+    fn place_in_time(&self, app: &str, op: &str) -> Result<computer_review::Place, &'static str> {
+        let (app, op) = (app.to_string(), op.to_string());
+        tokio::task::block_in_place(|| computer_step::within(std::time::Duration::from_secs(10), move || computer_review::place(&app, &op))).unwrap_or(Err(computer_review::SLOW))
+    }
+}
+
 impl computer_executor::Port for ExecutorPort {
     fn call<'a>(&'a self, method: &'static str, path: String, body: Option<serde_json::Value>, limit: std::time::Duration) -> computer_executor::Later<'a, Option<(u16, serde_json::Value)>> {
         Box::pin(async move {
@@ -6507,7 +6555,7 @@ impl computer_executor::Port for ExecutorPort {
     fn capture(&self, app: &str) -> Result<computer_executor::Shown, &'static str> {
         let shown = self.control.as_ref().and_then(|id| self.app.state::<ComputerState>().shown(id, app)).ok_or(computer_executor::NO_CAPTURE)?;
         // Named like the window of a scroll. Another window in front is not the one in the picture.
-        let place = computer_review::place(app, "scroll")?;
+        let place = self.place_in_time(app, "scroll")?;
         // The title is the one recorded with the picture: a window that has another one now shows something else.
         if place.window_id != shown.window_id || place.window_title != shown.window_title { return Err(computer_review::MOVED); }
         Ok(shown)
@@ -6535,7 +6583,7 @@ impl computer_executor::Port for ExecutorPort {
         // comes forward before its field is read. macOS reads it where it is.
         // It waits for that app and for its answer about the field; other work goes on meanwhile.
         if cfg!(target_os = "macos") {
-            return computer_review::place(app, op);
+            return self.place_in_time(app, op);
         }
         tokio::task::block_in_place(|| {
             if op != "scroll" && !computer::host::bring_forward(app) {
@@ -6884,18 +6932,22 @@ async fn computer_effect_apply(
         let background = permit.background;
         behind.store(background, std::sync::atomic::Ordering::SeqCst);
         let written = if background { background_line(&app, &gov, "computer.effect", &line(true), ts) } else { Ok(()) };
-        let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_begun = begun.clone();
+        let step = std::sync::Arc::new(computer_step::Step::default());
+        let worker_step = step.clone();
         // A click needs the one unspent supervised preview; its revision rides in `value`.
         let result = match written {
-            Ok(()) => tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, None, true, background, Some(permit), &worker_begun, op, x, y, value)).await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))),
+            Ok(()) => {
+                let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, control, None, true, background, Some(permit), &worker_step, op, x, y, value));
+                let work = async { work.await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))) };
+                computer_step::watched(&step, work, || state.in_control(&input.control_id) && executor.may_go_on().is_ok(), computer_step::LIMIT).await
+            }
             Err(no_line) => Err(no_line),
         };
         // Typing may stop half way, and Stop may land right after the event: neither is
         // "failed". Report them as uncertain so the phone never invites a second identical effect.
         let native = result.as_ref().err().cloned();
         let finished = state.finish_action(&input.control_id, false, result);
-        let mut s = settle(computer_dispatch::outcome(begun.load(std::sync::atomic::Ordering::SeqCst), native.as_deref(), finished.is_ok()));
+        let mut s = settle(computer_dispatch::outcome(step.begun(), native.as_deref(), finished.is_ok()));
         // Only for the person at the computer: why nothing was sent.
         if s.outcome == "failed" { s.why = native.as_deref().and_then(computer_review::why); }
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));

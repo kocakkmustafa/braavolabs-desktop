@@ -37,7 +37,10 @@ fn one_app_at_a_time_and_only_while_it_runs_may_it_be_driven() {
     assert_eq!(trial.launch(&other, p.how(false, MINUTE), || true, |_| ()), Err(BUSY.into()));
     assert_eq!(trial.view(true).run.unwrap().bundle_id, "com.acme.demo", "the refused one changed nothing");
 
-    trial.stop_and_wait();
+    // Told to end is enough: nothing is done to it any more, also while its process is still there.
+    trial.slot().run.as_ref().unwrap().stop.store(true, SeqCst);
+    assert_eq!((trial.pid_of("com.acme.demo"), trial.driven(), trial.seen_process("com.acme.demo")), (None, None, None));
+    assert!(trial.stop_and_wait());
     let view = trial.view(false);
     assert_eq!((view.run, view.ended), (None, Some("stopped")));
     assert_eq!(crate::with_trial(user(), trial.driven()), user());
