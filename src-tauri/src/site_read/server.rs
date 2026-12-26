@@ -296,7 +296,8 @@ impl Asks {
         let reply = match server.post("/site-permissions/v1/open", &json!({ "decisionId": decision_id }), LIMIT).await {
             Some((200, v)) => v,
             // The platform does not let questions wait any more: what was asked holds as long as it said.
-            Some((404, _)) => return self.open(server, decision_id, now).filter(|_| self.unexpired(decision_id, now)).map(Again::Same).ok_or("no answer"),
+            Some((404, _)) => return self.open(server, decision_id, now).filter(|_| self.unexpired(decision_id, now))
+                .map(|open| if self.untold(decision_id) { Again::Changed(open) } else { Again::Same(open) }).ok_or("no answer"),
             _ => return Err("no answer"),
         };
         let opened = reply.get("opened").ok_or("bad answer")?;
@@ -324,6 +325,10 @@ impl Asks {
     /// Whether this question waits until the person answers.
     pub(super) fn waits(&self, decision_id: &str) -> bool {
         self.all().get(decision_id).is_some_and(Asked::stays)
+    }
+
+    fn untold(&self, decision_id: &str) -> bool {
+        self.all().get(decision_id).is_some_and(|q| q.untold)
     }
 
     fn unexpired(&self, decision_id: &str, now: u64) -> bool {

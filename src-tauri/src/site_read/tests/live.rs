@@ -325,6 +325,13 @@ fn a_change_is_said_until_a_dialog_with_it_was_answered() {
         // The next try says it again, and its yes counts.
         assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(_))));
         assert_eq!(*seen.lock().unwrap(), [false, true, true]);
+        // Also when the platform stopped letting questions wait in between.
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s2", NOW)).say("/open", 404, json!({})).say("/open", 404, json!({}));
+        assert_eq!(put(&s, &asks, NOW, &[Some(true), None], &seen).await, Ok(Word::Later));
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(_))));
+        assert_eq!(*seen.lock().unwrap(), [false, true, true]);
     });
 }
 
