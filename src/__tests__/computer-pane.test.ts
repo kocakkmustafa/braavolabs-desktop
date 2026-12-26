@@ -36,7 +36,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function setup(host: Partial<ComputerStatus> = {}) {
+async function setup(host: Partial<ComputerStatus> = {}, first: (cmd: string) => void = () => {}, locale: "en" | "tr" = "en") {
   const events = new EventTarget();
   vi.stubGlobal("addEventListener", events.addEventListener.bind(events));
   vi.stubGlobal("removeEventListener", events.removeEventListener.bind(events));
@@ -56,7 +56,8 @@ async function setup(host: Partial<ComputerStatus> = {}) {
   });
   const stop = vi.fn(async () => { state.session = null; });
   const gate = vi.fn(async () => approved);
-  const pane = createComputerPane({ t: makeT("en"), gate, invoke: async (cmd, args) => {
+  const pane = createComputerPane({ t: makeT(locale), gate, invoke: async (cmd, args) => {
+    first(cmd);
     if (cmd === "computer_set_allow") return save(args!.apps as string[]);
     if (cmd === "computer_status") return status();
     if (cmd === "computer_session_start") return startSession(args);
@@ -111,6 +112,14 @@ describe("the system the host names", () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
     const mac = await setup({ platform: { os: "macos" } });
     expect(mac.root.all().some(n => n.textContent === "Screen Recording")).toBe(true);
+  });
+
+  it("System Settings that do not open in time are told in the person's language", async () => {
+    const { root } = await setup({ accessibility: false, platform: { os: "macos" } }, cmd => {
+      if (cmd === "computer_open_settings") throw new Error("this computer did not answer in time");
+    }, "tr");
+    root.all().find(n => n.textContent === makeT("tr")("computer.openSettings"))!.handlers.get("click")!();
+    await vi.waitFor(() => expect(root.all().map(n => n.textContent)).toContain(makeT("tr")("computer.work.slow")));
   });
 
   it("Wayland: says which session works, but only in a build that works there", async () => {

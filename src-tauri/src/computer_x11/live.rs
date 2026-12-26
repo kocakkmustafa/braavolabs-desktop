@@ -121,7 +121,7 @@ fn the_driver_works_on_a_real_x_server() {
     let keyboards = X::open().unwrap().keyboards().unwrap();
     layout(&["-device", &keyboards[0].to_string(), "-layout", "tr"]);
     until("two layouts", || (all().iter().all(|b| keys_of(b, ';').is_some()) && !same(';')).then_some(()));
-    assert_eq!(type_text(&app, "a;", || Ok(())), Err(NO_KEY.to_string()));
+    assert_eq!(type_text(&app, "a;", || Ok(()), || Ok(())), Err(NO_KEY.to_string()));
     let slash = crate::computer_keys::wanted("ctrl+/").unwrap();
     assert!(!has_keys(&slash));
     assert_eq!(key(&app, &slash, || Ok(())), Err(NO_KEY.to_string()));
@@ -130,16 +130,16 @@ fn the_driver_works_on_a_real_x_server() {
     until("one layout again", || same(';').then_some(()));
 
     step("typing");
-    type_text(&app, "Az 09-_", || Ok(())).unwrap();
+    type_text(&app, "Az 09-_", || Ok(()), || Ok(())).unwrap();
     until("the text", || (window_title(window.id) == "live:Az 09-_").then_some(()));
     // Now the server uses the layout of the test keyboard. The keyboard of the person has another one.
     layout(&["-device", &keyboards.get(1).expect("the keyboard of the server").to_string(), "-layout", "tr"]);
     until("the layout of the person", || (!same(';')).then_some(()));
-    assert_eq!(type_text(&app, ";", || Ok(())), Err(NO_KEY.to_string()));
+    assert_eq!(type_text(&app, ";", || Ok(()), || Ok(())), Err(NO_KEY.to_string()));
     layout(&["-layout", "us"]);
     until("one layout for all", || same(';').then_some(()));
     // A character without a key: nothing is typed, not even the part before it.
-    assert_eq!(type_text(&app, "b\u{4e2d}", || Ok(())), Err(NO_KEY.to_string()));
+    assert_eq!(type_text(&app, "b\u{4e2d}", || Ok(()), || Ok(())), Err(NO_KEY.to_string()));
 
     step("a held keyboard");
     // While another program holds the keyboard, as a screen lock does, nothing is sent.
@@ -147,7 +147,7 @@ fn the_driver_works_on_a_real_x_server() {
     let held = other.c.grab_keyboard(false, other.root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC).unwrap().reply().unwrap();
     assert_eq!(held.status, GrabStatus::SUCCESS);
     assert!(!accessibility_granted());
-    assert_eq!(type_text(&app, "c", || Ok(())), Err(BUSY.to_string()));
+    assert_eq!(type_text(&app, "c", || Ok(()), || Ok(())), Err(BUSY.to_string()));
     other.c.ungrab_keyboard(CURRENT_TIME).unwrap().check().unwrap();
     assert!(accessibility_granted());
     assert_eq!(window_title(window.id), "live:Az 09-_");
@@ -156,7 +156,7 @@ fn the_driver_works_on_a_real_x_server() {
     // A key the person holds stops the step too.
     let shift = keys_of(&other.boards().unwrap()[0], 'A').unwrap().held[0];
     other.fake(PRESS, shift, 0, 0).unwrap();
-    assert_eq!(type_text(&app, "c", || Ok(())), Err(HELD.to_string()));
+    assert_eq!(type_text(&app, "c", || Ok(()), || Ok(())), Err(HELD.to_string()));
     other.fake(RELEASE, shift, 0, 0).unwrap();
 
     step("a click into the password field");
@@ -189,7 +189,7 @@ fn the_driver_works_on_a_real_x_server() {
             Ok(())
         };
         let done = match way {
-            "type" => type_text(&app, "x", covered),
+            "type" => type_text(&app, "x", covered, || Ok(())),
             "key" => key(&app, &combo("x"), covered),
             "click" => click(&app, top.0, top.1, "click", covered),
             _ => scroll(&app, top.0, top.1, 0, 100, covered),
@@ -207,7 +207,7 @@ fn the_driver_works_on_a_real_x_server() {
     // The X server knows of the focus before the app does.
     until("the text field in front", || (focused_secure() == Some(false)).then_some(()));
     // The field after a tab is noted and judged again: nothing is typed into the password field.
-    assert_eq!(type_text(&app, "a\tb", || Ok(())), Err(rest_refused(true, crate::computer_review::PASSWORD)));
+    assert_eq!(type_text(&app, "a\tb", || Ok(()), || Ok(())), Err(rest_refused(true, crate::computer_review::PASSWORD)));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(window_title(window.id), "live:a");
     click(&app, top.0, top.1, "click", || Ok(())).unwrap();
@@ -218,7 +218,7 @@ fn the_driver_works_on_a_real_x_server() {
 
     step("the focus moves while a text is typed");
     // The "!" moves it to the password field. One character may be on its way; the rest is not sent.
-    let stopped = type_text(&app, "ab!cdefghijk", || Ok(()));
+    let stopped = type_text(&app, "ab!cdefghijk", || Ok(()), || Ok(()));
     assert_eq!(stopped, Err(rest_refused(true, crate::computer_review::MOVED)));
     std::thread::sleep(Duration::from_millis(300));
     let title = window_title(window.id);
@@ -230,8 +230,21 @@ fn the_driver_works_on_a_real_x_server() {
     click(&app, top.0, top.1, "click", || Ok(())).unwrap();
     until("the text field again", || (focused_secure() == Some(false)).then_some(()));
     // Longer than one part: the second question, or a later one, says no.
-    let halved = type_text(&app, "abcdefghijklmnopqrst", || { asked.set(asked.get() + 1); if asked.get() > 1 { Err("changed".into()) } else { Ok(()) } });
+    let halved = type_text(&app, "abcdefghijklmnopqrst", || { asked.set(asked.get() + 1); if asked.get() > 1 { Err("changed".into()) } else { Ok(()) } }, || Ok(()));
     assert_eq!(halved, Err(rest_refused(true, "changed")));
+
+    step("a stop within a part");
+    key(&app, &combo("ctrl+a"), || Ok(())).unwrap();
+    key(&app, &combo("backspace"), || Ok(())).unwrap();
+    // A dot of the password field can still be there from the step before.
+    let title = || window_title(window.id).trim_end_matches('.').to_string();
+    until("the field is empty again", || (title() == "live:").then_some(()));
+    // The last question is asked for every character: after a no not one more goes out.
+    let gone = std::cell::Cell::new(0);
+    let stopped = type_text(&app, "abcdef", || Ok(()), || { gone.set(gone.get() + 1); if gone.get() > 3 { Err("stopped".into()) } else { Ok(()) } });
+    assert_eq!(stopped, Err(rest_refused(true, "stopped")));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(title(), "live:abc");
 
     step("a changed window");
     // What the last look says stops the input.

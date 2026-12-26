@@ -6586,7 +6586,10 @@ impl computer_executor::Port for ExecutorPort {
     fn capture(&self, app: &str) -> Result<computer_executor::Shown, &'static str> {
         let shown = self.control.as_ref().and_then(|id| self.app.state::<ComputerState>().shown(id, app)).ok_or(computer_executor::NO_CAPTURE)?;
         // Named like the window of a scroll. Another window in front is not the one in the picture.
+        #[cfg(target_os = "macos")]
         let place = self.place_in_time(app, "scroll")?;
+        #[cfg(not(target_os = "macos"))]
+        let place = computer_review::place(app, "scroll")?;
         // The title is the one recorded with the picture: a window that has another one now shows something else.
         if place.window_id != shown.window_id || place.window_title != shown.window_title { return Err(computer_review::MOVED); }
         Ok(shown)
@@ -6919,6 +6922,9 @@ async fn computer_effect_apply(
 ) -> Result<computer::Settlement, String> {
     if window.label() != MAIN_WINDOW_LABEL { return Err("Main window required".into()); }
     let ts = ts.unwrap_or(0);
+    // Noted before anything that can be slow: an app that is stopped meanwhile is not the one of this step.
+    #[cfg(target_os = "macos")]
+    let tried = app.state::<trial::TrialState>().pid_of(&input.app);
     let settle = |outcome: &'static str| computer::Settlement { approval_id: input.approval_id.clone(), action_hash: input.action_hash.clone(), applied: outcome == "applied", outcome, why: None };
     let behind = std::sync::atomic::AtomicBool::new(executor.held().is_some_and(|held| held.3));
     let line = |behind: bool| format!("{} {} {} in {}{}", input.approval_id, input.action_hash, input.op, input.app, if behind { BEHIND } else { "" });
@@ -6966,7 +6972,7 @@ async fn computer_effect_apply(
         let started = Started {
             since: None, // the executor itself says whether this step may go on
             #[cfg(target_os = "macos")]
-            tried: app.state::<trial::TrialState>().pid_of(&input.app),
+            tried,
         };
         let step = std::sync::Arc::new(computer_step::Step::default());
         let worker_step = step.clone();
