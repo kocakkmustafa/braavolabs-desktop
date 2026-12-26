@@ -1244,7 +1244,7 @@ fn the_commands_keep_their_order() {
     assert!(up.find("PINNED.is_empty()").unwrap() < up.find("make_backend(").unwrap());
     // A Stop takes the open question away and also ends a yes that came with it.
     assert!(up.find("executor.now();").unwrap() < up.find("make_backend(").unwrap());
-    let asked = up.find("while_wanted(native_confirm_while(&app, &window, &question), || executor.now() == since).await").unwrap();
+    let asked = up.find("asked_while(&app, &window, native_confirm_while(&app, &window, &question), || executor.now() == since).await").unwrap();
     assert!(up.find("computer_executor::stuck(").unwrap() < asked && asked < up.find("computer_executor::give_up(").unwrap());
     assert_eq!((up.matches("native_confirm").count(), up.matches("Some(true) => {}").count()), (1, 1));
     // The plugin's sheet would stay on the screen; this one closes with its future.
