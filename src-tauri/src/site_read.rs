@@ -502,7 +502,7 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
     let word = asks.put(&session, &decision_id, &crate::now_ms, |open, changed| {
         let (app, window, going) = (&app, &window, still());
         // Stopped before it came back changed: no new dialog.
-        async move { if going { crate::native_answer(app, Some(window), &dialog(&open, changed)).await } else { None } }
+        async move { if going { crate::native_site_answer(app, window, &dialog(&open, changed)).await } else { None } }
     }).await?;
     // Stop, or a site browser that closed meanwhile: not taken, and not told as a refusal either.
     let stopped = || {
