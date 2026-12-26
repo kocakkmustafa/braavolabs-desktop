@@ -105,6 +105,35 @@ A dispatch that is refused means: no input and no settlement. Stop, a lost lease
 of the control session drops work that has not begun. An attempt that has begun sends no further input from
 then on (a text stops at its next part, at most 16 UTF-16 units, because macOS drops what one event cannot carry) and is still reported.
 
+### A Stop does not wait
+
+A question to macOS can hang: the window list, the accessibility of a busy app, a screenshot. No Stop waits behind one
+(`src-tauri/src/computer_step.rs`):
+
+- The very last question before each input asks macOS nothing. It reads only what this process knows: the control
+  session, the user's Stop, the trial app, the outside program, the time limit. So a Stop that came while an earlier
+  question hung still ends the step there, however late that question is answered.
+- The command answers within about 50 ms of a Stop, also when its thread still hangs. That thread is left behind; its
+  late answer leads to no input. The same after 20 s without a sign of life: "this computer did not answer in time".
+- An app is not opened or brought to the front either: that is asked directly before it too. "Stop waiting" also ends the
+  picture that is taken for a step's click.
+- Limits: 2 s for each accessibility question (set for the whole app), 5 s for `open`, 10 s for a picture and for the
+  place that is shown on the phone. The status of the pane is read off the main thread, because a Stop arrives there.
+- When an input had begun, the end is told as "not known", never as "nothing was done".
+- The page waits for no native call after a Stop either. The question for a picture leaves the screen with its step, the
+  one macOS shows too, and a late yes gives nothing. Windows and Linux cannot close their own dialog; a yes there is
+  thrown away.
+- An app that does not say in time what kind of field has the focus counts as one that names no field: a signed text,
+  the text of an outside program and a text in the background are refused there. On Linux the last question is asked
+  again for every character, after its field was read; on Windows directly before every part.
+- Known limits. Linux: between that question and the character stand only short questions to the X server, which must
+  be done within a quarter of a second or the character is refused; a Stop in that moment can let this one character
+  out. A click, a key and a scroll on Windows and Linux still ask the system a little after the last question. There
+  the app of a step can also still come forward, for its window or for the reading of its field. macOS: the event
+  itself is made after the last question; no case is known where that hangs. The questions before a step's thread
+  starts (allowed apps, the two permissions) have no limit of their own; nothing is sent while they hang. After a Stop
+  during the reading of the place, the next step can be told "busy" for up to 10 seconds.
+
 ## The agent's own look (BIL-02 with BIL-04, OFF)
 
 Design and reasons: platform `docs/computer-look.md`. Built with `BRAAVO_BIL02_LOOK=1` and `BRAAVO_BIL04_TRIAL=1`; the
@@ -181,7 +210,7 @@ Run the second form after every change of the contract on either side. The CI of
   most 5 min). Without one nothing is claimed and the screen says that no phone is connected. A click waits
   60 s for the phone, because its preview is no older than that; the others wait 6 min.
 - A sign-in refresh that hangs (up to 2 min) can outlast the 15 s lease; the turn then ends without an
-  input, and Stop takes effect only after it.
+  input. The page ends at once on a Stop; the next step is "busy" until native has given up the refresh.
 - A computer key the owner revoked elsewhere is refused by the server from then on. "Forget this Mac"
   removes it here; the next start makes a new one.
 - If a settlement cannot be written to disk and the app ends before it is sent, the effect stays unknown.

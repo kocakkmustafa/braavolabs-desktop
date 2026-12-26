@@ -62,7 +62,7 @@ impl TrialState {
     pub fn driven(&self) -> Option<String> {
         None
     }
-    pub fn stop_and_wait(&self) {}
+    pub fn stop_and_wait(&self) -> bool { true }
     pub fn close(&self) {}
 }
 
@@ -126,9 +126,9 @@ pub async fn app_trial_start(app: AppHandle, window: WebviewWindow, control_id: 
     Err(SWITCHED_OFF.into())
 }
 
-/// Returns when the app is gone.
+/// Returns when the app is gone. `false`: it was told to end, but macOS has not ended it yet.
 #[tauri::command]
-pub async fn app_trial_stop(window: WebviewWindow, trial: State<'_, TrialState>) -> Result<(), String> {
+pub async fn app_trial_stop(window: WebviewWindow, trial: State<'_, TrialState>) -> Result<bool, String> {
     main_only(&window)?;
     let trial = trial.inner().clone();
     tauri::async_runtime::spawn_blocking(move || trial.stop_and_wait()).await.map_err(|e| e.to_string())

@@ -358,6 +358,18 @@ fn an_app_that_changed_after_the_question_is_not_started() {
 }
 
 #[test]
+fn an_app_that_was_stopped_during_the_checks_is_not_started() {
+    let p = place();
+    let app = check_app(&make_app(&p.home.join(FOLDER), "Demo", "com.acme.demo", ""), &p.home).unwrap();
+    let began = Arc::new(AtomicBool::new(false));
+    for (stopped, wanted) in [(true, true), (false, false)] {
+        let seen = began.clone();
+        assert_eq!(launch(&app, p.how(false, MINUTE), Arc::new(AtomicBool::new(stopped)), move || wanted, move |_| seen.store(true, SeqCst), |_| ()), Err("stopped before the start".into()));
+    }
+    assert!(!began.load(SeqCst) && p.runs().is_empty());
+}
+
+#[test]
 fn folders_of_a_killed_braavolabs_are_removed_and_no_other() {
     let p = place();
     let ours = p.base.join(format!("{PREFIX}{}", random_name().unwrap()));

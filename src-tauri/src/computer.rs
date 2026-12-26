@@ -936,6 +936,7 @@ pub mod host {
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn AXIsProcessTrusted() -> u8;
+        fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
         fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
         fn AXUIElementCreateSystemWide() -> CFTypeRef;
         fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
@@ -950,6 +951,23 @@ pub mod host {
             stride: usize, space: core_graphics::sys::CGColorSpaceRef, info: u32) -> core_graphics::sys::CGContextRef;
         fn CGContextDrawImage(context: core_graphics::sys::CGContextRef, rect: core_graphics::geometry::CGRect, image: core_graphics::sys::CGImageRef);
         fn CGContextRelease(context: core_graphics::sys::CGContextRef);
+    }
+
+    use crate::computer_step::ran;
+    /// How long `open` and one picture may take.
+    const OPEN: Duration = Duration::from_secs(5);
+    const CAPTURE: Duration = Duration::from_secs(10);
+
+    /// No question to an app waits longer than this. It counts for all elements in this process that have no limit
+    /// of their own (AXUIElement.h, AXUIElementSetMessagingTimeout).
+    pub fn limit_accessibility() {
+        // SAFETY: a created element is owned once; nothing is asked of any app.
+        unsafe {
+            let all = AXUIElementCreateSystemWide();
+            if all.is_null() { return; }
+            AXUIElementSetMessagingTimeout(all, 2.0);
+            CFRelease(all);
+        }
     }
 
     pub fn accessibility_granted() -> bool {
@@ -968,11 +986,9 @@ pub mod host {
     }
     pub fn open_settings(pane: &str) -> Result<(), String> {
         let anchor = super::settings_anchor(pane);
-        Command::new("/usr/bin/open")
-            .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
-            .status()
-            .map_err(|e| e.to_string())
-            .map(|_| ())
+        let mut open = Command::new("/usr/bin/open");
+        open.arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"));
+        ran(&mut open, OPEN).map(|_| ()).ok_or_else(|| crate::computer_review::SLOW.into())
     }
 
     /// (bundle id, name) of the frontmost app.
@@ -1002,12 +1018,14 @@ pub mod host {
 
     /// Bring the approved app forward (LaunchServices, no Automation prompt) and wait until
     /// it really is frontmost. False when it does not get there within 1.5 s.
-    pub fn bring_forward(bundle_id: &str) -> bool {
+    /// `may` is asked last before that: a Stop can have come while macOS was slow to say what is in front.
+    pub fn bring_forward(bundle_id: &str, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
-            return true;
+            return Ok(true);
         }
-        if Command::new("/usr/bin/open").args(["-b", bundle_id]).status().map(|s| !s.success()).unwrap_or(true) {
-            return false;
+        may()?;
+        if !ran(Command::new("/usr/bin/open").args(["-b", bundle_id]), OPEN).is_some_and(|s| s.success()) {
+            return Ok(false);
         }
         let until = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < until {
@@ -1015,47 +1033,76 @@ pub mod host {
             if frontmost().map(|(id, _)| id == bundle_id).unwrap_or(false) {
                 // Let the window settle before the event lands.
                 std::thread::sleep(Duration::from_millis(150));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     /// The same for one process: never opens or starts anything.
-    pub fn bring_forward_pid(pid: i32) -> bool {
+    pub fn bring_forward_pid(pid: i32, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
         let front = || NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
         if front() {
-            return true;
+            return Ok(true);
         }
-        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return false };
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return Ok(false) };
+        may()?;
         app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
         let until = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
             if front() {
                 std::thread::sleep(Duration::from_millis(150));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {
+        ax_read(el, name).ok().flatten()
+    }
+
+    /// As `ax_string`, with the error of macOS.
+    fn ax_read(el: CFTypeRef, name: &str) -> Result<Option<String>, i32> {
         let mut v: CFTypeRef = std::ptr::null();
         let attr = CFString::new(name);
         let err = unsafe { AXUIElementCopyAttributeValue(el, attr.as_concrete_TypeRef(), &mut v) };
-        if err != 0 || v.is_null() {
-            return None;
+        if err != 0 {
+            return Err(err);
         }
-        unsafe {
+        if v.is_null() {
+            return Ok(None);
+        }
+        Ok(unsafe {
             if CFGetTypeID(v) == CFString::type_id() {
                 Some(CFString::wrap_under_create_rule(v as CFStringRef).to_string())
             } else {
                 CFRelease(v);
                 None
             }
+        })
+    }
+
+    /// The app did not answer in time (`kAXErrorCannotComplete`). Its silence is no answer.
+    const SILENT: i32 = -25204;
+
+    /// Whether an element is a password field; `ask` reads one attribute. `None`: the app did not answer in time.
+    pub fn password_field(ask: impl Fn(&str) -> Result<Option<String>, i32>) -> Option<bool> {
+        for name in ["AXSubrole", "AXRole"] {
+            match ask(name) {
+                Err(SILENT) => return None,
+                Ok(Some(what)) if what == "AXSecureTextField" => return Some(true),
+                _ => {}
+            }
         }
+        Some(false)
+    }
+
+    /// As `password_field`, for an element of an app.
+    pub fn is_password_field(el: CFTypeRef) -> Option<bool> {
+        password_field(|name| ax_read(el, name))
     }
 
     /// True when the focused element is a password field, or without Accessibility. An app that does
@@ -1065,7 +1112,8 @@ pub mod host {
         !accessibility_granted() || focused_secure().unwrap_or(false)
     }
 
-    /// As `focused_is_secure`; `None` when the system does not name the focused element.
+    /// As `focused_is_secure`; `None` when the system does not name the focused element, or its app
+    /// does not answer in time.
     pub fn focused_secure() -> Option<bool> {
         if !accessibility_granted() {
             return None;
@@ -1082,10 +1130,9 @@ pub mod host {
             if err != 0 || focused.is_null() {
                 return None;
             }
-            let secure = ax_string(focused, "AXSubrole").as_deref() == Some("AXSecureTextField")
-                || ax_string(focused, "AXRole").as_deref() == Some("AXSecureTextField");
+            let secure = is_password_field(focused);
             CFRelease(focused);
-            Some(secure)
+            secure
         }
     }
 
@@ -1137,7 +1184,8 @@ pub mod host {
         let focused = ax_value(app.as_CFTypeRef(), "AXFocusedUIElement").ok_or(NO_FIELD)?;
         let el = focused.as_CFTypeRef();
         let role = ax_string(el, "AXRole").unwrap_or_default();
-        if role == "AXSecureTextField" || ax_string(el, "AXSubrole").as_deref() == Some("AXSecureTextField") {
+        // Not known is no yes.
+        if is_password_field(el).ok_or(NO_FIELD)? {
             return Err(PASSWORD);
         }
         if role.is_empty() || role == "AXApplication" {
@@ -1229,6 +1277,9 @@ pub mod host {
     /// The supervised path encodes both frames identically in memory. No
     /// fallback to a display capture, another window or a temporary file.
     pub fn supervised_frame(id: u32) -> Option<Vec<u8>> {
+        crate::computer_step::within(CAPTURE, move || frame_now(id))?
+    }
+    fn frame_now(id: u32) -> Option<Vec<u8>> {
         use core_foundation::data::{CFData, CFDataCreateMutable};
         use core_graphics::window::{CGWindowListCreateImage, kCGWindowImageBoundsIgnoreFraming, kCGWindowListOptionIncludingWindow};
         use std::ptr::null;
@@ -1270,7 +1321,7 @@ pub mod host {
     pub fn screenshot_window(bundle_id: &str) -> Result<(Vec<u8>, WindowInfo), String> {
         let win = target_window(bundle_id)?;
         let tmp = PrivateTemp::create().map_err(|e| format!("temp file: {e}"))?;
-        let ok = Command::new("/usr/sbin/screencapture").args(capture_args(win.id, tmp.path())).status().map_err(|e| e.to_string())?.success();
+        let ok = ran(Command::new("/usr/sbin/screencapture").args(capture_args(win.id, tmp.path())), CAPTURE).ok_or(crate::computer_review::SLOW)?.success();
         if !ok {
             return Err("screencapture failed".into());
         }
@@ -1379,6 +1430,18 @@ mod tests {
 
     fn permit(secs: u64) -> EffectPermit {
         EffectPermit { effect_id: "e1".into(), approval_id: "a1".into(), action_hash: "h1".into(), control_id: "c1".into(), app: "com.apple.Notes".into(), op: "click".into(), x: Some(4), y: Some(5), value_digest: value_digest(Some("r1")), png_sha256: None, place: None, background: false, expires: Instant::now() + Duration::from_secs(secs), expires_wall_ms: crate::computer_dispatch::wall_ms() + secs * 1000 }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_that_does_not_answer_does_not_say_that_its_field_is_no_password_field() {
+        let field = |subrole: Result<&str, i32>, role: Result<&str, i32>| host::password_field(|name| if name == "AXSubrole" { subrole } else { role }.map(|s| Some(s.to_string())));
+        let (silent, none) = (Err(-25204), Err(-25212));
+        assert_eq!(field(Ok("AXSecureTextField"), Ok("AXTextField")), Some(true));
+        assert_eq!(field(none, Ok("AXSecureTextField")), Some(true));
+        assert_eq!(field(none, Ok("AXTextField")), Some(false), "most fields have no subrole");
+        assert_eq!(field(silent, Ok("AXTextField")), None);
+        assert_eq!(field(none, silent), None);
     }
 
     #[test]
