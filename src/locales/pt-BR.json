@@ -786,6 +786,7 @@
   "inbox.waiting.connection_changed": "A conexão ou suas permissões mudaram desde a pergunta. Agora só é possível um não.",
   "inbox.waiting.asks_off": "Os pedidos de programas externos estão desativados. Agora só é possível um não.",
   "inbox.waiting.not_yours": "Só a pessoa a quem isto foi perguntado pode dizer sim. Um não é possível.",
+  "inbox.waiting.other_device": "Só é possível permitir no computador ou telefone em que foi perguntado. Um não é sempre possível.",
   "inbox.waiting.onlyNo": "Agora só é possível um não.",
   "inbox.stopReason": "Por que deve ser interrompido?",
   "inbox.reasonNeeded": "Escreva um motivo primeiro; nada foi interrompido.",

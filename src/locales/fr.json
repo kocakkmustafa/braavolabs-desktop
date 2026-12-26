@@ -786,6 +786,7 @@
   "inbox.waiting.connection_changed": "La connexion ou ses droits ont changé depuis la demande. Seul un non est possible maintenant.",
   "inbox.waiting.asks_off": "Les demandes de programmes externes sont désactivées. Seul un non est possible maintenant.",
   "inbox.waiting.not_yours": "Seule la personne à qui la demande est adressée peut dire oui. Un non est possible.",
+  "inbox.waiting.other_device": "Vous ne pouvez l’autoriser que sur l’ordinateur ou le téléphone où la question a été posée. Un non est toujours possible.",
   "inbox.waiting.onlyNo": "Seul un non est possible maintenant.",
   "inbox.stopReason": "Pourquoi faut-il l’arrêter ?",
   "inbox.reasonNeeded": "Indiquez d’abord une raison ; rien n’a été arrêté.",

@@ -786,6 +786,7 @@
   "inbox.waiting.connection_changed": "依頼の後に接続またはその権限が変わりました。今は「いいえ」だけ選べます。",
   "inbox.waiting.asks_off": "外部プログラムからのリクエストはオフになっています。今は「いいえ」だけ選べます。",
   "inbox.waiting.not_yours": "「はい」と答えられるのは依頼された本人だけです。「いいえ」は選べます。",
+  "inbox.waiting.other_device": "許可できるのは、質問が表示されたコンピューターまたはスマートフォンだけです。「いいえ」はいつでも選べます。",
   "inbox.waiting.onlyNo": "今は「いいえ」だけ選べます。",
   "inbox.stopReason": "停止する理由は？",
   "inbox.reasonNeeded": "先に理由を入力してください。何も停止していません。",

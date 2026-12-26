@@ -811,6 +811,7 @@
   "inbox.waiting.connection_changed": "Połączenie lub jego uprawnienia zmieniły się od czasu pytania. Teraz możliwa jest tylko odmowa.",
   "inbox.waiting.asks_off": "Prośby programów zewnętrznych są wyłączone. Teraz możliwa jest tylko odmowa.",
   "inbox.waiting.not_yours": "Zgodę może dać tylko osoba, której zadano pytanie. Odmowa jest możliwa.",
+  "inbox.waiting.other_device": "Zgodę można dać tylko na komputerze lub telefonie, na którym zadano pytanie. Odmowa jest zawsze możliwa.",
   "inbox.waiting.onlyNo": "Teraz możliwa jest tylko odmowa.",
   "inbox.stopReason": "Dlaczego zatrzymać?",
   "inbox.reasonNeeded": "Najpierw podaj powód; nic nie zatrzymano.",

@@ -786,6 +786,7 @@
   "inbox.waiting.connection_changed": "Bu sorulduktan sonra bağlantı ya da yetkileri değişti. Artık yalnız hayır denebilir.",
   "inbox.waiting.asks_off": "Dış programlardan gelen istekler kapalı. Artık yalnız hayır denebilir.",
   "inbox.waiting.not_yours": "Buna yalnız sorulan kişi evet diyebilir. Hayır denebilir.",
+  "inbox.waiting.other_device": "Buna yalnız sorulduğu bilgisayarda ya da telefonda izin verilebilir. Hayır her zaman denebilir.",
   "inbox.waiting.onlyNo": "Artık yalnız hayır denebilir.",
   "inbox.stopReason": "Neden durdurulsun?",
   "inbox.reasonNeeded": "Önce bir neden yaz; hiçbir şey durdurulmadı.",

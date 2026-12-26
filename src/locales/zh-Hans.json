@@ -811,6 +811,7 @@
   "inbox.waiting.connection_changed": "提出请求后，连接或其权限已更改。现在只能拒绝。",
   "inbox.waiting.asks_off": "来自外部程序的请求已关闭。现在只能拒绝。",
   "inbox.waiting.not_yours": "只有被询问的人才能同意。你可以拒绝。",
+  "inbox.waiting.other_device": "只能在提出询问的电脑或手机上允许。你随时可以拒绝。",
   "inbox.waiting.onlyNo": "现在只能拒绝。",
   "inbox.stopReason": "为什么要停止？",
   "inbox.reasonNeeded": "请先填写原因；尚未停止任何内容。",

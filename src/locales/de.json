@@ -786,6 +786,7 @@
   "inbox.waiting.connection_changed": "Die Verbindung oder ihre Rechte haben sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
   "inbox.waiting.asks_off": "Anfragen von fremden Programmen sind ausgeschaltet. Jetzt ist nur noch ein Nein möglich.",
   "inbox.waiting.not_yours": "Ja sagen kann hier nur die Person, die gefragt wurde. Ein Nein ist möglich.",
+  "inbox.waiting.other_device": "Erlauben geht nur auf dem Computer oder Telefon, auf dem gefragt wurde. Ein Nein ist immer möglich.",
   "inbox.waiting.onlyNo": "Jetzt ist nur noch ein Nein möglich.",
   "inbox.stopReason": "Warum soll es gestoppt werden?",
   "inbox.reasonNeeded": "Bitte zuerst einen Grund angeben; nichts wurde gestoppt.",

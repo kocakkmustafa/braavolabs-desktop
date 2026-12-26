@@ -811,6 +811,7 @@
   "inbox.waiting.connection_changed": "Koneksi atau izinnya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
   "inbox.waiting.asks_off": "Permintaan dari program luar dimatikan. Sekarang hanya bisa menjawab tidak.",
   "inbox.waiting.not_yours": "Hanya orang yang ditanya yang dapat menjawab ya. Menjawab tidak tetap bisa.",
+  "inbox.waiting.other_device": "Ini hanya dapat diizinkan di komputer atau ponsel tempat pertanyaannya muncul. Menjawab tidak selalu bisa.",
   "inbox.waiting.onlyNo": "Sekarang hanya bisa menjawab tidak.",
   "inbox.stopReason": "Mengapa harus dihentikan?",
   "inbox.reasonNeeded": "Tulis alasan dulu; belum ada yang dihentikan.",

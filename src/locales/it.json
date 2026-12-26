@@ -811,6 +811,7 @@
   "inbox.waiting.connection_changed": "La connessione o i suoi permessi sono cambiati da quando è stato chiesto. Ora è possibile solo un no.",
   "inbox.waiting.asks_off": "Le richieste di programmi esterni sono disattivate. Ora è possibile solo un no.",
   "inbox.waiting.not_yours": "Solo la persona a cui è stato chiesto può dire sì. È possibile un no.",
+  "inbox.waiting.other_device": "Si può consentire solo sul computer o sul telefono in cui è stato chiesto. Un no è sempre possibile.",
   "inbox.waiting.onlyNo": "Ora è possibile solo un no.",
   "inbox.stopReason": "Perché va interrotto?",
   "inbox.reasonNeeded": "Scrivi prima un motivo; nulla è stato interrotto.",
