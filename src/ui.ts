@@ -1,4 +1,4 @@
-import { sessionUsage, sessionLines, shownSum, usageId, chatUsage } from "./sessionUsage";
+import { sessionUsage, sessionLines, shownSum, usageId, chatUsageParts } from "./sessionUsage";
 import { sessionReceiptExtras } from "./receiptCoverage";
 import { executorLines, showExecutor } from "./executorProof";
 import { mountBuilder } from "./company-builder-ui";
@@ -1070,6 +1070,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     close: id => closeChatConversation(cfg, id),
     usage: id => chatConversationUsage(cfg, id),
   });
+  /** After every change of the chat: the row under the newest answer, and the panel beside it. */
+  const syncChatTotal = () => renderConversationControl(scroll, inspectorBody, t, chatConversation, () => dispatching);
   let daemonTurn: { conversationId: string } | null = null;
   let daemonModelOptions: ModelOption[] = [];
   let migrationNote = "";
@@ -2471,10 +2473,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       output.textContent = unknown;
       if (!usageId(id) || !owner.token || document.hidden || navigator.onLine === false) return;
       const controller = new AbortController();
+      let shown = false;
       const reset = () => {
         clearInterval(timer);
         controller.abort();
-        output.textContent = unknown;
+        output.textContent = shown ? t("usage.sessionExpired") : unknown; // the figures hold for a moment only: taken away, not unknown
         clearLocation = () => {};
       };
       clearLocation = reset;
@@ -2489,6 +2492,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const lines = sessionLines(view, getLocale(), t);
         if ("sessionId" in view) lines.push(...sessionReceiptExtras(view.sessionId, result.body, t, undefined, !!shownSum(view)), ...executorLines(result.body).map(k => t(k)));
         output.replaceChildren(...lines.map(line => el("div", "company-sub", line)));
+        shown = true;
       } catch { if (clearLocation === reset) reset(); }
     });
     if (jobs.length === 0) {
@@ -2859,7 +2863,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = null;
     activeDaemonConv = loaded.conversation;
-    chatConversation.forget();
+    chatConversation.reset(loaded.messages.length > 0);
     scroll.replaceChildren();
     for (const m of loaded.messages) {
       if (m.role === "user") {
@@ -2907,13 +2911,14 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = s;
     activeDaemonConv = null;
-    chatConversation.forget(); // another saved chat must not be billed to this conversation
+    chatConversation.reset(s.entries.length > 0); // another saved chat must not be billed to this conversation
     scroll.replaceChildren();
     for (const e of s.entries) {
       if (e.role === "user") scroll.append(el("div", "msg-user", e.text));
       else if (e.role === "assistant") renderPlainAnswer(scroll, e.text, t);
       else renderErrorCard(scroll, e.text); // kayıtlı geçmiş: isteği artık bu oturumun işi değil, yeniden dene yok
     }
+    syncChatTotal();
     refreshSessionList();
     syncCrumb();
     scrollToEnd();
@@ -2930,7 +2935,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     computerPane?.discardPreview();
     activeSession = null; // created lazily on first send, so empty chats don't pile up
     activeDaemonConv = null; // likewise created by the daemon on first send
-    chatConversation.forget(); // a new chat is a new conversation; the old one stays open server-side until closed
+    chatConversation.reset(); // a new chat is a new conversation; the old one stays open server-side until closed
     scroll.replaceChildren();
     inspectorBody.replaceChildren(el("div", "inspector-empty", t("inspector.empty")));
     refreshSessionList();
@@ -3067,7 +3072,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       removeThinking(thinking);
       if (result.text) showCard(result.text);
       renderSourceInspector(inspectorBody, t("chat.daemonSource", { provider: choice.provider }), choice.model, t);
-      inspectorBody.append(el("div", "company-sub", chatUsage(getLocale(), result.usage)));
+      inspectorBody.append(usageLine(result.usage));
+      syncChatTotal();
       if (result.error) {
         fail(daemonErrorText(result.error));
         await deps.gov.settle("local.dispatch", "error", detail);
@@ -3197,6 +3203,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       scroll.append(el("div", "msg-user", text));
       if (sentFiles.length) scroll.append(renderSentChips(sentFiles, t, getLocale()));
     }
+    const chatTurn = chatConversation.begin();
+    syncChatTotal();
     scrollToEnd();
 
     try {
@@ -3231,6 +3239,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         // Flag OFF: no id, the request is exactly what it always was. A failed open sends the plain body too.
         const conversationId = isChatConversationsEnabled() ? await chatConversation.ensure() : null;
         if (!ownsRun()) return;
+        chatTurn.id = conversationId;
         let raw;
         working();
         try {
@@ -3242,8 +3251,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           if (refusal) throw new Error(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
           if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404 || e.status === 400)) {
-            chatConversation.forget();
-            for (const row of scroll.querySelectorAll(".conv-row")) row.remove(); // its close could only fail from now on
+            chatConversation.drop(conversationId); // its close could only fail from now on
           }
           throw e;
         }
@@ -3253,8 +3261,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         showAnswerMotion(view.answer);
         renderCascadeAnswer(scroll, view, t);
         if (view.answer) renderStatusCard(scroll, t, view.totalCostUsd ? `${view.provider} · ${view.model}` : "", seeDetails);
-        if (chatConversation.id()) renderConversationControl(scroll, t, chatConversation, () => dispatching);
-        renderCascadeInspector(inspectorBody, view, t, !scroll.querySelector(".conv-row"));
+        chatTurn.answered = true;
+        renderCascadeInspector(inspectorBody, view, t);
+        syncChatTotal();
         recordRun("assistant", view.answer);
         await deps.gov.settle("server.dispatch", "success", {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
@@ -3463,7 +3472,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           : resultMotion === "error" ? view.error || t("chat.empty") : t("app.tagline"));
         renderCompareAnswer(scroll, view, t);
         if (view.hasResult && view.status === "COMPLETED") renderStatusCard(scroll, t, "", seeDetails);
-        renderCompareInspector(inspectorBody, view, t, !scroll.querySelector(".conv-row"));
+        renderCompareInspector(inspectorBody, view, t);
+        syncChatTotal();
         const succeeded = resultMotion === "success";
         recordRun(succeeded ? "assistant" : "error", succeeded
           ? view.finalAnswer || view.synthesis
@@ -3490,6 +3500,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         clearCompareOperation();
         dispatching = false;
         sendBtn.disabled = false;
+        syncChatTotal();
         scrollToEnd();
         voiceChat?.laneFree(); // a sentence heard while this reply ran goes out now
       }
@@ -3765,27 +3776,42 @@ function renderErrorCard(scroll: HTMLElement, message: string, onRetry?: () => b
 }
 
 /** Tek durum kartı: sohbette yalnız bu; ayrıntı sağ panelde (ilke 4). */
-/** EK1-04 c: one control row under the newest cloud answer; shows the server total or "unknown", never zero. */
-function renderConversationControl(scroll: HTMLElement, t: Translator, conv: ReturnType<typeof createChatConversation>, isBusy: () => boolean): void {
-  for (const old of scroll.querySelectorAll(".conv-row")) old.remove();
-  const row = el("div", "conv-row");
-  const btn = el("button", "st-btn", t("chat.convClose")) as HTMLButtonElement;
-  btn.type = "button";
-  const out = el("span", "st-text");
-  out.setAttribute("role", "status");
-  btn.addEventListener("click", () => {
-    if (btn.disabled || isBusy()) return;
-    btn.disabled = true;
-    void conv.closeAndTotal().then(total => {
-      const d = conversationDisplay(total);
-      // The count has its own plural string; the total line takes it as text.
-      out.textContent = t(d.key, d.vars && { usd: d.vars.usd, calls: t("chat.convCalls", { calls: d.vars.calls }) });
-      if (total === "failed") btn.disabled = false; // retryable; any other answer closed it
-      else btn.remove();
+/**
+ * EK1-04 c: the one row about the chat total, under the newest answer: the button, then the server's total or "unknown",
+ * never zero, and a sentence when it leaves out something that stands above. The panel says "unknown" only without this row.
+ */
+function renderConversationControl(scroll: HTMLElement, inspector: HTMLElement, t: Translator, conv: ReturnType<typeof createChatConversation>, isBusy: () => boolean, move = true): void {
+  const state = conv.row();
+  let row = scroll.querySelector<HTMLElement>(".conv-row");
+  for (const line of inspector.querySelectorAll<HTMLElement>(".chat-unknown")) line.hidden = state !== null;
+  if (!state) { row?.remove(); return; }
+  if (!row) {
+    row = el("div", "conv-row");
+    const btn = el("button", "st-btn conv-close", t("chat.convClose")) as HTMLButtonElement;
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      if (btn.disabled || isBusy()) return;
+      const done = conv.closeAndTotal();
+      btn.disabled = true;
+      void done.then(() => renderConversationControl(scroll, inspector, t, conv, isBusy, false)); // a question may be on its way below
     });
-  });
-  row.append(btn, out);
-  scroll.append(row);
+    // The status line stands there before its text, so a screen reader says it.
+    const out = el("span", "st-text conv-total");
+    out.setAttribute("role", "status");
+    row.append(btn, out);
+  }
+  const btn = row.querySelector<HTMLButtonElement>(".conv-close")!, out = row.querySelector<HTMLElement>(".conv-total")!;
+  btn.hidden = state.kind === "closed";
+  btn.disabled = state.kind === "closed" || state.closing;
+  let said = "";
+  if (state.kind === "closed" || state.failed) {
+    const d = conversationDisplay(state.kind === "closed" ? state.total : "failed");
+    // The count has its own plural string; the total line takes it as text.
+    said = t(d.key, d.vars && { usd: d.vars.usd, calls: t("chat.convCalls", { calls: d.vars.calls }) });
+    if (state.kind === "closed" && state.partial && state.total.kind === "total") said += "\n" + t("chat.convPartial");
+  }
+  if (out.textContent !== said) out.textContent = said;
+  if (move && scroll.lastElementChild !== row) scroll.append(row);
 }
 
 function renderStatusCard(scroll: HTMLElement, t: Translator, detail: string, see: { target(): "changes" | "detail"; label(target: "changes" | "detail"): string; open(target: "changes" | "detail"): void }): void {
@@ -4639,7 +4665,16 @@ function kv(k: string, v: string, escalated = false): HTMLElement {
 
 /** `noTotal`: say that the total of the chat is not known. With chat conversations on, the chat itself gives the total,
  *  and a line beside it that knows none would contradict it. */
-function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator, noTotal = true): void {
+/** What is known of the usage. `.chat-unknown` is hidden while the row under the answer speaks of the total (renderConversationControl). */
+function usageLine(usage?: { inputTokens: number; outputTokens: number }): HTMLElement {
+  const { last, total } = chatUsageParts(getLocale(), usage);
+  if (!last) return el("div", "company-sub chat-unknown", total);
+  const line = el("div", "company-sub");
+  line.append(el("span", undefined, last), el("span", "chat-unknown", " · " + total));
+  return line;
+}
+
+function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator): void {
   body.innerHTML = "";
   body.append(
     kv(t("inspector.provider"), v.provider || "—"),
@@ -4648,7 +4683,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
     kv(t("inspector.confidence"), formatNumber(v.confidence, { maximumFractionDigits: 2 })),
     kv(t("inspector.escalated"), v.escalated === null ? t("common.unknown") : t(v.escalated ? "common.yes" : "common.no"), v.escalated === true),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
-    ...(noTotal ? [el("div", "company-sub", chatUsage(getLocale()))] : []),
+    usageLine(),
     kv(t("inspector.stoppedReason"), v.stoppedReason || "—"),
   );
   if (v.attempts.length) {
@@ -4663,7 +4698,7 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
   }
 }
 
-function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator, noTotal = true): void {
+function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator): void {
   body.innerHTML = "";
   if (!v.hasResult) {
     body.append(el("div", "inspector-empty", v.error || v.status));
@@ -4673,7 +4708,7 @@ function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator
     kv(t("chat.perModel"), formatNumber(v.perModel.length)),
     kv(t("chat.failed"), formatNumber(v.failed.length), v.failed.length > 0),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
-    ...(noTotal ? [el("div", "company-sub", chatUsage(getLocale()))] : []),
+    usageLine(),
     kv(t("chat.synthesis"), v.status !== "COMPLETED" ? v.status : t(v.synthesisParsed ? "chat.parsed" : "chat.raw"), v.status !== "COMPLETED" || !v.synthesisParsed),
   );
 }
