@@ -194,13 +194,15 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   async function refresh(): Promise<void> {
     if (!decider || !notifier) return;
     if (disposed) return;
-    let pending: PlatformApproval[] = [];
+    let pending: PlatformApproval[] = [], more = false;
     let buckets;
     const asked = Date.now();
     if (asked - placesAsked >= PLACE_MS) dropPlaces(); // the timer can have slept with the computer
     try {
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
-      pending = (await listApprovals(cfg, { limit: 50 }, { save, signal })).items;
+      const page = await listApprovals(cfg, { limit: 50 }, { save, signal });
+      pending = page.items;
+      more = !!page.nextCursor;
       buckets = await loadBuckets(cfg, { save, signal });
     } catch { if (!disposed) msg.textContent = t("inbox.offline"); return; }
     if (disposed) return;
@@ -227,7 +229,9 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     for (const b of INBOX_BUCKETS) {
       const sec = document.createElement("section");
       const h = document.createElement("h3");
-      h.textContent = `${t(`inbox.bucket.${b}`)} (${buckets[b].length})`;
+      // A question counts, and a job that waits only when its question is not here already.
+      const count = b === "needs_approval" ? pending.length + buckets[b].filter(r => !pending.some(p => p.runId === r.id)).length : buckets[b].length;
+      h.textContent = `${t(`inbox.bucket.${b}`)} (${count}${b === "needs_approval" && more ? "+" : ""})`;
       sec.append(h);
       for (const r of buckets[b]) {
         const row = document.createElement("div");
@@ -335,7 +339,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(o.reason === "look" ? o.say : o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
               if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();
-              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "notWaiting" || o.reason === "rulesUnread");
+              const again = !o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded" || o.reason === "offline" || o.reason === "error" || o.reason === "notWaiting" || o.reason === "rulesUnread" || o.reason === "seat");
               if (again) {
                 btn.disabled = false;
                 if (keyboard && !kept()) decisions.get(JSON.stringify([card, d]))?.focus(); // perhaps drawn again meanwhile

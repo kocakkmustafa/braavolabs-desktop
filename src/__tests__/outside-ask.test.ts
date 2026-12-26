@@ -28,13 +28,14 @@ class El {
 const res = (status: number, body: unknown) => ({ status, ok: status < 300, statusText: String(status), headers: { get: () => null }, json: async () => body });
 const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
 
-async function inbox(approvals: unknown[], o: { t?: typeof en; runs?: unknown[]; refuse?: string; code?: string } = {}) {
+async function inbox(approvals: unknown[], o: { t?: typeof en; runs?: unknown[]; refuse?: string; code?: string; status?: number; next?: string } = {}) {
   const t = o.t ?? en, host = new El("div"), posts: Array<{ url: string; body: unknown }> = [], notices: string[] = [];
   vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
   vi.stubGlobal("Notification", class { static permission = "granted"; constructor(title: string, n: { body: string }) { notices.push(`${title}\n${n.body}`); } });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
     if (url.endsWith("/open")) return res(404, { error: "Not found" }); // an older platform
-    if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return o.refuse ? res(409, { error: o.refuse, ...(o.code ? { code: o.code } : {}) }) : res(200, {}); }
+    if (init.method === "POST") { posts.push({ url, body: JSON.parse(init.body) }); return o.refuse ? res(o.status ?? 409, { error: o.refuse, ...(o.code ? { code: o.code } : {}) }) : res(200, {}); }
+    if (o.next && !url.includes("/runs")) return { ...res(200, approvals), headers: { get: () => o.next } };
     return res(200, url.includes("/runs") ? { runs: url.includes("bucket=needs_approval") ? o.runs ?? [] : [], nextCursor: null } : approvals);
   }));
   mountInbox(host as any, cfg(), t).open();
@@ -73,6 +74,29 @@ describe("the card of an outside ask", () => {
       const t = makeT(locale), done = await inbox([], { t, runs: [{ id: "r1", status: "SUCCEEDED", pipeline: { name: "Outside asks: Orders" } }] });
       expect(done.texts()).toContain(`${t("inbox.outside.title")}: ⁨Orders⁩`);
     }
+  });
+  it("the number beside 'Needs approval' counts the open questions, each once", async () => {
+    const waits = (id: string) => ({ id, status: "WAITING_APPROVAL", pipeline: { name: id } });
+    const count = async (approvals: unknown[], o: { runs?: unknown[]; next?: string } = {}) =>
+      (await inbox(approvals, o)).texts().find(x => x.startsWith(en("inbox.bucket.needs_approval")))!.replace(en("inbox.bucket.needs_approval"), "").trim();
+    expect(await count([])).toBe("(0)");
+    expect(await count([ask(), ask({ id: "ask2" })])).toBe("(2)");
+    expect(await count([ask()], { runs: [waits("r1")] })).toBe("(1)"); // the same question
+    expect(await count([ask()], { runs: [waits("r1"), waits("r2")] })).toBe("(2)");
+    expect(await count([], { runs: [waits("r1")] })).toBe("(1)");
+    expect(await count([ask()], { next: "c" })).toBe("(1+)"); // there are more than were read
+  });
+  it.each(LOCALES)("%s: without a seat the card stays open and says who can help", async locale => {
+    const t = makeT(locale), ui = await inbox([ask()], { t, refuse: "No seat", code: "SEAT_REQUIRED", status: 403 });
+    await ui.press("inbox.approve");
+    expect(ui.posts).toHaveLength(1);
+    expect(ui.texts()).toContain(t("inbox.seat"));
+    if (locale !== "en") expect(t("inbox.seat")).not.toBe(en("inbox.seat"));
+    expect(ui.button("inbox.approve")!.disabled).toBe(false);
+    expect(ui.button("inbox.reject")).toBeDefined();
+    const other = await inbox([ask()], { t, refuse: "No", code: "OTHER", status: 403 });
+    await other.press("inbox.approve");
+    expect(other.texts()).toContain(t("inbox.error"));
   });
   it("what stands beside a finished job is said in every language, too", () => {
     for (const locale of LOCALES) if (locale !== "en") for (const key of ["inbox.evidence", "inbox.unverified", "inbox.unchecked"]) expect(makeT(locale)(key), `${locale} ${key}`).not.toBe(en(key));
