@@ -2197,6 +2197,7 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .msg-user, .msg-final, .model-answer, .chip-list .chip, .st-text, .company-error { unicode-bidi: plaintext; text-align: start; }
 .st-text { color: var(--text-2); min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .conv-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-block: var(--space-2); }
+.conv-total { white-space: pre-line; }
 .st-actions { display: flex; gap: var(--space-2); margin-inline-start: auto; flex-wrap: wrap; }
 .st-btn {
   height: var(--h-ctl);

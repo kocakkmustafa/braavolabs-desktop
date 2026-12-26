@@ -108,6 +108,19 @@ describe("client calls", () => {
   });
 });
 
+describe("asked again", () => {
+  it("only a question without an answer goes when it is repeated in the same conversation", async () => {
+    const c = createChatConversation({ open: async () => ({ id: ID }), close: async id => ({ id, closed: true }), usage: async () => matched() });
+    const first = c.begin(); first.id = await c.ensure(); first.answered = true;
+    c.begin(first);
+    expect(c.row()).toEqual({ kind: "open", closing: false, failed: false }); // the answer still stands there
+    const failed = c.begin(); failed.id = await c.ensure();
+    const again = c.begin(failed); again.id = await c.ensure(); again.answered = true;
+    await c.closeAndTotal();
+    expect(c.row()).toMatchObject({ kind: "closed", partial: true }); // the repeat above that never went out
+  });
+});
+
 describe("close in flight", () => {
   it("a send during a close goes out without an id", async () => {
     let release!: () => void;

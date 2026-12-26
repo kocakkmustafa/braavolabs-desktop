@@ -77,31 +77,78 @@ export interface ConversationApi {
   usage(id: string): Promise<unknown>;
 }
 
-/** One open conversation at a time, in memory only. */
+/** One question on the screen: the conversation its call went out with, if any, and whether an answer to it came. */
+export interface ChatTurn { id: string | null; answered: boolean }
+
+/** What the row under the newest answer says; null: there is no row. */
+export type ConversationRow =
+  | { kind: "open"; closing: boolean; failed: boolean }
+  | { kind: "closed"; total: ConversationTotal; partial: boolean };
+
+/** One open conversation at a time, in memory only, and the questions that stand on the screen beside it. */
 export function createChatConversation(api: ConversationApi) {
   let current: string | null = null;
-  let closing = false;
+  let opening: Promise<string | null> | null = null;
+  let closing: object | null = null;
+  let failed = false;
+  let result: { id: string; total: ConversationTotal } | null = null;
+  let turns: ChatTurn[] = [];
   return {
     id: () => current,
+    /**
+     * A question now stands on the screen. Until its call carries a conversation id, no total holds it. `again`: the question
+     * it repeats; it goes when its call belongs to the conversation that is still open, whose total holds whatever it cost.
+     */
+    begin(again?: ChatTurn): ChatTurn {
+      failed = false; // what was said about an earlier close is over
+      if (again && !again.answered && again.id !== null && again.id === current) turns = turns.filter(turn => turn !== again);
+      const turn: ChatTurn = { id: null, answered: false };
+      turns.push(turn);
+      return turn;
+    },
     /** The id to attach, opening one on the first chat call. Best effort: null sends the plain legacy body. */
     async ensure(): Promise<string | null> {
       if (closing) return null; // a close is in flight: this call goes out without an id rather than onto a closing conversation
       if (current) return current;
-      const id = await api.open().then(parseConversationId, () => null);
-      if (id) current = id;
+      const mine = opening ??= api.open().then(parseConversationId, () => null);
+      const id = await mine;
+      if (opening !== mine) return id; // another chat is on the screen, or this one was already taken
+      opening = null;
+      current = id;
       return id;
     },
-    forget(): void { current = null; },
+    /** The server refuses this conversation: it cannot be used or closed any more. */
+    drop(id: string): void { if (current === id) { current = null; failed = false; } },
+    /** Another chat is on the screen. `older`: it already shows messages, which no total from here on holds. */
+    reset(older = false): void {
+      current = null; opening = null; closing = null; failed = false; result = null;
+      turns = older ? [{ id: null, answered: true }] : [];
+    },
+    /** The one place that decides what is said about the total, and whether it holds every question on the screen. */
+    row(): ConversationRow | null {
+      if (current && (closing || turns.some(turn => turn.id === current && turn.answered))) return { kind: "open", closing: closing !== null, failed };
+      const shown = result;
+      return shown && { kind: "closed", total: shown.total, partial: turns.some(turn => turn.id !== shown.id || !turn.answered) };
+    },
     /** Close, then read the usage. "failed" only when the close itself failed (retryable). */
     async closeAndTotal(): Promise<ConversationTotal | "failed"> {
       const id = current;
-      if (!id) return "failed";
-      let closed = false;
-      closing = true;
-      try { closed = parseConversationClosed(await api.close(id), id); } catch { closed = false; } finally { closing = false; }
-      if (!closed) return "failed";
-      if (current === id) current = null; // a newer conversation is not ours to drop
-      return api.usage(id).then(raw => parseConversationUsage(raw, id), (): ConversationTotal => ({ kind: "unknown", reason: "unreadable" }));
+      if (!id || closing) return "failed";
+      const mine = closing = {}; // until the total is read, or another chat is on the screen
+      failed = false;
+      const outcome = await (async (): Promise<ConversationTotal | "failed"> => {
+        try { if (!parseConversationClosed(await api.close(id), id)) return "failed"; }
+        catch (e) {
+          // The server has no such conversation: trying again could only fail.
+          return (e as { status?: unknown } | null)?.status === 404 ? { kind: "unknown", reason: "unreadable" } : "failed";
+        }
+        return api.usage(id).then(raw => parseConversationUsage(raw, id), (): ConversationTotal => ({ kind: "unknown", reason: "unreadable" }));
+      })();
+      if (closing !== mine) return outcome;
+      closing = null;
+      if (outcome === "failed") failed = true;
+      else { current = null; result = { id, total: outcome }; }
+      return outcome;
     },
   };
 }

@@ -73,10 +73,16 @@ export function sessionLines(view: ReturnType<typeof sessionUsage>, locale: stri
   })];
 }
 
-export function chatUsage(locale: string, usage?: { inputTokens: number; outputTokens: number }) {
+/** `last`: the figures of the newest request, when it has any. `total`: the total of the chat is not known. */
+export function chatUsageParts(locale: string, usage?: { inputTokens: number; outputTokens: number }): { last: string; total: string } {
   const say = makeT(normalizeLocale(locale) ?? "en");
   const total = say("usage.chatUnknown");
   if (!usage || !count(usage.inputTokens) || !count(usage.outputTokens) ||
-      !count(usage.inputTokens + usage.outputTokens) || !(usage.inputTokens + usage.outputTokens)) return total;
-  return say("usage.lastRequest", { input: String(usage.inputTokens || "?"), output: String(usage.outputTokens || "?") }) + " · " + total;
+      !count(usage.inputTokens + usage.outputTokens) || !(usage.inputTokens + usage.outputTokens)) return { last: "", total };
+  return { last: say("usage.lastRequest", { input: String(usage.inputTokens || "?"), output: String(usage.outputTokens || "?") }), total };
+}
+
+export function chatUsage(locale: string, usage?: { inputTokens: number; outputTokens: number }) {
+  const { last, total } = chatUsageParts(locale, usage);
+  return last ? last + " · " + total : total;
 }
