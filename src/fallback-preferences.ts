@@ -44,14 +44,15 @@ export async function preferences(opts: Pick<RequestOpts, "cfg" | "save" | "fetc
   return after;
 }
 
-import { getLocale } from "./i18n";
+import { getLocale, makeT } from "./i18n";
 
 export function fallbackPanel(opts: Pick<RequestOpts, "cfg" | "save">, current: () => boolean) {
-  const tr = getLocale() === "tr";
+  const translate = makeT(getLocale());
+  const t = (key: string, vars?: Record<string, string>) => translate(`keys.backup.${key}`, vars);
   const panel = document.createElement("section");
   const refresh = document.createElement("button");
   refresh.type = "button";
-  refresh.textContent = tr ? "Sunucu yedeklerini göster" : "Show server backups";
+  refresh.textContent = t("show");
   const list = document.createElement("div");
   const status = document.createElement("p");
   status.setAttribute("role", "status");
@@ -64,37 +65,34 @@ export function fallbackPanel(opts: Pick<RequestOpts, "cfg" | "save">, current: 
     try {
       const rows = await preferences(opts, edit);
       if (!current()) return;
-      status.textContent = rows.length
-        ? (tr ? "Kota bittiğinde küçük sıra önce denenir. Boş bırakarak kapatın. Yedekler ücretli olabilir."
-              : "On exhaustion, lower ranks run first. Clear to disable. Backups may incur charges.")
-        : (tr ? "Sunucuda sağlayıcı yok." : "No server providers.");
+      status.textContent = t(rows.length ? "hint" : "none");
       for (const row of rows) {
         const line = document.createElement("p");
         list.append(line);
         line.textContent = row.provider + " · ";
         if (row.isDefault) {
-          line.append(tr ? "Varsayılan" : "Default");
+          line.append(t("default"));
           continue;
         }
         const input = document.createElement("input");
         input.type = "text";
         input.inputMode = "numeric";
         input.size = 8;
-        input.placeholder = tr ? "Kapalı" : "Off";
+        input.placeholder = t("off");
         input.value = row.fallbackOrder?.toString() ?? "";
-        input.setAttribute("aria-label", row.provider + (tr ? " yedek sırası" : " backup rank"));
+        input.setAttribute("aria-label", t("rank", { provider: row.provider }));
         const save = document.createElement("button");
         save.type = "button";
-        save.textContent = tr ? "Kaydet" : "Save";
+        save.textContent = t("save");
         save.onclick = () => {
           try { void load(parseRank(row.provider, input.value || "off")); }
-          catch { status.textContent = tr ? "Pozitif tam sayı girin." : "Enter a positive integer."; }
+          catch { status.textContent = t("invalid"); }
         };
         line.append(input, save);
       }
-      if (edit) status.prepend(tr ? "Kaydedildi. " : "Saved. ");
+      if (edit) status.prepend(t("saved") + " ");
     } catch {
-      if (current()) status.textContent = tr ? "Ayar doğrulanamadı. Yenileyin." : "Could not verify settings. Reload.";
+      if (current()) status.textContent = t("failed");
     } finally { refresh.disabled = false; }
   }
   refresh.onclick = () => void load();

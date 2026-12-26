@@ -73,8 +73,14 @@ export function externalControl(a: PlatformApproval): { action: string; platform
   const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
   const name = PLATFORMS.get(platform ?? "");
   if (!rest || !name || !CONTROLS.has(action!)) return null;
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation (".+")$/s.exec(rest)?.[1];
+  const label = /^automation (".+")$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? (label && label + idsOf(a));
   return target ? { action: action!, platform: name, target } : null;
+}
+/** The ids behind a name that somebody gave: two connections can have the same name. */
+function idsOf(a: PlatformApproval): string {
+  const s = isObj(a.details) ? a.details.dataTransferStructured : null;
+  return isObj(s) && s.kind === "external_control" ? [s.connectionId, s.targetId].filter(id => typeof id === "string" && id).map(id => ` · ${id}`).join("") : "";
 }
 /** The first line of such a control, in words. */
 export function controlQuestion(a: PlatformApproval, t: Say): string | null {

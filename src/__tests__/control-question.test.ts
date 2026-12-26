@@ -19,6 +19,8 @@ describe("the approval of a control", () => {
     expect(readingLines(row(), t, String)).toContain(`${t("inbox.target")}: conn-1 · wf-7`);
     expect(externalControl(row({ description: "TRIGGER N8N webhook abc" }))?.target).toBe("abc");
     expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"');
+    const ids = (connectionId: unknown) => externalControl(row({ description: 'PAUSE MAKE automation "A"', details: { dataTransferStructured: { kind: "external_control", connectionId, targetId: "9" } } }))?.target;
+    expect([ids("c1"), ids("c2"), ids(7)]).toEqual(['"A" · c1 · 9', '"A" · c2 · 9', '"A" · 9']); // two connections can have the same name
   });
   it("the notice of the system stands alone: it names the target too", () => {
     expect(controlNotice(row(), t)).toBe("Pause this automation? · n8n · conn-1 · wf-7");
