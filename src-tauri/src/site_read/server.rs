@@ -110,8 +110,10 @@ struct Asked {
     action_hash: String,
     /// The end of the question, or of its last opening when it waits.
     expires_at: u64,
-    /// Waits until the person answers: the platform's word for what the last dialog stood for.
+    /// Waits until the person answers: the platform's word for what the last opening stood for.
     waits: Option<String>,
+    /// It changed, and no dialog that says so was answered yet.
+    untold: bool,
     /// A dialog about it was open before.
     seen: bool,
     state: State,
@@ -250,7 +252,7 @@ impl Asks {
         }
         all.insert(a.decision_id, Asked {
             question, tenant_id: server.tenant_id().into(), user_id: server.user_id().into(),
-            action_hash: a.action_hash, expires_at: a.expires_at, waits: a.shown.filter(|_| a.waits), seen: false, state: State::Asked,
+            action_hash: a.action_hash, expires_at: a.expires_at, waits: a.shown.filter(|_| a.waits), untold: false, seen: false, state: State::Asked,
         });
         Ok(reply)
     }
@@ -312,10 +314,16 @@ impl Asks {
                     return Err("bad answer");
                 }
                 (q.action_hash, q.expires_at) = (action_hash, expires_at);
-                let same = q.waits.replace(shown.clone()) == Some(shown);
-                Ok(if same { Again::Same(q.as_open()) } else { Again::Changed(q.as_open()) })
+                // Said until a dialog with it was answered: one that closed by itself, or never came, told nobody.
+                q.untold |= q.waits.replace(shown.clone()) != Some(shown);
+                Ok(if q.untold { Again::Changed(q.as_open()) } else { Again::Same(q.as_open()) })
             }
         }
+    }
+
+    /// Whether this question waits until the person answers.
+    pub(super) fn waits(&self, decision_id: &str) -> bool {
+        self.all().get(decision_id).is_some_and(Asked::stays)
     }
 
     fn unexpired(&self, decision_id: &str, now: u64) -> bool {
@@ -348,6 +356,11 @@ impl Asks {
             match show(open, changed).await {
                 None => return Ok(Word::Later),
                 Some(false) => return Ok(Word::No),
+                Some(true) if changed => {
+                    if let Some(q) = self.all().get_mut(decision_id) {
+                        q.untold = false;
+                    }
+                }
                 Some(true) => {}
             }
             // The dialog may have been open for days: the yes counts only when it still stands for the same.

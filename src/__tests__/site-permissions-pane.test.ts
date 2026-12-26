@@ -239,6 +239,18 @@ describe("site permissions pane (BIL-03)", () => {
       expect(r.text()).toContain(t("sites.granted", { origin: SITE }));
     });
 
+    it("here: a no that did not arrive is said, and it can be answered again", async () => {
+      const answers = [async () => { throw new Error("the server did not take the decision"); }, async () => false];
+      const r = await rigged({ decide: vi.fn(() => answers.shift()!()) });
+      await r.press(t("sites.askHere"));
+      expect(r.text()).toContain(t("sites.failed"));
+      expect(r.text()).toContain(t("sites.waitsHere"));
+      expect(off(r, t("sites.answer"))).toBe(false);
+      await r.press(t("sites.answer"));
+      await r.answer(false);
+      expect(r.text()).toContain(t("sites.refused"));
+    });
+
     it("says a refusal and an end that nobody chose in different words", async () => {
       for (const [got, says] of [[false, "sites.refused"], ["over", "sites.over"]] as const) {
         const r = await rigged();

@@ -546,10 +546,15 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
         (false, _) => "decision-not-taken",
     };
     let _ = ledger(&app, &gov, "site.permission", outcome, &summary(&decision_id, None, Some(&open.origin)));
-    if yes && !done {
+    if lost(done, yes, asks.waits(&decision_id)) {
         return Err("the server did not take the decision".into());
     }
     Ok(json!(yes))
+}
+
+/// The person has to hear that their answer did not arrive. A no to a question that waits counts too: it is still open.
+fn lost(done: bool, yes: bool, waits: bool) -> bool {
+    !done && (yes || waits)
 }
 
 /// The dialog text. The site is JSON-quoted like every effective value.

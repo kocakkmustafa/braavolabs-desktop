@@ -31,7 +31,7 @@ without it) and the build variable `BRAAVO_SITE_READ=1` for the native commands 
 - **A question that waits** (platform switch `APPROVALS_WAIT`, off): it has no deadline. It stands in a row of its own
   with Cancel, and on this computer with Answer; the rest of the pane stays usable, except asking, Refresh and the
   choice of the task. `claim` asks every 2 seconds for a minute, then every 10; the phone can open the question only
-  while this computer asked within the last minute. Cancel, Stop, sign-out and the end of the app take it back
+  while this computer asked within the last minute. Cancel, Stop, sign-out, another language (the window loads anew) and the end of the app take it back
   (`withdraw`); its id is noted on this computer until then, so the next start takes back what was left.
   "Over" means that nobody refused it: its task ended, or the minutes of a yes ran out unused.
 - **Questions and claims go through the native process**, which adds the bound phone and the pairing handle

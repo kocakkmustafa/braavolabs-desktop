@@ -315,6 +315,31 @@ fn a_dialog_that_closed_by_itself_decides_nothing_when_the_question_waits() {
 }
 
 #[test]
+fn a_change_is_said_until_a_dialog_with_it_was_answered() {
+    run(async {
+        let (s, seen) = (Script::default(), Mutex::default());
+        let asks = waiting(&s).await;
+        s.say("/open", 200, opened("s2", NOW)).say("/open", 200, opened("s2", NOW)).say("/open", 200, opened("s2", NOW));
+        // Yes to what it was; the dialog that says it changed closes by itself.
+        assert_eq!(put(&s, &asks, NOW, &[Some(true), None], &seen).await, Ok(Word::Later));
+        // The next try says it again, and its yes counts.
+        assert!(matches!(put(&s, &asks, NOW, &[Some(true)], &seen).await, Ok(Word::Yes(_))));
+        assert_eq!(*seen.lock().unwrap(), [false, true, true]);
+    });
+}
+
+#[test]
+fn an_answer_that_did_not_arrive_is_told() {
+    run(async {
+        let asks = waiting(&Script::default()).await;
+        assert!(asks.waits("d1") && !asks.waits("d2"));
+        assert!(lost(false, false, true) && lost(false, true, true) && lost(false, true, false));
+        // A question with an end is over either way: as before.
+        assert!(!lost(false, false, false) && !lost(true, false, true) && !lost(true, true, true));
+    });
+}
+
+#[test]
 fn without_a_fresh_opening_a_yes_signs_nothing() {
     run(async {
         for (status, body, want) in [
