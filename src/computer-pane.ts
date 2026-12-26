@@ -8,7 +8,7 @@ import { createHandoff, type Supervisor, type Ticket, type Target } from "./comp
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
+import { computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { looksOn } from "./computer-look";
@@ -636,6 +636,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         const why = message(e);
         // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
         if (current()) say(why === "preview changed" ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
+          : why === MENU_OPEN ? t("computer.work.menuOpen", { app: selected.app.name ?? selected.app.bundleId })
           : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId }) : why, true);
       }
       finally {

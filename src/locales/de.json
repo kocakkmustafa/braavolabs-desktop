@@ -1194,6 +1194,7 @@
   "computer.work.pictureShown": "Das Telefon hat das Bild dieses Fensters.",
   "computer.work.phonePicture": "Das Telefon hatte das Bild dieses Fensters nicht, daher wurde nichts angeklickt. Frage erneut an und öffne die Frage auf dem Telefon.",
   "computer.work.notBehind": "Dieser Schritt ist im Hintergrund nicht möglich. Schalte „Im Hintergrund arbeiten“ aus und frage erneut an. Auf diesem Mac wurde nichts getan.",
+  "computer.work.menuOpen": "In {app} ist ein Menü geöffnet. Auf diesem Mac wurde nichts getan. Schließe das Menü und starte den Schritt erneut.",
   "computer.work.inFront": "App nach vorn holen und starten",
   "computer.work.tookFocus": "{app} ist von selbst nach vorn gekommen, daher wurde die Arbeit im Hintergrund beendet. Starte eine neue Sitzung, um fortzufahren. Auf diesem Mac wurde nichts getan.",
   "computer.work.noLine": "Der Schritt konnte nicht ins Prüfprotokoll geschrieben werden und wurde daher nicht ausgeführt. Prüfe den freien Speicherplatz auf diesem Mac.",

@@ -1219,6 +1219,7 @@
   "computer.work.pictureShown": "Telefon ma obraz tego okna.",
   "computer.work.phonePicture": "Telefon nie miał obrazu tego okna, więc niczego nie kliknięto. Poproś ponownie i otwórz pytanie na telefonie.",
   "computer.work.notBehind": "Tego kroku nie można wykonać w tle. Wyłącz „Pracuj w tle” i poproś ponownie. Na tym Macu nic nie zrobiono.",
+  "computer.work.menuOpen": "W aplikacji {app} jest otwarte menu. Na tym Macu nic nie zrobiono. Zamknij menu i uruchom krok ponownie.",
   "computer.work.inFront": "Przenieś aplikację na wierzch i uruchom",
   "computer.work.tookFocus": "Aplikacja {app} sama przeszła na wierzch, więc praca w tle została zatrzymana. Rozpocznij nową sesję, aby kontynuować. Na tym Macu nic nie zrobiono.",
   "computer.work.noLine": "Nie udało się zapisać kroku w dzienniku audytu, więc go nie wykonano. Sprawdź wolne miejsce na tym Macu.",

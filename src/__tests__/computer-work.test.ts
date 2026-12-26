@@ -254,6 +254,30 @@ describe("what is read before a text, keys or a scroll", () => {
     f.press("start");
     await f.says("moved");
   });
+  // A turn that ends here does not wait for native, whose answer comes a moment later.
+  it("takes back that nobody knows when native then says that it sent nothing, but not over anything newer", async () => {
+    let late: StepProgress["nothingSent"];
+    const f = screen({ start: (p) => { late = p.nothingSent; return "unconfirmed"; } });
+    await f.listed();
+    f.press("start");
+    await f.says("unknown", { app: "Notes" });
+    late!("stopped");
+    expect(f.status.textContent).toBe(t("computer.work.stopped"));
+    late!("moved");
+    expect(f.status.textContent).toBe(t("computer.work.stopped"));
+    await f.listed();
+    f.press("start");
+    await f.says("unknown", { app: "Notes" });
+    await f.listed(); // a new list
+    late!("stopped");
+    expect(f.status.textContent).toBe("");
+    // The next step ends in the very same words: they are about that one.
+    const first = late!;
+    f.press("start");
+    await f.says("unknown", { app: "Notes" });
+    first("stopped");
+    expect(f.status.textContent).toBe(t("computer.work.unknown", { app: "Notes" }));
+  });
   it("lets a text choose its own direction, and reads keys left to right", () => {
     const box = (over: object) => (draw(over).all() as Drawn[]).find(n => n.className === "cc-exact mono")!.dir;
     expect([box({}), box({ op: "key", value: "cmd+s" })]).toEqual(["auto", "ltr"]);

@@ -30,7 +30,11 @@ pub const NO_LINE: &str = "the step could not be written to the audit log";
 
 /// BIL-07: what macOS or this app does not allow without taking the focus is refused, never done in front instead.
 pub const NOT_BEHIND: &str = "this step cannot be done in the background";
+/// Not for ever: it is over when the menu is closed.
+pub const MENU_OPEN: &str = "a menu of the app is open";
 pub const TOOK_FOCUS: &str = "the app came to the front by itself, so background control stopped for this session";
+/// What the executor says when the step was ended here before its input.
+pub const STOPPED: &str = "stopped";
 
 /// The focused field as the app names it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -121,7 +125,7 @@ impl Place {
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
     let native = native.strip_prefix(PART_SENT).unwrap_or(native);
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, TOOK_FOCUS].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, TOOK_FOCUS, STOPPED].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
         _ if native.starts_with("background control stopped") => Some(TOOK_FOCUS),
@@ -242,7 +246,7 @@ pub(crate) mod tests {
     fn the_person_is_told_why_nothing_was_sent_in_fixed_words_only() {
         assert_eq!(why(&format!("{PART_SENT}{MOVED}")), Some(MOVED));
         for (native, said) in [(MOVED, Some(MOVED)), (NO_WINDOW, Some(NO_WINDOW)), ("target moved", Some(MOVED)), (NO_KEY, Some(NO_KEY)), (INPUT_METHOD, Some(INPUT_METHOD)), ("com.apple.Notes is no longer in front", Some(MOVED)),
-            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
+            ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), (MENU_OPEN, Some(MENU_OPEN)), ("stopped", Some(STOPPED)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
             ("this key combination opens a launcher and is refused in background mode", Some(NOT_BEHIND)), ("background control stopped: the app took focus earlier in this session; start a new session", Some(TOOK_FOCUS)), ("", None)] {
             assert_eq!(why(native), said, "{native}");
         }
