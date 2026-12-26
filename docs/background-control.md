@@ -2,6 +2,8 @@
 
 `ComputerInput.background = true` (default false) makes one computer action run without taking the user's focus. Foreground mode (BIL-02) is unchanged.
 
+The person allows it with the box "Work in the background" in the computer pane. That holds for one control session: a Stop, or any other end of the session, takes it back, and the next session starts with the box off. Taking control by hand and giving it back is the same session and keeps it.
+
 Typing and reading the window work in the background, and through the accessibility interface of the app a click, a scroll and "select all" (`works_behind`, `src-tauri/src/computer_act.rs`). As events sent to a process these three reach the app and need not change anything there, so they are never sent that way.
 
 | Step | How it is done | It counts as done when |

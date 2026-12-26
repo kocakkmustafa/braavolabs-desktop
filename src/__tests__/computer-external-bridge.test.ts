@@ -118,6 +118,7 @@ describe("programs outside the app", () => {
     h.allow();
     await flush();
     expect(s.calls.some(c => c[0] === "computer_dispatch")).toBe(false);
+    expect(s.replies()[0]?.outcome).toMatchObject({ ok: false, code: "denied", reason: "computer control was stopped" });
   });
 
   it("reads the session again before it answers, and ignores what is no request", async () => {

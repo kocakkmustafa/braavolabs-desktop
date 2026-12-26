@@ -86,7 +86,9 @@ computer effect flag is on too. An external action that is not such a step canno
   a full id set refuses instead of evicting.
 - The user's live session (same id) and an app on the user's allow list.
 - One request at a time and 30 a minute for a program, 120 s for the answer (the screen moves on and no other request is taken meanwhile; when the time runs out nothing was done, and the program can ask again). After a refusal, a timeout, a
-  hang-up, a blocked app or a step that was not done that program waits 10 s. A wrong key costs 1 s. At most
+  hang-up, a blocked app or a step that was not done that program waits 10 s, also in a session that starts meanwhile. It gets `busy`, and the reason says how its last request ended:
+  not allowed, never allowed, not answered in time, its connection closed, a step not done or not known, or computer control stopped (the
+  same words for every end of the session). A wrong key costs 1 s. At most
   16 programs on the list, and four with a good key at one time (one more gets `busy`).
 - At most 16 connections that have not shown a good key. One more closes the oldest of them without an
   answer, so nobody keeps the places by only holding connections open.
