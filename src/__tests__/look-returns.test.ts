@@ -1,17 +1,17 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { isolated, ltr, ltrText } from "../bidi";
 import { formatNumber, formatUsd, LOCALES, makeT } from "../i18n";
 import { toCascadeView, toCompareView } from "../render";
-import { chatUsage } from "../sessionUsage";
+import { chatUsage, chatUsageParts } from "../sessionUsage";
 
 // The returns of the looks of 2026-12-24: what a person saw on the page, held in the page's own code and styles.
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const text = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
 const source = ts.createSourceFile("ui.ts", text, ts.ScriptTarget.Latest, true);
-const names = ["kv", "scheduleLine", "renderCascadeInspector", "renderCompareInspector"];
+const names = ["kv", "scheduleLine", "usageLine", "renderCascadeInspector", "renderCompareInspector"];
 class Node {
   children: Node[] = []; dir = ""; innerHTML = "";
   constructor(readonly tag: string, readonly cls = "", readonly text = "") {}
@@ -20,19 +20,50 @@ class Node {
 }
 const code = names.map(n => source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === n)!.getText(source)).join("\n");
 const ui = runInNewContext(`${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText};({${names.join(",")}})`, {
-  el: (tag: string, cls?: string, t?: string) => new Node(tag, cls, t), ltr, chatUsage, getLocale: () => "en", formatNumber, formatUsd,
+  el: (tag: string, cls?: string, t?: string) => new Node(tag, cls, t), ltr, chatUsageParts, getLocale: () => "en", formatNumber, formatUsd,
 }) as Record<string, (...args: any[]) => Node>;
 
-it("EK1-04: the inspector does not call the chat total unknown beside a chat that gives it", () => {
+it("EK1-04: the inspector marks its unknown chat total, so that the row under the answer can take it away", () => {
   const t = makeT("en");
   const unknown = chatUsage("en");
   for (const [draw, view] of [[ui.renderCascadeInspector, toCascadeView({})], [ui.renderCompareInspector, toCompareView({ status: "COMPLETED", findings: { multiModel: {} } })]] as const) {
-    const said = (...rest: unknown[]) => { const body = new Node("div"); draw(body, view, t, ...rest); return body.all().map(n => n.text); };
-    expect(said()).toContain(unknown); // the switch is off: as before
-    expect(said(false)).not.toContain(unknown);
-    expect(said(false).length).toBe(said().length - 1);
+    const body = new Node("div"); draw(body, view, t);
+    const lines = body.all().filter(n => n.text.includes(unknown));
+    expect(lines.map(n => [n.cls, n.text])).toEqual([["company-sub chat-unknown", unknown]]);
   }
-  expect(text.match(/render(Cascade|Compare)Inspector\(inspectorBody, view, t, !scroll\.querySelector\("\.conv-row"\)\)/g)).toHaveLength(2);
+  const daemon = ui.usageLine({ inputTokens: 7, outputTokens: 2 });
+  expect(daemon.all().map(n => n.text).join("")).toBe(chatUsage("en", { inputTokens: 7, outputTokens: 2 })); // read together: as before
+  expect(daemon.children.map(n => n.cls)).toEqual(["", "chat-unknown"]);
+  expect(text.match(/usage\.chatUnknown|chatUsageParts\(/g)).toHaveLength(1); // no other line of the page says it
+});
+
+it("EK1-04: a session total that is taken away after its time is not called unknown", async () => {
+  vi.useFakeTimers();
+  try {
+    let listener = "";
+    const visit = (n: ts.Node) => { if (ts.isCallExpression(n) && n.expression.getText(source) === "lookup.addEventListener") listener = n.arguments[1].getText(source); ts.forEachChild(n, visit); };
+    visit(source);
+    const say = makeT("en"), t = say;
+    const output = { textContent: "", isConnected: true, replaceChildren(...n: { text: string }[]) { this.textContent = n.map(x => x.text).join("|"); } };
+    const apiFetch = vi.fn(async (): Promise<{ status: number; body: unknown }> => ({ status: 200, body: { sessionId: "s_1" } }));
+    const press = runInNewContext(`let clearLocation = () => {}; const surface = "company";(${ts.transpileModule(`(${listener})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.trim().replace(/;$/, "")})`, {
+      anchor: { value: "run_1" }, cfg: {}, deps: {}, captureSession: () => ({ token: "x" }), isCurrentSession: () => true, usageId: () => true, output, t, apiFetch,
+      sessionLines: (view: unknown) => [view && "sessionId" in (view as object) ? "Session total" : say("usage.sessionUnknown")], sessionUsage: (_: string, body: unknown) => body, shownSum: () => null,
+      sessionReceiptExtras: () => [], executorLines: () => [], getLocale: () => "en", document: { hidden: false }, navigator: { onLine: true },
+      el: (_: string, __: string, said: string) => ({ text: said }), AbortController, setInterval, clearInterval, Date,
+    }) as () => Promise<void>;
+    await press();
+    expect(output.textContent).toBe("Session total");
+    await vi.advanceTimersByTimeAsync(15_500);
+    expect(output.textContent).toBe(say("usage.sessionExpired"));
+    apiFetch.mockRejectedValueOnce(new Error("offline"));
+    await press();
+    expect(output.textContent).toBe(say("usage.sessionUnknown")); // never shown: that is still what is known
+    apiFetch.mockResolvedValueOnce({ status: 200, body: {} }); // nothing in it to show
+    await press(); await vi.advanceTimersByTimeAsync(15_500);
+    expect(output.textContent).toBe(say("usage.sessionUnknown"));
+  } finally { vi.useRealTimers(); }
+  for (const locale of LOCALES.filter(l => l !== "en")) for (const key of ["usage.sessionExpired", "chat.convPartial"]) expect(makeT(locale)(key), `${locale} ${key}`).not.toBe(makeT("en")(key));
 });
 
 it("a hidden element is hidden, whatever display its class sets", () => {
