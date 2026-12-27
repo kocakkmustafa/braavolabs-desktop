@@ -53,6 +53,16 @@ describe("decider", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0].body).toEqual({ decision: "APPROVED" });
   });
+  it("a saved yes whose run was not taken over is not a plain success, and is never sent again", async () => {
+    const errorReason = { code: "HANDOFF_INCOMPLETE", params: {} };
+    let posts = 0;
+    const fetchImpl = vi.fn(async (url: string, init: any) => url.endsWith("/open") ? res(404, { error: "Not found" })
+      : init.method === "POST" ? (posts++, res(200, { success: true, decision: "APPROVED", claimFailed: true, error: "raw", errorReason })) : res(200, [A]));
+    const d = createDecider({ cfg: cfg(), fetchImpl, isOnline: () => true });
+    expect(await d.decide(A, "APPROVED")).toEqual({ ok: true, decision: "APPROVED", handoff: { error: "raw", errorReason } });
+    expect(await d.decide(A, "APPROVED")).toEqual({ ok: false, reason: "already" });
+    expect(posts).toBe(1);
+  });
   it("content changed since the user saw it: refused, nothing posted", async () => {
     const { fetchImpl, posts } = platform([{ ...A, description: "Send mail to EVERYONE" }]);
     const d = createDecider({ cfg: cfg(), fetchImpl, isOnline: () => true });

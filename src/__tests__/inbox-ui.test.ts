@@ -88,6 +88,27 @@ describe("inbox panel", () => {
     panel.button("Approve").handlers.get("click")!(); await flush();
     expect(sent).toEqual([{ decision: "APPROVED", controlReview: review, reason: "It sends twice" }]);
   });
+  it("a saved yes whose run was not taken over says so, with the reason and what may have cost money", async () => {
+    const saved = t("refusal.handoff"), before = t("refusal.paidBefore");
+    for (const [answer, said] of [
+      [{ error: "raw", errorReason: { code: "HANDOFF_INCOMPLETE", params: {} } }, `${saved} raw`],
+      [{ error: "raw", errorReason: { code: "HANDOFF_INCOMPLETE", params: { mayHaveCost: 1 } } }, `${saved} ${before} raw`],
+      [{ error: "raw", errorReason: { code: "SPEND_HALTED", params: { mayHaveCost: 1 } } }, `${saved} ${t("refusal.halted")} ${before}`],
+      [{ error: "raw" }, `${saved} ${t("refusal.general")} raw`], // an older server
+      [{}, saved],
+    ] as const) {
+      const host = stubDom();
+      let left: unknown[] = [A];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+        if (url.endsWith("/open")) return res(404, { error: "Not found" });
+        if (init.method === "POST") { left = []; return res(200, { success: true, decision: "APPROVED", claimFailed: true, ...answer }); }
+        return res(200, url.includes("/runs") ? { runs: [], nextCursor: null } : left);
+      }));
+      mountInbox(host as any, cfg(), t).open(); await flush();
+      host.children[0].button("Approve").handlers.get("click")!(); await flush();
+      expect(host.children[0].all().find(e => e.attrs.role === "status")!.textContent).toBe(said);
+    }
+  });
   it("keeps the keyboard: on the same button over a redraw, on the next question after a decision, never on its button", async () => {
     const host = stubDom();
     let at: El | null = null;
