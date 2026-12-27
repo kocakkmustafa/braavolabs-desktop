@@ -52,7 +52,7 @@ use super::{
     auth_clear, config_dir, make_backend, Governance, SecretBackend,
 };
 
-const BASE_FILE: &str = "api-base";
+pub(crate) const BASE_FILE: &str = "api-base";
 const MAX_REQUEST_BODY: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE_BODY: usize = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -1386,11 +1386,17 @@ fn owner_of(base: &Url, session: &str) -> Option<crate::computer_executor::key::
 
 /// The account of the stored session and the API it is locked to. `None` = not signed in.
 pub(crate) fn native_session(state: &ApiState, dir: &Path, backend: &dyn SecretBackend) -> Option<(crate::computer_executor::key::Owner, NativeSession)> {
+    native_session_or_refusal(state, dir, backend).ok().flatten()
+}
+
+/// The same, with a key store that refuses to be read (`Err`) told from nobody being signed in.
+#[allow(clippy::type_complexity)]
+pub(crate) fn native_session_or_refusal(state: &ApiState, dir: &Path, backend: &dyn SecretBackend) -> Result<Option<(crate::computer_executor::key::Owner, NativeSession)>, String> {
     // Before the credentials are read: a login that lands after this makes the session stale.
     let epoch = state.current_epoch();
-    let base = parse_base(&read_locked_base(dir).ok()??).ok()?;
-    let owner = owner_of(&base, &gate::session(dir, backend).ok()?.placeholder?)?;
-    Some((owner, NativeSession { epoch, base }))
+    let Some(base) = read_locked_base(dir).ok().flatten().and_then(|base| parse_base(&base).ok()) else { return Ok(None) };
+    let owner = gate::session(dir, backend)?.placeholder.and_then(|token| owner_of(&base, &token));
+    Ok(owner.map(|owner| (owner, NativeSession { epoch, base })))
 }
 
 impl ApiState {

@@ -64,13 +64,32 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
         "field_unnamed" => Some(["The app gives this field no name.", "Uygulama bu alana bir ad vermiyor.", "La app no da nombre a este campo.", "O app não dá nome a este campo.", "Die App gibt diesem Feld keinen Namen.", "L’app ne donne pas de nom à ce champ.", "アプリはこの入力欄の名前を示していません。", "لا يعطي التطبيق اسمًا لهذا الحقل.", "L’app non dà un nome a questo campo.", "앱이 이 입력란의 이름을 알려 주지 않습니다.", "Aplikasi tidak memberi nama kolom ini.", "Aplikacja nie podaje nazwy tego pola.", "ऐप इस फ़ील्ड का नाम नहीं बताता।", "应用没有给出此输入框的名称。"]),
         "Window" => Some(["Window", "Pencere", "Ventana", "Janela", "Fenster", "Fenêtre", "ウインドウ", "النافذة", "Finestra", "창", "Jendela", "Okno", "विंडो", "窗口"]),
         "Field" => Some(["Field", "Alan", "Campo", "Campo", "Feld", "Champ", "入力欄", "الحقل", "Campo", "입력란", "Kolom", "Pole", "फ़ील्ड", "输入框"]),
+        "New / changed / deleted files" => Some(["New / changed / deleted files", "Yeni / değişen / silinen dosyalar", "Archivos nuevos / modificados / eliminados", "Arquivos novos / alterados / excluídos", "Neue / geänderte / gelöschte Dateien", "Fichiers nouveaux / modifiés / supprimés", "新規 / 変更 / 削除されたファイル", "الملفات الجديدة / المعدّلة / المحذوفة", "File nuovi / modificati / eliminati", "새 파일 / 변경된 파일 / 삭제된 파일", "File baru / diubah / dihapus", "Pliki nowe / zmienione / usunięte", "नई / बदली / हटाई गई फ़ाइलें", "新增 / 更改 / 删除的文件"]),
+        "Added / removed lines" => Some(["Added / removed lines", "Eklenen / silinen satırlar", "Líneas agregadas / eliminadas", "Linhas adicionadas / removidas", "Hinzugefügte / entfernte Zeilen", "Lignes ajoutées / supprimées", "追加 / 削除された行", "الأسطر المضافة / المحذوفة", "Righe aggiunte / rimosse", "추가된 줄 / 삭제된 줄", "Baris ditambahkan / dihapus", "Wiersze dodane / usunięte", "जोड़ी / हटाई गई पंक्तियाँ", "新增 / 删除的行"]),
+        "Content code" => Some(["Content code", "İçerik kodu", "Código del contenido", "Código do conteúdo", "Inhaltscode", "Code du contenu", "内容コード", "رمز المحتوى", "Codice del contenuto", "내용 코드", "Kode isi", "Kod zawartości", "सामग्री कोड", "内容代码"]),
+        "Commit" => Some(["Commit", "Kayıt (commit)", "Confirmación (commit)", "Registro (commit)", "Commit-Kennung", "Validation (commit)", "コミット", "الإيداع (commit)", "Registrazione (commit)", "커밋", "Rekaman (commit)", "Zatwierdzenie (commit)", "कमिट", "提交"]),
+        "Repository" => Some(["Repository", "Depo", "Repositorio", "Repositório", "Repository", "Dépôt", "リポジトリ", "المستودع", "Repository", "저장소", "Repositori", "Repozytorium", "रिपॉज़िटरी", "仓库"]),
+        "Branch" => Some(["Branch", "Dal", "Rama", "Branch", "Branch", "Branche", "ブランチ", "الفرع", "Ramo (branch)", "브랜치", "Cabang", "Gałąź", "ब्रांच", "分支"]),
+        "Title" => Some(["Title", "Başlık", "Título", "Título", "Titel", "Titre", "タイトル", "العنوان", "Titolo", "제목", "Judul", "Tytuł", "शीर्षक", "标题"]),
+        "Description" => Some(["Description", "Açıklama", "Descripción", "Descrição", "Beschreibung", "Description", "説明", "الوصف", "Descrizione", "설명", "Deskripsi", "Opis", "विवरण", "说明"]),
+        "Description shortened, full length in characters" => Some(["Description shortened, full length in characters", "Açıklama kısaltıldı, tam uzunluğu (karakter)", "Descripción abreviada; longitud total en caracteres", "Descrição abreviada; tamanho completo em caracteres", "Beschreibung gekürzt, volle Länge in Zeichen", "Description abrégée, longueur totale en caractères", "説明は省略表示、全体の文字数", "الوصف مختصر، وطوله الكامل بالأحرف", "Descrizione abbreviata, lunghezza completa in caratteri", "설명을 줄여 표시함, 전체 글자 수", "Deskripsi dipersingkat, panjang penuh dalam karakter", "Opis skrócony, pełna długość w znakach", "विवरण छोटा करके दिखाया गया है, पूरी लंबाई (अक्षर)", "说明已缩短显示，完整字符数"]),
+        "Files" => Some(["Files", "Dosyalar", "Archivos", "Arquivos", "Dateien", "Fichiers", "ファイル", "الملفات", "File", "파일", "Berkas", "Pliki", "फ़ाइलें", "文件"]),
+        "Number of files" => Some(["Number of files", "Dosya sayısı", "Cantidad de archivos", "Número de arquivos", "Anzahl der Dateien", "Nombre de fichiers", "ファイル数", "عدد الملفات", "Numero di file", "파일 수", "Jumlah berkas", "Liczba plików", "फ़ाइलों की संख्या", "文件数"]),
+        "Draft pull request" => Some(["Draft pull request", "Taslak birleştirme isteği (pull request)", "Pull request en borrador", "Pull request de rascunho", "Pull Request als Entwurf", "Pull request en brouillon", "下書きのプルリクエスト", "طلب سحب (pull request) كمسودة", "Pull request in bozza", "초안 풀 리퀘스트", "Pull request sebagai draf", "Pull request jako wersja robocza", "ड्राफ़्ट पुल रिक्वेस्ट", "草稿拉取请求"]),
+        "Commits that would go out" => Some(["Commits that would go out", "Gönderilecek kayıtlar (commit)", "Confirmaciones (commits) que se enviarían", "Commits que seriam enviados", "Commits, die gesendet würden", "Commits qui seraient envoyés", "送信されるコミット", "الإيداعات (commits) التي ستُرسل", "Commit che verrebbero inviati", "전송될 커밋", "Commit yang akan dikirim", "Commity, które zostaną wysłane", "भेजे जाने वाले कमिट", "将发送的提交"]),
+        "Files in these commits" => Some(["Files in these commits", "Bu kayıtlardaki dosyalar", "Archivos en estas confirmaciones", "Arquivos nesses commits", "Dateien in diesen Commits", "Fichiers dans ces commits", "これらのコミット内のファイル", "الملفات في هذه الإيداعات", "File in questi commit", "이 커밋들의 파일", "Berkas dalam commit ini", "Pliki w tych commitach", "इन कमिट की फ़ाइलें", "这些提交中的文件"]),
+        "Older commits among them" => Some(["Older commits among them", "Bunların arasındaki eski kayıtlar", "Confirmaciones anteriores entre ellas", "Commits mais antigos entre eles", "Davon ältere Commits", "Dont commits plus anciens", "そのうち以前のコミット", "منها إيداعات أقدم", "Di cui commit precedenti", "그중 이전 커밋", "Di antaranya commit lama", "W tym starsze commity", "इनमें पुराने कमिट", "其中较早的提交"]),
+        "remote_unknown" => Some(["This computer does not know what GitHub already has. Every commit of this branch is counted; some may already be there.", "Bu bilgisayar GitHub’da nelerin zaten bulunduğunu bilmiyor. Bu dalın bütün kayıtları sayıldı; bazıları orada olabilir.", "Esta computadora no sabe qué hay ya en GitHub. Se cuentan todas las confirmaciones de esta rama; algunas pueden estar ya allí.", "Este computador não sabe o que já está no GitHub. Todos os commits deste branch foram contados; alguns podem já estar lá.", "Dieser Computer weiß nicht, was schon auf GitHub liegt. Alle Commits dieses Branches sind gezählt; einige können schon dort sein.", "Cet ordinateur ne sait pas ce que GitHub possède déjà. Tous les commits de cette branche sont comptés ; certains y sont peut-être déjà.", "このコンピュータは GitHub に何がすでにあるかを把握していません。このブランチの全コミットを数えており、一部はすでにある可能性があります。", "لا يعرف هذا الكمبيوتر ما هو موجود بالفعل على GitHub. تم عدّ كل إيداعات هذا الفرع، وقد يكون بعضها هناك بالفعل.", "Questo computer non sa che cosa c’è già su GitHub. Sono contati tutti i commit di questo ramo; alcuni potrebbero essere già lì.", "이 컴퓨터는 GitHub에 이미 무엇이 있는지 모릅니다. 이 브랜치의 모든 커밋을 셌으며, 일부는 이미 있을 수 있습니다.", "Komputer ini tidak tahu apa yang sudah ada di GitHub. Semua commit cabang ini dihitung; sebagian mungkin sudah ada di sana.", "Ten komputer nie wie, co już jest na GitHubie. Policzono wszystkie commity tej gałęzi; część może już tam być.", "इस कंप्यूटर को नहीं पता कि GitHub पर पहले से क्या है। इस ब्रांच के सभी कमिट गिने गए हैं; कुछ वहाँ पहले से हो सकते हैं।", "这台电脑不知道 GitHub 上已有哪些内容。此分支的所有提交都已计入，其中一些可能已在那里。"]),
+        "More commits, listed in the app" => Some(["More commits, listed in the app", "Uygulamada listelenen diğer kayıtlar", "Más confirmaciones, en la lista de la app", "Mais commits, listados no app", "Weitere Commits, in der App aufgelistet", "Autres commits, listés dans l’app", "その他のコミット（アプリに一覧表示）", "إيداعات أخرى مدرجة في التطبيق", "Altri commit, elencati nell’app", "앱에 표시된 추가 커밋", "Commit lainnya, tercantum di aplikasi", "Kolejne commity, wymienione w aplikacji", "और कमिट, ऐप में सूचीबद्ध", "更多提交，已在应用中列出"]),
+        "Link to a separate repository, without its content" => Some(["Link to a separate repository, without its content", "Ayrı bir depoya bağlantı, içeriği gönderilmez", "Enlace a un repositorio aparte, sin su contenido", "Link para um repositório separado, sem o conteúdo", "Verweis auf ein eigenes Repository, ohne dessen Inhalt", "Lien vers un dépôt distinct, sans son contenu", "別のリポジトリへのリンク（内容は含まない）", "رابط إلى مستودع منفصل، من دون محتواه", "Collegamento a un repository separato, senza il contenuto", "별도 저장소 링크, 내용은 제외", "Tautan ke repositori terpisah, tanpa isinya", "Odnośnik do osobnego repozytorium, bez jego zawartości", "अलग रिपॉज़िटरी का लिंक, उसकी सामग्री के बिना", "指向独立仓库的链接，不含其内容"]),
+        "Left out, a separate repository" => Some(["Left out, a separate repository", "Dışarıda bırakıldı, ayrı bir depo", "Excluido, un repositorio aparte", "Deixado de fora, um repositório separado", "Ausgelassen, ein eigenes Repository", "Laissé de côté, un dépôt distinct", "除外（別のリポジトリ）", "مستبعد، مستودع منفصل", "Escluso, un repository separato", "제외됨, 별도 저장소", "Tidak disertakan, repositori terpisah", "Pominięte, osobne repozytorium", "छोड़ा गया, एक अलग रिपॉज़िटरी", "已排除，独立仓库"]),
         _ => crate::computer_look::words::of(key),
     };
     translations.map(|values| values[index(locale)]).unwrap_or(key)
 }
 pub fn body(locale: &str, enforced: &str) -> String {
     enforced.lines().map(|line| {
-        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "external_step", "window_unnamed", "field_unnamed", "site_permission", "site_changed", "site_once", "site_task", "site_always", "site_session", "site_signin", "look_start", "look_any_window", "look_limits"].into_iter().find(|key| line == message("en", key)) {
+        if let Some(key) = ["mcp_scope", "external_request", "external_read_once", "external_step", "window_unnamed", "field_unnamed", "site_permission", "site_changed", "site_once", "site_task", "site_always", "site_session", "site_signin", "look_start", "look_any_window", "look_limits", "remote_unknown", "Draft pull request"].into_iter().find(|key| line == message("en", key)) {
             return message(locale, key).to_string();
         }
         if let Some((label, value)) = line.split_once(": ") {
@@ -90,6 +109,34 @@ pub fn body(locale: &str, enforced: &str) -> String {
             assert!(message(locale, "mcp_scope").contains("120"));
             let input = "Arguments: {\"value\":\"Allow: ABC \\n 日本語\"}";
             assert!(body(locale, input).ends_with("{\"value\":\"Allow: ABC \\n 日本語\"}"));
+        }
+    }
+    #[test] fn the_lines_about_a_commit_have_a_label_in_every_locale_and_keep_their_numbers() {
+        let input = "New / changed / deleted files: 1 / 2 / 3\nAdded / removed lines: +4 / -5\nContent code: a1b2c3\nCommit: d4e5f6";
+        let mut seen = std::collections::HashSet::new();
+        for locale in LOCALES {
+            let out = body(locale, input);
+            for (line, value) in out.lines().zip([": 1 / 2 / 3", ": +4 / -5", ": a1b2c3", ": d4e5f6"]) {
+                assert!(line.ends_with(value), "{out}");
+                assert!(seen.insert(line.to_string()), "{locale} repeats another locale: {line}");
+            }
+        }
+        assert_eq!(seen.len(), 4 * LOCALES.len());
+    }
+    #[test] fn a_publish_question_has_its_labels_in_every_locale_and_keeps_what_they_name() {
+        let labels = ["Repository", "Branch", "Title", "Description", "Description shortened, full length in characters", "Files", "Number of files", "Commits that would go out", "Files in these commits",
+            "Older commits among them", "More commits, listed in the app", "Link to a separate repository, without its content", "Left out, a separate repository"];
+        let whole = [message("en", "remote_unknown"), "Draft pull request"];
+        for locale in LOCALES.into_iter().filter(|l| *l != "en") {
+            let own = labels.iter().filter(|label| {
+                let out = body(locale, &format!("{label}: Title: 7 x"));
+                assert!(out.ends_with(": Title: 7 x"), "{out}");
+                message(locale, label) != **label
+            }).count();
+            // "Branch", "Repository" and "Description" are also the word of another language.
+            assert!(own >= labels.len() - 2, "{locale} shows English labels");
+            for line in whole { assert_ne!(body(locale, line), line, "{locale}"); }
+            assert_eq!(body(locale, "\u{2013} Title: 7 (2)"), "\u{2013} Title: 7 (2)", "a commit title is never read as a label");
         }
     }
     #[test] fn external_request_lines_are_translated_in_every_locale() {

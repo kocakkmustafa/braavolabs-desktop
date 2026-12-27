@@ -181,6 +181,11 @@ export interface ActionDetail {
   body?: string;
   files?: string[];
   draft?: boolean;
+  /** git.commit: the digest over path, kind of change and content of every file, as the host read it (`git_publish_review`).
+   * git.push: the digest over every commit that goes out (`git_publish_outgoing`). Bound. */
+  digest?: string;
+  /** git.push: the full id of the commit that goes out. Bound. */
+  commit?: string;
   /** computer.* from outside the user's own pane (BIL-11): the caller's claimed source. Bound into the token
    * here, so an approval for an external request is not spendable as a pane action. A Rust host that does not bind and
    * show it is refused by the intake (docs/external-computer-control.md). */
@@ -472,7 +477,7 @@ export interface Governance {
   /** Observe an existing host-prepared decision; must not create another grant. */
   observePrepared?(result: GateResult, detail?: ActionDetail): void;
   /** Resolve a pending approval → mint a one-time token. `origin` (default `local`) is what the ledger line says started it. */
-  approve(actionId: string, origin?: DecisionOrigin): Promise<{ token: string }>;
+  approve(actionId: string, origin?: DecisionOrigin): Promise<{ token: string; ended?: true }>;
   /** Resolve a pending approval as rejected — no token is ever minted. */
   reject(actionId: string, origin?: DecisionOrigin): Promise<void>;
   /** Spend a token EXACTLY once. Returns false for a replayed/forged/mismatched token. */
@@ -535,6 +540,8 @@ function bindingKey(kind: string, detail: ActionDetail): string {
     d.background === true,
     d.externalSource ? [d.externalSource.kind, d.externalSource.label] : null,
     d.revision ?? null,
+    d.digest ?? null,
+    d.commit ?? null,
   ]);
 }
 
@@ -677,9 +684,9 @@ export function createTauriGovernance(invoke: Invoke): Governance {
     },
     async approve(actionId, origin) {
       const raw = (await invoke("approve_action", { actionId, ts: Date.now(), ...(origin ? { origin } : {}) })) as
-        | { token?: string }
+        | { token?: string; ended?: boolean }
         | null;
-      return { token: String(raw?.token ?? "") };
+      return { token: String(raw?.token ?? ""), ...(raw?.ended === true ? { ended: true as const } : {}) };
     },
     async reject(actionId, origin) {
       await invoke("reject_action", { actionId, ts: Date.now(), ...(origin ? { origin } : {}) });

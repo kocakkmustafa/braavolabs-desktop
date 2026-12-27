@@ -1,12 +1,13 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { createMemoryGovernance, classifyAction, ACTION_KINDS, type Governance } from "../governance";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createMemoryGovernance, createTauriGovernance, classifyAction, ACTION_KINDS, type Governance } from "../governance";
 import { LOCALES, MESSAGES, makeT } from "../i18n";
 import { toChangeViews } from "../changes";
 import {
   PUBLISH_FLAG_KEY, byteSort, draftProblems, errorCode, isPublishEnabled, isSecretPath, isValidBranch, publishSummary, runPublish, suggestBranch,
-  type PublishDraft, type PublishInfo,
+  type Outgoing, type PublishDraft, type PublishInfo, type PublishReview,
 } from "../publish";
+import { createPublishUi } from "../publish-view";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const info: PublishInfo = { branch: "main", repo: "aisirketim/satis-paneli", base: "main" };
@@ -87,21 +88,36 @@ describe("draft validation (criterion 2)", () => {
   });
 });
 
+/** What the host answers about a listing. `text` stands for the content: another text, another digest. */
+const reviewOf = (listing: { path: string; status?: string; added?: number; removed?: number }[], text = ""): PublishReview => {
+  const files = byteSort(listing.map(f => f.path)).map(path => {
+    const f = listing.find(x => x.path === path)!;
+    return { path, status: f.status === "??" ? "A" : f.status ?? "M", added: f.added ?? 0, removed: f.removed ?? 0 };
+  });
+  return { digest: JSON.stringify([files.map(f => [f.path, f.status]), text]), files, leftOut: [], older: outgoingOf([]) };
+};
+/** What the host answers about the commits that go out. */
+const outgoingOf = (commits: Outgoing["commits"], known = true): Outgoing => ({ digest: JSON.stringify([commits.map(c => c.id), known]), known, commits, files: commits.reduce((n, c) => n + c.files, 0) });
+const commitOf = (pair: string, title: string, files = 1) => ({ id: pair.repeat(20), title, files });
+const ONE = [{ path: "a.ts", status: "M", added: 1, removed: 0 }];
+const SHA = "a1".repeat(20);
+
 /** An invoke mock that records every host call. */
-function host(fail?: { cmd: string; msg: string }, listing: unknown = [{ path: "a.ts", status: "M", added: 1, removed: 0 }]) {
+function host(fail?: { cmd: string; msg: string }, listing: Parameters<typeof reviewOf>[0] = ONE, text = "") {
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
-    if (cmd === "git_changed_files") return listing; // read-only; not a write, so not recorded in `calls`
+    if (cmd === "git_publish_review") return reviewOf(listing, text); // read-only; not a write, so not recorded in `calls`
+    if (cmd === "git_publish_outgoing") return outgoingOf([{ id: String(args.commit), title: "t", files: 1 }]); // the same
     calls.push({ cmd, args });
     if (fail && fail.cmd === cmd) throw new Error(fail.msg);
-    if (cmd === "git_publish_commit") return "abc1234";
+    if (cmd === "git_publish_commit") return SHA;
     if (cmd === "github_open_pr") return { number: 42, url: "https://github.com/aisirketim/satis-paneli/pull/42" };
     return undefined;
   };
   return { calls, invoke };
 }
 const run = (gov: Governance, invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>, extra: Partial<Parameters<typeof runPublish>[1]> = {}) =>
-  runPublish({ invoke, gov }, { cwd: "/w", info, draft, files: ["a.ts"], ...extra });
+  runPublish({ invoke, gov }, { cwd: "/w", info, draft, review: reviewOf(ONE), ...extra });
 
 describe("approval gate (criterion 3)", () => {
   it("makes no host call at all when the approval is declined", async () => {
@@ -119,7 +135,7 @@ describe("approval gate (criterion 3)", () => {
   it("runs commit, push, PR in order, each with its own one-time token, and returns the PR link", async () => {
     const h = host();
     const r = await run(createMemoryGovernance(), h.invoke);
-    expect(r).toEqual({ ok: true, number: 42, url: "https://github.com/aisirketim/satis-paneli/pull/42", sha: "abc1234" });
+    expect(r).toEqual({ ok: true, number: 42, url: "https://github.com/aisirketim/satis-paneli/pull/42", sha: SHA });
     expect(h.calls.map(c => c.cmd)).toEqual(["git_publish_commit", "git_publish_push", "github_pat_status", "github_open_pr"]);
     const tokens = h.calls.filter(c => c.cmd !== "github_pat_status").map(c => c.args.token);
     expect(new Set(tokens).size).toBe(3);
@@ -129,15 +145,15 @@ describe("approval gate (criterion 3)", () => {
     const h = host({ cmd: "git_publish_push", msg: "publish:pushRejected" });
     const gov = createMemoryGovernance();
     const r = await run(gov, h.invoke);
-    expect(r).toEqual({ ok: false, step: "push", code: "pushRejected" });
+    expect(r).toEqual({ ok: false, step: "push", code: "pushRejected", sha: SHA });
     expect(h.calls.map(c => c.cmd)).toEqual(["git_publish_commit", "git_publish_push"]);
     const h2 = host();
-    const r2 = await run(gov, h2.invoke, { from: "push" });
+    const r2 = await run(gov, h2.invoke, { from: "push", sha: SHA });
     expect(r2.ok).toBe(true);
     expect(h2.calls.map(c => c.cmd)).toEqual(["git_publish_push", "github_pat_status", "github_open_pr"]);
   });
   it("refuses a PR link that is not a github.com page", async () => {
-    const invoke = async (cmd: string): Promise<unknown> => (cmd === "git_changed_files" ? [{ path: "a.ts", status: "M" }] : cmd === "github_open_pr" ? { number: 1, url: "https://evil.example/x" } : "sha");
+    const invoke = async (cmd: string): Promise<unknown> => (cmd === "git_publish_review" ? reviewOf(ONE) : cmd === "git_publish_outgoing" ? outgoingOf([commitOf("a1", "t")]) : cmd === "github_open_pr" ? { number: 1, url: "https://evil.example/x" } : SHA);
     expect(await run(createMemoryGovernance(), invoke)).toMatchObject({ ok: false, step: "pr", code: "unknown" });
   });
   it("registers the three kinds as approval-required, denies a bad branch, and offers no merge action", () => {
@@ -159,6 +175,109 @@ describe("approval gate (criterion 3)", () => {
     expect(await gov.consume(token, "git.commit", { ...d, title: "other" })).toBe(false);
     expect(await gov.consume(token, "git.commit", d)).toBe(true);
     expect(await gov.consume(token, "git.commit", d)).toBe(false);
+  });
+});
+
+describe("the yes to a commit covers the content", () => {
+  it("stops before any question when a file has the same name and another content, or was never read", async () => {
+    const h = host(undefined, ONE, "written after the look");
+    for (const review of [reviewOf(ONE), undefined]) {
+      expect(await run(createMemoryGovernance(), h.invoke, { review })).toEqual({ ok: false, step: "commit", code: "changesChanged" });
+    }
+    expect(h.calls).toEqual([]);
+  });
+  it("passes on the host's own word when the content changed after the yes: nothing is pushed", async () => {
+    const h = host({ cmd: "git_publish_commit", msg: "publish:changesChanged" });
+    expect(await run(createMemoryGovernance(), h.invoke)).toEqual({ ok: false, step: "commit", code: "changesChanged" });
+    expect(h.calls.map(c => c.cmd)).toEqual(["git_publish_commit"]);
+  });
+  it("asks for the commit with the digest and for the push with the id of that commit", async () => {
+    const asked: { kind: string; detail: Record<string, unknown> }[] = [];
+    const mem = createMemoryGovernance();
+    const gov = { ...mem, request: (kind: string, detail: never) => { asked.push({ kind, detail }); return mem.request(kind, detail); } } as Governance;
+    const h = host();
+    expect((await run(gov, h.invoke)).ok).toBe(true);
+    expect(asked[0]).toMatchObject({ kind: "git.commit", detail: { digest: reviewOf(ONE).digest, files: ["a.ts"] } });
+    expect(asked[1]).toMatchObject({ kind: "git.push", detail: { commit: SHA } });
+    expect(h.calls.find(c => c.cmd === "git_publish_push")!.args.commit).toBe(SHA);
+  });
+  it("binds the digest and the commit id: a yes to one is none to another", async () => {
+    const gov = createMemoryGovernance();
+    const d = { cwd: "/w", branch: "braavo/x" };
+    for (const [kind, one, two] of [["git.commit", { digest: "1" }, { digest: "2" }], ["git.push", { commit: SHA }, { commit: "b2".repeat(20) }]] as const) {
+      const { token } = await gov.approve((await gov.request(kind, { ...d, ...one })).actionId);
+      expect(await gov.consume(token, kind, { ...d, ...two })).toBe(false);
+      expect(await gov.consume(token, kind, d)).toBe(false);
+      expect(await gov.consume(token, kind, { ...d, ...one })).toBe(true);
+    }
+  });
+  it("pushes nothing without a full commit id, and does not go on after a commit that has none", async () => {
+    const h = host();
+    for (const sha of [undefined, "abc1234", "HEAD"]) expect(await run(createMemoryGovernance(), h.invoke, { from: "push", sha })).toMatchObject({ ok: false, step: "push", code: "wrongBranch" });
+    expect(h.calls).toEqual([]);
+    const odd = async (cmd: string) => (cmd === "git_publish_review" ? reviewOf(ONE) : cmd === "git_publish_commit" ? "abc1234" : expect.fail(cmd));
+    expect(await run(createMemoryGovernance(), odd)).toEqual({ ok: false, step: "commit", code: "unknown" });
+  });
+});
+
+describe("the yes to a push covers every commit that goes out", () => {
+  const OLD = commitOf("b2", "older"), MINE = commitOf("a1", "mine"), LATE = commitOf("c3", "came in between");
+  const seen = (older: Outgoing) => ({ review: { ...reviewOf(ONE), older } });
+  const hostWith = (now: unknown) => {
+    const h = host();
+    return { calls: h.calls, invoke: async (cmd: string, args: Record<string, unknown> = {}) => (cmd === "git_publish_outgoing" ? now : h.invoke(cmd, args)) };
+  };
+  const recording = () => {
+    const mem = createMemoryGovernance(), asked: { kind: string; detail: Record<string, unknown> }[] = [];
+    return { asked, gov: { ...mem, request: (kind: string, detail: never) => { asked.push({ kind, detail }); return mem.request(kind, detail); } } as Governance };
+  };
+  it("asks with the digest of the list that the host has just read", async () => {
+    const now = outgoingOf([MINE, OLD]), { asked, gov } = recording();
+    expect((await run(gov, hostWith(now).invoke, seen(outgoingOf([OLD])))).ok).toBe(true);
+    expect(asked[1]).toMatchObject({ kind: "git.push", detail: { commit: SHA, digest: now.digest } });
+  });
+  it("does not even ask when a commit is among them that the person has not seen", async () => {
+    const { asked, gov } = recording(), h = hostWith(outgoingOf([MINE, LATE, OLD]));
+    expect(await run(gov, h.invoke, seen(outgoingOf([OLD])))).toEqual({ ok: false, step: "push", code: "outgoingChanged", sha: SHA });
+    expect(asked.map(a => a.kind)).toEqual(["git.commit"]);
+    expect(h.calls.map(c => c.cmd)).toEqual(["git_publish_commit"]);
+  });
+  it("goes on when fewer go out than were seen, and a later try counts only what was seen for it", async () => {
+    expect((await run(createMemoryGovernance(), hostWith(outgoingOf([MINE])).invoke, seen(outgoingOf([OLD], false)))).ok).toBe(true);
+    const late = hostWith(outgoingOf([MINE, LATE])).invoke;
+    const again = { review: undefined, from: "push", sha: SHA } as const;
+    expect(await run(createMemoryGovernance(), late, again)).toMatchObject({ ok: false, code: "outgoingChanged" });
+    expect((await run(createMemoryGovernance(), late, { ...again, seen: [LATE.id] })).ok).toBe(true);
+  });
+  it("takes an answer of another shape as no answer", async () => {
+    for (const odd of [undefined, {}, { ...outgoingOf([]), known: undefined }, { ...outgoingOf([]), commits: [{ id: "abc", title: "t", files: 1 }] }])
+      expect(await run(createMemoryGovernance(), hostWith(odd).invoke)).toMatchObject({ ok: false, step: "push", code: "unknown" });
+  });
+});
+
+describe("a yes that ran out", () => {
+  it("is neither a no nor a changed file: the host's word reaches the page", async () => {
+    const answers = async (raw: unknown) => createTauriGovernance(async () => raw).approve("a");
+    expect(await answers({ token: null, ended: true })).toEqual({ token: "", ended: true });
+    expect(await answers({ token: null })).toEqual({ token: "" });
+    for (const [ended, code] of [[true, "approvalExpired"], [undefined, "cancelled"]] as const) {
+      const h = host(), gov = { ...createMemoryGovernance(), approve: async () => ({ token: "", ended }) } as Governance;
+      expect(await run(gov, h.invoke)).toEqual({ ok: false, step: "commit", code });
+      expect(h.calls).toEqual([]);
+    }
+  });
+});
+
+describe("a no from a rule", () => {
+  it("has its own code at every step, and is neither a bad branch name nor a cancel", async () => {
+    const steps = [["commit", "git.commit"], ["push", "git.push"], ["pr", "github.pr"]] as const;
+    for (const [step, denied] of steps) {
+      const mem = createMemoryGovernance();
+      const gov = { ...mem, request: async (kind: string, detail: never) => (kind === denied ? { actionId: "a", kind, decision: "deny", reason: "rule" } : mem.request(kind, detail)) } as Governance;
+      const h = host();
+      expect(await run(gov, h.invoke)).toMatchObject({ ok: false, step, code: "denied" });
+      expect(h.calls.map(c => c.cmd).filter(c => c !== "github_pat_status")).toEqual(["git_publish_commit", "git_publish_push"].slice(0, steps.findIndex(x => x[0] === step)));
+    }
   });
 });
 
@@ -189,16 +308,257 @@ describe("file list order and freshness (reviewer HIGH/MEDIUM)", () => {
   });
   it("runs a real multi-file commit end to end with the host's list in a different order", async () => {
     const h = host(undefined, hostRaw);
-    const r = await run(createMemoryGovernance(), h.invoke, { files: toChangeViews(hostRaw).map(v => v.path) });
+    const r = await run(createMemoryGovernance(), h.invoke, { review: { ...reviewOf(hostRaw), files: [...reviewOf(hostRaw).files].reverse() } });
     expect(r.ok).toBe(true);
     expect(h.calls.map(c => c.cmd)).toEqual(["git_publish_commit", "git_publish_push", "github_pat_status", "github_open_pr"]);
   });
   it("stops with an explicit changesChanged (not unknown) when the list changed after confirmation, before any approval", async () => {
     const h = host(undefined, [...hostRaw, { path: "extra.ts", status: "??" }]);
-    const r = await run(createMemoryGovernance(), h.invoke, { files: hostRaw.map(x => x.path) });
+    const r = await run(createMemoryGovernance(), h.invoke, { review: reviewOf(hostRaw) });
     expect(r).toEqual({ ok: false, step: "commit", code: "changesChanged" });
     expect(h.calls).toEqual([]);
     expect(errorCode(new Error("publish:changesChanged"))).toBe("changesChanged");
+  });
+});
+
+// No DOM library in this repository: a small stand-in, as in bidi-ltr.test.ts.
+let focused: FakeNode | null = null;
+class FakeNode {
+  className = ""; dir = ""; hidden = false; type = ""; disabled = false; value = ""; textContent = "";
+  children: FakeNode[] = []; attrs: Record<string, string> = {}; on: Record<string, () => unknown> = {}; parent?: FakeNode;
+  constructor(public tag: string) {}
+  append(...n: unknown[]) { for (const x of n) { if (x === undefined) continue; const c = typeof x === "string" ? Object.assign(new FakeNode("#text"), { textContent: x }) : (x as FakeNode); c.parent = this; this.children.push(c); } }
+  replaceChildren(...n: unknown[]) { this.children = []; this.append(...n); }
+  remove() { if (focused && this.contains(focused)) focused = null; if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
+  get lastElementChild() { return this.children[this.children.length - 1]; }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  addEventListener(k: string, f: () => unknown) { this.on[k] = f; }
+  focus() { focused = this; }
+  contains(n: FakeNode) { return this.all().includes(n); }
+  all(): FakeNode[] { return [this, ...this.children.flatMap(c => c.all())]; }
+  text(): string { return this.all().map(n => n.textContent).join(" "); }
+}
+const settle = () => new Promise(r => setTimeout(r, 0));
+
+describe("the publish screens", () => {
+  const saved = (globalThis as { document?: unknown }).document;
+  let body: FakeNode;
+  beforeAll(() => {
+    body = new FakeNode("body");
+    (globalThis as { document?: unknown }).document = { body, get activeElement() { return focused; }, createElement: (x: string) => new FakeNode(x), createTextNode: (x: string) => Object.assign(new FakeNode("#text"), { textContent: x }) };
+  });
+  afterAll(() => { (globalThis as { document?: unknown }).document = saved; });
+  const t = makeT("en");
+  const mount = (given: Record<string, (args?: Record<string, unknown>) => unknown>, gov: Governance = createMemoryGovernance(), listing: typeof ONE = ONE) => {
+    const answers: typeof given = { git_publish_outgoing: a => outgoingOf([{ id: String(a?.commit), title: "a.ts", files: 1 }]), ...given };
+    const where = { cwd: "/w", listing };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    const invoke = async (cmd: string, args?: Record<string, unknown>) => { calls.push({ cmd, args }); return answers[cmd]?.(args); };
+    const ui = createPublishUi({ t, invoke, gov, cwd: () => where.cwd, views: () => toChangeViews(where.listing), setListHidden: () => {}, contain: () => () => {} });
+    const panel = ui.panel as unknown as FakeNode, foot = ui.key as unknown as FakeNode, line = ui.again as unknown as FakeNode;
+    const press = async (where: FakeNode, label: string) => { const b = where.all().find(n => n.tag === "button" && n.textContent === t(label)); expect(b, label).toBeTruthy(); await b!.on.click(); await settle(); };
+    const publish = async () => { await press(Object.assign(new FakeNode("div"), { children: [ui.button as unknown as FakeNode] }), "publish.button"); await press(panel, "publish.continue"); };
+    return { ui, calls, panel, foot, line, where, press, publish, cmds: () => calls.map(c => c.cmd) };
+  };
+
+  it("offers to remove the key only when this account has one, asks first, and says what happened", async () => {
+    let connected = false;
+    const m = mount({ github_pat_status: () => ({ connected, signedIn: true }), github_pat_clear: () => { connected = false; } }, undefined, []);
+    m.ui.sync(); await settle();
+    const button = m.foot.children[0];
+    expect(button.hidden).toBe(true);
+    connected = true;
+    m.ui.sync(); await settle();
+    expect(button.hidden).toBe(false); // also with no change to publish
+    await m.press(m.foot, "publish.keyRemove");
+    expect(body.text()).toContain(t("publish.keyRemoveTitle"));
+    expect(m.cmds()).not.toContain("github_pat_clear");
+    await m.press(body, "publish.cancel");
+    expect(body.children).toEqual([]);
+    expect(m.cmds()).not.toContain("github_pat_clear");
+    await m.press(m.foot, "publish.keyRemove");
+    await m.press(body, "publish.keyRemove");
+    expect(m.cmds().filter(c => c === "github_pat_clear")).toHaveLength(1);
+    expect(button.hidden).toBe(true);
+    expect(m.foot.text()).toContain(t("publish.keyRemoved"));
+    expect(body.children).toEqual([]);
+  });
+  it("does not say removed when the host could not do it", async () => {
+    const m = mount({ github_pat_status: () => ({ connected: true, signedIn: true }), github_pat_clear: () => { throw new Error("publish:keychainUnavailable"); } });
+    m.ui.sync(); await settle();
+    await m.press(m.foot, "publish.keyRemove");
+    await m.press(body, "publish.keyRemove");
+    expect(m.foot.text()).toContain(t("publish.keyRemoveFailed"));
+    expect(m.foot.children[0].hidden).toBe(false);
+  });
+  const repo = { git_publish_info: () => info, github_pat_status: () => ({ connected: true, signedIn: true }) };
+  it("shows the state the host read, and a second try of the push goes on with the approved commit", async () => {
+    let refuse = true;
+    const m = mount({
+      ...repo, git_publish_review: () => reviewOf([{ path: "a.ts", status: "M", added: 7, removed: 3 }]), git_publish_commit: () => SHA,
+      git_publish_push: () => { if (refuse) throw new Error("publish:network"); }, github_open_pr: () => ({ number: 42, url: "https://github.com/aisirketim/satis-paneli/pull/42" }),
+    });
+    await m.press(Object.assign(new FakeNode("div"), { children: [m.ui.button as unknown as FakeNode] }), "publish.button");
+    expect(m.panel.text()).toContain("+7");
+    await m.press(m.panel, "publish.continue");
+    expect(body.text()).toContain("+7 −3");
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.network"));
+    refuse = false;
+    await m.press(m.panel, "publish.retry");
+    expect(m.panel.text()).toContain("#42");
+    expect(m.cmds().filter(c => c === "git_publish_commit")).toHaveLength(1);
+    expect(m.calls.filter(c => c.cmd === "git_publish_push").map(c => c.args?.commit)).toEqual([SHA, SHA]);
+  });
+  const opened = { github_open_pr: () => ({ number: 42, url: "https://github.com/aisirketim/satis-paneli/pull/42" }) };
+  const OLD = [commitOf("b2", "Older one", 3), commitOf("c3", "Oldest \u202eone", 2)];
+  it("shows every older commit that goes out too, by title and files, and the repositories that stay out", async () => {
+    const files = [...reviewOf(ONE).files, { path: "sub", status: "M", added: 0, removed: 0, link: true }];
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), files, leftOut: ["vendor/x/"], older: outgoingOf(OLD) }) });
+    await m.publish();
+    for (const said of [t("publish.outgoing", { n: 3 }), t("publish.older", { n: 2 }), "Older one", t("publish.filesChanged", { n: 3 }), "Oldest \ufffdone"]) expect(body.text()).toContain(said);
+    expect(body.text()).toMatch(/Link to a separate repository[^:]*: \S*sub/);
+    expect(body.text()).toMatch(/Left out, a separate repository: \S*vendor\/x\//);
+    expect(body.text()).not.toContain(t("publish.remoteUnknown"));
+    const list = body.all().find(n => n.className === "pb-commits")! as FakeNode & { tabIndex: number };
+    expect(list.children).toHaveLength(3);
+    expect(list.tabIndex).toBe(0);
+    await m.press(body, "publish.cancel");
+  });
+  it("says that it is not known what GitHub has, and never that there are no others", async () => {
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf([], false) }) });
+    await m.publish();
+    expect(body.text()).toContain(t("publish.remoteUnknown"));
+    expect(body.text()).not.toContain(t("publish.older", { n: 0 }));
+    await m.press(body, "publish.cancel");
+  });
+  it("shows the list anew when it has changed, and sends only after a new yes to that list", async () => {
+    let list = outgoingOf([commitOf("a1", "a.ts"), commitOf("d4", "Came in between")]);
+    const m = mount({ ...repo, ...opened, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_outgoing: () => list });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.outgoingChanged"));
+    expect(m.cmds()).not.toContain("git_publish_push");
+    await m.press(m.panel, "publish.sendAgain");
+    expect(body.text()).toContain("Came in between");
+    expect(m.cmds()).not.toContain("git_publish_push");
+    list = outgoingOf([...list.commits, commitOf("e5", "One more")]); // while the list is being read
+    await m.press(body, "publish.sendAgain");
+    expect(m.cmds()).not.toContain("git_publish_push");
+    await m.press(m.panel, "publish.sendAgain");
+    await m.press(body, "publish.sendAgain");
+    expect(m.panel.text()).toContain("#42");
+  });
+  it("takes a failed push up again after its card is closed, with nothing left to change: the same commit, a new yes", async () => {
+    let refuse = true;
+    const asked: string[] = [], mem = createMemoryGovernance();
+    const gov = { ...mem, request: (kind: string, detail: never) => { asked.push(kind); return mem.request(kind, detail); } } as Governance;
+    const m = mount({ ...repo, ...opened, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { if (refuse) throw new Error("publish:network"); } }, gov);
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.line.hidden).toBe(true); // the card itself offers it
+    await m.press(m.panel, "publish.close");
+    m.where.listing = [];
+    m.ui.sync(); await settle();
+    expect(m.line.hidden).toBe(false);
+    expect(m.line.text()).toMatch(/Not finished yet: \S*a\.ts/);
+    m.where.cwd = "/other"; m.ui.sync();
+    expect(m.line.hidden).toBe(true);
+    m.where.cwd = "/w"; m.ui.sync();
+    refuse = false;
+    await m.press(m.line, "publish.sendAgain");
+    expect(body.all().some(n => n.className === "pb-commits")).toBe(true);
+    expect(asked).toEqual(["git.commit", "git.push"]); // not asked yet
+    await m.press(body, "publish.sendAgain");
+    expect(asked).toEqual(["git.commit", "git.push", "git.push", "github.pr"]);
+    expect(m.calls.filter(c => c.cmd === "git_publish_push").map(c => c.args?.commit)).toEqual([SHA, SHA]);
+    expect(m.cmds().filter(c => c === "git_publish_commit")).toHaveLength(1);
+    await m.press(m.panel, "publish.close");
+    expect(m.line.hidden).toBe(true); // finished
+  });
+  it("takes up only the PR when the branch is there already, and forgets it on demand", async () => {
+    let connected = false;
+    const m = mount({ ...repo, github_pat_status: () => ({ connected, signedIn: true }), ...opened, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.noPat"));
+    await m.press(m.panel, "publish.close");
+    connected = true;
+    await m.press(m.line, "publish.sendAgain");
+    await m.press(body, "publish.cancel");
+    expect(m.cmds()).not.toContain("github_open_pr");
+    expect(m.line.hidden).toBe(false);
+    await m.press(m.line, "publish.sendAgain");
+    expect(body.all().some(n => n.className === "pb-commits")).toBe(false);
+    connected = false;
+    await m.press(body, "publish.sendAgain");
+    expect(m.cmds().filter(c => c === "git_publish_push")).toHaveLength(1);
+    await m.press(m.panel, "publish.close");
+    await m.press(m.line, "publish.dismiss");
+    expect(m.line.hidden).toBe(true);
+  });
+  it("a refusing keychain has its own sentence: at the PR, beside the button and when the key is removed", async () => {
+    let refuse = true;
+    const refusal = () => { if (refuse) throw "publish:keychainUnreadable"; return { connected: true, signedIn: true }; };
+    const m = mount({ ...repo, ...opened, github_pat_status: refusal, github_pat_clear: () => { throw "publish:keychainUnreadable"; }, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA });
+    m.ui.sync(); await settle();
+    expect(m.foot.text()).toContain(t("publish.err.keychainUnreadable"));
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.keychainUnreadable"));
+    expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close"), t("publish.retry")]);
+    expect(m.cmds()).not.toContain("github_open_pr");
+    refuse = false;
+    m.ui.sync(); await settle();
+    expect(m.foot.text()).not.toContain(t("publish.err.keychainUnreadable"));
+    await m.press(m.foot, "publish.keyRemove");
+    await m.press(body, "publish.keyRemove");
+    expect(m.foot.text()).toContain(t("publish.err.keychainUnreadable"));
+  });
+  it("offers a new try, and no other branch name, when the yes ran out", async () => {
+    const gov = { ...createMemoryGovernance(), approve: async () => ({ token: "", ended: true }) } as Governance;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE) }, gov);
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.approvalExpired"));
+    expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close"), t("publish.retry")]);
+  });
+  it("a branch that moved on stops before the native question, and the same try is not offered again", async () => {
+    const asked: string[] = [], mem = createMemoryGovernance();
+    const gov = { ...mem, request: (kind: string, detail: never) => { asked.push(kind); return mem.request(kind, detail); } } as Governance;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_outgoing: () => { throw "publish:wrongBranch"; } }, gov);
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.wrongBranch"));
+    expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close")]);
+    expect(asked).toEqual(["git.commit"]);
+    expect(m.calls.find(c => c.cmd === "git_publish_outgoing")!.args).toMatchObject({ cwd: "/w", branch: suggestBranch("a.ts"), commit: SHA });
+  });
+  it("keeps the list in sight while the native dialog asks", async () => {
+    let during = "";
+    const mem = createMemoryGovernance(), gov = { ...mem, approve: (id: string) => { during ||= m.panel.text(); return mem.approve(id); } } as Governance;
+    const m = mount({ ...repo, ...opened, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf(OLD) }), git_publish_commit: () => SHA, git_publish_outgoing: () => outgoingOf([commitOf("a1", "a.ts"), ...OLD]) }, gov);
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(during).toContain("Older one");
+    expect(focused).toBe(m.panel);
+    const elsewhere = new FakeNode("textarea");
+    await m.publish();
+    const ok = body.all().find(n => n.textContent === t("publish.confirm"))!;
+    focused = elsewhere; // typing in the chat while the steps run
+    await ok.on.click(); await settle();
+    expect(m.panel.text()).toContain("#42");
+    expect(m.panel.text()).not.toContain("Older one");
+    expect(focused).toBe(elsewhere);
+  });
+  it("says that a rule does not allow it, and offers no second try", async () => {
+    const gov = { ...createMemoryGovernance(), request: async (kind: string) => ({ actionId: "a", kind, decision: "deny", reason: "rule" }) } as Governance;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE) }, gov);
+    await m.press(Object.assign(new FakeNode("div"), { children: [m.ui.button as unknown as FakeNode] }), "publish.button");
+    await m.press(m.panel, "publish.continue");
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.denied"));
+    expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close")]);
   });
 });
 
@@ -212,11 +572,22 @@ describe("secrets and errors (criteria 4, 5, 6)", () => {
     }
   });
   it("renders a message for every code with no token wording, in all fourteen languages", () => {
-    const codes = ["pushRejected", "network", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "conflict", "branchExists", "identity", "commitFailed", "wrongBranch", "nothingToPublish", "tooMany", "cancelled", "keychain", "invalid", "unknown", "unsafeConfig", "changesChanged", "gitAuth", "noPat"];
+    const codes = ["pushRejected", "network", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "conflict", "branchExists", "identity", "commitFailed", "wrongBranch", "nothingToPublish", "tooMany", "cancelled", "keychain", "invalid", "unknown", "unsafeConfig", "changesChanged", "gitAuth", "noPat", "partlyStaged", "denied", "notSignedIn", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld"];
     for (const l of LOCALES) for (const c of codes) {
       const m = MESSAGES[l][`publish.err.${c}`];
       expect(m, `${l}:${c}`).toBeTruthy();
       expect(m).not.toMatch(/ghp_|github_pat_|Authorization|Bearer/);
+    }
+  });
+  it("knows every code that the host can answer, and each has a message of its own", () => {
+    const rust = read("../../src-tauri/src/publish.rs");
+    const block = rust.slice(rust.indexOf("pub fn code(self)"), rust.indexOf("pub fn msg(self)"));
+    const codes = [...block.matchAll(/=> "(\w+)"/g)].map(m => m[1]);
+    expect(codes.length).toBeGreaterThan(30);
+    const view = read("../publish-view.ts");
+    for (const c of codes) {
+      expect(errorCode(`publish:${c}`), c).toBe(c);
+      if (c !== "unknown") expect(view, c).toContain(`case "${c}":`);
     }
   });
   it("push sign-in failures say the Git identity is the fix and that the PR key does not solve it; the key prompt is for the PR step only", () => {
@@ -231,10 +602,16 @@ describe("secrets and errors (criteria 4, 5, 6)", () => {
   it("asks for the key before the PR approval when GitHub is not connected, after the push", async () => {
     const calls: string[] = [];
     const gov = { request: async () => { calls.push("request"); return { actionId: "a", token: "t" }; }, approve: async () => ({ token: "t" }) } as unknown as Governance;
-    const invoke = async (cmd: string) => { calls.push(cmd); if (cmd === "github_pat_status") return { connected: false }; if (cmd === "git_changed_files") return []; return "ok"; };
-    const r = await runPublish({ invoke, gov } as never, { cwd: "/w", info, draft, files: [], from: "pr" });
+    const invoke = async (cmd: string) => { calls.push(cmd); if (cmd === "github_pat_status") return { connected: false }; return "ok"; };
+    const r = await runPublish({ invoke, gov } as never, { cwd: "/w", info, draft, from: "pr" });
     expect(r).toMatchObject({ ok: false, step: "pr", code: "noPat" });
     expect(calls).toEqual(["github_pat_status"]);
+  });
+  it("says that nobody is signed in, instead of asking for a key that no account could keep", async () => {
+    const asked: string[] = [];
+    const invoke = async (cmd: string) => { asked.push(cmd); return { connected: false, signedIn: false }; };
+    expect(await run(createMemoryGovernance(), invoke, { from: "pr" })).toMatchObject({ ok: false, step: "pr", code: "notSignedIn" });
+    expect(asked).toEqual(["github_pat_status"]);
   });
   it("never logs, stores or fetches: no console, storage, fetch, XHR or WebSocket in the publish modules", () => {
     for (const f of ["../publish.ts", "../publish-view.ts"]) {

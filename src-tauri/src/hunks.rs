@@ -297,7 +297,9 @@ pub async fn git_stage_hunk(
             &detail,
             0,
             "stage one reviewed hunk",
-        )?;
+            super::publish::PubErr::Unknown,
+        )
+        .map_err(|_| "invalid or already-spent token".to_string())?;
         stage(&detail, |lock, index| {
             let gate = gov.0.try_lock().map_err(|_| INVALID)?;
             if !gate.scope.current(stamp, false) {
@@ -360,7 +362,7 @@ mod tests {
         assert_eq!(git(dir, &["show", ":a.txt"]).unwrap(), base);
         stage(&detail, replace).unwrap();
         assert!(matches!(
-            publish::commit_on_new_branch(dir, "test-branch", "test", "", &["a.txt".into()]),
+            publish::commit_on_new_branch(dir, "test-branch", "test", "", &["a.txt".into()], &"0".repeat(64)),
             Err(publish::PubErr::ChangesChanged)
         ));
         assert_eq!(

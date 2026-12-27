@@ -2731,6 +2731,15 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .pb-line { font-size: var(--fs-small); color: var(--text-2); overflow-wrap: anywhere; }
 .pb-url { color: var(--text-1); }
 .pb-sub { color: var(--text-sub); font-size: var(--fs-small); }
+.pb-key { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.pb-again { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.pb-again[hidden] { display: none; }
+.pb-again .pb-line { flex: 1 1 12rem; }
+.pb-commits { margin: 0; padding: var(--space-2) var(--space-3); list-style: none; max-height: 12rem; overflow-y: auto; background: var(--surface-card); border-radius: var(--r-ctl); display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--fs-small); }
+.pb-commits:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.pb-commits li { display: flex; flex: none; justify-content: space-between; gap: var(--space-3); }
+.pb-commit { min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
+.pb-commits .pb-sub { flex: none; }
 .pb-copied { font-size: var(--fs-caption); color: var(--text-sub); }
 .pb-steps { display: flex; flex-direction: column; gap: var(--space-2); }
 .pb-step { display: flex; gap: var(--space-3); align-items: center; font-size: var(--fs-small); color: var(--text-1); }
