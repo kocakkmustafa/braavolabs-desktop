@@ -98,7 +98,8 @@ impl Run {
         let name = std::fs::read_dir(base.path()).unwrap().next().unwrap().unwrap().file_name();
         let run = Run { pid: pids.recv().unwrap(), stop, over, folder: std::env::temp_dir().join(name), base };
         // `sandbox-exec` becomes the app, and then the app opens its window.
-        run.until("its window", || is_target(run.pid, exe) && run.window());
+        run.until("its program", || is_target(run.pid, exe));
+        run.until("its window", || run.window());
         run
     }
     fn window(&self) -> bool {
@@ -133,7 +134,10 @@ fn the_window_of_a_trial() {
     let home = std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
     let app = check_app(Path::new(TARGET.expect("built without BRAAVO_LOOK_TARGET")), &home).unwrap();
     let exe = app.path().join("Contents/MacOS").join(app.executable());
-    println!("permissions of this process: accessibility {}, screen recording {}", computer::host::accessibility_granted(), computer::host::screen_granted());
+    let (reads, records) = (computer::host::accessibility_granted(), computer::host::screen_granted());
+    println!("permissions of this process: accessibility {reads}, screen recording {records}");
+    // Without them macOS says of every window that it may not be captured, so not even the start would be seen.
+    assert!(reads && records, "this process has not both permissions; nothing was started and nothing was read");
     let out = std::env::var_os("BRAAVO_LOOK_OUT").map(PathBuf::from);
     let save = |name: &str, look: &Look| {
         if let Some(out) = &out {
@@ -170,10 +174,6 @@ fn the_window_of_a_trial() {
                 Err(why) => (false, format!("no picture ({})", why.note())),
             };
             said(good, format!("start {turn}, picture {n}: {what}, {} ms", began.elapsed().as_millis()));
-            if seen == Err(Why::Permission) {
-                drop(run);
-                panic!("this process has not both permissions; nothing was read");
-            }
         }
         if turn < 3 {
             continue;
