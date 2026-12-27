@@ -150,6 +150,10 @@ export function saidReason(body: unknown, text: string, t: Translator): Said | n
   return reason && (reason.params.mayHaveCost || sentence(reason, t)) ? saidText(text, reason, t) : null;
 }
 
+/** The server says that work before this refusal may have been paid. */
+export const mayHaveCost = (e: unknown): boolean =>
+  e instanceof ApiError && !!readReason((e.body as { errorReason?: unknown } | undefined)?.errorReason)?.params.mayHaveCost;
+
 /** What an earlier model had answered before a Stop ended the question; null when the server sent none. */
 export interface StoppedAnswer { text: string; by: string }
 export function stoppedAnswer(e: unknown): StoppedAnswer | null {

@@ -37,7 +37,7 @@ import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
-import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidError, saidText, stoppedAnswer, stoppedText, wholeText, type Said, type StoppedAnswer } from "./refusal";
+import { compareFailure, compareStatus, isNoAnswer, mayHaveCost, readReason, SaidError, saidError, saidText, stoppedAnswer, stoppedText, wholeText, type Said, type StoppedAnswer } from "./refusal";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
@@ -3542,8 +3542,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         recordRun("error", stoppedText(earlier, t));
       }
       recordRun("error", msg);
-      // Beside an answer that may have been paid stands no button that asks and pays anew.
-      renderErrorCard(scroll, why.said, earlier ? undefined : () => retryLast(wire, runMode, chatTurn), why.detail);
+      // Beside work that may have been paid stands no button that asks and pays anew.
+      renderErrorCard(scroll, why.said, earlier || mayHaveCost(e) ?undefined : () => retryLast(wire, runMode, chatTurn), why.detail);
     } finally {
       if (onItsWay === text) onItsWay = "";
       awakeEnd?.();
