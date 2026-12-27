@@ -38,12 +38,12 @@ const SNAPSHOTS: Record<string, string> = { "gpt-4o-mini-2024-07-18": "gpt-4o-mi
 /** The model asked for, or a snapshot of it at the same price. Any other name may cost more (the server's rule, spend-policy.md). */
 const samePrice = (asked: string, served?: string) => !served || served === asked || (Object.hasOwn(SNAPSHOTS, served) && SNAPSHOTS[served] === asked) || (asked.startsWith("claude-") && served.replace(/-\d{8}$/, "") === asked);
 
-/** The text for a server refusal of a paid chat call: nothing was sent. */
-const SERVER_CODES: Record<string, HoldRefusal> = {
-  SPEND_COMPANY_NEEDED: "company", SPEND_COMPANY_UNKNOWN: "company", SPEND_STOPPED: "budget", SPEND_HALTED: "budget",
-  SPEND_COST_WAITING: "waiting", SPEND_PRICE_UNKNOWN: "unpriced", SPEND_BUDGET_UNREADABLE: "unpriced", SPEND_COMPANY_INACTIVE: "unclear", SPEND_UNAVAILABLE: "unclear",
+/** A server refusal of a paid chat call: the text here that fits it, or "own" when only its own sentence (refusal.ts) names the cause. */
+const SERVER_CODES: Record<string, HoldRefusal | "own"> = {
+  SPEND_COMPANY_NEEDED: "company", SPEND_STOPPED: "budget", SPEND_COST_WAITING: "waiting", SPEND_PRICE_UNKNOWN: "unpriced",
+  SPEND_COMPANY_UNKNOWN: "own", SPEND_COMPANY_INACTIVE: "own", SPEND_HALTED: "own", SPEND_BUDGET_UNREADABLE: "own", SPEND_UNAVAILABLE: "own",
 };
-export const spendRefusal = (code: string | undefined): HoldRefusal | null =>
+export const spendRefusal = (code: string | undefined): HoldRefusal | "own" | null =>
   code !== undefined && Object.hasOwn(SERVER_CODES, code) ? SERVER_CODES[code] : null;
 
 export interface HeldCall {

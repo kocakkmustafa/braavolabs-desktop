@@ -9,6 +9,8 @@ import { daemonConversationsFor, labelDaemonConversations } from "../daemon-owne
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import * as client from "../client";
+import { DirectApiError } from "../direct";
+import * as refusal from "../refusal";
 import type { Config } from "../config";
 import { performSignOut } from "../session";
 import { createMemoryStore, createConfigPersister } from "../store";
@@ -106,7 +108,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
     stopsRunning: 0, stopEpoch: 0, setupUi: null, localModels: { reset: vi.fn() }, companyPanel: { discardReview: vi.fn() }, builder: { reset: vi.fn() },
-    ...client, deps, cfg, sessionStore, t: deps.t,
+    ...client, ...refusal, deps, cfg, sessionStore, t: deps.t,
     ta, companyInput, compareControls,
     localModelInput: { value: "synthetic-model" }, directProviderSel: { value: "synthetic-provider" }, directModelInput: { value: "synthetic-model" },
     updateStorageNotice() {}, redactSummary: (value: string) => value,
@@ -114,7 +116,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     document: { createTextNode: (text: string) => ({ textContent: text }) }, thinkingMotions: new Map(),
     el: element, scrollToEnd() {}, setChatMotion() {}, syncCrumb() {}, refreshSessionList() {}, trackMotion() {},
     createOwnedBrandMotion: () => null, answerMotion: () => "success", compareMotion, compareProgressMotion: () => "thinking",
-    renderErrorCard: (_scroll: unknown, message: string, retry?: () => boolean) => { retries.push(retry); renderErrorCard(message); }, renderCascadeAnswer, renderCascadeInspector() {}, renderPlainAnswer, renderCompareAnswer, renderCompareInspector() {}, renderSourceInspector() {}, speakButton: () => null,
+    renderErrorCard: (_scroll: unknown, message: string, retry?: () => boolean, detail?: string) => { retries.push(retry); renderErrorCard(...(detail ? [message, detail] : [message])); }, renderCascadeAnswer, renderCascadeInspector() {}, renderPlainAnswer, renderCompareAnswer, renderCompareInspector() {}, renderSourceInspector() {}, speakButton: () => null,
     renderStatusCard: (_s: unknown, _t: unknown, detail: string, see: unknown) => renderStatusCard(detail, see), changesPathInput, showTab,
     bumpActivity() {}, refreshSavings, removeThinking: (row: ReturnType<typeof element>) => row.remove(),
     isChatConversationsEnabled: () => false, chatConversation: createChatConversation({ open: async () => null, close: async () => null, usage: async () => null }), renderConversationControl() {}, ApiError: client.ApiError,
@@ -124,7 +126,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     // The real reservation over the synthetic transport.
     budgetCompany, HoldRefused, spendRefusal,
     withSpendHold: (c: HeldCall, send: Parameters<typeof withSpendHold>[1]) => withSpendHold({ ...c, fetchImpl: fetchImpl as never, wait: async () => {} }, send),
-    OllamaUnreachableError: class extends Error {}, DirectApiError: class extends Error {},
+    OllamaUnreachableError: class extends Error {}, DirectApiError,
     isolated: (text: string) => text, daemon, DaemonError, readDaemonModel, showDaemonHint, connectDaemon: vi.fn(async () => {}),
     attachTray, composeWire, wireExceeds, renderSentChips, chatUsageParts, usageLine: element, getLocale: () => "en",
     deriveTitle: (text: string) => text, kv: element, historySearch: element(), refreshDaemonConversations,
@@ -350,7 +352,7 @@ describe("current server Compare terminal outcomes in the actual workspace", () 
     await f.run();
     const entries = f.sessionStore.list()[0]!.entries;
     expect(entries.map(e => e.role)).toEqual(["user", "error"]);
-    expect(entries[1]!.text).toBe(partial.synthesizerError);
+    expect(entries[1]!.text).toBe(`refusal.general ${partial.synthesizerError}`);
     const settled = f.native.mock.calls.filter(([command]) => command === "settle_action");
     expect(settled).toHaveLength(1);
     expect(settled[0]).toEqual(["settle_action", expect.objectContaining({ kind: "server.dispatch", outcome: "error" })]);
@@ -366,7 +368,7 @@ describe("current server Compare terminal outcomes in the actual workspace", () 
     const f = fixture("compare");
     f.pollCompare.mockResolvedValue({ status, error: "synthetic terminal failure" });
     await f.run();
-    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: status === "CANCELLED" ? "chat.cancelled" : "synthetic terminal failure" });
+    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: status === "CANCELLED" ? "chat.cancelled" : "refusal.general synthetic terminal failure" });
     expect(f.native.mock.calls.filter(([command]) => command === "settle_action")[0]).toEqual([
       "settle_action", expect.objectContaining({ outcome: "error" }),
     ]);
@@ -396,11 +398,12 @@ describe("current server Compare terminal outcomes in the actual workspace", () 
 
   it("renders paid partial candidates with an explicit failure, without a final-answer or raw-fallback badge", () => {
     const renderer = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "renderCompareAnswer")!.getText(source);
-    const compiledRenderer = ts.transpileModule(`${renderer}\nrenderCompareAnswer;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const nodes = source.statements.find(n => ts.isVariableStatement(n) && n.getText(source).includes("const saidNodes"))!.getText(source);
+    const compiledRenderer = ts.transpileModule(`${nodes}\n${renderer}\nrenderCompareAnswer;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     function node(_tag: string, _class?: string, text = "") {
       return { text, children: [] as any[], style: {} as Record<string, string>, append(...children: any[]) { this.children.push(...children); } };
     }
-    const render = runInNewContext(compiledRenderer, { formatUsd, speakButton: () => null, el: node, document: { createTextNode: (text: string) => node("text", undefined, text) } });
+    const render = runInNewContext(compiledRenderer, { ...refusal, formatUsd, speakButton: () => null, el: node, document: { createTextNode: (text: string) => node("text", undefined, text) } });
     const scroll = node("section");
     render(scroll, toCompareView({ status: "FAILED", findings: { multiModel: partial } }), (key: string) => key);
     const text = (n: ReturnType<typeof node>): string => [n.text, ...n.children.map(text)].join(" ");
@@ -520,7 +523,7 @@ describe("actual Compare cancel handler", () => {
     expect(f.pollCompare.mock.calls[0][2]!.signal!.aborted).toBe(false);
     polling.resolve(status === "COMPLETED" ? { status, findings: { multiModel: { finalAnswer: "completed before cancel", synthesisParsed: true } } } : { status, error: "failed before cancel" });
     await pending;
-    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: status === "COMPLETED" ? "assistant" : "error", text: status === "COMPLETED" ? "completed before cancel" : "failed before cancel" });
+    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: status === "COMPLETED" ? "assistant" : "error", text: status === "COMPLETED" ? "completed before cancel" : "refusal.general failed before cancel" });
   });
   it.each(["new chat", "dispose", "account", "api"])("discards delayed cancellation feedback after %s", async boundary => {
     const f = fixture("compare"), polling = delayed<any>(), cancellation = delayed<any>();
@@ -539,7 +542,7 @@ describe("actual Compare cancel handler", () => {
   it("restores send controls and records API errors in the active transcript", async () => {
     const f = fixture("compare"); f.startCompare.mockRejectedValue(new client.ApiError(503, "synthetic unavailable"));
     await f.run(); expect(f.sendBtn.disabled).toBe(false); expect(f.cancelBtn.style.display).toBe("none");
-    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: "503 · synthetic unavailable" });
+    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: "refusal.noWords 503 · synthetic unavailable" });
     expect(f.pollCompare).not.toHaveBeenCalled(); expect(f.cancelCompare).not.toHaveBeenCalled();
   });
 });
@@ -815,7 +818,32 @@ describe("budget of a chat or direct call, switch ON (MAL-01)", () => {
       f.fetchImpl.mockImplementation(async () => answer(status, { error: "server text", code }) as never);
       await f.run();
       expect(JSON.stringify(f.renderErrorCard.mock.calls).includes(`spendHold.${text}`)).toBe(on);
+      // Without the switch the code alone has a sentence too, and the server's English is not shown.
+      if (!on) expect(f.renderErrorCard.mock.calls).toEqual([[text === "budget" ? "refusal.limitReached" : "refusal.company"]]);
     }
+  });
+  it("a reason beside the code speaks for itself: no text says then that nothing was sent", async () => {
+    for (const on of [true, false]) {
+      const f = fixture("cascade", undefined, on);
+      f.fetchImpl.mockImplementation(async () => answer(402, { error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "company" } } }) as never);
+      await f.run();
+      expect(f.renderErrorCard.mock.calls).toEqual([["refusal.limitReached refusal.of.company"]]);
+      expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: "refusal.limitReached refusal.of.company" });
+      expect(f.retries.at(-1)).toBeTypeOf("function");
+    }
+  });
+  it.each([["SPEND_UNAVAILABLE", 503, "unreadable"], ["SPEND_HALTED", 409, "halted"], ["SPEND_COMPANY_UNKNOWN", 404, "company"], ["SPEND_COMPANY_INACTIVE", 409, "company"], ["SPEND_BUDGET_UNREADABLE", 409, "unreadable"]] as const)("%s names its own cause, not a budget that is too small", async (code, status, key) => {
+    const f = fixture("cascade", undefined, true);
+    f.fetchImpl.mockImplementation(async () => answer(status, { error: "raw", code }) as never);
+    await f.run();
+    expect(f.renderErrorCard.mock.calls).toEqual([[`refusal.${key}`]]);
+  });
+  it("the refusal of a provider on the direct way has a sentence and its own text below", async () => {
+    const f = fixture("direct");
+    f.directChat.mockRejectedValue(new DirectApiError("openai", 429, "Rate limit reached"));
+    await f.run();
+    expect(f.renderErrorCard.mock.calls).toEqual([["refusal.provider", "429 · Rate limit reached"]]);
+    expect(f.sessionStore.list()[0]!.entries[1]).toMatchObject({ role: "error", text: "refusal.provider 429 · Rate limit reached" });
   });
   it("direct reserves before the send and settles after it", async () => {
     const f = fixture("direct", undefined, true), sentBefore: number[] = [];
@@ -1037,7 +1065,7 @@ const inspectors = (locale: Locale) => runInNewContext(`${ts.transpileModule(sou
   { el: makeNode, kv: () => makeNode("div"), chatUsageParts, getLocale: () => locale, formatNumber: String, formatUsd: String }) as Record<string, unknown>;
 const FIRST = "11111111-1111-4111-8111-111111111111", SECOND = "22222222-2222-4222-8222-222222222222";
 
-function chatFixture(locale: Locale = "en") {
+function chatFixture(locale: Locale = "en", budgetCompany = false) {
   const ids = [FIRST, SECOND];
   const server = { calls: 2, unknown: false, closeFails: false, closed: null as string | null, openFails: false, gone: false, closing: Promise.resolve(), reading: Promise.resolve() };
   const sent: any[] = [];
@@ -1067,7 +1095,7 @@ function chatFixture(locale: Locale = "en") {
       chatConversation: createChatConversation({ open: () => client.openChatConversation(cfg, o),
         close: id => client.closeChatConversation(cfg, id, o), usage: id => client.chatConversationUsage(cfg, id, o) }),
     };
-  });
+  }, budgetCompany);
   const rows = () => scroll.querySelectorAll(".conv-row");
   const button = () => scroll.all().find(n => n.tag === "button" && !n.hidden && n.textContent === makeT(locale)("chat.convClose"));
   const line = () => rows()[0]!.all().find(n => n.attrs.role === "status")!;
@@ -1117,7 +1145,7 @@ describe("actual chat total", () => {
     f.server.closed = FIRST;
     f.ta.value = "A-prompt";
     await f.run();
-    expect(f.renderErrorCard).toHaveBeenCalledWith("409 · Conversation is closed");
+    expect(f.renderErrorCard).toHaveBeenCalledWith("The server’s message:", "409 · Conversation is closed");
     expect(f.rows()).toHaveLength(0); // its close could only fail from now on
     expect(f.retries.at(-1)!()).toBe(true);
     await vi.waitFor(() => expect(f.rows()).toHaveLength(1));
@@ -1242,6 +1270,13 @@ describe("actual chat total", () => {
     const f = chatFixture();
     await f.run();
     f.cascade.mockRejectedValueOnce(new client.ApiError(400, "Invalid input"));
+    await f.send("cascade"); await f.send("cascade");
+    expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, FIRST]);
+  });
+  it.each([["SPEND_HALTED", 409], ["SPEND_COMPANY_UNKNOWN", 404], ["SPEND_BUDGET_UNREADABLE", 409], ["SPEND_COMPANY_INACTIVE", 409], ["SPEND_STOPPED", 402]] as const)("nor does the refusal %s of a budget", async (code, status) => {
+    const f = chatFixture("en", true);
+    await f.run();
+    f.cascade.mockRejectedValueOnce(new client.ApiError(status, "raw", code));
     await f.send("cascade"); await f.send("cascade");
     expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, FIRST]);
   });

@@ -37,6 +37,7 @@ import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
+import { compareFailure, readReason, SaidError, saidError, saidText, wholeText, type Said } from "./refusal";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
@@ -2423,11 +2424,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     for (const event of locationEvents) window.addEventListener(event, invalidateLocation);
     document.addEventListener("visibilitychange", invalidateLocation);
   }
-  const renderCompany = (companies: CompanyView[], jobs: JobView[], error?: string) => {
+  const renderCompany = (companies: CompanyView[], jobs: JobView[], error?: Said) => {
     cloudBox.replaceChildren();
 
     if (error) {
-      const err = el("div", "company-error", error);
+      const err = el("div", "company-error", error.said);
+      if (error.detail) err.append(el("div", "said-detail", error.detail));
       cloudBox.append(err);
       return;
     }
@@ -2482,8 +2484,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             else await resumeCompany(cfg, c.id, { save: deps.persist });
             await loadCompany();
           } catch (e) {
-            const msg = redactSummary(e instanceof ApiError ? `${e.status} · ${e.message}` : String(e));
-            renderCompany(companies, jobs, msg);
+            renderCompany(companies, jobs, saidError(e, t));
           } finally {
             companyBusy = false;
           }
@@ -2613,8 +2614,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       ]);
       renderCompany(toCompanyViews(rawCompanies), toJobViews(rawJobs));
     } catch (e) {
-      const msg = redactSummary(e instanceof ApiError ? `${e.status} · ${e.message}` : String(e));
-      renderCompany([], [], t("company.loadFailed", { reason: isolated(msg) }));
+      const why = saidError(e, t);
+      const said = t("company.loadFailed", { reason: isolated(why.said) });
+      renderCompany([], [], { ...why, said });
     }
   };
 
@@ -3289,7 +3291,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         } catch (e) {
           const refusal = budgetCompany && e instanceof ApiError ? spendRefusal(e.code) : null;
           // The budget refused it before any call: the conversation is still good.
-          if (refusal) throw new Error(t(`spendHold.${refusal}`));
+          // These texts say that nothing was sent. A reason beside the code may speak of a later call, so it says itself what is known.
+          if (refusal) throw refusal === "own" || readReason((e as { body?: { errorReason?: unknown } }).body?.errorReason) ? e : new SaidError(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
           // A question that was sent before (REQUEST_...) keeps it: in another conversation it would be asked and paid anew.
           if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404) && !e.code?.startsWith("REQUEST_")) {
@@ -3412,9 +3415,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
               } catch (e) {
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                const msg = budgetCompany && e instanceof HoldRefused ? t(`spendHold.${e.code}`) : e instanceof DirectApiError && e.retiredModel ? t("direct.modelRetired", { model: e.retiredModel }) : e instanceof DirectApiError ? `${e.status} · ${e.message}` : String(e instanceof Error ? e.message : e);
+                const why: Said = budgetCompany && e instanceof HoldRefused ? { said: t(`spendHold.${e.code}`) }
+                  : e instanceof DirectApiError ? e.retiredModel ? { said: t("direct.modelRetired", { model: e.retiredModel }) } : saidError(e, t)
+                    : { said: String(e instanceof Error ? e.message : e) };
+                const msg = wholeText(why);
                 setRunMotion("error", msg);
-                renderErrorCard(scroll, msg, () => retryLast(wire, runMode));
+                renderErrorCard(scroll, why.said, () => retryLast(wire, runMode), why.detail);
                 recordRun("error", msg);
                 await deps.gov.settle("direct.dispatch", "error", directDetail);
               }
@@ -3512,7 +3518,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           ? { ...session, error: t("chat.cancelled") } : session);
         const resultMotion = compareMotion(view);
         setRunMotion(resultMotion, resultMotion === "success" ? t("chat.finalAnswer")
-          : resultMotion === "error" ? view.error || t("chat.empty") : t("app.tagline"));
+          : resultMotion === "error" ? wholeText(compareFailure(view, t)) : t("app.tagline"));
         renderCompareAnswer(scroll, view, t);
         if (view.hasResult && view.status === "COMPLETED") renderStatusCard(scroll, t, "", seeDetails);
         renderCompareInspector(inspectorBody, view, t);
@@ -3520,7 +3526,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const succeeded = resultMotion === "success";
         recordRun(succeeded ? "assistant" : "error", succeeded
           ? view.finalAnswer || view.synthesis
-          : view.error || view.status || t("chat.empty"));
+          : wholeText(compareFailure(view, t)));
         await deps.gov.settle("server.dispatch", succeeded ? "success" : "error", {
           summary: t("gov.kindServerDispatch", { mode: runMode, origin }),
         });
@@ -3528,10 +3534,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       if (ownsRun()) void refreshSavings();
     } catch (e) {
       if (!ownsRun()) return;
-      const msg = redactSummary(e instanceof ApiError ? `${e.status} · ${e.message}` : String(e));
+      const why = saidError(e, t), msg = wholeText(why);
       setRunMotion("error", msg);
       recordRun("error", msg);
-      renderErrorCard(scroll, msg, () => retryLast(wire, runMode, chatTurn));
+      renderErrorCard(scroll, why.said, () => retryLast(wire, runMode, chatTurn), why.detail);
     } finally {
       if (onItsWay === text) onItsWay = "";
       awakeEnd?.();
@@ -3733,10 +3739,12 @@ function renderCascadeAnswer(scroll: HTMLElement, v: CascadeView, t: Translator)
   }
 }
 
+const saidNodes = ({ said, detail }: Said): Node[] => [document.createTextNode(said), ...(detail ? [el("div", "said-detail", detail)] : [])];
+
 function renderCompareAnswer(scroll: HTMLElement, v: CompareView, t: Translator): void {
   if (!v.hasResult) {
     const card = el("div", "msg-final is-error");
-    card.append(el("div", "msg-label", v.status), document.createTextNode(v.error || t("chat.empty")));
+    card.append(el("div", "msg-label", v.status), ...saidNodes(compareFailure(v, t)));
     scroll.append(card);
     return;
   }
@@ -3753,14 +3761,16 @@ function renderCompareAnswer(scroll: HTMLElement, v: CompareView, t: Translator)
     const cardEl = el("div", "model-card failed");
     const head = el("div", "model-head");
     head.append(el("span", "model-name", `${f.provider}/${f.model}`));
-    cardEl.append(head, el("div", "model-answer", f.error));
+    const why = el("div", "model-answer");
+    why.append(...saidNodes(saidText(f.error, f.errorReason, t)));
+    cardEl.append(head, why);
     grid.append(cardEl);
   }
   scroll.append(grid);
 
   if (v.status !== "COMPLETED") {
     const card = el("div", "msg-final is-error");
-    card.append(el("div", "msg-label", v.status), document.createTextNode(v.error || t("chat.empty")));
+    card.append(el("div", "msg-label", v.status), ...saidNodes(compareFailure(v, t)));
     scroll.append(card);
     return;
   }
@@ -3771,6 +3781,13 @@ function renderCompareAnswer(scroll: HTMLElement, v: CompareView, t: Translator)
   const speakFinal = v.finalAnswer ? speakButton(t, () => v.finalAnswer) : null;
   if (speakFinal) finalCard.append(speakFinal);
   if (!v.synthesisParsed) finalCard.append(el("div", "composer-hint", t("chat.unparsed")));
+  // The answers could not be put together, and the server says why.
+  const unjoined = readReason(v.synthesizerErrorReason) && saidText(v.synthesizerError, v.synthesizerErrorReason, t);
+  if (unjoined) {
+    const why = el("div", "composer-hint");
+    why.append(...saidNodes(unjoined));
+    finalCard.append(why);
+  }
   scroll.append(finalCard);
 
   if (v.consensus.length) scroll.append(chipBlock(t("chat.consensus"), v.consensus, false));
@@ -3798,13 +3815,15 @@ function renderPlainAnswer(scroll: HTMLElement, content: string, t: Translator, 
 }
 
 /** Hata kartı (■ + sözcük): dürüst başarısızlık; yeniden dene + iptal. Asla uydurma cevap yok. */
-function renderErrorCard(scroll: HTMLElement, message: string, onRetry?: () => boolean): void {
+function renderErrorCard(scroll: HTMLElement, message: string, onRetry?: () => boolean, detail?: string): void {
   const t = makeT(getLocale());
   const card = el("div", "error-card");
   card.setAttribute("role", "alert");
   const state = el("span", "st-state");
   state.append(icon("stop", 14), el("span", undefined, t("common.error")));
-  card.append(state, el("span", "st-text", message));
+  const words = el("div", "st-text", message);
+  if (detail) words.append(el("div", "said-detail", detail));
+  card.append(state, words);
   const actions = el("div", "st-actions");
   if (onRetry) {
     const retry = el("button", "st-btn primary", t("chat.retry")) as HTMLButtonElement;
@@ -4753,7 +4772,9 @@ function renderCascadeInspector(body: HTMLElement, v: CascadeView, t: Translator
 function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator): void {
   body.innerHTML = "";
   if (!v.hasResult) {
-    body.append(el("div", "inspector-empty", v.error || v.status));
+    const why = el("div", "inspector-empty");
+    why.append(...saidNodes(compareFailure(v, t)));
+    body.append(why);
     return;
   }
   body.append(
