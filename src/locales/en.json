@@ -1080,7 +1080,7 @@
   "publish.leftOut": "Left out, a separate repository: {names}",
   "publish.remoteUnknown": "This computer does not know what GitHub already has. Every commit of this branch is counted; some may already be there.",
   "publish.err.outgoingChanged": "The commits that would go out are no longer the ones you saw. Nothing was sent. Look at the new list, then send again.",
-  "publish.err.remoteMoved": "GitHub has commits that this computer does not know yet, so it cannot be told whether something you did not see would go out. Nothing was sent. Fetch the latest state in Git (git fetch), then try again.",
+  "publish.err.remoteMoved": "What this computer knows about GitHub is out of date, so it cannot be told whether something you did not see would go out. Nothing was sent. Bring it up to date in Git (git fetch --prune), then try again.",
   "publish.err.tooManyCommits": "More than 1000 commits would go out. Nobody can check that many, so nothing was sent. If GitHub already has most of them, fetch in Git first (git fetch), then try again.",
   "publish.err.secretOutgoing": "An older commit that would go out holds a file that may contain secrets. Nothing was sent. Deleting the file now is not enough: take it out of that commit in Git, then try again.",
   "publish.err.nestedOnly": "The only change is a separate Git repository inside this project. It is left out, because only a link without its content would be sent. There is nothing else to publish.",

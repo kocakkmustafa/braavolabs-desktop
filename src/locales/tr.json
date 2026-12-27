@@ -1080,7 +1080,7 @@
   "publish.leftOut": "Dışarıda bırakıldı, ayrı bir depo: {names}",
   "publish.remoteUnknown": "Bu bilgisayar GitHub’da nelerin zaten bulunduğunu bilmiyor. Bu dalın bütün kayıtları sayıldı; bazıları orada olabilir.",
   "publish.err.outgoingChanged": "Gönderilecek kayıtlar (commit) artık gördükleriniz değil. Hiçbir şey gönderilmedi. Yeni listeye bakın, sonra yeniden gönderin.",
-  "publish.err.remoteMoved": "GitHub’da bu bilgisayarın henüz bilmediği kayıtlar (commit) var; bu yüzden görmediğiniz bir şeyin gidip gitmeyeceği anlaşılamıyor. Hiçbir şey gönderilmedi. Git’te son durumu alın (git fetch), sonra tekrar deneyin.",
+  "publish.err.remoteMoved": "Bu bilgisayarın GitHub hakkında bildikleri güncel değil; bu yüzden görmediğiniz bir şeyin gidip gitmeyeceği anlaşılamıyor. Hiçbir şey gönderilmedi. Git’te durumu güncelleyin (git fetch --prune), sonra tekrar deneyin.",
   "publish.err.tooManyCommits": "1000’den fazla kayıt (commit) gönderilecekti. Bu kadarını kimse gözden geçiremez, bu yüzden hiçbir şey gönderilmedi. Çoğu zaten GitHub’daysa önce Git’te son durumu alın (git fetch), sonra tekrar deneyin.",
   "publish.err.secretOutgoing": "Gönderilecek eski bir kayıtta (commit) gizli bilgi içerebilecek bir dosya var. Hiçbir şey gönderilmedi. Dosyayı şimdi silmek yetmez: Git’te o kayıttan çıkarın, sonra tekrar deneyin.",
   "publish.err.nestedOnly": "Tek değişiklik, bu projenin içindeki ayrı bir Git deposu. İçeriği olmadan yalnız bir bağlantı gönderileceği için dışarıda bırakılır. Yayınlanacak başka bir şey yok.",

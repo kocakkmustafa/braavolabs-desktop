@@ -976,11 +976,16 @@ struct ShownReview {
     older: publish::Outgoing,
 }
 
-/// Every commit a push of `commit` would send. Only a list read here can be approved.
+/// Every commit a push of `commit` would send. Only a list read here can be approved. A branch that has moved on is said
+/// here, before a yes is spent on a push that would be refused.
 #[tauri::command]
-async fn git_publish_outgoing(app: AppHandle, cwd: String, commit: String) -> Result<publish::Outgoing, String> {
+async fn git_publish_outgoing(app: AppHandle, cwd: String, branch: String, commit: String) -> Result<publish::Outgoing, String> {
     tauri::async_runtime::spawn_blocking(move || {
         check_git_cwd(&cwd).map_err(|_| publish::PubErr::Unknown.msg())?;
+        publish::fetches_nothing(&cwd).map_err(|e| e.msg())?;
+        if publish::current_branch(&cwd).as_deref() != Some(branch.as_str()) || publish::branch_commit(&cwd, &branch).as_deref() != Some(commit.as_str()) {
+            return Err(publish::PubErr::WrongBranch.msg());
+        }
         let list = publish::outgoing(&cwd, &commit).map_err(|e| e.msg())?;
         app.state::<publish::Reviews>().keep_outgoing(&cwd, &list);
         Ok(list)
@@ -1084,6 +1089,7 @@ fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: Str
     let url = publish::push_url(&owner, &repo, https);
     let argv = publish::push_argv(&url, &commit, &branch);
     if publish::push_argv_denied(&argv, &url) { return Err(PubErr::InvalidBranch.msg()); } // force/delete/refspec/other target: never
+    publish::fetches_nothing(&cwd).map_err(|e| e.msg())?;
     if publish::current_branch(&cwd).as_deref() != Some(branch.as_str()) { return Err(PubErr::WrongBranch.msg()); }
     // Another commit on the branch since the yes: nothing goes out. The commit itself is bound into the token.
     if publish::branch_commit(&cwd, &branch).as_deref() != Some(commit.as_str()) { return Err(PubErr::WrongBranch.msg()); }
@@ -1529,18 +1535,18 @@ impl ActionDetail {
         // Publish (BRA-UI-10): the exact repository, branch, target and files the token binds to.
         if matches!(kind, "git.commit" | "git.push" | "github.pr") {
             if let Some(r) = &self.repo {
-                lines.push(format!("Repository: {}", sanitize_field(r)));
+                lines.push(format!("Repository: {}", one_line(r)));
             }
             if let Some(b) = &self.branch {
                 match (kind, &self.base) {
-                    ("github.pr", Some(base)) => lines.push(format!("Branch: {} -> {}", sanitize_field(b), sanitize_field(base))),
-                    _ => lines.push(format!("Branch: {}", sanitize_field(b))),
+                    ("github.pr", Some(base)) => lines.push(format!("Branch: {} -> {}", one_line(b), one_line(base))),
+                    _ => lines.push(format!("Branch: {}", one_line(b))),
                 }
             }
             if let Some(t) = &self.title {
-                lines.push(format!("Title: {}", publish::visible(&sanitize_field(t))));
+                lines.push(format!("Title: {}", publish::visible(&one_line(t))));
             }
-            if let Some(text) = self.body.as_ref().map(|b| publish::visible(&sanitize_field(b))).filter(|b| !b.is_empty()) {
+            if let Some(text) = self.body.as_ref().map(|b| publish::visible(&one_line(b))).filter(|b| !b.is_empty()) {
                 // The token is bound to all of it. A long one is cut, and then its full length stands there.
                 let (start, cut) = publish::shortened(&text, 400);
                 lines.push(format!("Description: {start}"));
@@ -1551,12 +1557,12 @@ impl ActionDetail {
             }
             if let Some(files) = self.files.as_ref().filter(|f| !f.is_empty()) {
                 lines.push(format!("Number of files: {}", files.len()));
-                lines.push(format!("Files: {}", sanitize_field(&publish::names(files))));
+                lines.push(format!("Files: {}", one_line(&publish::names(files))));
             }
-            lines.extend(self.review_lines.iter().map(|line| sanitize_field(line)));
-            // The first characters, as git shows it: `redact` would hide the whole id. The token is bound to all of it.
+            lines.extend(self.review_lines.iter().map(|line| one_line(line)));
+            // The first characters, as git shows it: The token is bound to all of it.
             if let Some(commit) = self.commit.as_ref().filter(|_| kind == "git.push") {
-                lines.push(format!("Commit: {}", sanitize_field(&commit.chars().take(12).collect::<String>())));
+                lines.push(format!("Commit: {}", one_line(&commit.chars().take(12).collect::<String>())));
             }
         }
         if let Some(server) = &self.server {
@@ -1588,12 +1594,17 @@ const DIALOG_MAX_CHARS: usize = 4000;
 /// NEVER truncates: the length limit is enforced on the whole dialog by
 /// `build_dialog_text`, which rejects instead of hiding the tail.
 fn sanitize_field(s: &str) -> String {
+    redact(&one_line(s))
+}
+
+/// The same with nothing taken out: for what a person approves to be published, so that they see what others will see.
+fn one_line(s: &str) -> String {
     let no_control: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let collapsed = no_control.split_whitespace().collect::<Vec<_>>().join(" ");
-    redact(&collapsed)
+    collapsed
 }
 
 /// A character nobody sees, or one that turns the order of the others around.
@@ -5251,6 +5262,10 @@ mod governance_tests {
             assert!(!with(" \n").enforced_dialog_text(kind).contains("Description"));
         }
         assert!(!with("x").enforced_dialog_text("command.run").contains("Description"));
+        // Nothing is masked: it goes out as it is, so it is shown as it is.
+        let long_name = "a-name-that-is-longer-than-thirty-two-characters";
+        let whole = ActionDetail { branch: Some(format!("braavo/{long_name}")), title: Some(long_name.into()), body: Some(long_name.into()), files: Some(vec![format!("{long_name}.md")]), review_lines: vec![format!("\u{2013} {long_name} (1)")], ..Default::default() }.enforced_dialog_text("git.commit");
+        assert_eq!(whole.matches(long_name).count(), 5, "{whole}");
     }
 
     #[test]

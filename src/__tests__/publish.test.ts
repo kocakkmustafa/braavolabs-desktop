@@ -521,6 +521,25 @@ describe("the publish screens", () => {
     expect(m.panel.text()).toContain(t("publish.err.approvalExpired"));
     expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close"), t("publish.retry")]);
   });
+  it("a branch that moved on stops before the native question, and the same try is not offered again", async () => {
+    const asked: string[] = [], mem = createMemoryGovernance();
+    const gov = { ...mem, request: (kind: string, detail: never) => { asked.push(kind); return mem.request(kind, detail); } } as Governance;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_outgoing: () => { throw "publish:wrongBranch"; } }, gov);
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.wrongBranch"));
+    expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close")]);
+    expect(asked).toEqual(["git.commit"]);
+    expect(m.calls.find(c => c.cmd === "git_publish_outgoing")!.args).toMatchObject({ cwd: "/w", branch: suggestBranch("a.ts"), commit: SHA });
+  });
+  it("keeps the list in sight while the native dialog asks", async () => {
+    let during = "";
+    const mem = createMemoryGovernance(), gov = { ...mem, approve: (id: string) => { during ||= m.panel.text(); return mem.approve(id); } } as Governance;
+    const m = mount({ ...repo, ...opened, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf(OLD) }), git_publish_commit: () => SHA, git_publish_outgoing: () => outgoingOf([commitOf("a1", "a.ts"), ...OLD]) }, gov);
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(during).toContain("Older one");
+  });
   it("says that a rule does not allow it, and offers no second try", async () => {
     const gov = { ...createMemoryGovernance(), request: async (kind: string) => ({ actionId: "a", kind, decision: "deny", reason: "rule" }) } as Governance;
     const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE) }, gov);

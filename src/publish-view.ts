@@ -92,12 +92,12 @@ function errorKey(code: PublishErrorCode): string {
 /** The access key only plays a part in the PR step (the push signs in with the user's own Git identity), so key actions are offered there only. */
 const KEY_CODES: ReadonlySet<PublishErrorCode> = new Set(["unauthorized", "noWriteAccess", "noPat", "notFound"]);
 /** Another branch name does not help with these. */
-const NOT_THE_NAME: ReadonlySet<PublishErrorCode> = new Set(["cancelled", "identity", "denied", "approvalExpired", "tooManyCommits", "secretOutgoing", "nestedOnly", "gitTooOld"]);
+const NOT_THE_NAME: ReadonlySet<PublishErrorCode> = new Set(["cancelled", "identity", "changesChanged", "partlyStaged", "commitFailed", "unsafeConfig", "nothingToPublish", "denied", "approvalExpired", "tooManyCommits", "secretOutgoing", "nestedOnly", "gitTooOld"]);
 
 /** The first five names and how many more there are. */
-const names = (all: readonly string[]) => all.slice(0, 5).map(isolated).join(", ") + (all.length > 5 ? ` +${all.length - 5}` : "");
+const names = (all: readonly string[]) => all.slice(0, 5).map(n => isolated(visible(n))).join(", ") + (all.length > 5 ? ` +${all.length - 5}` : "");
 /** A character nobody sees is shown as one that stands there, as in the native dialog. */
-const visible = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Co}\u115f\u1160\u2800\u3164\uffa0]/gu, "\ufffd");
+const visible = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Co}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]/gu, "\ufffd");
 
 /** A publish whose commit is made and whose push or PR has not gone through. */
 interface Unfinished { info: PublishInfo; draft: PublishDraft; sha: string; step: PublishStep }
@@ -108,6 +108,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   const note = make("div", "changes-empty pb-none", t("publish.none"));
   const panel = make("div", "pb-panel");
   panel.hidden = true;
+  panel.tabIndex = -1;
   // Always within reach, also with no changes and no repository: whoever connected a key can take it away again.
   const key = make("div", "pb-key");
   const keyRemove = btn("set-btn", t("publish.keyRemove"), () => removeDialog());
@@ -125,14 +126,18 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   let review: PublishReview | undefined;
   let sha: string | undefined;
   let seen: string[] | undefined;
+  /** The list of the last preview. It stays in sight while the native dialog asks, which names only the first ones. */
+  let going: HTMLElement[] = [];
   let keyAsk = 0;
   let opening = false;
   let folder = "";
   let branchTouched = false;
   let running = false;
 
-  const show = (...nodes: Node[]) => { panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain(); };
-  const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); };
+  const show = (...nodes: Node[]) => { panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain(); panel.focus(); };
+  const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); restFocus(); };
+  /** What had the focus is gone: it goes to the next step there is. */
+  const restFocus = () => (again.hidden ? button : (again.lastElementChild as HTMLElement)).focus();
 
   function sync() {
     const n = deps.views().length;
@@ -151,7 +156,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     if (!open) return again.replaceChildren();
     again.replaceChildren(
       make("span", "pb-line", t("publish.unfinished", { title: isolated(visible(open.draft.title.trim())) })),
-      btn("set-btn", t("publish.dismiss"), () => { unfinished.delete(cwd); syncAgain(); }),
+      btn("set-btn", t("publish.dismiss"), () => { unfinished.delete(cwd); syncAgain(); restFocus(); }),
       btn("set-btn primary", t("publish.sendAgain"), () => {
         if (running || opening) return;
         ({ info, draft, sha } = open);
@@ -188,7 +193,8 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   async function prepare() {
     const cwd = deps.cwd();
     const views = deps.views();
-    if (!cwd || views.length === 0) return;
+    if (!cwd) return;
+    if (views.length === 0) return showError("nothingToPublish", "commit", false);
     try { info = (await deps.invoke("git_publish_info", { cwd })) as PublishInfo; } catch { info = { branch: null, repo: null, base: "main" }; }
     const sum = publishSummary(views);
     if (!info?.repo) return showError("notGithub", "commit", false);
@@ -302,7 +308,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     if (opening || running) return;
     opening = true;
     try {
-      const list = step === "push" ? await readOutgoing(deps.invoke, folder, sha ?? "") : undefined;
+      const list = step === "push" ? await readOutgoing(deps.invoke, folder, draft.branch.trim(), sha ?? "") : undefined;
       confirmDialog(step, list);
     } catch (e) { showError(errorCode(e), step, true); } finally { opening = false; }
   }
@@ -346,6 +352,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const cancel = btn("approve-reject", t("publish.cancel"), () => end());
     const ok = btn("approve-approve", from === "commit" ? t("publish.confirm") : t("publish.sendAgain"), () => {
       end();
+      going = more;
       if (from !== "commit") seen = list?.commits.map(c => c.id);
       void start(from);
     });
@@ -420,7 +427,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     }
     const keep = make("div", "pb-info");
     keep.append(make("span", "pb-glyph", "ⓘ"), make("span", undefined, t("publish.keepOpen")));
-    show(header(t("publish.progressTitle"), false), list, keep);
+    show(header(t("publish.progressTitle"), false), list, ...going, keep);
   }
 
   async function start(from: PublishStep) {
@@ -473,7 +480,8 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     // A changed file list needs a fresh look at the changes, not a blind retry of the same list.
     // A rule says the same again, so no second try is offered.
     const at = fail?.step ?? step;
-    if (retry && code !== "denied") actions.append(btn("set-btn primary", code === "outgoingChanged" ? t("publish.sendAgain") : t("publish.retry"), () => void (code === "changesChanged" ? open() : code === "outgoingChanged" || (at === "push" && !seen && !review) ? sendAgain(at) : start(at))));
+    // The branch is another one, or has another commit on top: the same try would only be refused again.
+    if (retry && code !== "denied" && code !== "wrongBranch") actions.append(btn("set-btn primary", code === "outgoingChanged" ? t("publish.sendAgain") : t("publish.retry"), () => void (code === "changesChanged" ? open() : code === "outgoingChanged" || (at === "push" && !seen && !review) ? sendAgain(at) : start(at))));
     show(header(t("publish.title"), false), card, actions);
   }
 

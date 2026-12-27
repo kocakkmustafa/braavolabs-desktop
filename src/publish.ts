@@ -110,9 +110,9 @@ export interface Outgoing { digest: string; known: boolean; commits: OutgoingCom
 export interface PublishReview { digest: string; files: ReviewedFile[]; leftOut: string[]; older: Outgoing }
 const isOutgoing = (o: Outgoing | null | undefined): o is Outgoing => !!o && typeof o.digest === "string" && !!o.digest && typeof o.known === "boolean"
   && typeof o.files === "number" && Array.isArray(o.commits) && o.commits.every(c => isCommitId(c?.id) && typeof c.title === "string" && typeof c.files === "number");
-/** Reads from the host what a push of `commit` would send right now. Throws `publish:<code>`. Only a list read here can be approved. */
-export async function readOutgoing(invoke: Invoke, cwd: string, commit: string): Promise<Outgoing> {
-  const o = (await invoke("git_publish_outgoing", { cwd, commit })) as Outgoing | null | undefined;
+/** Reads from the host what a push of `commit` would send right now; it must still be the tip of `branch`. Throws `publish:<code>`. Only a list read here can be approved. */
+export async function readOutgoing(invoke: Invoke, cwd: string, branch: string, commit: string): Promise<Outgoing> {
+  const o = (await invoke("git_publish_outgoing", { cwd, branch, commit })) as Outgoing | null | undefined;
   if (!isOutgoing(o)) throw new Error("publish:unknown");
   return o;
 }
@@ -185,7 +185,7 @@ export async function runPublish(deps: RunDeps, input: RunInput): Promise<Publis
         if (!isCommitId(made)) throw new Error("publish:unknown");
         sha = made;
       } else if (s === "push") {
-        const list = await readOutgoing(deps.invoke, cwd, sha);
+        const list = await readOutgoing(deps.invoke, cwd, branch, sha);
         const seen = new Set([sha, ...(input.seen ?? review?.older.commits.map(c => c.id) ?? [])]);
         if (!list.commits.every(c => seen.has(c.id))) throw new Error("publish:outgoingChanged");
         await gated(deps, "git.push", { summary: "git push", cwd, branch, repo, commit: sha, digest: list.digest }, token => deps.invoke("git_publish_push", { token, cwd, branch, commit: sha, ts: Date.now() }));

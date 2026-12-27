@@ -1105,7 +1105,7 @@
   "publish.leftOut": "已排除，独立仓库：{names}",
   "publish.remoteUnknown": "这台电脑不知道 GitHub 上已有哪些内容。此分支的所有提交都已计入，其中一些可能已在那里。",
   "publish.err.outgoingChanged": "将发送的提交与您看到的不再一致。未发送任何内容。请查看新列表，然后重新发送。",
-  "publish.err.remoteMoved": "GitHub 上有这台电脑尚不知道的提交，因此无法判断是否会发送您没有看到的内容。未发送任何内容。请在 Git 中获取最新状态（git fetch），然后重试。",
+  "publish.err.remoteMoved": "这台电脑所了解的 GitHub 状态已过时，因此无法判断是否会发送您没有看到的内容。未发送任何内容。请在 Git 中更新状态（git fetch --prune），然后重试。",
   "publish.err.tooManyCommits": "将发送超过 1000 个提交。没有人能检查这么多，因此未发送任何内容。如果其中大部分已在 GitHub 上，请先在 Git 中获取（git fetch），然后重试。",
   "publish.err.secretOutgoing": "将发送的一个较早提交中有可能包含机密信息的文件。未发送任何内容。现在删除该文件并不够：请在 Git 中将它从该提交中移除，然后重试。",
   "publish.err.nestedOnly": "唯一的更改是此项目中的一个独立 Git 仓库。由于只会发送一个不含内容的链接，因此已将其排除。没有其他可发布的内容。",

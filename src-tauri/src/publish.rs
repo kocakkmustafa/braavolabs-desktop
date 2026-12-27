@@ -324,6 +324,8 @@ pub fn run_git_with(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
     run_git_full(cwd, args, extra_env, hardened, None)
 }
 
+const NO_FILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 /// Like `run_git_with`, with an optional overall deadline: past it the child is killed and the result is `Network` (a push that
 /// stops answering must not hang the app). Output is drained on threads so a full pipe cannot stall the child.
 pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened: Option<&Path>, timeout: Option<std::time::Duration>) -> Result<GitOut, PubErr> {
@@ -344,6 +346,8 @@ fn run_git_input(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened:
         // Nothing here reaches into a submodule: it has a config of its own, and a push would send its commits unseen.
         cmd.arg("-c").arg("submodule.recurse=false");
         cmd.arg("-c").arg("push.recurseSubmodules=no");
+        // Tags go out only when somebody asks for them; nobody is asked here.
+        cmd.arg("-c").arg("push.followTags=false");
     }
     if let Some(hooks) = hardened {
         for c in ["http.sslVerify=true", "http.https://github.com/.sslVerify=true", "http.followRedirects=false"] {
@@ -361,6 +365,8 @@ fn run_git_input(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened:
         .env("GIT_TERMINAL_PROMPT", "0")
         // `refs/replace/*` shows another object than the one that is committed and pushed.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // The same for the older way to say that a commit has other parents.
+        .env("GIT_GRAFT_FILE", NO_FILE)
         // A missing object is not fetched: the repository's own config names the program for that. An older git does not
         // know this switch: see `fetches_nothing`.
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -1808,6 +1814,10 @@ mod tests {
         assert_eq!(list.commits.iter().map(|c| (c.title.as_str(), c.files)).collect::<Vec<_>>(), [("the new one", 2), ("older 1", 1), ("older 0", 1)]);
         assert_eq!(list.files, 3, "a file that is in two commits is one file");
         assert_eq!(list.dialog_lines(), ["Commits that would go out: 3", "Files in these commits: 3", "Older commits among them: 2", "\u{2013} the new one (2)", "\u{2013} older 1 (1)", "\u{2013} older 0 (1)"]);
+        // A file that says the commit has another parent hides nothing.
+        std::fs::create_dir_all(work.join(".git/info")).unwrap();
+        std::fs::write(work.join(".git/info/grafts"), format!("{commit} {first}\n")).unwrap();
+        assert_eq!(outgoing(cwd, &commit).unwrap(), list);
         // all of it is there already
         sh(&work, &["update-ref", "refs/remotes/origin/x", &commit]);
         assert_eq!(outgoing(cwd, &commit).unwrap().commits, []);
@@ -1883,6 +1893,18 @@ mod tests {
         assert_eq!(outgoing(cwd, &head(&work)), Err(PubErr::SecretOutgoing), "it is still in the commit before");
         sh(&work, &["update-ref", "refs/remotes/origin/main", &there]);
         assert_eq!(outgoing(cwd, &head(&work)).unwrap().commits.len(), 1, "taking away a file that is there already is fine");
+        // One more than anybody can approve, and one fewer when the first is there already.
+        let mut many = String::new();
+        for i in 0..=MAX_OUTGOING {
+            many.push_str(&format!("commit refs/heads/many\nmark :{}\ncommitter x <x@example.invalid> {} +0000\ndata 1\nm\n", i + 1, 1_700_000_000 + i));
+        }
+        assert!(run_git_input(cwd, &["fast-import", "--quiet"], &[], None, None, Some(many)).unwrap().ok);
+        sh(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        let tip = out(&work, &["rev-parse", "many"]);
+        assert_eq!(outgoing(cwd, &tip), Err(PubErr::TooManyCommits));
+        let first = out(&work, &["rev-list", "--max-parents=0", "many"]);
+        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
+        assert_eq!(outgoing(cwd, &tip).unwrap().commits.len(), MAX_OUTGOING);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1912,8 +1934,12 @@ mod tests {
         // The true list.
         let all = outgoing(cwd, &commit).unwrap();
         assert_eq!(all.commits.len(), 2);
+        // A tag of the person's own, and a setting that takes tags along: it stays here.
+        sh(&work, &["tag", "-a", "private-note", "-m", "for me only", &first]);
+        sh(&work, &["config", "push.followTags", "true"]);
         assert!(push(&all).unwrap().ok);
         assert_eq!(out(&bare, &["rev-parse", "braavo/p"]), commit);
+        assert_eq!(arrived(), "refs/heads/braavo/p\nrefs/heads/main", "nothing but the branch");
 
         // GitHub has a commit this computer has never seen: the two known ones are proven by the branch that is there.
         let other = root.join("other");
