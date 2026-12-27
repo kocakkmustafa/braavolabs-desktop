@@ -297,7 +297,9 @@ pub async fn git_stage_hunk(
             &detail,
             0,
             "stage one reviewed hunk",
-        )?;
+            super::publish::PubErr::Unknown,
+        )
+        .map_err(|_| "invalid or already-spent token".to_string())?;
         stage(&detail, |lock, index| {
             let gate = gov.0.try_lock().map_err(|_| INVALID)?;
             if !gate.scope.current(stamp, false) {
