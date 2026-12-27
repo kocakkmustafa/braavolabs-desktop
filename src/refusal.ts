@@ -1,0 +1,135 @@
+// Why the server said no, in the person's words. The server sends `errorReason` (a code and its values) beside its old text;
+// the sentences and what they may claim about money come from the web app (platform packages/ui/lib/refusal.ts). A code that is
+// not known here, or an older server without the field, gives a general sentence with the server's own text small below it.
+import { isolated } from "./bidi";
+import { ApiError } from "./client";
+import { DirectApiError } from "./direct";
+import { redactSummary } from "./governance";
+import { formatNumber, type Translator } from "./i18n";
+import type { CompareView } from "./render";
+
+type Params = Record<string, unknown>;
+export interface ErrorReason { code: string; params: Params }
+/** `detail`: the text of the server, shown small below the sentence. */
+export interface Said { said: string; detail?: string }
+
+/** null: no reason was sent, or it cannot be read. */
+export function readReason(value: unknown): ErrorReason | null {
+  const { code, params } = (value ?? {}) as { code?: unknown; params?: unknown };
+  if (typeof code !== "string" || !code) return null;
+  return { code, params: params && typeof params === "object" ? params as Params : {} };
+}
+
+interface Sentence { key: string; money?: readonly string[]; count?: readonly string[]; name?: readonly string[]; detail?: true }
+/** `detail`: the sentence is said of several reasons, so the server's text stays beside it. */
+const SENTENCES: Readonly<Record<string, Sentence>> = {
+  RUN_LIMIT_TOO_SMALL: { key: "limitTooSmall", money: ["limitUsd", "callUsd", "leftUsd", "neededUsd"] },
+  MONTH_LIMIT_REACHED: { key: "monthLimit" },
+  RUN_BUDGET_NO_ROOM: { key: "monthLimit" },
+  RUN_BUDGET_EXHAUSTED: { key: "budgetUsed" },
+  ACTION_OVER_BUDGET: { key: "budgetUsed" },
+  RUN_COST_SHARE: { key: "costShare", money: ["costUsd", "budgetUsd"], count: ["percent"] },
+  CONNECTOR_CAP_REACHED: { key: "connectorCap", detail: true },
+  BUDGET_INVALID: { key: "budgetInvalid", detail: true },
+  SPEND_STOPPED: { key: "limitReached" },
+  RUN_LOOP_LIMIT: { key: "loopLimit" },
+  SPEND_BUDGET_UNREADABLE: { key: "unreadable" },
+  RUN_BUDGET_UNREADABLE: { key: "unreadable" },
+  STOP_UNREADABLE: { key: "unreadable" },
+  SPEND_UNAVAILABLE: { key: "unreadable" },
+  OWN_KEY_NEEDED: { key: "key" },
+  MEMBER_KEY_NEEDED: { key: "memberKey" },
+  SPEND_PRICE_UNKNOWN: { key: "price" },
+  TEAM_MODEL_DENIED: { key: "team" },
+  SPEND_COMPANY_NEEDED: { key: "company" },
+  SPEND_COMPANY_INACTIVE: { key: "company" },
+  SPEND_COMPANY_UNKNOWN: { key: "company" },
+  SPEND_COST_WAITING: { key: "costWaiting" },
+  SPEND_HALTED: { key: "halted" },
+  SCOPE_STOPPED: { key: "globalStop" },
+  AGENT_LOCKED: { key: "agentLocked", name: ["agent"] },
+  STOPPED_BY_SUPPORT: { key: "support" },
+  STEP_FAILURES: { key: "failures", count: ["count"] },
+  RUN_TIMED_OUT: { key: "timedOut", detail: true },
+  RUN_STOPPED: { key: "stopped" },
+  RUN_CHANGED: { key: "changed" },
+  STEP_ATTEMPT_SUPERSEDED: { key: "changed" },
+  ACTION_NOT_RUN: { key: "actionNotRun", detail: true },
+  CALL_NOT_SENT: { key: "callNotSent", detail: true },
+  VOICE_AGENT_DISABLED: { key: "callNotPlaced", detail: true },
+  VOICE_AGENT_INACTIVE: { key: "callNotPlaced", detail: true },
+  VOICE_CALL_LIMIT: { key: "callNotPlaced", detail: true },
+  VOICE_QUOTA_UNREADABLE: { key: "callNotPlaced", detail: true },
+  OUTSIDE_CALL_WINDOW: { key: "callNotPlaced", detail: true },
+  // It may have been paid.
+  SPEND_OUTCOME_UNKNOWN: { key: "outcomeUnknown", detail: true },
+};
+/** The sentences that go on with whose limit it is, when the server says that. */
+const SCOPED = new Set(["MONTH_LIMIT_REACHED", "SPEND_STOPPED"]);
+const SCOPES = new Set<unknown>(["tenant", "company", "project", "agent", "run", "job"]);
+
+function sentenceOf({ code, params }: ErrorReason): Sentence | undefined {
+  // A job stops at its money, or at its time, steps, tokens or retries: only the first is "raise the budget".
+  if (code === "JOB_BUDGET_EXHAUSTED") return { key: params.limit === "usd" ? "budgetUsed" : "jobLimit", detail: true };
+  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code] : undefined;
+}
+
+/** The sentence of a code; null when there is none here, or a value it needs is missing. */
+function sentence(reason: ErrorReason, t: Translator): string | null {
+  const known = sentenceOf(reason);
+  if (!known) return null;
+  const values: Record<string, string> = {};
+  for (const field of known.name ?? []) {
+    const value = reason.params[field];
+    if (typeof value !== "string" || !value) return null;
+    values[field] = isolated(redactSummary(value));
+  }
+  for (const field of [...known.money ?? [], ...known.count ?? []]) {
+    const value = reason.params[field];
+    if (typeof value !== "number" || !Number.isFinite(value)) return null;
+    // Six places: an amount to raise a limit to must not be rounded down.
+    values[field] = known.money?.includes(field)
+      ? formatNumber(value, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value);
+  }
+  const said = t(`refusal.${known.key}`, values), { scope } = reason.params;
+  return SCOPED.has(reason.code) && SCOPES.has(scope) ? `${said}${said.endsWith("。") ? "" : " "}${t(`refusal.of.${scope}`)}` : said;
+}
+
+/** A text of the server and what it sent beside it. Without a text and without a known code nothing is guessed. */
+export function saidText(text: string | undefined, reason: unknown, t: Translator): Said {
+  const known = readReason(reason), said = known && sentence(known, t);
+  const detail = redactSummary(text ?? "").trim();
+  if (said) return sentenceOf(known)!.detail && detail ? { said, detail } : { said };
+  return detail ? { said: t("refusal.general"), detail } : { said: t("refusal.noWords") };
+}
+
+/** Why a compare has no final answer. The words of a cancelled one are ours. */
+export function compareFailure(v: CompareView, t: Translator): Said {
+  if (v.status === "CANCELLED" || !(v.error || v.errorReason)) return { said: v.error || t("chat.empty") };
+  return saidText(v.error, v.errorReason, t);
+}
+
+/** What the server says of a refused request; null when its body names no reason that has a sentence here. */
+export function saidReason(body: unknown, text: string, t: Translator): Said | null {
+  const { errorReason, code, details } = (body ?? {}) as { errorReason?: unknown; code?: unknown; details?: { scope?: unknown } };
+  // The chat refuses some calls with a SPEND_ code alone, also on an older server.
+  const reason = readReason(errorReason) ?? (typeof code === "string" && code.startsWith("SPEND_") ? { code, params: { scope: details?.scope } } : null);
+  return reason && sentence(reason, t) ? saidText(text, reason, t) : null;
+}
+
+/** An error that already speaks the person's language. */
+export class SaidError extends Error {}
+
+/** Any failure of a request, for a card or a line. What is no answer of a server stays as it is. */
+export function saidError(e: unknown, t: Translator): Said {
+  if (e instanceof SaidError) return { said: e.message };
+  if (e instanceof DirectApiError) return e.message.trim() ? { said: t("refusal.provider"), detail: redactSummary(`${e.status} · ${e.message}`) }
+    : { said: t("refusal.noWords"), detail: String(e.status) };
+  if (!(e instanceof ApiError)) return { said: redactSummary(String(e)) };
+  if (e.translated || !e.status) return { said: redactSummary(e.message) };
+  const text = e.message ? `${e.status} · ${e.message}` : String(e.status);
+  return saidReason(e.body, text, t) ?? { said: t(e.serverError ? "refusal.general" : "refusal.noWords"), detail: redactSummary(text) };
+}
+
+/** Both parts as one text: the kept history and the label of the motion. */
+export const wholeText = ({ said, detail }: Said): string => detail ? `${said} ${detail}` : said;

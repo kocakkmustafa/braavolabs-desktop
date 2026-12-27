@@ -35,7 +35,9 @@ export class ApiError extends Error {
   serverError?: boolean;
   /** The server has written this answer down under the id of the press. */
   replayed?: boolean;
-  /** The whole refusal, for a raw caller. */
+  /** The words are this app's own (`explain` below), in the person's language. */
+  translated?: boolean;
+  /** The whole refusal, for a raw caller and for the reason in it (refusal.ts). */
   body?: object;
   constructor(status: number, message: string, code?: string) {
     super(message);
@@ -337,12 +339,14 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   }
 
   if (!res.ok) {
-    const b = explain(res.status, (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: unknown });
+    const got = ((await res.json().catch(() => null)) ?? {}) as { error?: string; message?: string; code?: unknown };
+    const b = explain(res.status, got);
     assertSession(cfg, owner);
     leaveClosedAccount(res.status, b);
     const error = new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);
     error.body = b;
     error.serverError = !!(b.error || b.message);
+    error.translated = b !== got;
     error.replayed = (res.headers?.get?.("Idempotency-Replayed") ?? null) !== null;
     throw error;
   }
