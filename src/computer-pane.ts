@@ -532,7 +532,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const said = (why: string, app: string) => {
     const known = refusalOf(why);
-    return known === "slow" || known === "notFront" || known === "noPermission" ? t(`computer.work.${known}`, { app }) : why;
+    return known === "slow" || known === "notFront" || known === "noPermission" || known === "locked" ? t(`computer.work.${known}`, { app }) : why;
   };
   /** Why the last capture gave no picture, for a step that needed it. */
   let unshot: Refusal | undefined;
@@ -586,7 +586,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     } catch (e) {
       if (current()) {
         const why = message(e), known = refusalOf(why);
-        if (known === "notFront" || known === "slow" || known === "noPermission") unshot = known;
+        if (known === "notFront" || known === "slow" || known === "noPermission" || known === "locked") unshot = known;
         say(isChanged(why) ? t("computer.refreshPreview") : said(why, app.name ?? app.bundleId), true);
       }
     }

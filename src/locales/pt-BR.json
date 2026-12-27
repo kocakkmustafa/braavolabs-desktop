@@ -1226,6 +1226,8 @@
   "computer.work.covered": "Outra janela cobre esse ponto em {app}, por exemplo uma notificação. Nada foi feito neste Mac. Feche-a ou espere que ela suma e inicie a etapa de novo.",
   "computer.work.changed": "A janela de {app} não está mais como na imagem sobre a qual você foi consultado, ou essa imagem é antiga demais. Nada foi feito neste Mac. Inicie a etapa de novo.",
   "computer.work.noPermission": "O Braavolabs não tem mais permissão para ler ou capturar janelas. Nada foi feito neste Mac. Permita de novo nos ajustes do sistema e inicie a etapa de novo.",
+  "computer.work.locked": "A tela está bloqueada, ou outro programa ou outra sessão está usando o teclado e o mouse. Nada foi feito neste Mac. Inicie a etapa de novo.",
+  "computer.work.layout": "O layout do teclado mudou enquanto a etapa era verificada. Nada foi feito neste Mac. Inicie a etapa de novo.",
   "computer.work.notFront": "{app} não veio para a frente: outro app ficou ali ou {app} não está mais aberto. Nada foi feito neste Mac. Inicie a etapa de novo e não toque no mouse nem no teclado até ela terminar.",
   "computer.work.inFront": "Trazer o app para a frente e iniciar",
   "computer.work.tookFocus": "{app} veio para a frente por conta própria, então o trabalho em segundo plano parou. Inicie uma nova sessão para continuar. Nada foi feito neste Mac.",

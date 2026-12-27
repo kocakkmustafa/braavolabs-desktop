@@ -1226,6 +1226,8 @@
   "computer.work.covered": "Another window lies over that point in {app}, for example a notification. Nothing was done on this Mac. Close it or wait until it is gone, then start the step again.",
   "computer.work.changed": "The window of {app} no longer looks like the picture you were asked about, or that picture is too old. Nothing was done on this Mac. Start the step again.",
   "computer.work.noPermission": "Braavolabs is no longer allowed to read or capture windows. Nothing was done on this Mac. Allow it again in the system settings, then start the step again.",
+  "computer.work.locked": "The screen is locked, or another program or session is using the keyboard and mouse. Nothing was done on this Mac. Start the step again.",
+  "computer.work.layout": "The keyboard layout changed while the step was being checked. Nothing was done on this Mac. Start the step again.",
   "computer.work.notFront": "{app} did not come to the front: another app stayed there, or {app} is no longer running. Nothing was done on this Mac. Start the step again and leave the mouse and keyboard alone until it is done.",
   "computer.work.inFront": "Bring the app to the front and start",
   "computer.work.tookFocus": "{app} came to the front by itself, so background work stopped. Start a new session to go on. Nothing was done on this Mac.",

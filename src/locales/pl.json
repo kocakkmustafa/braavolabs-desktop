@@ -1251,6 +1251,8 @@
   "computer.work.covered": "To miejsce w aplikacji {app} zasłania inne okno, na przykład powiadomienie. Na tym Macu nic nie zrobiono. Zamknij je lub poczekaj, aż zniknie, i uruchom krok ponownie.",
   "computer.work.changed": "Okno aplikacji {app} nie wygląda już tak jak na obrazie, którego dotyczyło pytanie, albo ten obraz jest zbyt stary. Na tym Macu nic nie zrobiono. Uruchom krok ponownie.",
   "computer.work.noPermission": "Braavolabs nie ma już zgody na odczytywanie ani przechwytywanie okien. Na tym Macu nic nie zrobiono. Zezwól na to ponownie w ustawieniach systemu, a potem uruchom krok ponownie.",
+  "computer.work.locked": "Ekran jest zablokowany albo klawiatury i myszy używa inny program lub inna sesja. Na tym Macu nic nie zrobiono. Uruchom krok ponownie.",
+  "computer.work.layout": "Układ klawiatury zmienił się podczas sprawdzania kroku. Na tym Macu nic nie zrobiono. Uruchom krok ponownie.",
   "computer.work.notFront": "Aplikacja {app} nie przeszła na wierzch: pozostała tam inna aplikacja albo {app} już nie działa. Na tym Macu nic nie zrobiono. Uruchom krok ponownie i nie dotykaj myszy ani klawiatury, dopóki się nie skończy.",
   "computer.work.inFront": "Przenieś aplikację na wierzch i uruchom",
   "computer.work.tookFocus": "Aplikacja {app} sama przeszła na wierzch, więc praca w tle została zatrzymana. Rozpocznij nową sesję, aby kontynuować. Na tym Macu nic nie zrobiono.",

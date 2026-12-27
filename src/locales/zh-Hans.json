@@ -1251,6 +1251,8 @@
   "computer.work.covered": "{app} 中的该位置被另一个窗口遮住，例如一条通知。此 Mac 上未执行任何操作。请关闭该窗口或等它消失，然后重新启动该步骤。",
   "computer.work.changed": "{app} 的窗口与询问您时的图片不再一致，或者该图片已过时。此 Mac 上未执行任何操作。请重新启动该步骤。",
   "computer.work.noPermission": "Braavolabs 不再获准读取或截取窗口。此 Mac 上未执行任何操作。请在系统设置中重新允许，然后重新启动该步骤。",
+  "computer.work.locked": "屏幕已锁定，或者其他程序或会话正在使用键盘和鼠标。此 Mac 上未执行任何操作。请重新启动该步骤。",
+  "computer.work.layout": "检查该步骤时键盘布局发生了变化。此 Mac 上未执行任何操作。请重新启动该步骤。",
   "computer.work.notFront": "{app} 没有切换到最前面：另一个应用仍停留在那里，或者 {app} 已不再运行。此 Mac 上未执行任何操作。请重新启动该步骤，并在完成之前不要触碰鼠标和键盘。",
   "computer.work.inFront": "将 App 切换到前台并开始",
   "computer.work.tookFocus": "{app} 自行切换到了前台，因此后台工作已停止。请开始新的会话以继续。此 Mac 上未执行任何操作。",

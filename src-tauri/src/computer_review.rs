@@ -44,8 +44,10 @@ pub const CHANGED_SINCE: &str = "preview changed: too old, or something was done
 pub const CHANGED_PLACE: &str = "preview changed: the window moved during the check";
 /// macOS no longer lets this app read or capture windows.
 pub const NO_PERMISSION: &str = "a permission of the system is gone; the action was cancelled";
-/// Off macOS no permission stands behind an input.
+/// Off macOS no permission stands behind an input: the screen is locked, or something else has the input.
 pub const LOCKED: &str = "the screen is locked or in use by another session";
+/// Another layout could give another key, or another character.
+pub const LAYOUT: &str = "the keyboard layout changed during the check";
 /// Why windows can no longer be read or captured.
 #[cfg_attr(not(native_computer), allow(dead_code))]
 pub fn lost_access() -> &'static str {
@@ -148,7 +150,7 @@ impl Place {
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
     let native = native.strip_prefix(PART_SENT).unwrap_or(native);
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, CHANGED, NO_PERMISSION, NOT_FRONT, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, CHANGED, NO_PERMISSION, LOCKED, LAYOUT, NOT_FRONT, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
         CHANGED_NONE | CHANGED_YES | CHANGED_SINCE | CHANGED_PLACE | "window resized since capture" | "the target window is not the one in the last screenshot; take a new screenshot" => Some(CHANGED),
@@ -278,7 +280,7 @@ pub(crate) mod tests {
             assert_eq!(why(native), said, "{native}");
         }
         assert_eq!((why(CHANGED), why(NOT_FRONT)), (Some(CHANGED), Some(NOT_FRONT)));
-        assert_eq!(why(NO_PERMISSION), Some(NO_PERMISSION));
+        for own in [NO_PERMISSION, LOCKED, LAYOUT] { assert_eq!(why(own), Some(own)); }
         // Asked before the picture is compared, so these come first when the window is another one.
         let window = crate::computer::check_bound_window(Some(1), 2).unwrap_err();
         assert_eq!((why(window), why("window resized since capture")), (Some(CHANGED), Some(CHANGED)));

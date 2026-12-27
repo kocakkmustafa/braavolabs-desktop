@@ -1226,6 +1226,8 @@
   "computer.work.covered": "Über dieser Stelle in {app} liegt ein anderes Fenster, zum Beispiel eine Mitteilung. Auf diesem Mac wurde nichts getan. Schließe es oder warte, bis es weg ist, und starte den Schritt erneut.",
   "computer.work.changed": "Das Fenster von {app} sieht nicht mehr aus wie auf dem Bild, zu dem du gefragt wurdest, oder das Bild ist zu alt. Auf diesem Mac wurde nichts getan. Starte den Schritt erneut.",
   "computer.work.noPermission": "Braavolabs darf keine Fenster mehr lesen oder aufnehmen. Auf diesem Mac wurde nichts getan. Erlaube es in den Systemeinstellungen wieder und starte den Schritt erneut.",
+  "computer.work.locked": "Der Bildschirm ist gesperrt, oder ein anderes Programm oder eine andere Sitzung nutzt Tastatur und Maus. Auf diesem Mac wurde nichts getan. Starte den Schritt erneut.",
+  "computer.work.layout": "Die Tastaturbelegung hat sich während der Prüfung des Schritts geändert. Auf diesem Mac wurde nichts getan. Starte den Schritt erneut.",
   "computer.work.notFront": "{app} kam nicht nach vorn: Eine andere App blieb dort, oder {app} läuft nicht mehr. Auf diesem Mac wurde nichts getan. Starte den Schritt erneut und lass Maus und Tastatur in Ruhe, bis er fertig ist.",
   "computer.work.inFront": "App nach vorn holen und starten",
   "computer.work.tookFocus": "{app} ist von selbst nach vorn gekommen, daher wurde die Arbeit im Hintergrund beendet. Starte eine neue Sitzung, um fortzufahren. Auf diesem Mac wurde nichts getan.",

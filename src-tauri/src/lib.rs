@@ -6358,7 +6358,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     same_picture()?;
                     // That may have waited for a caret, and the layout must still give the same key. The question
                     // can wait for the main thread, so the place is read after it.
-                    if computer_keys::look_up(worker_app, &combo, background)? != press { return Err("the keyboard layout changed during the check".into()); }
+                    if computer_keys::look_up(worker_app, &combo, background)? != press { return Err(computer_review::LAYOUT.into()); }
                     exact_place()?;
                     current()?;
                     in_front()?;

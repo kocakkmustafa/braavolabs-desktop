@@ -1251,6 +1251,8 @@
   "computer.work.covered": "Jendela lain menutupi titik itu di {app}, misalnya sebuah notifikasi. Tidak ada yang dilakukan di Mac ini. Tutup jendela itu atau tunggu sampai hilang, lalu mulai lagi langkahnya.",
   "computer.work.changed": "Jendela {app} tidak lagi terlihat seperti gambar yang ditanyakan kepada Anda, atau gambar itu sudah terlalu lama. Tidak ada yang dilakukan di Mac ini. Mulai lagi langkahnya.",
   "computer.work.noPermission": "Braavolabs tidak lagi diizinkan membaca atau merekam jendela. Tidak ada yang dilakukan di Mac ini. Izinkan lagi di pengaturan sistem, lalu mulai lagi langkahnya.",
+  "computer.work.locked": "Layar terkunci, atau program atau sesi lain sedang memakai keyboard dan mouse. Tidak ada yang dilakukan di Mac ini. Mulai lagi langkahnya.",
+  "computer.work.layout": "Tata letak keyboard berubah saat langkah diperiksa. Tidak ada yang dilakukan di Mac ini. Mulai lagi langkahnya.",
   "computer.work.notFront": "{app} tidak tampil ke depan: aplikasi lain tetap berada di sana, atau {app} sudah tidak berjalan. Tidak ada yang dilakukan di Mac ini. Mulai lagi langkahnya dan jangan sentuh mouse serta keyboard sampai selesai.",
   "computer.work.inFront": "Bawa aplikasi ke depan dan mulai",
   "computer.work.tookFocus": "{app} maju ke depan dengan sendirinya, jadi pekerjaan di latar belakang dihentikan. Mulai sesi baru untuk melanjutkan. Tidak ada yang dilakukan di Mac ini.",

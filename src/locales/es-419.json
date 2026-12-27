@@ -1226,6 +1226,8 @@
   "computer.work.covered": "Otra ventana cubre ese punto en {app}, por ejemplo una notificación. No se hizo nada en este Mac. Ciérrala o espera a que desaparezca y vuelve a iniciar el paso.",
   "computer.work.changed": "La ventana de {app} ya no se ve como en la imagen por la que se te preguntó, o esa imagen es demasiado antigua. No se hizo nada en este Mac. Vuelve a iniciar el paso.",
   "computer.work.noPermission": "Braavolabs ya no tiene permiso para leer o capturar ventanas. No se hizo nada en este Mac. Vuelve a permitirlo en los ajustes del sistema y vuelve a iniciar el paso.",
+  "computer.work.locked": "La pantalla está bloqueada, u otro programa u otra sesión usa el teclado y el ratón. No se hizo nada en este Mac. Vuelve a iniciar el paso.",
+  "computer.work.layout": "La distribución del teclado cambió mientras se comprobaba el paso. No se hizo nada en este Mac. Vuelve a iniciar el paso.",
   "computer.work.notFront": "{app} no pasó al frente: otra app se quedó ahí o {app} ya no está abierta. No se hizo nada en este Mac. Vuelve a iniciar el paso y no toques el ratón ni el teclado hasta que termine.",
   "computer.work.inFront": "Traer la app al frente e iniciar",
   "computer.work.tookFocus": "{app} pasó al frente por su cuenta, así que el trabajo en segundo plano se detuvo. Inicia una sesión nueva para continuar. No se hizo nada en este Mac.",

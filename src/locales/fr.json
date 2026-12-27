@@ -1226,6 +1226,8 @@
   "computer.work.covered": "Une autre fenêtre recouvre ce point dans {app}, par exemple une notification. Rien n’a été fait sur ce Mac. Fermez-la ou attendez qu’elle disparaisse, puis relancez l’étape.",
   "computer.work.changed": "La fenêtre de {app} ne ressemble plus à l’image sur laquelle portait la question, ou cette image est trop ancienne. Rien n’a été fait sur ce Mac. Relancez l’étape.",
   "computer.work.noPermission": "Braavolabs n’est plus autorisé à lire ou à capturer les fenêtres. Rien n’a été fait sur ce Mac. Autorisez-le de nouveau dans les réglages du système, puis relancez l’étape.",
+  "computer.work.locked": "L’écran est verrouillé, ou un autre programme ou une autre session utilise le clavier et la souris. Rien n’a été fait sur ce Mac. Relancez l’étape.",
+  "computer.work.layout": "La disposition du clavier a changé pendant la vérification de l’étape. Rien n’a été fait sur ce Mac. Relancez l’étape.",
   "computer.work.notFront": "{app} n’est pas passée au premier plan : une autre app y est restée, ou {app} ne fonctionne plus. Rien n’a été fait sur ce Mac. Relancez l’étape et ne touchez ni à la souris ni au clavier jusqu’à la fin.",
   "computer.work.inFront": "Mettre l’app au premier plan et lancer",
   "computer.work.tookFocus": "{app} est passée d’elle-même au premier plan : le travail en arrière-plan s’est arrêté. Démarrez une nouvelle session pour continuer. Rien n’a été fait sur ce Mac.",

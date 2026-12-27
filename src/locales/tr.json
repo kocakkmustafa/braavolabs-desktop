@@ -1226,6 +1226,8 @@
   "computer.work.covered": "{app} uygulamasında bu noktanın üzerinde başka bir pencere var, örneğin bir bildirim. Bu Mac’te hiçbir şey yapılmadı. Onu kapatın ya da kaybolmasını bekleyin, sonra adımı yeniden başlatın.",
   "computer.work.changed": "{app} uygulamasının penceresi artık size sorulan resimdeki gibi görünmüyor ya da o resim çok eski. Bu Mac’te hiçbir şey yapılmadı. Adımı yeniden başlatın.",
   "computer.work.noPermission": "Braavolabs’ın pencereleri okumasına ya da kaydetmesine artık izin verilmiyor. Bu Mac’te hiçbir şey yapılmadı. Sistem ayarlarında yeniden izin verin, sonra adımı yeniden başlatın.",
+  "computer.work.locked": "Ekran kilitli ya da klavyeyi ve fareyi başka bir program veya oturum kullanıyor. Bu Mac’te hiçbir şey yapılmadı. Adımı yeniden başlatın.",
+  "computer.work.layout": "Adım denetlenirken klavye düzeni değişti. Bu Mac’te hiçbir şey yapılmadı. Adımı yeniden başlatın.",
   "computer.work.notFront": "{app} öne gelmedi: ya başka bir uygulama önde kaldı ya da {app} artık çalışmıyor. Bu Mac’te hiçbir şey yapılmadı. Adımı yeniden başlatın ve bitene kadar fareye ve klavyeye dokunmayın.",
   "computer.work.inFront": "Uygulamayı öne getir ve başlat",
   "computer.work.tookFocus": "{app} kendiliğinden öne geçti, bu yüzden arka planda çalışma durdu. Devam etmek için yeni bir oturum başlatın. Bu Mac’te hiçbir şey yapılmadı.",
