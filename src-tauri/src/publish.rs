@@ -1315,7 +1315,7 @@ pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str
     if api_base == GITHUB_API {
         cfg.push_str("proto = \"=https\"\n");
     }
-    cfg.push_str("write-out = \"\\n%{time_pretransfer} %{http_code}\"\n");
+    cfg.push_str("write-out = \"\\n%{http_code}\"\n");
     cfg.push_str(&format!("header = {}\n", cfg_quote(&format!("Authorization: Bearer {}", pat.trim()))));
     for h in ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: braavolabs-desktop", "Content-Type: application/json"] {
         cfg.push_str(&format!("header = {}\n", cfg_quote(h)));
@@ -1343,16 +1343,20 @@ pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str
     }
     let status = child.wait().map_err(|_| PubErr::PrUnsure)?;
     if !status.success() {
-        return Err(no_answer(&out));
+        return Err(no_answer(status.code()));
     }
     parse_pr_response(&out)
 }
 
-/// curl ended without a whole answer. It writes when it was about to send the request: 0 means never (no name, no connection,
-/// no TLS). Anything else, a time limit above all, says nothing about what GitHub did with it.
-fn no_answer(out: &str) -> PubErr {
-    let sent = out.rsplit('\n').next().and_then(|l| l.split_once(' ')).and_then(|(t, _)| t.replace(',', ".").parse::<f64>().ok());
-    if sent == Some(0.0) { PubErr::Network } else { PubErr::PrUnsure }
+/// curl ended without a whole answer. "Never sent" is said only where curl's own exit code proves it: no name (5, 6), no connection
+/// (7), a certificate that was not accepted (60). Its numbers do not: a time above 0 can stand there after a refused connection,
+/// and 0 bytes of request are reported although the request arrived. A time limit (28) or a failed TLS (35) can come before or after
+/// the request, so they and everything else say nothing about what GitHub did with it.
+fn no_answer(exit: Option<i32>) -> PubErr {
+    match exit {
+        Some(5 | 6 | 7 | 60) => PubErr::Network,
+        _ => PubErr::PrUnsure,
+    }
 }
 
 pub fn parse_pr_response(out: &str) -> Result<PrOut, PubErr> {
@@ -2355,10 +2359,11 @@ mod tests {
 
     #[test]
     fn a_pr_request_without_an_answer_is_not_called_unsent() {
-        assert_eq!(no_answer("\n0.000000 000"), PubErr::Network);
-        assert_eq!(no_answer("\n0,000000 000"), PubErr::Network, "a decimal comma");
-        for odd in ["\n0.041000 000", "{\"number\":7}\n0.041000 201", "", "\n000"] {
-            assert_eq!(no_answer(odd), PubErr::PrUnsure, "{odd:?}");
+        for never_sent in [5, 6, 7, 60] {
+            assert_eq!(no_answer(Some(never_sent)), PubErr::Network, "{never_sent}");
+        }
+        for maybe in [Some(18), Some(28), Some(35), Some(52), Some(55), Some(56), None] {
+            assert_eq!(no_answer(maybe), PubErr::PrUnsure, "{maybe:?}");
         }
         if Command::new(curl_bin()).arg("--version").output().is_err() {
             return;
