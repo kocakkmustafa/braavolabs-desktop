@@ -1396,11 +1396,12 @@ pub mod host {
     pub(super) fn window_hit(x: f64, y: f64) -> Option<u32> {
         #[allow(deprecated)] // the type of `objc2`, which is no dependency of its own here
         use objc2_foundation::MainThreadMarker;
-        // AppKit counts from the bottom left of the main display.
+        // AppKit counts from the bottom left of the main display, and there a window's upper edge is outside
+        // of it: a little below the edge is the row that is meant.
         let height = CGDisplay::main().bounds().size.height;
         // SAFETY: a question to the window server that touches no window of ours; it answers on any thread.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        let id = objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(objc2_foundation::NSPoint::new(x, height - y), 0, mtm);
+        let id = objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(objc2_foundation::NSPoint::new(x, height - y - 0.01), 0, mtm);
         u32::try_from(id).ok().filter(|id| *id != 0)
     }
 

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// With the end of the process this stays below the 5 s that a stop may take.
 pub const LIMIT: Duration = Duration::from_secs(3);
 /// One look counts at most this much: when all of Braavolabs stood still, the main thread gets its time too.
-const LOOK: Duration = Duration::from_millis(500);
+const LOOK: Duration = Duration::from_secs(1);
 
 pub struct Pulse {
     ask: Box<dyn Fn() + Send>,

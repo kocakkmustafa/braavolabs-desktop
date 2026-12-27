@@ -574,7 +574,7 @@ fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
 /// Detect whether the user's official vendor CLI is installed, and its version.
 /// Reports installed-or-not ONLY — it never probes login state (that would mean
 /// reading a token/cookie file, rule d). An unknown vendor yields not-installed.
-#[tauri::command]
+#[tauri::command(async)] // it waits for another program: never on the main thread, which the window and an app trial need
 fn spawn_probe(app: AppHandle, vendor: String) -> Result<VendorProbe, String> {
     let bin = match vendor_bin(vendor.trim()) {
         Some(b) => b,
@@ -757,7 +757,7 @@ fn check_git_cwd(cwd: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)] // it waits for another program: never on the main thread, which the window and an app trial need
 fn git_changed_files(cwd: String) -> Result<Vec<GitChange>, String> {
     changed_files_in(&cwd)
 }
@@ -841,7 +841,7 @@ struct PublishInfo {
 }
 
 /// Read-only: what the hand-over screen needs to name the target. No gate (mirrors git_changed_files).
-#[tauri::command]
+#[tauri::command(async)] // it waits for another program: never on the main thread, which the window and an app trial need
 fn git_publish_info(cwd: String) -> Result<PublishInfo, String> {
     check_git_cwd(&cwd)?;
     Ok(PublishInfo {

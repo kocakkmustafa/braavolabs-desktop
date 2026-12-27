@@ -429,6 +429,9 @@ pub fn launch(app: &TrialApp, mut how: Launch, stop: Arc<AtomicBool>, wanted: im
         let until = crate::computer_dispatch::Deadline::after(Instant::now(), crate::computer_dispatch::wall_ms(), how.limit.as_millis() as u64);
         began(pid);
         let _ = tx.send(Ok(()));
+        // Without this macOS slows the looks down as soon as Braavolabs is out of sight.
+        let awake = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, objc2_foundation::ns_string!("app trial"));
         let end = loop {
             if stop.load(SeqCst) { break End::Stopped; }
             if until.passed() { break End::TimeOver; }
@@ -437,6 +440,10 @@ pub fn launch(app: &TrialApp, mut how: Launch, stop: Arc<AtomicBool>, wanted: im
             if how.pulse.lost(Instant::now()) { break End::Frozen; }
             std::thread::sleep(Duration::from_millis(100));
         };
+        // SAFETY: the token came from the call above and is given back once.
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&awake) };
+        // From here on its number is offered to nobody: once it is collected, macOS may give it to another process.
+        stop.store(true, SeqCst);
         kill(pid);
         drop(private);
         over(end);
