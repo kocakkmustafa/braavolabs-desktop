@@ -1797,6 +1797,8 @@
   "refusal.connectorGone": "Questo connettore è stato disattivato o non ha più un tetto di spesa, quindi l’azione non è stata eseguita. Controllalo nelle impostazioni del marketplace.",
   "refusal.handoff": "La tua decisione è stata salvata, ma il passaggio non è stato completato. Guarda lo stato dell’esecuzione prima di avviarla di nuovo.",
   "refusal.paidBefore": "Ciò che è stato eseguito prima potrebbe essere costato denaro.",
+  "refusal.stoppedAnswer": "Risposta di un modello precedente",
+  "refusal.stoppedAnswerNote": "Il lavoro è stato fermato prima che un altro modello rispondesse. Questa è solo la risposta di un modello interrogato prima. Può essere incompleta o errata e potrebbe essere costata denaro.",
   "refusal.limitLost": "Il limite di costo che hai approvato non può più essere garantito, quindi non si è proseguito. Il lavoro già svolto potrebbe essere costato denaro. Controllalo prima di avviare di nuovo l’esecuzione; vedrai allora il limite attuale.",
   "refusal.general": "Messaggio del server:",
   "refusal.limitReached": "È stato raggiunto un limite di spesa.",

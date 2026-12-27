@@ -1772,6 +1772,8 @@
   "refusal.connectorGone": "Dieser Konnektor wurde ausgeschaltet oder hat keine Ausgabengrenze mehr, deshalb wurde diese Aktion nicht ausgeführt. Prüfen Sie ihn in den Marktplatz-Einstellungen.",
   "refusal.handoff": "Ihre Entscheidung wurde gespeichert, aber die Übernahme wurde nicht abgeschlossen. Sehen Sie sich den Stand des Laufs an, bevor Sie ihn erneut starten.",
   "refusal.paidBefore": "Was davor lief, kann Geld gekostet haben.",
+  "refusal.stoppedAnswer": "Antwort eines früheren Modells",
+  "refusal.stoppedAnswerNote": "Die Arbeit wurde gestoppt, bevor ein weiteres Modell geantwortet hatte. Dies ist nur die Antwort eines Modells, das vorher gefragt wurde. Sie kann unvollständig oder falsch sein und Geld gekostet haben.",
   "refusal.limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb ging es nicht weiter. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sehen Sie sie sich an, bevor Sie den Lauf erneut starten; dann sehen Sie das aktuelle Limit.",
   "refusal.general": "Die Meldung des Servers:",
   "refusal.limitReached": "Ein Ausgabenlimit wurde erreicht.",

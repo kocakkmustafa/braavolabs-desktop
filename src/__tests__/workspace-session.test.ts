@@ -91,7 +91,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
   };
   const renderStatusCard = vi.fn(), showTab = vi.fn(), changesPathInput = { value: "" };
   const retries: Array<undefined | (() => boolean)> = [];
-  const renderErrorCard = vi.fn(), refreshDaemonConversations = vi.fn(async () => {});
+  const renderErrorCard = vi.fn(), renderStoppedAnswer = vi.fn(), refreshDaemonConversations = vi.fn(async () => {});
   const readDaemonModel = vi.fn((): { provider: string; model: string } | { error: string } => ({ provider: "OLLAMA", model: "synthetic-model" }));
   const showDaemonHint = vi.fn();
   // BRA-UI-09: the real tray and composeWire; the sent-chip row is a spy (DOM only).
@@ -116,7 +116,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
     document: { createTextNode: (text: string) => ({ textContent: text }) }, thinkingMotions: new Map(),
     el: element, scrollToEnd() {}, setChatMotion() {}, syncCrumb() {}, refreshSessionList() {}, trackMotion() {},
     createOwnedBrandMotion: () => null, answerMotion: () => "success", compareMotion, compareProgressMotion: () => "thinking",
-    renderErrorCard: (_scroll: unknown, message: string, retry?: () => boolean, detail?: string) => { retries.push(retry); renderErrorCard(...(detail ? [message, detail] : [message])); }, renderCascadeAnswer, renderCascadeInspector() {}, renderPlainAnswer, renderCompareAnswer, renderCompareInspector() {}, renderSourceInspector() {}, speakButton: () => null,
+    renderErrorCard: (_scroll: unknown, message: string, retry?: () => boolean, detail?: string) => { retries.push(retry); renderErrorCard(...(detail ? [message, detail] : [message])); }, renderCascadeAnswer, renderStoppedAnswer: (_s: unknown, answer: unknown) => renderStoppedAnswer(answer), renderCascadeInspector() {}, renderPlainAnswer, renderCompareAnswer, renderCompareInspector() {}, renderSourceInspector() {}, speakButton: () => null,
     renderStatusCard: (_s: unknown, _t: unknown, detail: string, see: unknown) => renderStatusCard(detail, see), changesPathInput, showTab,
     bumpActivity() {}, refreshSavings, removeThinking: (row: ReturnType<typeof element>) => row.remove(),
     isChatConversationsEnabled: () => false, chatConversation: createChatConversation({ open: async () => null, close: async () => null, usage: async () => null }), renderConversationControl() {}, ApiError: client.ApiError,
@@ -142,7 +142,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
       void persist(cfg);
     }
   };
-  return { ...ui, localAwake, releaseAwake, keepAwake, awakeEnd, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
+  return { ...ui, localAwake, releaseAwake, keepAwake, awakeEnd, computerPane, voice, attachTray, renderSentChips, retries, renderStatusCard, showTab, changesPathInput, daemon, renderErrorCard, refreshDaemonConversations, readDaemonModel, showDaemonHint, renderStoppedAnswer, cfg, deps, native, companyInput, compareControls, ta, grant, fetchImpl, cascade, resolveOllamaModel, ollamaChat, directChat, get, startCompare, pollCompare, cancelCompare, cancelBtn, hint, renderCascadeAnswer, renderPlainAnswer, renderCompareAnswer, refreshSavings, sessionStore, sendBtn, switchOwner };
 }
 
 describe("what a person was writing when the session ended elsewhere", () => {
@@ -1280,5 +1280,31 @@ describe("actual chat total", () => {
     f.cascade.mockRejectedValueOnce(new client.ApiError(status, "raw", code));
     await f.send("cascade"); await f.send("cascade");
     expect(f.sent.map(b => b.conversationId)).toEqual([FIRST, FIRST]);
+  });
+});
+
+describe("a Stop after an earlier model had answered", () => {
+  const stop = { error: "Synthetic stop", code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: { mayHaveCost: 1 } } };
+  const ask = async (body: object) => {
+    const f = fixture();
+    f.fetchImpl.mockImplementation(async () => ({ ok: false, status: 409, json: async () => body }) as never);
+    await f.run();
+    return f;
+  };
+  it("hands the answer over marked, keeps it marked, and offers no button that pays again", async () => {
+    const f = await ask({ ...stop, stoppedAnswer: { text: "Early", provider: "A", model: "small" } });
+    expect(f.renderStoppedAnswer).toHaveBeenCalledExactlyOnceWith({ text: "Early", by: "A · small" });
+    expect(f.renderCascadeAnswer).not.toHaveBeenCalled();
+    expect(f.renderErrorCard).toHaveBeenCalledTimes(1);
+    expect(f.retries).toEqual([undefined]);
+    expect(f.fetchImpl).toHaveBeenCalledTimes(1);
+    const kept = f.sessionStore.get(f.sessionStore.list()[0].id)!.entries;
+    expect(kept.map(e => e.role)).toEqual(["user", "error", "error"]);
+    expect(kept[1].text).toBe("refusal.stoppedAnswer (A · small)\nrefusal.stoppedAnswerNote\n\nEarly");
+  });
+  it("an older server sends none: the reason alone, with its button as before", async () => {
+    const f = await ask(stop);
+    expect(f.renderStoppedAnswer).not.toHaveBeenCalled();
+    expect(f.retries).toEqual([expect.any(Function)]);
   });
 });

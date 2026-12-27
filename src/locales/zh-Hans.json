@@ -1797,6 +1797,8 @@
   "refusal.connectorGone": "此连接器已关闭或不再有支出上限，因此未执行此操作。请在市场设置中检查。",
   "refusal.handoff": "您的决定已保存，但接管未完成。重新启动运行之前，请先查看其状态。",
   "refusal.paidBefore": "此前执行的内容可能已经产生费用。",
+  "refusal.stoppedAnswer": "先前模型的回答",
+  "refusal.stoppedAnswerNote": "在后续模型作答之前，工作已被停止。这只是先前询问的模型给出的回答，可能不完整或有误，也可能已经产生费用。",
   "refusal.limitLost": "您批准的费用上限已无法保证，因此未继续。已执行的工作可能已经产生费用。重新开始运行之前，请先查看这些工作；届时您会看到当前上限。",
   "refusal.general": "服务器消息：",
   "refusal.limitReached": "已达到支出上限。",
