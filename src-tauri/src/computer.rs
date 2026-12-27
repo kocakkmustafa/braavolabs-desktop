@@ -648,7 +648,7 @@ pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64
     let top = windows.iter().find(|w| w.on_screen && w.alpha > 0.0 && sx >= w.x && sx < w.x + w.width && sy >= w.y && sy < w.y + w.height);
     match top {
         Some(w) if w.id == bound_id => Ok(()),
-        Some(_) => Err("another window covers that point; the action was cancelled"),
+        Some(_) => Err(crate::computer_review::COVERED),
         None => Err("no window at that point; the action was cancelled"),
     }
 }
@@ -699,6 +699,35 @@ pub fn authorize_point(
     check_on_screen(screens, sx, sy)?;
     check_not_covered(windows, frame.id, sx, sy)?;
     Ok((sx, sy))
+}
+
+/// Where the Notification Center of macOS keeps its window. While a notification shows, that window is on
+/// the screen in full size, also over all the places where nothing is drawn.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const NOTICE_LAYER: i32 = 23;
+
+/// `authorize_point`, but the window of the Notification Center covers only where it takes a click itself.
+/// `notices` knows it by its program, never by a name; `hit` is the window macOS would give a click there.
+/// A notification at the point, any other window, and an answer that is missing refuse as before.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub fn authorize_beside_notices(
+    frame: &WindowInfo,
+    captured: Option<u32>,
+    windows: &[WindowInfo],
+    screens: &[ScreenRect],
+    x: f64,
+    y: f64,
+    notices: impl Fn(i32) -> bool,
+    hit: impl Fn(f64, f64) -> Option<u32>,
+) -> Result<(f64, f64), String> {
+    let all = authorize_point(frame, captured, windows, screens, x, y);
+    if all.as_ref().err().map(String::as_str) != Some(crate::computer_review::COVERED) {
+        return all;
+    }
+    let rest: Vec<_> = windows.iter().filter(|w| w.layer != NOTICE_LAYER || !notices(w.owner_pid)).cloned().collect();
+    let point = authorize_point(frame, captured, &rest, screens, x, y)?;
+    if hit(point.0, point.1) == Some(frame.id) { Ok(point) } else { all }
 }
 
 /// `screencapture` arguments for one window: no sound, no shadow, PNG, that window id only.
@@ -925,7 +954,7 @@ pub mod host {
         copy_window_info, kCGNullWindowID, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
         kCGWindowListOptionIncludingWindow, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID, kCGWindowBounds, kCGWindowAlpha, kCGWindowSharingState,
     };
-    use super::{authorize_point, capture_args, pick_window, window_from_raw, PrivateTemp, RawWindow, ScreenRect, WindowInfo};
+    use super::{authorize_beside_notices, capture_args, pick_window, window_from_raw, PrivateTemp, RawWindow, ScreenRect, WindowInfo};
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use core_graphics::display::CGDisplay;
@@ -1351,7 +1380,29 @@ pub mod host {
         if size.is_some_and(|expected| expected != (win.width, win.height)) {
             return Err("window resized since capture".into());
         }
-        authorize_point(&win, captured, &windows, &screens(), x, y)
+        authorize_beside_notices(&win, captured, &windows, &screens(), x, y, is_notification_center, window_hit)
+    }
+
+    /// By the program that runs, on the part of the disk only macOS writes. A name anybody could take.
+    pub(super) fn is_notification_center(pid: i32) -> bool {
+        const PROGRAM: &[u8] = b"/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter";
+        let mut path = [0u8; 4096]; // PROC_PIDPATHINFO_MAXSIZE
+        // SAFETY: the buffer and its length belong together.
+        let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        n > 0 && path.get(..n as usize) == Some(PROGRAM)
+    }
+
+    /// The window macOS would give a click at this screen point (from the top left).
+    pub(super) fn window_hit(x: f64, y: f64) -> Option<u32> {
+        #[allow(deprecated)] // the type of `objc2`, which is no dependency of its own here
+        use objc2_foundation::MainThreadMarker;
+        // AppKit counts from the bottom left of the main display, and there a window's upper edge is outside
+        // of it: a little below the edge is the row that is meant.
+        let height = CGDisplay::main().bounds().size.height;
+        // SAFETY: a question to the window server that touches no window of ours; it answers on any thread.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let id = objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(objc2_foundation::NSPoint::new(x, height - y - 0.01), 0, mtm);
+        u32::try_from(id).ok().filter(|id| *id != 0)
     }
 
     fn source() -> Result<CGEventSource, String> {
@@ -1800,6 +1851,37 @@ mod tests {
         assert_eq!(check_not_covered(&[list2[0].clone(), list2[1].clone(), list2[3].clone()], 2, 350.0, 250.0), Ok(()));
         // Nothing at the point at all: refuse (fail closed).
         assert!(check_not_covered(&list2, 2, 5000.0, 5000.0).is_err());
+    }
+
+    /// While a notification shows, macOS lays a window as large as the screen over everything.
+    #[test]
+    fn the_empty_part_of_the_notification_center_covers_nothing() {
+        let frame = at(2, 10, 0, 100.0, 50.0, 800.0, 600.0);
+        let screens = [(0.0, 0.0, 1710.0, 1112.0)];
+        let notice = at(47, 863, NOTICE_LAYER, 0.0, 0.0, 1710.0, 1112.0);
+        let ask = |list: &[WindowInfo], hit: Option<u32>| authorize_beside_notices(&frame, Some(2), list, &screens, 10.0, 10.0, |pid| pid == 863, |_, _| hit);
+        let covered = || Err(crate::computer_review::COVERED.to_string());
+        let list = [notice.clone(), frame.clone()];
+        assert_eq!(ask(&list, Some(2)), Ok((110.0, 60.0)));
+        assert_eq!(ask(&list, Some(47)), covered(), "the notification itself lies there");
+        assert_eq!(ask(&list, Some(9)), covered(), "another window would get the click");
+        assert_eq!(ask(&list, None), covered(), "nobody knows");
+        assert_eq!(ask(&[WindowInfo { owner_pid: 99, ..notice.clone() }, frame.clone()], Some(2)), covered(), "another program that looks the same");
+        assert_eq!(ask(&[WindowInfo { layer: 25, ..notice.clone() }, frame.clone()], Some(2)), covered(), "another layer");
+        let real = at(9, 99, 3, 100.0, 50.0, 200.0, 200.0);
+        assert_eq!(ask(&[notice.clone(), real.clone(), frame.clone()], Some(2)), covered(), "a real cover below it");
+        assert_eq!(ask(&[real, notice, frame.clone()], Some(2)), covered(), "a real cover above it");
+        assert_eq!(ask(std::slice::from_ref(&frame), None), Ok((110.0, 60.0)), "without a notification nobody else is asked");
+        assert!(authorize_beside_notices(&frame, Some(3), &list, &screens, 10.0, 10.0, |_| true, |_, _| Some(2)).unwrap_err().contains("take a new screenshot"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_notification_center_is_known_by_its_program() {
+        for pid in [std::process::id() as i32, 1, 0, -1] { assert!(!host::is_notification_center(pid), "{pid}"); }
+        assert!(std::path::Path::new("/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter").is_file());
+        // Far outside every display nothing takes a click, and the question is no harm beside the main thread.
+        assert_eq!(std::thread::spawn(|| host::window_hit(-90_000.0, -90_000.0)).join().unwrap(), None);
     }
 
     /// BIL-07: the menu covers nothing of the point. It is open, and that is enough.

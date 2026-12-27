@@ -489,7 +489,7 @@ pub fn window_point(app: &str, captured: Option<u32>, size: Option<(f64, f64)>, 
     // SAFETY: plain questions about a point and a window.
     let hit = unsafe { GetAncestor(WindowFromPoint(POINT { x: sx as i32, y: sy as i32 }), GA_ROOT) };
     if id_of(hit) != win.id {
-        return Err("another window covers that point; the action was cancelled".into());
+        return Err(crate::computer_review::COVERED.into());
     }
     reachable(win.owner_pid)?;
     Ok((sx, sy))

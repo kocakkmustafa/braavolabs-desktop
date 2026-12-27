@@ -86,6 +86,24 @@ fn a_session_that_ran_out_holds_no_trial() {
     assert!(!runs(&computer, &session), "it is still in its slot, but over");
 }
 
+/// Somebody holds the state of the computer control and does not come back: the stop does not wait for it.
+#[test]
+fn a_held_computer_state_holds_up_no_stop() {
+    let p = place();
+    let app = host::check_app(&make_app(&p.home.join(host::FOLDER), "Demo", "com.acme.demo", ""), &p.home).unwrap();
+    let (trial, computer) = (TrialState::default(), controlled());
+    let session = session_of(&computer, "one").unwrap();
+    let watched = computer.clone();
+    trial.launch(&app, p.how(false, MINUTE), move || runs(&watched, &session), |_| ()).unwrap();
+    let held = computer.0.lock().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(trial.view(false).run.is_some(), "busy is not over");
+    let began = Instant::now();
+    assert!(trial.stop_and_wait() && began.elapsed() < Duration::from_secs(5));
+    drop(held);
+    assert_eq!(trial.view(false).ended, Some("stopped"));
+}
+
 #[test]
 fn a_tried_app_is_never_opened_again_by_its_id() {
     let p = place();

@@ -39,6 +39,10 @@ version 1 of either is refused.
    60 s at most, or as soon as the server says that the run ended (a no on the phone). After the yes the platform offers the click as the next step of the same run, and it takes the
    path above, with its own question on the phone and the same preview. Without a fresh preview, or with
    another window in front than the one in it, nothing is claimed.
+   Right before the input the window at the point must be the one of the picture (`window_point`). Any other window there
+   refuses, and the screen says so. While a notification shows, the Notification Center of macOS has a window as large
+   as the screen; it counts only where it would take the click itself. It is known by the program that runs, not by a
+   name, and the window server is asked who gets the click: a notification at the point still refuses.
    The phone sees what it decides about (BIL-05). The title of the window is read right before and right after the
    capture; when it changed, that capture has no picture. The title is in the signed question. Native offers the
    picture every 3 s (`/approval-frames/v1/deposit`, in the name of the signed-in owner session; refused for the

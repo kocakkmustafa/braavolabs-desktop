@@ -4,7 +4,7 @@
 import { settleWithin } from "./hard-stop";
 import type { Translator } from "./i18n";
 
-const ENDS = ["stopped", "time", "session", "closed"] as const;
+const ENDS = ["stopped", "time", "session", "closed", "frozen"] as const;
 export interface TrialStatus {
   available: boolean;
   network: boolean;

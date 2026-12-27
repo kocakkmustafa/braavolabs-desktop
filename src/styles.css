@@ -1022,6 +1022,12 @@ textarea {
   color: var(--text-1);
   flex: 1;
 }
+.approve-id {
+  display: block;
+  color: var(--text-sub);
+  font-size: 0.6875rem;
+  overflow-wrap: anywhere;
+}
 .approve-remaining {
   color: var(--text-sub);
   font-size: 0.75rem;

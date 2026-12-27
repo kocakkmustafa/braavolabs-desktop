@@ -29,6 +29,10 @@ question follow, and another app than the one it asked for is refused. It can th
 - "Stop the app" waits for no other call. From that moment nothing is sent to the app. Native waits at most 5 s for the
   process to go and says when it is still there; the place for a trial stays taken until it is gone, which is watched
   without a limit on a thread of its own. The programs that check the bundle and the sandbox have 10 s each.
+- That button goes through the main thread of Braavolabs, and an app on trial can make macOS keep that thread waiting.
+  So the thread that watches the trial asks the main thread all the time whether it still answers; after 3 s without
+  an answer it ends the trial by itself, and the screen says that Braavolabs did not respond.
+- An app that is only paused (`SIGSTOP`) still runs: it is not "closed", its time goes on, and Stop ends it.
 - The app may be driven while it runs. It is not added to the user's own list of allowed apps.
 - An app that was tried once is never opened by Braavolabs afterwards, also not when the user ticked it: an
   action brings only an open process of it to the front and otherwise fails. Its id is kept in `app-trial.json`;
@@ -55,6 +59,13 @@ background downloads. So a web view stays empty in a trial, also with the networ
 with a small AppKit program: without these two rules a background download got out with the network closed.)
 Clipboard, keychain, opening things through the system, Apple Events to other apps, and the user's own
 settings (`cfprefsd`).
+
+## Suggestions in text fields
+While a text field has the focus, AppKit asks a helper of macOS for suggestions. That helper leads to saved passwords, so
+the profile denies it like every other helper, and AppKit then asks again without end and uses a whole processor. The
+app is therefore started with the arguments `-NSAutoFillHeuristicsEnabled NO`, which end the asking (measured with a
+small AppKit program: about 140 % of a processor without them, 0 % with them, the helper denied both times). The helper
+stays denied whatever the app does with the arguments. An app that reads its arguments itself sees these two.
 
 ## Not isolated (stated, not claimed)
 - Names, sizes and dates of the user's files can be seen, not what is in them.

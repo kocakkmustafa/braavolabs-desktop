@@ -5,6 +5,7 @@
 //! identity for the macOS permissions: without that a child of Braavolabs would use the Screen
 //! Recording and Accessibility grants of Braavolabs itself.
 
+use super::pulse::Pulse;
 use std::ffi::{CStr, CString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -341,11 +342,13 @@ fn spawn(argv: &[CString], env: &[CString], cwd: &CStr) -> Result<i32, String> {
 }
 
 /// The process ended by itself. It stays a zombie, so its id and its group cannot go to another process.
+/// macOS also names one that is only paused (`CLD_STOPPED`) here, although it was not asked for that.
 fn exited(pid: i32) -> bool {
+    const ENDED: [libc::c_int; 3] = [1, 2, 3]; // CLD_EXITED, CLD_KILLED, CLD_DUMPED of sys/signal.h; `libc` does not name them
     // SAFETY: `info` is plain data the call fills in.
     unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) != 0 || info.si_pid != 0
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) != 0 || (info.si_pid != 0 && ENDED.contains(&info.si_code))
     }
 }
 
@@ -365,6 +368,8 @@ pub enum End {
     TimeOver,
     SessionOver,
     Closed,
+    /// The main thread of Braavolabs hung, and with it every way to stop the app.
+    Frozen,
 }
 
 impl End {
@@ -374,6 +379,7 @@ impl End {
             End::TimeOver => "time",
             End::SessionOver => "session",
             End::Closed => "closed",
+            End::Frozen => "frozen",
         }
     }
 }
@@ -385,13 +391,20 @@ pub struct Launch {
     pub base: PathBuf,
     pub network: bool,
     pub limit: Duration,
+    /// Whether a stop could still reach native.
+    pub pulse: Pulse,
 }
+
+/// Every text field that has the focus asks the password helper of macOS for suggestions. The profile
+/// denies that helper, because it leads to saved passwords, and AppKit then asks again without end and
+/// uses a whole processor. This ends the asking; the helper stays denied.
+const QUIET: [&str; 2] = ["-NSAutoFillHeuristicsEnabled", "NO"];
 
 /// Start the app and watch it from one thread, which alone owns the process and its folders. `began`
 /// runs before this returns, `over` once the process and the folders are gone; neither runs when the
 /// start failed. The bundle is checked again right before the start (narrows, but cannot close, the
 /// window between check and use; see the doc).
-pub fn launch(app: &TrialApp, how: Launch, stop: Arc<AtomicBool>, wanted: impl Fn() -> bool + Send + 'static, began: impl FnOnce(i32) + Send + 'static, over: impl FnOnce(End) + Send + 'static) -> Result<(), String> {
+pub fn launch(app: &TrialApp, mut how: Launch, stop: Arc<AtomicBool>, wanted: impl Fn() -> bool + Send + 'static, began: impl FnOnce(i32) + Send + 'static, over: impl FnOnce(End) + Send + 'static) -> Result<(), String> {
     let app = app.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("app-trial".into()).spawn(move || {
@@ -402,7 +415,7 @@ pub fn launch(app: &TrialApp, how: Launch, stop: Arc<AtomicBool>, wanted: impl F
             accepted(&rules)?;
             let c = |bytes: &[u8]| CString::new(bytes).map_err(|_| "launch failed: bad path".to_string());
             let exe = app.path.join("Contents/MacOS").join(&app.executable);
-            let argv = [c(b"/usr/bin/sandbox-exec")?, c(b"-p")?, c(rules.as_bytes())?, c(b"--")?, c(exe.as_os_str().as_bytes())?];
+            let argv = [c(b"/usr/bin/sandbox-exec")?, c(b"-p")?, c(rules.as_bytes())?, c(b"--")?, c(exe.as_os_str().as_bytes())?, c(QUIET[0].as_bytes())?, c(QUIET[1].as_bytes())?];
             let env = private.env(std::env::var("LANG").ok().as_deref()).into_iter().map(|(k, v)| c(format!("{k}={v}").as_bytes())).collect::<Result<Vec<_>, _>>()?;
             // The checks above can take long. What was stopped meanwhile does not start.
             if stop.load(SeqCst) || !wanted() { return Err("stopped before the start".into()); }
@@ -416,13 +429,21 @@ pub fn launch(app: &TrialApp, how: Launch, stop: Arc<AtomicBool>, wanted: impl F
         let until = crate::computer_dispatch::Deadline::after(Instant::now(), crate::computer_dispatch::wall_ms(), how.limit.as_millis() as u64);
         began(pid);
         let _ = tx.send(Ok(()));
+        // Without this macOS slows the looks down as soon as Braavolabs is out of sight.
+        let awake = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, objc2_foundation::ns_string!("app trial"));
         let end = loop {
             if stop.load(SeqCst) { break End::Stopped; }
             if until.passed() { break End::TimeOver; }
             if exited(pid) { break End::Closed; }
             if !wanted() { break End::SessionOver; }
+            if how.pulse.lost(Instant::now()) { break End::Frozen; }
             std::thread::sleep(Duration::from_millis(100));
         };
+        // SAFETY: the token came from the call above and is given back once.
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&awake) };
+        // From here on its number is offered to nobody: once it is collected, macOS may give it to another process.
+        stop.store(true, SeqCst);
         kill(pid);
         drop(private);
         over(end);

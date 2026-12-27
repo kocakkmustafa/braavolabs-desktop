@@ -166,6 +166,8 @@ export interface ActionDetail {
   /** computer.*: the target app's bundle id and the point in the screenshot's window, in points from the window's top-left (window-local, not a screen point). Bound into
    * the token and re-checked against the frontmost app right before the host acts. */
   app?: string;
+  /** computer.read: the name of that app, for the card of this window only. The host drops it and the token is not bound to it. */
+  appName?: string;
   x?: number;
   y?: number;
   /** computer.* (BIL-07): the step does not bring the app to the front. Bound into the token, so an

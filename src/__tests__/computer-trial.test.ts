@@ -71,7 +71,7 @@ describe("trying the app the agent builds", () => {
     expect(s.invoke).toHaveBeenCalledTimes(before);
   });
 
-  it.each(["time", "session", "closed"] as const)("says that it ended by itself: %s", async ended => {
+  it.each(["time", "session", "closed", "frozen"] as const)("says that it ended by itself: %s", async ended => {
     const s = setup();
     await s.screen.refresh();
     await s.press("computer.trial.start");
