@@ -32,6 +32,7 @@ function setup(response: unknown = draft, code = 201, tools: string[] = []) {
   const calls: [string, unknown][] = [];
   vi.stubGlobal("document", { createElement: () => new ElementStub() });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.includes("/draft")) url = url.replace(/\?once=[0-9a-f-]{36}$/, ""); // the id of one press: paid-once.test.ts
     calls.push([url, JSON.parse(String(init.body))]);
     if (url.endsWith("/draft")) return Response.json({ draft: response });
     return Response.json({ agent: { ...draft, companyId: "co1", id: "a1", tools } }, { status: code });

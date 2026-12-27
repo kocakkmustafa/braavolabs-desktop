@@ -114,7 +114,7 @@ export function advanceBuilder(transport: Transport, signal: AbortSignal, curren
     const value = text.trim();
     if (value.length < (draft ? 1 : 10)) throw new Error("Missing input");
     const response = await apiFetch(draft ? path + "/answer" : path, {
-      ...options, method: "POST", body: draft ? { answer: value } : { description: value },
+      ...options, method: "POST", paid: true, body: draft ? { answer: value } : { description: value },
     });
     return checked(response, draft?.sessionId);
   }, { signal });

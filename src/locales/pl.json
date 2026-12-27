@@ -1499,6 +1499,8 @@
   "callerGrants.refused": "Serwer odmówił. Nic nie zostało zmienione.",
   "callerGrants.unclear": "Brak jasnej odpowiedzi: zmiana mogła zostać wprowadzona albo nie. Sprawdź listę lub wczytaj ją ponownie.",
   "computer.work.code": "Najpierw trzeba połączyć tego Maca kodem. Na tym Macu nic nie zrobiono. Wpisz kod poniżej, potem sprawdź zadania i uruchom krok ponownie.",
+  "paid.before": "To żądanie zostało już raz wysłane i mogło zostać opłacone, ale jego wynik nie jest już dostępny. Najpierw sprawdź, czy wynik istnieje: ponowne uruchomienie może znów kosztować.",
+  "paid.running": "To żądanie jest nadal wykonywane. Wyślij je ponownie za chwilę, aby otrzymać wynik; nie zostanie rozpoczęte drugi raz.",
   "caller.required": "Serwer przyjmuje to tylko z połączonego komputera. Otwórz „{page}” w ustawieniach, przejdź do „{title}” i wybierz „{button}”. Jeśli tego tam nie widzisz, zaktualizuj aplikację.",
   "sites.title": "Witryny, które agent może czytać",
   "sites.note": "Agent czyta witrynę dopiero po Twojej zgodzie. Zgoda dotyczy wszystkich stron jednej witryny i jednego agenta. Możesz ją zakończyć w każdej chwili.",

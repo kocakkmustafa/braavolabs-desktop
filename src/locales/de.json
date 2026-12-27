@@ -1474,6 +1474,8 @@
   "callerGrants.refused": "Der Server hat das abgelehnt. Es wurde nichts geändert.",
   "callerGrants.unclear": "Keine klare Antwort: Die Änderung ist vielleicht erfolgt, vielleicht nicht. Sieh in der Liste nach oder lade sie neu.",
   "computer.work.code": "Dieser Mac muss zuerst mit einem Code verbunden werden. Auf diesem Mac wurde nichts getan. Gib den Code unten ein, suche dann nach Aufgaben und starte den Schritt erneut.",
+  "paid.before": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfe zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
+  "paid.running": "An dieser Anfrage wird noch gearbeitet. Sende sie gleich noch einmal, um das Ergebnis zu erhalten; sie wird nicht ein zweites Mal gestartet.",
   "caller.required": "Der Server nimmt das nur von einem verbundenen Computer an. Öffne „{page}“ in den Einstellungen, gehe zu „{title}“ und wähle „{button}“. Wenn du es dort nicht siehst, aktualisiere die App.",
   "sites.title": "Websites, die ein Agent lesen darf",
   "sites.note": "Ein Agent liest eine Website erst, wenn Sie es erlauben. Eine Erlaubnis gilt für alle Seiten einer Website und für einen Agenten. Sie können sie jederzeit beenden.",

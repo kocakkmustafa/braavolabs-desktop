@@ -28,7 +28,7 @@ describe("compare selection wire contract", () => {
     const selections = [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort }, { provider: "OPENAI", model: "gpt-4o" }];
     await startCompare(cfg(), { companyId: "company", query: "question", selections, maxCandidates: 2, maxTokensPerCandidate: 512, maxCostUsd: 1 }, { fetchImpl });
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://host/api/v1/research/compare/selected");
+    expect(url).toMatch(/^https:\/\/host\/api\/v1\/research\/compare\/selected\?once=[0-9a-f-]{36}$/);
     expect(JSON.parse(init.body as string)).toEqual({ companyId: "company", query: "question", selections, maxCandidates: 2, maxTokensPerCandidate: 512, maxCostUsd: 1 });
   });
   it("keeps provider effort omitted and rejects an older selected endpoint without retry/fallback", async () => {
