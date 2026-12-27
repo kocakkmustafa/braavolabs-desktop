@@ -24,7 +24,11 @@ const CODES = ["RUN_LIMIT_TOO_SMALL", "MONTH_LIMIT_REACHED", "RUN_BUDGET_NO_ROOM
   "CONNECTOR_CAP_REACHED", "BUDGET_INVALID", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE", "OWN_KEY_NEEDED", "MEMBER_KEY_NEEDED",
   "SPEND_PRICE_UNKNOWN", "TEAM_MODEL_DENIED", "SPEND_COMPANY_NEEDED", "SPEND_COMPANY_INACTIVE", "SPEND_COMPANY_UNKNOWN", "SPEND_COST_WAITING", "SPEND_HALTED", "SCOPE_STOPPED",
   "AGENT_LOCKED", "STOPPED_BY_SUPPORT", "STEP_FAILURES", "RUN_TIMED_OUT", "RUN_STOPPED", "RUN_CHANGED", "STEP_ATTEMPT_SUPERSEDED", "ACTION_NOT_RUN", "CALL_NOT_SENT",
-  "VOICE_AGENT_DISABLED", "VOICE_AGENT_INACTIVE", "OUTSIDE_CALL_WINDOW", "VOICE_CALL_LIMIT", "VOICE_QUOTA_UNREADABLE", "SPEND_OUTCOME_UNKNOWN", "SPEND_STOPPED", "RUN_LOOP_LIMIT"];
+  "VOICE_AGENT_DISABLED", "VOICE_AGENT_INACTIVE", "OUTSIDE_CALL_WINDOW", "VOICE_CALL_LIMIT", "VOICE_QUOTA_UNREADABLE", "SPEND_OUTCOME_UNKNOWN", "SPEND_STOPPED", "RUN_LOOP_LIMIT",
+  "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "TEAM_RULES_UNREADABLE", "CONNECTOR_CAP_GONE", "HANDOFF_INCOMPLETE", "cost-limit-not-enforced"];
+/** Codes whose sentence says of itself that money may have been spent. */
+const SAYS_COST = ["JOB_BUDGET_EXHAUSTED", "RUN_BUDGET_EXHAUSTED", "ACTION_OVER_BUDGET", "RUN_COST_SHARE", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE",
+  "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "cost-limit-not-enforced"];
 
 describe("the sentence of a reason", () => {
   it.each(LOCALES)("every code has one in %s, with its values filled in", locale => {
@@ -55,7 +59,7 @@ describe("the sentence of a reason", () => {
   });
   it("shows the server's words for what it does not know, and never guesses, fails or stays empty", () => {
     const general = { said: "The server’s message:", detail: "raw" };
-    const odd = [undefined, null, 5, "SCOPE_STOPPED", [], {}, { code: 7 }, { code: "" }, { code: "NEW_ONE", params: {} }, { code: "constructor" }, { code: "__proto__" }, { code: "RUN_WAITS" }, { code: "cost-limit-not-enforced" },
+    const odd = [undefined, null, 5, "SCOPE_STOPPED", [], {}, { code: 7 }, { code: "" }, { code: "NEW_ONE", params: {} }, { code: "constructor" }, { code: "__proto__" }, { code: "RUN_WAITS" },
       { code: "RUN_LIMIT_TOO_SMALL" }, { code: "RUN_LIMIT_TOO_SMALL", params: { ...params, leftUsd: "0.1" } }, { code: "RUN_COST_SHARE", params: { ...params, percent: Number.NaN } }, { code: "AGENT_LOCKED", params: { agent: "" } }, { code: "STEP_FAILURES", params: null }];
     for (const reason of odd) expect(saidText("raw", reason, en), JSON.stringify(reason)).toEqual(general);
     for (const text of [undefined, "", "  "]) expect(saidText(text, null, en)).toEqual({ said: "There is no clear answer from the server." });
@@ -73,6 +77,35 @@ describe("the sentence of a reason", () => {
     expect(detail).toContain("duplicate");
     for (const key of Object.keys(MESSAGES.en).filter(k => k.startsWith("refusal.") && k !== "refusal.callNotSent" && k !== "refusal.callNotPlaced"))
       expect(en(key), key).not.toMatch(/not sent|nothing (more )?was|not (been )?charged|free of charge/i);
+  });
+});
+
+describe("work before the refusal that may have cost money", () => {
+  it.each(LOCALES)("is said once, behind every sentence and above an unknown text, in %s", locale => {
+    applyLocale(locale);
+    const t = makeT(locale), before = t("refusal.paidBefore");
+    for (const code of CODES) {
+      const plain = saidText("raw", { code, params }, t).said, said = saidText("raw", { code, params: { ...params, mayHaveCost: 1 } }, t).said;
+      expect(said, code).toBe(SAYS_COST.includes(code) ? plain : `${plain}${plain.endsWith("。") ? "" : " "}${before}`);
+    }
+    for (const code of ["NEW_ONE", "RUN_LIMIT_TOO_SMALL"]) {
+      const { said, detail } = saidText("raw", { code, params: { mayHaveCost: 1 } }, t);
+      expect([said.startsWith(before), said.endsWith(t("refusal.general")), detail]).toEqual([true, true, "raw"]);
+    }
+  });
+  it("nobody is invited to repeat work that ran", () => {
+    for (const code of ["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK"]) {
+      const { said, detail } = saidText("raw", { code, params: { mayHaveCost: 1 } }, en);
+      expect(said, code).toContain("may have cost money");
+      expect(said, code).not.toMatch(/try again|then start|not run/i);
+      expect(detail).toBe("raw");
+    }
+  });
+  it("a refused request says it too, also with a code nobody here knows, and in the panel of the Stop", async () => {
+    const body = { error: "x", errorReason: { code: "NEW_ONE", params: { mayHaveCost: 1 } } };
+    expect(saidError(await refused(409, body), en)).toEqual({ said: `${en("refusal.paidBefore")} ${en("refusal.general")}`, detail: "409 · x" });
+    expect(saidReason(body, "x", en)?.said).toContain(en("refusal.paidBefore"));
+    expect(saidError(await refused(402, { error: "x", code: "SPEND_STOPPED", errorReason: { code: "SPEND_HALTED", params: { mayHaveCost: 1 } } }), en).said).toBe(`${en("refusal.halted")} ${en("refusal.paidBefore")}`);
   });
 });
 

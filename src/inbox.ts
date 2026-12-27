@@ -115,7 +115,8 @@ export function approvalFingerprint(a: PlatformApproval): string {
 
 // ── decide ──────────────────────────────────────────────────────────────────
 export type DecideOutcome =
-  | { ok: true; decision: "APPROVED" | "REJECTED" }
+  /** `handoff`: the yes is saved, but the run was not taken over; the server's text and reason. */
+  | { ok: true; decision: "APPROVED" | "REJECTED"; handoff?: { error?: string; errorReason?: unknown } }
   | { ok: false; reason: "offline" | "changed" | "gone" | "already" | "rules" | "rulesUnread" | "withdrawn" | "reasonNeeded" | "answerNeeded" | "cut" | "onlyNo" | "takenBack" | "notWaiting" | "seat" | "error"; message?: string }
   /** Nothing was sent. `say`: the sentence that tells why; the list is read again. */
   | { ok: false; reason: "look"; say: string; message?: string };
@@ -261,7 +262,7 @@ export function createDecider(d: DecideDeps) {
         if (withdrawn()) return { ok: false, reason: "withdrawn" };
         if (session && !isCurrentSession(d.cfg, session)) return { ok: false, reason: "changed" };
       }
-      await decideApproval(
+      const answer = await decideApproval(
         d.cfg,
         seen.id,
         // The platform takes the words of a control decision as its reason, never as a note.
@@ -269,6 +270,8 @@ export function createDecider(d: DecideDeps) {
         { fetchImpl: d.fetchImpl, save: d.save, signal },
       );
       settled.set(seen.id, "already");
+      if (decision === "APPROVED" && answer?.claimFailed === true)
+        return { ok: true, decision, handoff: { ...(typeof answer.error === "string" ? { error: answer.error } : {}), errorReason: answer.errorReason } };
       return { ok: true, decision };
     } catch (e) {
       if (e instanceof ApiError) {

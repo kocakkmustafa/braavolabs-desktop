@@ -818,9 +818,9 @@ describe("budget of a chat or direct call, switch ON (MAL-01)", () => {
       const f = fixture("cascade", undefined, on);
       f.fetchImpl.mockImplementation(async () => answer(status, { error: "server text", code }) as never);
       await f.run();
-      expect(JSON.stringify(f.renderErrorCard.mock.calls).includes(`spendHold.${text}`)).toBe(on);
-      // Without the switch the code alone has a sentence too, and the server's English is not shown.
-      if (!on) expect(f.renderErrorCard.mock.calls).toEqual([[text === "budget" ? "refusal.limitReached" : "refusal.company"]]);
+      expect(JSON.stringify(f.renderErrorCard.mock.calls).includes(`spendHold.${text}`)).toBe(on && text !== "budget");
+      // Without the switch the code alone has a sentence too, and the server's English is not shown. A reached limit never says "not sent".
+      if (!on || text === "budget") expect(f.renderErrorCard.mock.calls).toEqual([[text === "budget" ? "refusal.limitReached" : "refusal.company"]]);
     }
   });
   it("a reason beside the code speaks for itself: no text says then that nothing was sent", async () => {
