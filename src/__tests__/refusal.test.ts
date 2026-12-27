@@ -28,7 +28,9 @@ const CODES = ["RUN_LIMIT_TOO_SMALL", "MONTH_LIMIT_REACHED", "RUN_BUDGET_NO_ROOM
   "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "TEAM_RULES_UNREADABLE", "CONNECTOR_CAP_GONE", "HANDOFF_INCOMPLETE", "cost-limit-not-enforced"];
 /** Codes whose sentence says of itself that money may have been spent. */
 const SAYS_COST = ["JOB_BUDGET_EXHAUSTED", "RUN_BUDGET_EXHAUSTED", "ACTION_OVER_BUDGET", "RUN_COST_SHARE", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE",
-  "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "cost-limit-not-enforced"];
+  "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "cost-limit-not-enforced", "BUDGET_INVALID"];
+/** Codes that then have a sentence of their own, with the warning before the invitation. */
+const COMPANY = ["SPEND_COMPANY_NEEDED", "SPEND_COMPANY_INACTIVE", "SPEND_COMPANY_UNKNOWN"];
 
 describe("the sentence of a reason", () => {
   it.each(LOCALES)("every code has one in %s, with its values filled in", locale => {
@@ -86,12 +88,25 @@ describe("work before the refusal that may have cost money", () => {
     const t = makeT(locale), before = t("refusal.paidBefore");
     for (const code of CODES) {
       const plain = saidText("raw", { code, params }, t).said, said = saidText("raw", { code, params: { ...params, mayHaveCost: 1 } }, t).said;
-      expect(said, code).toBe(SAYS_COST.includes(code) ? plain : `${plain}${plain.endsWith("。") ? "" : " "}${before}`);
+      expect(said, code).toBe(COMPANY.includes(code) ? t("refusal.companyPaid") : SAYS_COST.includes(code) ? plain : `${plain}${plain.endsWith("。") ? "" : " "}${before}`);
     }
     for (const code of ["NEW_ONE", "RUN_LIMIT_TOO_SMALL"]) {
       const { said, detail } = saidText("raw", { code, params: { mayHaveCost: 1 } }, t);
       expect([said.startsWith(before), said.endsWith(t("refusal.general")), detail]).toEqual([true, true, "raw"]);
     }
+  });
+  it("a missing company: the warning stands before the invitation, and only when something ran", () => {
+    const { said } = saidText("raw", { code: "SPEND_COMPANY_NEEDED", params: { mayHaveCost: 1 } }, en);
+    expect(said.indexOf("may have cost money")).toBeGreaterThan(-1);
+    expect(said.indexOf("may have cost money")).toBeLessThan(said.indexOf("try again"));
+    expect(saidText("raw", { code: "SPEND_COMPANY_NEEDED", params: {} }, en).said).toBe(en("refusal.company"));
+  });
+  it("the answer of an earlier model is read from a real refusal; an older server or an odd value gives none", async () => {
+    const answer = async (stoppedAnswer: unknown) => refusal.stoppedAnswer(await refused(409, { error: "x", code: "SCOPE_STOPPED", stoppedAnswer }));
+    expect(await answer({ text: "Early", provider: "A", model: "small" })).toEqual({ text: "Early", by: "A · small" });
+    expect(await answer({ text: "Early", provider: 5 })).toEqual({ text: "Early", by: "" });
+    for (const odd of [undefined, null, "x", {}, { text: 5 }, { text: "  " }]) expect(await answer(odd)).toBeNull();
+    for (const e of [null, undefined, new Error("x"), new ApiError(409, "x")]) expect(refusal.stoppedAnswer(e)).toBeNull();
   });
   it("nobody is invited to repeat work that ran", () => {
     for (const code of ["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK"]) {
@@ -174,7 +189,7 @@ describe("the results of a compare", () => {
   interface N { cls: string; text: string; kids: N[]; append(...kids: N[]): void; setAttribute(): void; addEventListener(): void }
   const node = (_tag: string, cls = "", text = ""): N => ({ cls, text, kids: [], append(...kids) { this.kids.push(...kids); }, setAttribute() {}, addEventListener() {} });
   const all = (n: N): N[] => [n, ...n.kids.flatMap(all)];
-  const page = runInNewContext(ts.transpileModule(`${["saidNodes", "renderCompareAnswer", "renderErrorCard", "renderCompareInspector"].map(part).join("\n")}\n({ renderCompareAnswer, renderErrorCard, renderCompareInspector });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+  const page = runInNewContext(ts.transpileModule(`${["saidNodes", "renderCompareAnswer", "renderErrorCard", "renderCompareInspector", "renderStoppedAnswer"].map(part).join("\n")}\n({ renderCompareAnswer, renderErrorCard, renderCompareInspector, renderStoppedAnswer });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
     ...refusal, formatUsd, makeT, getLocale: () => "en", icon: () => node("i"), speakButton: () => null, chipBlock: () => node("div"), el: node, document: { createTextNode: (text: string) => node("#", "", text) },
   });
   const draw = (session: unknown) => { const scroll = node("section"); page.renderCompareAnswer(scroll, toCompareView(session), en); return all(scroll); };
@@ -204,6 +219,11 @@ describe("the results of a compare", () => {
     expect(["FAILED", "CANCELLED", "TIMED_OUT"].map(label)).toEqual(["No final answer", "Cancelled", "No final answer"]);
     // Cancelled here: our own words, whatever the server had written.
     expect(view({ status: "CANCELLED", error: "Cancelled.", errorReason: { code: "SPEND_HALTED" } })).toEqual({ said: "Cancelled." });
+  });
+  it("the answer of an earlier model carries its mark and the warning, never the label of a final answer", () => {
+    const scroll = node("section");
+    page.renderStoppedAnswer(scroll, { text: "Early", by: "A · small" }, en);
+    expect(texts(all(scroll))).toEqual([en("refusal.stoppedAnswer"), en("refusal.stoppedAnswerNote"), "Early", "A · small"]);
   });
   it("the error card puts the server's text below the sentence", () => {
     const scroll = node("section");

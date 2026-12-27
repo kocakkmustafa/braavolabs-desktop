@@ -37,7 +37,7 @@ import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
-import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidError, saidText, wholeText, type Said } from "./refusal";
+import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidError, saidText, stoppedAnswer, stoppedText, wholeText, type Said, type StoppedAnswer } from "./refusal";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
@@ -3535,10 +3535,15 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       if (ownsRun()) void refreshSavings();
     } catch (e) {
       if (!ownsRun()) return;
-      const why = saidError(e, t), msg = wholeText(why);
+      const why = saidError(e, t), msg = wholeText(why), earlier = stoppedAnswer(e);
       setRunMotion("error", msg);
+      if (earlier) {
+        renderStoppedAnswer(scroll, earlier, t);
+        recordRun("error", stoppedText(earlier, t));
+      }
       recordRun("error", msg);
-      renderErrorCard(scroll, why.said, () => retryLast(wire, runMode, chatTurn), why.detail);
+      // Beside an answer that may have been paid stands no button that asks and pays anew.
+      renderErrorCard(scroll, why.said, earlier ? undefined : () => retryLast(wire, runMode, chatTurn), why.detail);
     } finally {
       if (onItsWay === text) onItsWay = "";
       awakeEnd?.();
@@ -3738,6 +3743,14 @@ function renderCascadeAnswer(scroll: HTMLElement, v: CascadeView, t: Translator)
   if (v.totalCostUsd !== null && v.totalCostUsd > 0) {
     scroll.append(el("div", "saved-footer", `${v.provider} · ${v.model} · ${formatUsd(v.totalCostUsd)}`));
   }
+}
+
+/** The answer of an earlier model of a question that was stopped: never under the label of a final answer. */
+function renderStoppedAnswer(scroll: HTMLElement, answer: StoppedAnswer, t: Translator): void {
+  const card = el("div", "msg-final is-error");
+  card.append(el("div", "msg-label", t("refusal.stoppedAnswer")), el("div", "said-detail", t("refusal.stoppedAnswerNote")), document.createTextNode(answer.text));
+  scroll.append(card);
+  if (answer.by) scroll.append(el("div", "saved-footer", answer.by));
 }
 
 const saidNodes = ({ said, detail }: Said): Node[] => [document.createTextNode(said), ...(detail ? [el("div", "said-detail", detail)] : [])];

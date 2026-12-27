@@ -2220,7 +2220,7 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .st-btn:hover { background: var(--surface-sel); }
 .st-btn.primary { background: var(--primary); color: var(--primary-ink); font-weight: 500; }
 .st-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.error-card .st-text { flex: 1 1 12rem; }
+.error-card .st-text { flex: 1 1 12rem; white-space: pre-wrap; }
 /* The server's own text, small below our sentence. */
 .said-detail { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-caption); unicode-bidi: plaintext; text-align: start; overflow-wrap: anywhere; user-select: text; }
 
