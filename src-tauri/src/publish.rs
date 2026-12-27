@@ -50,6 +50,20 @@ pub enum PubErr {
     ChangesChanged,
     PartlyStaged,
     NotSignedIn,
+    /// The commits that would go out are not the ones that were shown.
+    OutgoingChanged,
+    /// GitHub has commits this computer has not fetched, so it cannot be told whether something unseen would go out.
+    RemoteMoved,
+    TooManyCommits,
+    /// An older commit that would go out holds a secret-looking file.
+    SecretOutgoing,
+    /// The only change is a separate repository inside the project.
+    NestedOnly,
+    /// The yes ran out, or something ended it. The step did not run.
+    ApprovalExpired,
+    /// The keychain refused to be read: whether there is a key, or a sign-in, is not known.
+    KeychainUnreadable,
+    GitTooOld,
     Unknown,
 }
 
@@ -80,6 +94,14 @@ impl PubErr {
             PubErr::ChangesChanged => "changesChanged",
             PubErr::PartlyStaged => "partlyStaged",
             PubErr::NotSignedIn => "notSignedIn",
+            PubErr::OutgoingChanged => "outgoingChanged",
+            PubErr::RemoteMoved => "remoteMoved",
+            PubErr::TooManyCommits => "tooManyCommits",
+            PubErr::SecretOutgoing => "secretOutgoing",
+            PubErr::NestedOnly => "nestedOnly",
+            PubErr::ApprovalExpired => "approvalExpired",
+            PubErr::KeychainUnreadable => "keychainUnreadable",
+            PubErr::GitTooOld => "gitTooOld",
             PubErr::Unknown => "unknown",
         }
     }
@@ -89,7 +111,7 @@ impl PubErr {
     /// Reading the state again after the yes: what these say was not so before, so it has changed since.
     pub fn after_yes(self) -> PubErr {
         match self {
-            PubErr::NothingToPublish | PubErr::PartlyStaged => PubErr::ChangesChanged,
+            PubErr::NothingToPublish | PubErr::PartlyStaged | PubErr::NestedOnly => PubErr::ChangesChanged,
             e => e,
         }
     }
@@ -305,6 +327,11 @@ pub fn run_git_with(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
 /// Like `run_git_with`, with an optional overall deadline: past it the child is killed and the result is `Network` (a push that
 /// stops answering must not hang the app). Output is drained on threads so a full pipe cannot stall the child.
 pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened: Option<&Path>, timeout: Option<std::time::Duration>) -> Result<GitOut, PubErr> {
+    run_git_input(cwd, args, extra_env, hardened, timeout, None)
+}
+
+/// `input` goes to the child's stdin: a list of ids can be longer than a command line may be.
+fn run_git_input(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], hardened: Option<&Path>, timeout: Option<std::time::Duration>, input: Option<String>) -> Result<GitOut, PubErr> {
     let mut cmd = Command::new("git");
     // BRA-090 / ajan-2: EVERY host git call is made with the two repo-config command hooks that run on plain
     // status/diff/add/commit/switch switched off: `core.fsmonitor` (a command run on `git status`) and `core.hooksPath`
@@ -334,15 +361,20 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
         .env("GIT_TERMINAL_PROMPT", "0")
         // `refs/replace/*` shows another object than the one that is committed and pushed.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        // A missing object is not fetched: the repository's own config names the program for that.
+        // A missing object is not fetched: the repository's own config names the program for that. An older git does not
+        // know this switch: see `fetches_nothing`.
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_EDITOR", "true")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| PubErr::Unknown)?;
+    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+        // On a thread of its own: the child may fill its output before it has read everything.
+        std::thread::spawn(move || pipe.write_all(text.as_bytes()));
+    }
     fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::sync::mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -377,6 +409,52 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
         stdout: String::from_utf8_lossy(&grab(out_rx)).to_string(),
         stderr: String::from_utf8_lossy(&grab(err_rx)).to_string(),
     })
+}
+
+// ── an older git ─────────────────────────────────────────────────────────────
+
+/// From this version on git knows `GIT_NO_LAZY_FETCH` for certain.
+const GIT_WITH_SWITCH: (u32, u32) = (2, 45);
+/// Below this one it cannot list the files of a merge the way `outgoing` asks for.
+const GIT_OLDEST: (u32, u32) = (2, 31);
+
+/// `git version 2.39.3 (Apple Git-146)` is (2, 39).
+fn parse_git_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().strip_prefix("git version ")?.split(['.', ' ']);
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+#[cfg(test)]
+thread_local! { static PRETEND_GIT: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) }; }
+
+/// Asked once while the app runs. An answer that cannot be read is not kept.
+fn git_version(cwd: &str) -> Option<(u32, u32)> {
+    #[cfg(test)]
+    if let Some(v) = PRETEND_GIT.get() {
+        return Some(v);
+    }
+    static VERSION: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    if let Some(v) = VERSION.get() {
+        return Some(*v);
+    }
+    let v = parse_git_version(&run_git(cwd, &["version"]).ok()?.stdout)?;
+    Some(*VERSION.get_or_init(|| v))
+}
+
+/// No step of the publish flow lets git fetch a missing object by itself. A git without the switch for that is used only
+/// where it has nothing to fetch from: no config it reads names a partial clone. Otherwise the step is refused.
+pub fn fetches_nothing(cwd: &str) -> Result<(), PubErr> {
+    let version = git_version(cwd).ok_or(PubErr::Unknown)?;
+    if version >= GIT_WITH_SWITCH {
+        return Ok(());
+    }
+    if version < GIT_OLDEST {
+        return Err(PubErr::GitTooOld);
+    }
+    match run_git(cwd, &["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"]) {
+        Ok(o) if !o.ok && o.code == Some(1) && o.stdout.trim().is_empty() => Ok(()),
+        _ => Err(PubErr::GitTooOld),
+    }
 }
 
 /// Parse the `remote.*` keys of the repo config. Refuses: a section name that is not a plain alias (contains ':' or
@@ -492,8 +570,11 @@ impl Drop for TempHooks {
 /// The push, as ONE call: re-check the repo config, push to the explicit URL with the hardened flags (a fresh empty hooks
 /// dir under `tmp_root`, deleted afterwards), then re-check that the config did not change during the push. No token is
 /// involved: authentication is the user's own git identity (credential helper or SSH), never prompted for (`GIT_TERMINAL_PROMPT=0`).
-pub fn guarded_push(cwd: &str, url: &str, commit: &str, branch: &str, tmp_root: &Path) -> Result<GitOut, PubErr> {
-    guarded_push_inner(cwd, url, commit, branch, tmp_root, true, PUSH_TIMEOUT)
+///
+/// `approved` is the list the person said yes to. It is read again here, and then held against what the other side says it
+/// has: the local notes about the remote may be old, or written by somebody else.
+pub fn guarded_push(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path) -> Result<GitOut, PubErr> {
+    guarded_push_inner(cwd, url, approved, branch, tmp_root, true, PUSH_TIMEOUT)
 }
 
 /// Overall limit for one push; past it the child is killed and the step fails as `Network`.
@@ -509,7 +590,8 @@ fn ssh_batch_env(cwd: &str) -> Vec<(&'static str, String)> {
 }
 
 /// `verify_target` is false only in tests that push to a local bare repository (not a github.com URL).
-fn guarded_push_inner(cwd: &str, url: &str, commit: &str, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<GitOut, PubErr> {
+fn guarded_push_inner(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<GitOut, PubErr> {
+    let commit = approved.commit.as_str();
     let argv = push_argv(url, commit, branch);
     if push_argv_denied(&argv, url) {
         return Err(PubErr::InvalidBranch);
@@ -522,10 +604,20 @@ fn guarded_push_inner(cwd: &str, url: &str, commit: &str, branch: &str, tmp_root
     if !push_config_clean(cwd, &expected) || (verify_target && !push_target_matches(cwd, url, &expected)) {
         return Err(PubErr::UnsafeConfig);
     }
+    if outgoing(cwd, commit)?.digest != approved.digest {
+        return Err(PubErr::OutgoingChanged);
+    }
     let hooks = TempHooks::create(tmp_root)?;
     let args: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
     let ssh = ssh_batch_env(cwd);
     let env: Vec<(&str, &str)> = ssh.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let there = run_git_full(cwd, &["ls-remote", "--heads", "--tags", url], &env, Some(&hooks.0), Some(timeout))?;
+    if !there.ok {
+        return Ok(there); // no answer, no sign-in: the same reasons as for the push itself
+    }
+    if not_there(cwd, commit, &there.stdout)?.iter().any(|id| !approved.commits.iter().any(|c| c.id == *id)) {
+        return Err(PubErr::RemoteMoved);
+    }
     let out = run_git_full(cwd, &args, &env, Some(&hooks.0), Some(timeout));
     drop(hooks);
     let out = out?;
@@ -670,6 +762,8 @@ pub struct ReviewedFile {
     pub status: String,
     pub added: u64,
     pub removed: u64,
+    /// A separate git repository: the commit holds only a link to it, never its content.
+    pub link: bool,
 }
 
 /// The exact state a commit would hold right now. `digest` covers the commit it is built on, the tree, and for every path
@@ -678,8 +772,13 @@ pub struct ReviewedFile {
 pub struct Review {
     pub digest: String,
     pub files: Vec<ReviewedFile>,
+    /// Separate git repositories inside the project that git does not know yet. They stay out: a link to them would send
+    /// nothing of their content, and nobody else could open it.
+    #[serde(rename = "leftOut")]
+    pub left_out: Vec<String>,
+    /// The commit it is built on.
     #[serde(skip)]
-    head: String,
+    pub head: String,
     #[serde(skip)]
     tree: String,
 }
@@ -693,19 +792,164 @@ impl Review {
         let count = |s: &str| self.files.iter().filter(|f| f.status == s).count();
         let (new, deleted) = (count("A"), count("D"));
         let (added, removed) = self.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-        // Label, then numbers only: the label is what `native_presentation::body` translates.
-        vec![
+        // Label, then the value: the label is what `native_presentation::body` translates.
+        let mut lines = vec![
             format!("New / changed / deleted files: {new} / {} / {deleted}", self.files.len() - new - deleted),
             format!("Added / removed lines: +{added} / -{removed}"),
             format!("Content code: {}", &self.digest[..12]),
-        ]
+        ];
+        let links: Vec<&str> = self.files.iter().filter(|f| f.link).map(|f| f.path.as_str()).collect();
+        if !links.is_empty() {
+            lines.push(format!("Link to a separate repository, without its content: {}", names(&links)));
+        }
+        if !self.left_out.is_empty() {
+            lines.push(format!("Left out, a separate repository: {}", names(&self.left_out)));
+        }
+        lines
     }
+}
+
+/// The first five names and how many more there are.
+pub fn names<S: AsRef<str>>(all: &[S]) -> String {
+    let shown: Vec<String> = all.iter().take(5).map(|n| visible(n.as_ref())).collect();
+    let more = if all.len() > 5 { format!(" (+{})", all.len() - 5) } else { String::new() };
+    format!("{}{more}", shown.join(", "))
+}
+
+/// Text for a dialog: a character that nobody sees, or that turns the others around, is shown as one that stands there.
+pub fn visible(text: &str) -> String {
+    text.chars().map(|c| if crate::unseen(c) { '\u{fffd}' } else { c }).collect()
+}
+
+/// The first characters, and whether that is all of it.
+pub fn shortened(text: &str, limit: usize) -> (String, bool) {
+    let cut = text.chars().count() > limit;
+    (text.chars().take(limit).collect::<String>() + if cut { "…" } else { "" }, cut)
+}
+
+// ── what would leave the computer ────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OutgoingCommit {
+    pub id: String,
+    pub title: String,
+    pub files: usize,
+}
+
+/// Every commit that a push of `commit` would send, newest first, as far as this computer knows what GitHub has.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Outgoing {
+    /// Over the commit, every id of the list and `known`. The token of `git.push` is bound to it.
+    pub digest: String,
+    /// `false`: this computer has never seen what GitHub has. Then this is every commit of the branch, and some of them may
+    /// be there already.
+    pub known: bool,
+    pub commits: Vec<OutgoingCommit>,
+    /// Different files in all of them.
+    pub files: usize,
+    #[serde(skip)]
+    pub commit: String,
+}
+
+/// More than this nobody reads, so nobody can approve it.
+const MAX_OUTGOING: usize = 1000;
+const TITLES_IN_DIALOG: usize = 10;
+
+impl Outgoing {
+    /// What the native dialog says. Not known is said in words, never as a number of older commits.
+    pub fn dialog_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("Commits that would go out: {}", self.commits.len()), format!("Files in these commits: {}", self.files)];
+        if self.known {
+            lines.push(format!("Older commits among them: {}", self.commits.iter().filter(|c| c.id != self.commit).count()));
+        } else {
+            lines.push(crate::native_presentation::message("en", "remote_unknown").into());
+        }
+        // The dash keeps a title from being read as a label.
+        lines.extend(self.commits.iter().take(TITLES_IN_DIALOG).map(|c| format!("– {} ({})", shortened(&visible(&c.title), 80).0, c.files)));
+        if self.commits.len() > TITLES_IN_DIALOG {
+            lines.push(format!("More commits, listed in the app: {}", self.commits.len() - TITLES_IN_DIALOG));
+        }
+        lines
+    }
+}
+
+fn ids(o: GitOut) -> Result<Vec<String>, PubErr> {
+    let all: Vec<String> = o.stdout.lines().map(String::from).collect();
+    if !o.ok || !all.iter().all(|id| is_commit_id(id)) {
+        return Err(PubErr::Unknown);
+    }
+    Ok(all)
+}
+
+/// Reads only. The remote is what `refs/remotes/origin/` says; `guarded_push` asks the other side itself.
+pub fn outgoing(cwd: &str, commit: &str) -> Result<Outgoing, PubErr> {
+    use sha2::{Digest, Sha256};
+    fetches_nothing(cwd)?;
+    if !exec_config_clean(cwd) {
+        return Err(PubErr::UnsafeConfig);
+    }
+    if !is_commit_id(commit) {
+        return Err(PubErr::WrongBranch);
+    }
+    let refs = run_git(cwd, &["for-each-ref", "--count=1", "--format=%(objectname)", "refs/remotes/origin/"])?;
+    if !refs.ok {
+        return Err(PubErr::Unknown);
+    }
+    let known = !refs.stdout.trim().is_empty();
+    let limit = format!("--max-count={}", MAX_OUTGOING + 1);
+    let list = ids(run_git(cwd, &["rev-list", "--topo-order", &limit, commit, "--not", "--remotes=origin"])?)?;
+    if list.len() > MAX_OUTGOING {
+        return Err(PubErr::TooManyCommits);
+    }
+    let (commits, paths) = if list.is_empty() { Default::default() } else { described(cwd, &list)? };
+    let mut hash = Sha256::new();
+    hash.update(format!("braavo.publish.outgoing.v1\n{commit}\n{known}\n{}", list.join("\n")));
+    Ok(Outgoing { digest: format!("{:x}", hash.finalize()), known, commits, files: paths.len(), commit: commit.into() })
+}
+
+/// Title and files of exactly these commits. A merge counts what it brings to its first parent.
+fn described(cwd: &str, list: &[String]) -> Result<(Vec<OutgoingCommit>, std::collections::HashSet<String>), PubErr> {
+    let o = run_git_input(cwd, &["-c", "log.showRoot=true", "log", "--stdin", "--no-walk=unsorted", "--no-show-signature", "--no-color", "--encoding=UTF-8", "--no-ext-diff", "--no-textconv",
+        "--no-renames", "--no-relative", "--ignore-submodules=none", "--diff-merges=first-parent", "--name-status", "-z", "--format=%x01%H%x02%s"], &[], None, None, Some(list.join("\n") + "\n"))?;
+    if !o.ok {
+        return Err(PubErr::Unknown);
+    }
+    let mut commits: Vec<OutgoingCommit> = Vec::new();
+    let mut paths = std::collections::HashSet::new();
+    let mut parts = o.stdout.split('\0').map(|p| p.trim_start_matches('\n')).filter(|p| !p.is_empty());
+    while let Some(part) = parts.next() {
+        if let Some((id, title)) = part.strip_prefix('\u{1}').and_then(|p| p.split_once('\u{2}')) {
+            commits.push(OutgoingCommit { id: id.into(), title: title.into(), files: 0 });
+            continue;
+        }
+        let (Some(last), Some(path)) = (commits.last_mut(), parts.next()) else { return Err(PubErr::Unknown) };
+        if part != "D" && is_secret_path(path) {
+            return Err(PubErr::SecretOutgoing);
+        }
+        last.files += 1;
+        paths.insert(path.to_string());
+    }
+    // A name can hold anything: only the very list that was asked for is an answer.
+    if !commits.iter().map(|c| &c.id).eq(list) {
+        return Err(PubErr::Unknown);
+    }
+    Ok((commits, paths))
+}
+
+/// The commits a push of `commit` would send to a remote that has `refs` (`ls-remote`). What it names and this computer does
+/// not have cannot be used, so the answer is never too short.
+fn not_there(cwd: &str, commit: &str, refs: &str) -> Result<Vec<String>, PubErr> {
+    let mut input = format!("{commit}\n");
+    for id in refs.lines().filter_map(|l| l.split('\t').next()).filter(|id| is_commit_id(id)) {
+        input.push_str(&format!("^{id}\n"));
+    }
+    ids(run_git_input(cwd, &["rev-list", "--ignore-missing", "--stdin"], &[], None, None, Some(input))?)
 }
 
 /// The states shown last. The gate asks for approval of a commit only for one of these: what the dialog says of the
 /// content comes from here, not from the page. Paths and counts only, no content.
 #[derive(Default)]
-pub struct Reviews(std::sync::Mutex<Vec<(String, Review)>>);
+pub struct Reviews(std::sync::Mutex<Vec<(String, Review)>>, std::sync::Mutex<Vec<(String, Outgoing)>>);
 impl Reviews {
     const KEPT: usize = 8;
     pub fn keep(&self, cwd: &str, review: &Review) {
@@ -715,6 +959,18 @@ impl Reviews {
             all.remove(0);
         }
         all.push((cwd.to_string(), review.clone()));
+    }
+    pub fn keep_outgoing(&self, cwd: &str, list: &Outgoing) {
+        let mut all = self.1.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|(c, l)| !(c == cwd && l.digest == list.digest));
+        if all.len() >= Self::KEPT {
+            all.remove(0);
+        }
+        all.push((cwd.to_string(), list.clone()));
+    }
+    pub fn find_outgoing(&self, cwd: &str, digest: &str) -> Option<Outgoing> {
+        let all = self.1.lock().unwrap_or_else(|p| p.into_inner());
+        all.iter().find(|(c, l)| c == cwd && l.digest == digest).map(|(_, l)| l.clone())
     }
     pub fn find(&self, cwd: &str, digest: &str) -> Option<Review> {
         let all = self.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -751,6 +1007,7 @@ pub fn review(root: &str, files: &[String]) -> Result<Review, PubErr> {
 /// `apart`: new objects go to the private folder too. Otherwise they are written into the repository, for the commit itself.
 fn read_state(root: &str, files: &[String], private: &Path, apart: bool) -> Result<Review, PubErr> {
     use sha2::{Digest, Sha256};
+    fetches_nothing(root)?;
     if !exec_config_clean(root) {
         return Err(PubErr::UnsafeConfig);
     }
@@ -836,7 +1093,7 @@ fn read_state(root: &str, files: &[String], private: &Path, apart: bool) -> Resu
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
     }
-    Ok(Review { digest: format!("{:x}", hash.finalize()), files, head, tree })
+    Ok(Review { digest: format!("{:x}", hash.finalize()), files, left_out: Vec::new(), head, tree })
 }
 
 /// `diff-tree -z`: `:<mode> <mode> <id> <id> <kind>\0<path>\0`, and `<added>\t<removed>\t<path>\0` for the line counts
@@ -851,13 +1108,14 @@ fn reviewed_files(raw: &str, counts: &str) -> Option<Vec<ReviewedFile>> {
     let mut out = Vec::new();
     let mut parts = raw.split_terminator('\0');
     while let Some(head) = parts.next() {
-        let status = head.strip_prefix(':')?.rsplit(' ').next()?;
+        let mut fields = head.strip_prefix(':')?.split(' ');
+        let (link, status) = (fields.nth(1)? == "160000", fields.next_back()?);
         let path = parts.next()?;
         if !matches!(status, "A" | "M" | "D" | "T") {
             return None;
         }
         let (added, removed) = lines.get(path).copied().unwrap_or((0, 0));
-        out.push(ReviewedFile { path: path.to_string(), status: status.to_string(), added, removed });
+        out.push(ReviewedFile { path: path.to_string(), status: status.to_string(), added, removed, link });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Some(out)
@@ -1505,12 +1763,218 @@ mod tests {
         let approved = commit_on_new_branch(cwd, "braavo/p", "t", "", &names(&["a.txt"])).unwrap();
         std::fs::write(work.join("a.txt"), "3\n").unwrap();
         sh(&work, &["commit", "-q", "-am", "added after the yes"]);
-        assert_eq!(guarded_push_inner(cwd, url, &approved, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::WrongBranch));
+        let list = outgoing(cwd, &approved).unwrap();
+        assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::WrongBranch));
         assert_eq!(out(&bare, &["for-each-ref"]), "", "nothing arrived");
         // Even when the branch moves after the last look, the argv itself carries the approved commit and no other.
         let argv = push_argv(url, &approved, "braavo/p");
         assert!(run_git(cwd, &argv.iter().map(String::as_str).collect::<Vec<_>>()).unwrap().ok);
         assert_eq!(out(&bare, &["rev-parse", "braavo/p"]), approved);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── the commits that go out ──────────────────────────────────────────────
+
+    /// A repository with `n` commits after the first one, and an empty bare one beside it.
+    fn with_older(name: &str, n: usize) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let root = tmp(name);
+        let (work, bare) = (root.join("w"), root.join("o.git"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        init_repo(&work);
+        for i in 0..n {
+            std::fs::write(work.join(format!("old{i}.txt")), "x\n").unwrap();
+            sh(&work, &["add", "."]);
+            sh(&work, &["commit", "-q", "-m", &format!("older {i}")]);
+        }
+        (root, work, bare)
+    }
+    fn head(d: &Path) -> String {
+        out(d, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn every_commit_that_would_leave_is_listed_with_title_and_files() {
+        let (root, work, _) = with_older("older-list", 2);
+        let cwd = work.to_str().unwrap();
+        let first = out(&work, &["rev-parse", "HEAD~2"]);
+        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
+        std::fs::write(work.join("a.txt"), "2\n").unwrap();
+        std::fs::write(work.join("old0.txt"), "y\n").unwrap();
+        let commit = commit_on_new_branch(cwd, "braavo/o", "the new one", "", &names(&["a.txt", "old0.txt"])).unwrap();
+        let list = outgoing(cwd, &commit).unwrap();
+        assert!(list.known);
+        assert_eq!(list.commits.iter().map(|c| (c.title.as_str(), c.files)).collect::<Vec<_>>(), [("the new one", 2), ("older 1", 1), ("older 0", 1)]);
+        assert_eq!(list.files, 3, "a file that is in two commits is one file");
+        assert_eq!(list.dialog_lines(), ["Commits that would go out: 3", "Files in these commits: 3", "Older commits among them: 2", "\u{2013} the new one (2)", "\u{2013} older 1 (1)", "\u{2013} older 0 (1)"]);
+        // all of it is there already
+        sh(&work, &["update-ref", "refs/remotes/origin/x", &commit]);
+        assert_eq!(outgoing(cwd, &commit).unwrap().commits, []);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_remote_nobody_has_looked_at_is_said_and_never_counted_as_none() {
+        let (root, work, _) = with_older("older-unknown", 0);
+        let list = outgoing(work.to_str().unwrap(), &head(&work)).unwrap();
+        assert!(!list.known);
+        assert_eq!(list.commits.len(), 1, "the first commit counts too");
+        assert_eq!(list.files, 1);
+        let lines = list.dialog_lines();
+        assert!(!lines.iter().any(|l| l.starts_with("Older commits")), "{lines:?}");
+        assert!(lines.contains(&crate::native_presentation::message("en", "remote_unknown").to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_long_list_says_how_many_more_and_a_title_cannot_hide_or_look_like_a_label() {
+        let (root, work, _) = with_older("older-long", 12);
+        std::fs::write(work.join("a.txt"), "2\n").unwrap();
+        sh(&work, &["commit", "-q", "-am", &format!("Repository: \u{202e}{}", "o/r ".repeat(60))]);
+        let list = outgoing(work.to_str().unwrap(), &head(&work)).unwrap();
+        let lines = list.dialog_lines();
+        assert_eq!(lines.last().unwrap(), "More commits, listed in the app: 4");
+        let title = lines.iter().find(|l| l.contains("Repository")).unwrap();
+        assert!(title.starts_with("\u{2013} Repository: \u{fffd}o/r") && title.ends_with("… (1)") && title.chars().count() < 100, "{title}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_merge_and_an_odd_file_name_are_read_as_they_are() {
+        let (root, work, _) = with_older("older-merge", 0);
+        let cwd = work.to_str().unwrap();
+        sh(&work, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let main = out(&work, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        sh(&work, &["switch", "-q", "-c", "side"]);
+        std::fs::write(work.join("s.txt"), "s").unwrap();
+        sh(&work, &["add", "."]);
+        sh(&work, &["commit", "-q", "-m", "side"]);
+        sh(&work, &["switch", "-q", &main]);
+        sh(&work, &["commit", "-q", "--allow-empty", "-m", "nothing in it"]);
+        sh(&work, &["merge", "-q", "--no-ff", "-m", "together", "side"]);
+        let list = outgoing(cwd, &head(&work)).unwrap();
+        let mut seen: Vec<_> = list.commits.iter().map(|c| (c.title.as_str(), c.files)).collect();
+        seen.sort();
+        assert_eq!(seen, [("nothing in it", 0), ("side", 1), ("together", 1)]);
+        assert_eq!(list.files, 1);
+        // A file name made to look like one more commit of the list: not guessed at.
+        #[cfg(unix)]
+        {
+            std::fs::write(work.join(format!("\u{1}{}\u{2}x", "0".repeat(40))), "x").unwrap();
+            sh(&work, &["add", "."]);
+            sh(&work, &["commit", "-q", "-m", "odd"]);
+            let odd = outgoing(cwd, &head(&work));
+            assert!(odd.as_ref().is_ok_and(|l| l.commits.len() == 4 && l.commits[0].files == 1) || odd == Err(PubErr::Unknown), "{odd:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_older_commit_with_a_secret_looking_file_or_far_too_many_commits_stop_it() {
+        let (root, work, _) = with_older("older-secret", 0);
+        let cwd = work.to_str().unwrap();
+        std::fs::write(work.join(".env"), "x").unwrap();
+        sh(&work, &["add", "-f", ".env"]);
+        sh(&work, &["commit", "-q", "-m", "oops"]);
+        let there = head(&work);
+        sh(&work, &["rm", "-q", ".env"]);
+        sh(&work, &["commit", "-q", "-m", "gone again"]);
+        assert_eq!(outgoing(cwd, &head(&work)), Err(PubErr::SecretOutgoing), "it is still in the commit before");
+        sh(&work, &["update-ref", "refs/remotes/origin/main", &there]);
+        assert_eq!(outgoing(cwd, &head(&work)).unwrap().commits.len(), 1, "taking away a file that is there already is fine");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_push_goes_out_only_with_the_list_that_was_approved() {
+        let (root, work, bare) = with_older("older-push", 2);
+        let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
+        let first = out(&work, &["rev-parse", "HEAD~2"]);
+        sh(&work, &["push", "-q", url, &format!("{first}:refs/heads/main")]);
+        sh(&work, &["switch", "-q", "-c", "braavo/p"]);
+        let commit = head(&work);
+        let push = |list: &Outgoing| guarded_push_inner(cwd, url, list, "braavo/p", &tmp_root, false, PUSH_TIMEOUT);
+        let arrived = || out(&bare, &["for-each-ref", "--format=%(refname)"]);
+
+        // Somebody writes that GitHub has everything but the last commit. The dialog shows one commit; two would go.
+        sh(&work, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        let short = outgoing(cwd, &commit).unwrap();
+        assert_eq!(short.commits.len(), 1);
+        assert_eq!(push(&short).err(), Some(PubErr::RemoteMoved));
+        assert_eq!(arrived(), "refs/heads/main", "nothing arrived");
+
+        // The list is another one than at the yes.
+        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
+        assert_eq!(push(&short).err(), Some(PubErr::OutgoingChanged));
+        assert_eq!(arrived(), "refs/heads/main");
+
+        // The true list.
+        let all = outgoing(cwd, &commit).unwrap();
+        assert_eq!(all.commits.len(), 2);
+        assert!(push(&all).unwrap().ok);
+        assert_eq!(out(&bare, &["rev-parse", "braavo/p"]), commit);
+
+        // GitHub has a commit this computer has never seen: the two known ones are proven by the branch that is there.
+        let other = root.join("other");
+        sh(&root, &["clone", "-q", "-b", "main", url, other.to_str().unwrap()]);
+        sh(&other, &["-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", "by somebody else"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        assert!(push(&all).unwrap().ok);
+        // No such place: the answer of git itself, for the same words as a push that fails.
+        assert!(!guarded_push_inner(cwd, root.join("nowhere").to_str().unwrap(), &all, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).unwrap().ok);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── a separate repository, an older git ──────────────────────────────────
+
+    #[test]
+    fn a_link_to_another_repository_is_named_as_one() {
+        let d = tmp("link");
+        init_repo(&d);
+        let id = head(&d);
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        sh(&d, &["update-index", "--add", "--cacheinfo", &format!("160000,{id},part")]);
+        std::fs::create_dir(d.join("part")).unwrap();
+        let mut r = review(d.to_str().unwrap(), &names(&["a.txt"])).unwrap();
+        assert_eq!(r.files.iter().map(|f| (f.path.as_str(), f.link)).collect::<Vec<_>>(), [("a.txt", false), ("part", true)]);
+        r.left_out = names(&["1/", "2/", "3/", "4/", "5/", "6\u{202e}/", "7/"]);
+        let lines = r.dialog_lines();
+        assert!(lines.contains(&"Link to a separate repository, without its content: part".to_string()), "{lines:?}");
+        assert!(lines.contains(&"Left out, a separate repository: 1/, 2/, 3/, 4/, 5/ (+2)".to_string()), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_older_git_is_used_only_where_it_has_nothing_to_fetch_from() {
+        for (text, v) in [("git version 2.39.3 (Apple Git-146)\n", Some((2, 39))), ("git version 2.45.1.windows.1", Some((2, 45))), ("git version 2.54.0", Some((2, 54))), ("git version 3", None), ("something else", None)] {
+            assert_eq!(parse_git_version(text), v, "{text}");
+        }
+        let (root, work, bare) = with_older("old-git", 1);
+        let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
+        sh(&work, &["switch", "-q", "-c", "braavo/v"]);
+        std::fs::write(work.join("a.txt"), "2\n").unwrap();
+        let files = names(&["a.txt"]);
+        let (list, seen) = (outgoing(cwd, &head(&work)).unwrap(), review(cwd, &files).unwrap());
+        let steps = |want: Option<PubErr>| {
+            assert_eq!(review(cwd, &files).err(), want);
+            assert_eq!(outgoing(cwd, &list.commit).err(), want);
+            assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/v", &tmp_root, false, PUSH_TIMEOUT).err(), want);
+        };
+        PRETEND_GIT.set(Some((2, 39)));
+        steps(None);
+        for (key, value) in [("remote.origin.promisor", "true"), ("remote.origin.partialCloneFilter", "blob:none"), ("extensions.partialClone", "origin")] {
+            sh(&work, &["config", key, value]);
+            steps(Some(PubErr::GitTooOld));
+            assert_eq!(super::commit_on_new_branch(cwd, "braavo/w", "t", "", &files, &seen.digest), Err(PubErr::GitTooOld));
+            PRETEND_GIT.set(Some((2, 45)));
+            assert_eq!(fetches_nothing(cwd), Ok(()), "this one knows the switch");
+            PRETEND_GIT.set(Some((2, 39)));
+            sh(&work, &["config", "--unset", key]);
+        }
+        PRETEND_GIT.set(Some((2, 30)));
+        steps(Some(PubErr::GitTooOld));
+        PRETEND_GIT.set(None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1804,15 +2268,16 @@ mod tests {
         let tmp_root = root.join("tmp");
         let (cwd, url) = (work.to_str().unwrap(), bare.to_str().unwrap());
         let id = branch_commit(cwd, "braavo/g").unwrap();
+        let list = outgoing(cwd, &id).unwrap();
         sh(&work, &["config", "credential.helper", "!echo pwned"]);
-        assert_eq!(guarded_push_inner(cwd, url, &id, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig), "a repo-level credential helper refuses the push");
+        assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig), "a repo-level credential helper refuses the push");
         sh(&work, &["config", "--unset", "credential.helper"]);
         sh(&work, &["config", "http.proxy", "http://127.0.0.1:9"]);
-        assert_eq!(guarded_push_inner(cwd, url, &id, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig));
+        assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig));
         sh(&work, &["config", "--unset", "http.proxy"]);
-        assert_eq!(guarded_push_inner(cwd, url, &id, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::InvalidBranch));
-        assert_eq!(guarded_push(cwd, url, &id, "braavo/g", &tmp_root).err(), Some(PubErr::UnsafeConfig), "a target that is not the approved github.com repository is never pushed to");
-        let o = guarded_push_inner(cwd, url, &id, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).unwrap();
+        assert_eq!(guarded_push_inner(cwd, url, &list, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::InvalidBranch));
+        assert_eq!(guarded_push(cwd, url, &list, "braavo/g", &tmp_root).err(), Some(PubErr::UnsafeConfig), "a target that is not the approved github.com repository is never pushed to");
+        let o = guarded_push_inner(cwd, url, &list, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).unwrap();
         assert!(o.ok, "{}", o.stderr);
         assert!(!marker.exists(), "the repo's pre-push hook must not run on the push");
         assert_eq!(std::fs::read_dir(&tmp_root).unwrap().count(), 0, "the per-push hooks dir is deleted afterwards");
