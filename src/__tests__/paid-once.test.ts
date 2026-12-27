@@ -69,6 +69,14 @@ describe("one press is paid once", () => {
     net.mockImplementation(async (url: string) => url.includes("cost-quote") ? answer(200, { quote, consentRequired: false }) : answer(409, { error: "x", code }));
     expect(await startRunWithConsent({ cfg, fetchImpl: net, pipelineId: "p", ask: async () => null })).toEqual({ status: "failed", httpStatus: 0 });
   });
+  it("a start refused after work that may have cost money is unknown too, never \"nothing was started\"", async () => {
+    const validUntil = new Date(Date.now() + 600_000).toISOString();
+    const quote = { version: "run-cost-quote.v1", pipelineId: "p", status: "unbounded", upperBoundUsd: null, taskBudgetUsd: null, enforcedBy: null, unverifiedReasons: [], quoteId: "a".repeat(64), validUntil };
+    for (const [params, httpStatus] of [[{ mayHaveCost: 1 }, 0], [{}, 409]] as const) {
+      net.mockImplementation(async (url: string) => url.includes("cost-quote") ? answer(200, { quote, consentRequired: false }) : answer(409, { error: "x", errorReason: { code: "SCOPE_STOPPED", params } }));
+      expect(await startRunWithConsent({ cfg, fetchImpl: net, pipelineId: "p", ask: async () => null })).toEqual({ status: "failed", httpStatus });
+    }
+  });
 
   it("the connection broke: the next press asks for the same work, a press after the answer is new", async () => {
     net.mockImplementationOnce(lost).mockImplementation(async () => answer(200, { answer: "42" }));

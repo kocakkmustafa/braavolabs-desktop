@@ -3292,7 +3292,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
           const refusal = budgetCompany && e instanceof ApiError ? spendRefusal(e.code) : null;
           // The budget refused it before any call: the conversation is still good.
           // These texts say that nothing was sent. A reason beside the code may speak of a later call, so it says itself what is known.
-          if (refusal) throw refusal === "own" || readReason((e as { body?: { errorReason?: unknown } }).body?.errorReason) ? e : new SaidError(t(`spendHold.${refusal}`));
+          // A limit can also be reached after an earlier model of the chain was paid, and an older server does not say which it was.
+          if (refusal) throw refusal === "own" || refusal === "budget" || readReason((e as { body?: { errorReason?: unknown } }).body?.errorReason) ? e : new SaidError(t(`spendHold.${refusal}`));
           // A conversation closed elsewhere answers 409: forget it so the next send opens a fresh one.
           // A question that was sent before (REQUEST_...) keeps it: in another conversation it would be asked and paid anew.
           if (conversationId && e instanceof ApiError && (e.status === 409 || e.status === 404) && !e.code?.startsWith("REQUEST_")) {
