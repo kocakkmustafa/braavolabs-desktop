@@ -327,15 +327,18 @@ export function createDecider(d: DecideDeps) {
 }
 
 // ── buckets + notification ──────────────────────────────────────────────────
-export type BucketMap = Record<InboxBucket, JobRunRow[]>;
+/** `more`: the groups of which only the first runs are here. */
+export type BucketMap = Record<InboxBucket, JobRunRow[]> & { more: Set<InboxBucket> };
 
 export async function loadBuckets(
   cfg: Config,
   o: { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void>; limit?: number; signal?: AbortSignal } = {},
 ): Promise<BucketMap> {
-  const out = {} as BucketMap;
+  const out = { more: new Set<InboxBucket>() } as BucketMap;
   await Promise.all(INBOX_BUCKETS.map(async b => {
-    out[b] = (await listRuns(cfg, { bucket: b, limit: o.limit ?? 25 }, { fetchImpl: o.fetchImpl, save: o.save, signal: o.signal })).items;
+    const page = await listRuns(cfg, { bucket: b, limit: o.limit ?? 25 }, { fetchImpl: o.fetchImpl, save: o.save, signal: o.signal });
+    out[b] = page.items;
+    if (page.nextCursor) out.more.add(b);
   }));
   return out;
 }

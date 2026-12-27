@@ -66,7 +66,7 @@ describe("the rule of the phone and the web", () => {
   });
   it("draws amount, content, the full target and the agent's words, but no guessed draft", () => {
     const lines = readingLines(row({ amountUsd: "12.5", artifact: own(), additionalText: "because", details: { dataTransferStructured: { kind: "sandbox_escape", target: "/a/b" } } }), t, formatUsd);
-    expect(lines).toEqual(["Amount: $12.50", "Subject line", "Hello there", "Full target: /a/b", "Text from the agent: because"]);
+    expect(lines).toEqual(["Amount: $12.50", "Subject line", "Hello there", "Full target: ⁦/a/b⁩", "Text from the agent: because"]);
     expect(readingLines(row({ artifact: own({ guessed: true }) }), t, formatUsd)).toEqual([]);
   });
 });

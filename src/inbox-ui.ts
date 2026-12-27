@@ -231,7 +231,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       const h = document.createElement("h3");
       // A question counts, and a job that waits only when its question is not here already.
       const count = b === "needs_approval" ? pending.length + buckets[b].filter(r => !pending.some(p => p.runId === r.id)).length : buckets[b].length;
-      h.textContent = `${t(`inbox.bucket.${b}`)} (${count}${b === "needs_approval" && more ? "+" : ""})`;
+      h.textContent = `${t(`inbox.bucket.${b}`)} (${count}${buckets.more.has(b) || (b === "needs_approval" && more) ? "+" : ""})`;
       sec.append(h);
       for (const r of buckets[b]) {
         const row = document.createElement("div");

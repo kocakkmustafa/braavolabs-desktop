@@ -4,7 +4,7 @@
  * named, never shown. Rejecting is always possible.
  */
 import { waitingLines } from "./approval-open";
-import { isolated } from "./bidi";
+import { isolated, ltrText } from "./bidi";
 import { getLocale } from "./i18n";
 import type { PlatformApproval } from "./inbox";
 
@@ -48,6 +48,9 @@ const PLATFORMS = new Map([["N8N", "n8n"], ["MAKE", "Make"], ["ZAPIER", "Zapier"
 const UNSEEN = /(?!\n| |\u200c|\u200d|\ufe0f)[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const seen = (value: string) => value.replace(UNSEEN, sign => `⟦U+${sign.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
 
+/** The same for a value on one line: a line break in it would start a line that looks like ours. */
+const seenLine = (value: string) => seen(value).replace(/\n/g, "⟦U+000A⟧");
+
 /** Who asks and what, its words whole. Null for an ask that did not arrive whole: then no yes is offered. */
 export function outsideAsk(a: PlatformApproval): { program: string; words: string } | null {
   const raw = isOutside(a) ? a.outsideAsk : null;
@@ -74,8 +77,9 @@ export function externalControl(a: PlatformApproval): { action: string; platform
   const name = PLATFORMS.get(platform ?? "");
   if (!rest || !name || !CONTROLS.has(action!)) return null;
   const label = /^automation (".+")$/s.exec(rest)?.[1];
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? (label && label + idsOf(a));
-  return target ? { action: action!, platform: name, target } : null;
+  const webhook = /^webhook (.+)$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? webhook ?? (label && label + idsOf(a));
+  return target ? { action: action === "TRIGGER" && webhook ? "TRIGGER_WEBHOOK" : action!, platform: name, target } : null;
 }
 /** The ids behind a name that somebody gave: two connections can have the same name. */
 function idsOf(a: PlatformApproval): string {
@@ -91,13 +95,14 @@ export function controlQuestion(a: PlatformApproval, t: Say): string | null {
 /** The same for the system notification, which stands alone: two controls must not read alike. */
 export function controlNotice(a: PlatformApproval, t: Say): string | null {
   const control = externalControl(a);
-  return control && `${controlQuestion(a, t)} · ${control.target}`.slice(0, 200);
+  const title = controlQuestion(a, t);
+  return control && title && `${title} · ${isolated(seenLine(control.target).slice(0, Math.max(0, 197 - title.length)))}`;
 }
 
 /** The server names the job that carries an outside ask in English: "Outside asks: <name of the connection>". */
 export function jobName(name: string | null | undefined, t: Say): string | undefined {
   const label = /^Outside asks: (.+)$/su.exec(name ?? "")?.[1];
-  return label ? `${t("inbox.outside.title")}: ${isolated(label)}` : name ?? undefined;
+  return label ? `${t("inbox.outside.title")}: ${isolated(seenLine(label))}` : name ?? undefined;
 }
 
 /** What the system notification says: it can be read on a locked screen, so the program's name at most, never its words. */
@@ -163,7 +168,9 @@ function contentLines(a: PlatformApproval, t: Say, usd: (n: number) => string): 
   if (a.siteQuestion) return []; // why there is no yes here is said beside it
   if (unknownKind(a)) return [t("inbox.unknownKind"), ...(a.description ? [a.description] : [])];
   const own = ownContent(a), hidden = hiddenFields(a), { target: escape, agentText } = escapeTexts(a);
-  const target = escape ?? externalControl(a)?.target;
+  // The name of a connection is the words of whoever gave it, and a target the words of an agent: neither turns our line or hides a sign.
+  const control = externalControl(a)?.target;
+  const target = escape ? ltrText(seenLine(escape)) : control && isolated(seenLine(control));
   const amount = a.amountUsd === null || a.amountUsd === undefined ? null : Number(a.amountUsd);
   return [
     amount === null ? null : t("inbox.amount", { value: Number.isFinite(amount) ? usd(amount) : String(a.amountUsd) }),
