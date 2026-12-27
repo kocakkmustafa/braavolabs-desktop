@@ -62,6 +62,8 @@ export interface DirectChatResult {
   usage?: { inputTokens: number; outputTokens: number };
   /** The model the provider says answered. */
   servedModel?: string;
+  /** The provider stopped at the output limit: the answer is incomplete, and it was paid. */
+  cut?: true;
 }
 
 interface ProviderSpec {
@@ -129,6 +131,10 @@ export function resolveDirectModel(provider: DirectProvider, explicit?: string):
   return m ? m : DIRECT_DEFAULT_MODEL[provider];
 }
 
+/** Anthropic says stop_reason, the two others finish_reason. */
+const wasCut = (json: any): boolean =>
+  ["max_tokens", "model_context_window_exceeded"].includes(json?.stop_reason) || json?.choices?.[0]?.finish_reason === "length";
+
 /** Input and output tokens as the provider counted them; undefined unless both are there. */
 function usageOf(json: any): DirectChatResult["usage"] {
   const u = json?.usage;
@@ -172,7 +178,7 @@ export async function directChat(
         throw new DirectApiError(provider, res.status, safe(reason), gone ? model : undefined);
       }
       const usage = o.maxOutputTokens ? usageOf(json) : undefined;
-      return { content: sent.restore(maskExactKey(spec.parse(json))), model, provider, ...(usage ? { usage } : {}),
+      return { content: sent.restore(maskExactKey(spec.parse(json))), model, provider, ...(usage ? { usage } : {}), ...(wasCut(json) ? { cut: true as const } : {}),
         ...(o.maxOutputTokens && typeof json?.model === "string" && json.model ? { servedModel: json.model } : {}) };
     }, o);
   } catch (error) {

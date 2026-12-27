@@ -92,3 +92,16 @@ describe("directChat auth-header shape per provider", () => {
     expect(String(err.message)).not.toContain("sk-SECRETKEYVALUE");
   });
 });
+
+describe("an answer that ended at the output limit", () => {
+  it.each([
+    ["anthropic", { content: [{ type: "text", text: "half" }], stop_reason: "max_tokens" }, true],
+    ["anthropic", { content: [{ type: "text", text: "half" }], stop_reason: "end_turn" }, undefined],
+    ["openai", { choices: [{ message: { content: "half" }, finish_reason: "length" }] }, true],
+    ["groq", { choices: [{ message: { content: "half" }, finish_reason: "stop" }] }, undefined],
+  ] as const)("%s %j", async (provider, body, cut) => {
+    const out = await directChat(provider, crypto.randomUUID(), "m", "q", { fetchImpl: vi.fn(async () => resp(200, body)) });
+    expect(out.content).toBe("half");
+    expect(out.cut).toBe(cut);
+  });
+});

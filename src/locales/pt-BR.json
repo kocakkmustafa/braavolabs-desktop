@@ -1573,6 +1573,7 @@
   "spendHold.waiting": "As chamadas pagas esperam até um administrador informar o custo de uma chamada anterior. Esta chamada não foi enviada.",
   "spendHold.quota": "Há chamadas demais reservadas. Esta chamada não foi enviada. Tente mais tarde.",
   "direct.modelRetired": "O provedor não oferece mais o modelo “{model}”. Escolha outro modelo.",
+  "direct.answerCut": "A resposta atingiu o limite de tamanho e está incompleta. Peça o restante em uma nova mensagem.",
   "spendHold.unclear": "O servidor não confirmou o orçamento para esta chamada. Ela não foi enviada.",
   "playbook.title": "Trabalhos salvos",
   "playbook.note": "Trabalhos salvos de uma execução aprovada. Cada início fica dentro dos limites daquela execução.",
