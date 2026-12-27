@@ -3402,8 +3402,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
                   : await directChat(provider, apiKey, model, wire, { signal: controller.signal });
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                showAnswerMotion(res.content);
-                renderPlainAnswer(scroll, res.content, t);
+                showAnswerMotion(res.content, res.cut);
+                renderPlainAnswer(scroll, res.content, t, res.cut);
                 renderStatusCard(scroll, t, res.model ?? "", seeDetails);
                 renderSourceInspector(inspectorBody, t("chat.directSource", { provider }), res.model, t);
                 recordRun("assistant", res.content);
@@ -3786,10 +3786,11 @@ function chipBlock(label: string, items: string[], warn: boolean): HTMLElement {
 }
 
 /** Plain single-model answer card (Lane-A local / direct). */
-function renderPlainAnswer(scroll: HTMLElement, content: string, t: Translator): void {
+function renderPlainAnswer(scroll: HTMLElement, content: string, t: Translator, cut = false): void {
   const card = el("div", "msg-final");
   card.append(el("div", "msg-label", t("chat.finalAnswer")));
   card.append(document.createTextNode(content || t("chat.empty")));
+  if (cut) card.append(el("div", "msg-label", t("direct.answerCut")));
   const speak = content ? speakButton(t, () => content) : null;
   if (speak) card.append(speak);
   scroll.append(card);

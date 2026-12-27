@@ -1598,6 +1598,7 @@
   "spendHold.waiting": "在管理员填写之前某个调用的费用之前，付费调用会等待。此调用未发送。",
   "spendHold.quota": "预留的调用过多。此调用未发送。请稍后重试。",
   "direct.modelRetired": "提供商已不再提供模型“{model}”。请选择其他模型。",
+  "direct.answerCut": "回答已达到长度上限，内容不完整。请在新消息中索取其余部分。",
   "spendHold.unclear": "服务器未确认此调用的预算。调用未发送。",
   "playbook.title": "已保存的任务",
   "playbook.note": "从已批准的运行中保存的任务。每次启动都保持在该次运行的限制之内。",

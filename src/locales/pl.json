@@ -1598,6 +1598,7 @@
   "spendHold.waiting": "Płatne wywołania czekają, aż administrator wpisze koszt wcześniejszego wywołania. To wywołanie nie zostało wysłane.",
   "spendHold.quota": "Zarezerwowano zbyt wiele wywołań. To wywołanie nie zostało wysłane. Spróbuj później.",
   "direct.modelRetired": "Model „{model}” nie jest już oferowany przez dostawcę. Wybierz inny model.",
+  "direct.answerCut": "Odpowiedź osiągnęła limit długości i jest niepełna. Poproś o resztę w nowej wiadomości.",
   "spendHold.unclear": "Serwer nie potwierdził budżetu dla tego wywołania. Nie zostało wysłane.",
   "playbook.title": "Zapisane zadania",
   "playbook.note": "Zadania zapisane z zatwierdzonego uruchomienia. Każdy start mieści się w limitach tego uruchomienia.",
