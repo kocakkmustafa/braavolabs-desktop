@@ -298,5 +298,7 @@ export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
     const fresh = parseRunCostQuote(b.details?.quote, d.pipelineId);
     return { status: "reoffer", offer: fresh ? { quote: fresh, fetchedAt: now() } : null };
   }
-  return { status: "failed", httpStatus: res.status };
+  // Refusals about an earlier start whose answer was lost: that run may exist, so this is not "nothing was started".
+  const mayHaveStarted = ["REQUEST_RUNNING", "REQUEST_RESULT_GONE", "REQUEST_OUTCOME_UNKNOWN"].includes(String(b?.code));
+  return { status: "failed", httpStatus: mayHaveStarted ? 0 : res.status };
 }

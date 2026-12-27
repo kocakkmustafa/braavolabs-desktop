@@ -3,6 +3,7 @@ import { ApiError, apiFetch, cascade, startCompare } from "../client";
 import { advanceBuilder } from "../company-builder";
 import type { Config } from "../config";
 import { createHostFetch } from "../host-api";
+import { startRunWithConsent } from "../run-cost-consent";
 import { withinRequestBudget } from "../request-budget";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -60,6 +61,13 @@ describe("one press is paid once", () => {
     const [first, again, next] = once();
     expect(again).toBe(first);
     expect(next).not.toBe(first);
+  });
+
+  it.each(["REQUEST_RESULT_GONE", "REQUEST_OUTCOME_UNKNOWN"])("a playbook start answered with %s is unknown, not refused", async code => {
+    const validUntil = new Date(Date.now() + 600_000).toISOString();
+    const quote = { version: "run-cost-quote.v1", pipelineId: "p", status: "unbounded", upperBoundUsd: null, taskBudgetUsd: null, enforcedBy: null, unverifiedReasons: [], quoteId: "a".repeat(64), validUntil };
+    net.mockImplementation(async (url: string) => url.includes("cost-quote") ? answer(200, { quote, consentRequired: false }) : answer(409, { error: "x", code }));
+    expect(await startRunWithConsent({ cfg, fetchImpl: net, pipelineId: "p", ask: async () => null })).toEqual({ status: "failed", httpStatus: 0 });
   });
 
   it("the connection broke: the next press asks for the same work, a press after the answer is new", async () => {
