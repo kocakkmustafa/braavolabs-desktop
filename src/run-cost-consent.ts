@@ -288,7 +288,7 @@ export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
   };
   let res: RawResult;
   try {
-    res = await apiFetch(path, { cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, signal: d.signal, method: "POST", raw: true, body });
+    res = await apiFetch(path, { cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, signal: d.signal, method: "POST", raw: true, paid: true, body });
   } catch {
     return { status: "failed", httpStatus: 0 };
   }

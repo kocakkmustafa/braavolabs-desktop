@@ -33,8 +33,10 @@ export class ApiError extends Error {
   code?: string;
   /** The words are the server's own, not those of a proxy in front of it. */
   serverError?: boolean;
-  /** It is the first answer to a paid request, given again. */
+  /** The server has written this answer down under the id of the press. */
   replayed?: boolean;
+  /** The whole refusal, for a raw caller. */
+  body?: object;
   constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
@@ -249,7 +251,16 @@ const PAID_BEFORE: Record<string, string> = {
 export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   const { cfg, paid, ...single } = opts;
   if (paid) {
-    return payOnce(`${cfg.apiUrl}\n${path}\n${JSON.stringify(opts.body)}`, id => apiFetch(`${path}?once=${id}`, { ...single, cfg }), opts.signal);
+    // The yes to a cost limit is not what is asked for: the same start pressed again brings a newer one.
+    const { costConsent: _yes, ...asked } = (opts.body ?? {}) as Record<string, unknown>;
+    const send = (id: string) => apiFetch(`${path}?once=${id}`, { ...single, cfg, raw: false });
+    const sent = payOnce(`${cfg.apiUrl}\n${path}\n${JSON.stringify(asked)}`, send, opts.signal);
+    if (!opts.raw) return sent;
+    // A raw caller reads refusals as results; the press has to see them as refusals first.
+    return sent.then(body => ({ status: 200, statusText: "", body }), error => {
+      if (error instanceof ApiError && error.body) return { status: error.status, statusText: error.message, body: error.body };
+      throw error;
+    });
   }
   const owner = captureSession(cfg);
   const authed = opts.auth !== false;
@@ -330,8 +341,9 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
     assertSession(cfg, owner);
     leaveClosedAccount(res.status, b);
     const error = new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);
+    error.body = b;
     error.serverError = !!(b.error || b.message);
-    error.replayed = res.headers?.get?.("Idempotency-Replayed") === "true";
+    error.replayed = (res.headers?.get?.("Idempotency-Replayed") ?? null) !== null;
     throw error;
   }
   if (opts.stream) return res;

@@ -54,9 +54,10 @@ export async function payOnce<T>(content: string, send: (id: string) => Promise<
         continue;
       }
       // A page of a proxy in front of the server is no answer: the work may be going on behind it.
-      const answered = typeof e.status === "number" && e.status > 0 && (e.status < 500 || !!e.code || !!e.serverError);
+      const answered = e.replayed === true || (typeof e.status === "number" && e.status > 0 && e.status !== 408 && e.status !== 499 && (e.status < 500 || !!e.code || !!e.serverError));
       if (!answered) press.lost = true;
       // After a lost answer a refusal such as "sign in again" or "too many requests" says nothing about the first request.
+      // `replayed`: the server has written this answer down under the id, so the id can only bring it again.
       else if (!press.lost || e.replayed === true || ENDED.has(e.code)) end();
       throw error;
     }

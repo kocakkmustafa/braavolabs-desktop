@@ -55,6 +55,8 @@ beforeEach(() => {
   vi.stubGlobal("document", { createElement: (tag: string) => new El(tag) });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
     const u = new URL(url);
+    if (u.pathname.endsWith("/run")) expect(u.searchParams.get("once")).toMatch(/^[0-9a-f-]{36}$/); // one id per press
+    u.searchParams.delete("once");
     const path = u.pathname.replace("/api/v1", "");
     if (path.startsWith(PATH) || path.startsWith("/pipelines/")) calls.push(`${init.method} ${path}${u.search}`);
     if (path === PATH) return list(u.searchParams.get("cursor"));

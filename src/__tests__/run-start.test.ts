@@ -44,6 +44,8 @@ function server(o: { on?: boolean; pipelines?: unknown[] } = {}) {
     validForMs: 600_000,
     fetchImpl: async (url: string, init: any) => {
       const u = new URL(url);
+      if (u.pathname.endsWith("/run")) expect(u.searchParams.get("once")).toMatch(/^[0-9a-f-]{36}$/); // one id per press
+      u.searchParams.delete("once");
       const path = u.pathname.replace("/api/v1", "") + u.search;
       const body = init.body ? JSON.parse(init.body) : undefined;
       s.calls.push({ method: init.method ?? "GET", path, body });

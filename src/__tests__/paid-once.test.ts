@@ -32,6 +32,36 @@ describe("one press is paid once", () => {
     expect(once()).toEqual([null]);
   });
 
+  it("a press that never arrived: the refusal the server wrote down for the next one ends the id, so a yes to the cost is a new request", async () => {
+    const asked = new Response(JSON.stringify({ error: "Approve the cost", code: "cost-consent-required" }), { status: 409, headers: { "Idempotency-Replayed": "false" } });
+    net.mockImplementationOnce(lost).mockResolvedValueOnce(asked).mockImplementation(async () => answer(200, {}));
+    await expect(ask("unsent")).rejects.toThrow();
+    await expect(ask("unsent")).rejects.toMatchObject({ status: 409 });
+    await ask("unsent");
+    const [first, again, next] = once();
+    expect(again).toBe(first);
+    expect(next).not.toBe(first);
+  });
+
+  it.each([408, 499])("a proxy that gave up waiting (%i) is no answer", async status => {
+    net.mockResolvedValueOnce(answer(status, {})).mockImplementation(async () => answer(200, {}));
+    await expect(ask("unsent")).rejects.toThrow();
+    await ask("unsent");
+    expect(new Set(once()).size).toBe(1);
+  });
+
+  it("a playbook start: a lost answer keeps the id also with a newer yes; a refusal comes back as a result", async () => {
+    const start = (costConsent?: object) => apiFetch("/pipelines/p/run", { cfg, fetchImpl: net, method: "POST", raw: true, paid: true, body: { input: {}, ...(costConsent ? { costConsent } : {}) } });
+    const refusal = { error: "Newer price", code: "cost-consent-stale", details: { quote: { id: "q2" } } };
+    net.mockImplementationOnce(lost).mockResolvedValueOnce(answer(409, refusal, true)).mockImplementation(async () => answer(201, { id: "run" }));
+    await expect(start({ quoteId: "q1" })).rejects.toThrow("Failed to fetch");
+    expect(await start()).toMatchObject({ status: 409, body: refusal });
+    expect(await start({ quoteId: "q2" })).toMatchObject({ status: 200, body: { id: "run" } });
+    const [first, again, next] = once();
+    expect(again).toBe(first);
+    expect(next).not.toBe(first);
+  });
+
   it("the connection broke: the next press asks for the same work, a press after the answer is new", async () => {
     net.mockImplementationOnce(lost).mockImplementation(async () => answer(200, { answer: "42" }));
     await expect(ask("a")).rejects.toThrow("Failed to fetch");
