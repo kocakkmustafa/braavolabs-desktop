@@ -173,6 +173,8 @@ export const NO_PERMISSION = "a permission of the system is gone; the action was
 export const isChanged = (why: string): boolean => why === CHANGED || why.startsWith(`${CHANGED}: `);
 export const NOT_FRONT = "the app did not come to the front; the action was cancelled";
 export const COVERED = "another window covers that point; the action was cancelled";
+/** Behind a colon stands which check it was (`COVERED_HIT` in computer_review.rs). */
+export const isCovered = (why: string): boolean => why === COVERED || why.startsWith(`${COVERED}: `);
 /** It was sent, and the app showed no change (`UNSEEN` in computer_act.rs). Never "done", and never "nothing was done". */
 export const UNSEEN = "it was not seen whether this step changed anything";
 

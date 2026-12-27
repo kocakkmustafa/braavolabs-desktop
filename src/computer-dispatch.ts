@@ -5,7 +5,7 @@
 // every request against its own copy, and signs the settlement from what it saw itself.
 import type { ExternalSource } from "./computer-external";
 import { z } from "zod";
-import { CHANGED, COVERED, LAYOUT, LOCKED, MENU_OPEN, NO_PERMISSION, NOT_BEHIND, NOT_FRONT } from "./computer";
+import { CHANGED, COVERED, LAYOUT, LOCKED, MENU_OPEN, NO_PERMISSION, NOT_BEHIND, NOT_FRONT, isCovered } from "./computer";
 import type { Supervisor, Target, Ticket } from "./computer-handoff";
 import { PICTURE_EVENT, REVIEW_EVENT, stepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
 import { waitingSteps } from "./computer-steps";
@@ -110,6 +110,7 @@ export const REFUSALS: ReadonlyArray<readonly [string, Refusal]> = [
 ];
 export const refusalOf = (error: unknown): Refusal => {
   const message = String(error instanceof Error ? error.message : error);
+  if (isCovered(message)) return "covered";
   return REFUSALS.find(([native]) => native === message)?.[1] ?? "refused";
 };
 

@@ -452,4 +452,4 @@ pub fn launch(app: &TrialApp, mut how: Launch, stop: Arc<AtomicBool>, wanted: im
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

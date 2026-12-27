@@ -9,7 +9,7 @@ import { untilStopped } from "./until-stopped";
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { COVERED, computerActionToGate, governedComputer, isChanged, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
+import { computerActionToGate, governedComputer, isChanged, isCovered, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, refusalOf, type DispatchPort, type ReadRun, type Refusal, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { looksOn } from "./computer-look";
@@ -673,7 +673,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         const why = message(e);
         // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
         if (current()) say(isChanged(why) ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
-          : why === MENU_OPEN || why === COVERED ? t(`computer.work.${why === COVERED ? "covered" : "menuOpen"}`, { app: selected.app.name ?? selected.app.bundleId })
+          : why === MENU_OPEN || isCovered(why) ? t(`computer.work.${isCovered(why) ? "covered" : "menuOpen"}`, { app: selected.app.name ?? selected.app.bundleId })
           : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId })
           : said(why, selected.app.name ?? selected.app.bundleId), true);
       }

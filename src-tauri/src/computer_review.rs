@@ -34,6 +34,11 @@ pub const NOT_BEHIND: &str = "this step cannot be done in the background";
 pub const MENU_OPEN: &str = "a menu of the app is open";
 /// Another window is the one at the point of a click or a scroll.
 pub const COVERED: &str = "another window covers that point; the action was cancelled";
+/// The same sentence for the person (`why`), but the log says which check it was: only `COVERED` alone means
+/// that the list of windows names another window there. This one: by the list the point is free, and macOS
+/// would give the click to another window all the same.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub const COVERED_HIT: &str = "another window covers that point; the action was cancelled: macOS would give the click to another one";
 /// The picture the step was chosen on is not what the window shows, or it is too old.
 pub const CHANGED: &str = "preview changed";
 // The same sentence for the person (`why`), but the log says which check it was: only `CHANGED` alone means
@@ -153,6 +158,7 @@ pub fn why(native: &str) -> Option<&'static str> {
     [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, CHANGED, NO_PERMISSION, LOCKED, LAYOUT, NOT_FRONT, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
+        COVERED_HIT => Some(COVERED),
         CHANGED_NONE | CHANGED_YES | CHANGED_SINCE | CHANGED_PLACE | "window resized since capture" | "the target window is not the one in the last screenshot; take a new screenshot" => Some(CHANGED),
         _ if native.starts_with("no visible window of ") => Some(NO_WINDOW),
         _ if native.starts_with("background control stopped") => Some(TOOK_FOCUS),
@@ -289,6 +295,7 @@ pub(crate) mod tests {
         for one in [CHANGED_NONE, CHANGED_YES, CHANGED_SINCE, CHANGED_PLACE] {
             assert!(one.starts_with(&format!("{CHANGED}: ")) && why(one) == Some(CHANGED), "{one}");
         }
+        assert!(COVERED_HIT.starts_with(COVERED) && why(COVERED_HIT) == Some(COVERED));
         assert!(include_str!("lib.rs").contains("if s.outcome == \"failed\" { s.why = native.as_deref().and_then(computer_review::why); }"));
     }
 

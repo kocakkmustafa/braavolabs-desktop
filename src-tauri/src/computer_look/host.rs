@@ -1,6 +1,6 @@
 //! The one native function that decides what of a trial's window is seen, on macOS.
 
-use super::{cover, mark_empty, may_stay_shut, reading, Look, Node, Reading, Rect, Why, MAX_NODES, MAX_TEXT};
+use super::{cover, mark_empty, may_stay_shut, once_named, reading, Look, Node, Reading, Rect, Why, MAX_NODES, MAX_TEXT, UNNAMED};
 use crate::computer::{self, WindowInfo};
 use core_foundation::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFType, CFTypeRef, TCFType};
@@ -39,18 +39,28 @@ struct Unclear {
     code: i32,
     /// The role of the element, when it is one of [`ROLES`].
     role: &'static str,
+    /// The role of the element it lies in, the same way, and how deep below the window it is.
+    parent: Option<(&'static str, usize)>,
 }
 type Clear<T> = Result<T, Unclear>;
 
 fn unclear(ask: &'static str, code: i32) -> Unclear {
-    Unclear { ask, code, role: "" }
+    Unclear { ask, code, role: "", parent: None }
+}
+fn known(role: &str) -> &'static str {
+    ROLES.iter().find(|r| **r == role).unwrap_or(&"another role")
 }
 impl Unclear {
     fn on(self, role: &str) -> Unclear {
-        Unclear { role: ROLES.iter().find(|r| **r == role).unwrap_or(&"another role"), ..self }
+        Unclear { role: known(role), ..self }
+    }
+    fn inside(self, parent: &str, depth: usize) -> Unclear {
+        Unclear { parent: Some((known(parent), depth)), ..self }
     }
     fn why(self) -> Why {
-        Why::Unread([self.role, self.ask, &if self.code == 0 { String::new() } else { self.code.to_string() }].iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" "))
+        let code = if self.code == 0 { String::new() } else { self.code.to_string() };
+        let place = self.parent.map_or_else(String::new, |(parent, depth)| format!("in {parent}, depth {depth}"));
+        Why::Unread([self.role, self.ask, &code, &place].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" "))
     }
 }
 /// The names of macOS that may stand in the log. An app can call its element anything.
@@ -155,33 +165,35 @@ fn read(win: &WindowInfo, title: &str) -> Result<Reading, Why> {
         }
     }
     if ours.len() != 1 {
-        return Err(Why::Unread(if ours.is_empty() { "the app does not name this window" } else { "two windows at one place" }.into()));
+        return Err(Why::Unread(if ours.is_empty() { UNNAMED } else { "two windows at one place" }.into()));
     }
     let much = || Why::Unread("too many parts or too much text".into());
     // For `may_stay_shut`. No answer: no exception.
     let zoom = value(&ours[0], "AXZoomButton").ok().flatten();
-    let mut open: Vec<_> = ours.into_iter().map(|w| (w, 0, false, false)).collect();
-    let (mut nodes, mut parents, mut length) = (vec![], vec![], 0);
-    while let Some((el, parent, bar, scrolls)) = open.pop() {
+    let mut open: Vec<_> = ours.into_iter().map(|w| (w, 0, 0, false, false)).collect();
+    let (mut nodes, mut parents, mut length): (Vec<Node>, _, _) = (vec![], vec![], 0);
+    while let Some((el, parent, depth, bar, scrolls)) = open.pop() {
         if nodes.len() >= MAX_NODES {
             return Err(much());
         }
         if Instant::now() > until {
             return Err(slow());
         }
-        let role = text(&el, "AXRole").map_err(Unclear::why)?.unwrap_or_default();
-        let subrole = text(&el, "AXSubrole").map_err(|u| u.on(&role).why())?.unwrap_or_default();
-        let (inside, shut) = match elements(&el, "AXChildren", pid) {
-            Err(u) if may_stay_shut(u.code, zoom.as_ref() == Some(&el), !nodes.is_empty() && parent == 0, &role, &subrole) => (vec![], true),
-            all => (all.map_err(|u| u.on(&role).why())?, false),
-        };
-        let node = Node { bar, scrolls, shut, ..node(&el, role.clone(), subrole).map_err(|u| u.on(&role).why())? };
+        // Where it is, for the log. The window itself lies in nothing.
+        let at = |u: Unclear| if depth == 0 { u } else { u.inside(&nodes[parent].role, depth) }.why();
+        let role = text(&el, "AXRole").map_err(at)?.unwrap_or_default();
+        let at = |u: Unclear| at(u.on(&role));
+        let subrole = text(&el, "AXSubrole").map_err(at)?.unwrap_or_default();
+        // Asked before its parts are, not after they failed: see there.
+        let shut = may_stay_shut(zoom.as_ref() == Some(&el), depth == 1, &role, &subrole);
+        let inside = if shut { vec![] } else { elements(&el, "AXChildren", pid).map_err(at)? };
+        let node = Node { bar, scrolls, shut, ..node(&el, role.clone(), subrole).map_err(at)? };
         length += node.texts.iter().map(String::len).sum::<usize>();
         if length > MAX_TEXT {
             return Err(much());
         }
         let (bar, scrolls) = (bar || matches!(node.role.as_str(), "AXToolbar" | "AXScrollBar"), scrolls || matches!(node.role.as_str(), "AXScrollArea" | "AXWebArea"));
-        open.extend(inside.into_iter().map(|el| (el, nodes.len(), bar, scrolls)));
+        open.extend(inside.into_iter().map(|el| (el, nodes.len(), depth + 1, bar, scrolls)));
         nodes.push(node);
         parents.push(parent);
     }
@@ -211,12 +223,17 @@ pub(super) fn seen(pid: i32, named: Option<&str>, may: &dyn Fn() -> bool, captur
     let wanted = || if may() { Ok(()) } else { Err(Why::Ended) };
     let window = || computer::pick_window(&computer::host::list_windows(), &[pid]).ok_or(Why::NoWindow);
     calm()?;
-    let win = window()?;
-    let title = computer::host::window_title(win.id);
-    if named.is_some_and(|n| n != title) {
-        return Err(Why::OtherWindow);
-    }
-    let before = read(&win, &title)?;
+    let began = Instant::now();
+    let first = || {
+        let win = window()?;
+        let title = computer::host::window_title(win.id);
+        if named.is_some_and(|n| n != title) {
+            return Err(Why::OtherWindow);
+        }
+        let before = read(&win, &title)?;
+        Ok((win, title, before))
+    };
+    let (win, title, before) = once_named(first, || wanted().and_then(|()| calm()), || began.elapsed(), std::thread::sleep)?;
     std::thread::sleep(STILL);
     wanted()?;
     if read(&win, &title)? != before {
@@ -233,4 +250,20 @@ pub(super) fn seen(pid: i32, named: Option<&str>, may: &dyn Fn() -> bool, captur
     calm()?;
     wanted()?;
     cover(&raw, (win.width, win.height), &after.hidden).ok_or(Why::NotCaptured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_says_where_the_part_was_that_could_not_be_read_and_none_of_its_words() {
+        let gone = || unclear("AXRole", -25202);
+        assert_eq!(gone().inside("AXButton", 2).why().note(), "unread: AXRole -25202 in AXButton, depth 2");
+        assert_eq!(unclear("AXChildren", -25204).on("AXGroup").inside("AXWindow", 1).why().note(), "unread: AXGroup AXChildren -25204 in AXWindow, depth 1");
+        assert_eq!(unclear("AXValue", 0).on("AXWindow").why().note(), "unread: AXWindow AXValue");
+        // An app can call an element anything: its own word for it is never written down.
+        let made_up = format!("{:x}", std::process::id() ^ 0x5a5a_5a5a);
+        assert_eq!(gone().on(&made_up).inside(&made_up, 3).why().note(), "unread: another role AXRole -25202 in another role, depth 3");
+    }
 }
