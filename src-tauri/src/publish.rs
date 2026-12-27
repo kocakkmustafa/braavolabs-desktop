@@ -31,7 +31,6 @@ pub enum PubErr {
     NothingToPublish,
     TooMany,
     SecretFile,
-    NotGithub,
     NoPat,
     KeychainUnavailable,
     BranchExists,
@@ -85,7 +84,6 @@ impl PubErr {
             PubErr::NothingToPublish => "nothingToPublish",
             PubErr::TooMany => "tooMany",
             PubErr::SecretFile => "secretFile",
-            PubErr::NotGithub => "notGithub",
             PubErr::NoPat => "noPat",
             PubErr::KeychainUnavailable => "keychainUnavailable",
             PubErr::BranchExists => "branchExists",
@@ -1353,7 +1351,7 @@ pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str
 /// curl ended without a whole answer. It writes when it was about to send the request: 0 means never (no name, no connection,
 /// no TLS). Anything else, a time limit above all, says nothing about what GitHub did with it.
 fn no_answer(out: &str) -> PubErr {
-    let sent = out.rsplit('\n').next().and_then(|l| l.split(' ').next()).and_then(|t| t.replace(',', ".").parse::<f64>().ok());
+    let sent = out.rsplit('\n').next().and_then(|l| l.split_once(' ')).and_then(|(t, _)| t.replace(',', ".").parse::<f64>().ok());
     if sent == Some(0.0) { PubErr::Network } else { PubErr::PrUnsure }
 }
 
