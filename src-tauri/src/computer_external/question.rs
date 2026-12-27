@@ -1,11 +1,12 @@
-//! A native question with a sheet of its own: for a request from outside this app, for one that can be
-//! taken back, and for a website. The same words as `native_confirm`. Except for a website,
-//! Deny comes first, so Return never allows it. The dialog plugin cannot do that safely: with the
-//! buttons turned round it reports a sheet that was taken off the screen as its second button.
+//! A native question with a sheet of its own, which goes away with its question and with no other.
+//! For a request from outside this app and for one that can be taken back Deny comes first, so Return
+//! never allows it. The dialog plugin cannot do that safely: with the buttons turned round it reports a
+//! sheet that was taken off the screen as its second button.
 
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSString};
 use std::{cell::RefCell, collections::HashMap, sync::atomic::{AtomicU64, Ordering::SeqCst}};
+use tauri::Manager;
 use tokio::sync::oneshot;
 
 pub struct Words {
@@ -15,6 +16,8 @@ pub struct Words {
     pub deny: String,
     /// Allow is the first button, as in the dialogs of the plugin.
     pub allow_first: bool,
+    /// What is said when an Allow crossed with the end of the question.
+    pub late: String,
 }
 
 impl Words {
@@ -72,11 +75,13 @@ pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender
             alert.addButtonWithTitle(&NSString::from_str(button));
         }
         let answer = std::cell::Cell::new(Some(answer));
-        let allow_first = words.allow_first;
+        let (allow_first, asked, late) = (words.allow_first, owned.clone(), words.late);
         let done = block2::RcBlock::new(move |response: NSModalResponse| {
             OPEN.with_borrow_mut(|open| open.remove(&id));
             if let (Some(answer), Some(yes)) = (answer.take(), pressed(response, allow_first)) {
-                let _ = answer.send(yes);
+                if crate::allowed_too_late(answer.send(yes)) {
+                    crate::tell_allowed_late(asked.app_handle(), Some(&asked), &late);
+                }
             }
         });
         alert.beginSheetModalForWindow_completionHandler(parent, Some(&done));
@@ -100,7 +105,7 @@ mod tests {
 
     #[test]
     fn deny_is_the_default_and_only_the_second_button_allows() {
-        let words = |allow_first| Words { title: String::new(), text: String::new(), allow: "Allow".into(), deny: "Deny".into(), allow_first };
+        let words = |allow_first| Words { title: String::new(), text: String::new(), allow: "Allow".into(), deny: "Deny".into(), allow_first, late: String::new() };
         assert_eq!(words(false).buttons(), ["Deny", "Allow"]);
         assert_eq!(pressed(NSAlertSecondButtonReturn, false), Some(true));
         assert_eq!(pressed(NSAlertFirstButtonReturn, false), Some(false));
