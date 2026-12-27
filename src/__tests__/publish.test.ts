@@ -154,7 +154,19 @@ describe("approval gate (criterion 3)", () => {
   });
   it("refuses a PR link that is not a github.com page", async () => {
     const invoke = async (cmd: string): Promise<unknown> => (cmd === "git_publish_review" ? reviewOf(ONE) : cmd === "git_publish_outgoing" ? outgoingOf([commitOf("a1", "t")]) : cmd === "github_open_pr" ? { number: 1, url: "https://evil.example/x" } : SHA);
-    expect(await run(createMemoryGovernance(), invoke)).toMatchObject({ ok: false, step: "pr", code: "unknown" });
+    expect(await run(createMemoryGovernance(), invoke)).toMatchObject({ ok: false, step: "pr", code: "prNoLink" });
+  });
+  it("says 'not certain' of a push or PR request that ended without a word of the host, and only of those", async () => {
+    for (const [cmd, step, code] of [["git_publish_push", "push", "pushUnsure"], ["github_open_pr", "pr", "prUnsure"]] as const) {
+      for (const msg of ["the task was dropped", "publish:network extra"]) expect(await run(createMemoryGovernance(), host({ cmd, msg }).invoke), msg).toMatchObject({ ok: false, step, code });
+      expect(await run(createMemoryGovernance(), host({ cmd, msg: "publish:network" }).invoke)).toMatchObject({ ok: false, step, code: "network" });
+    }
+    expect(await run(createMemoryGovernance(), host({ cmd: "git_publish_commit", msg: "x" }).invoke)).toMatchObject({ step: "commit", code: "unknown" });
+  });
+  it("tells the host at the push and at the PR which repository the yes was for", async () => {
+    const h = host();
+    await run(createMemoryGovernance(), h.invoke);
+    for (const cmd of ["git_publish_push", "github_open_pr"]) expect(h.calls.find(c => c.cmd === cmd)!.args.repo, cmd).toBe(info.repo);
   });
   it("registers the three kinds as approval-required, denies a bad branch, and offers no merge action", () => {
     for (const k of ["git.commit", "git.push", "github.pr"] as const) {
@@ -523,6 +535,99 @@ describe("the publish screens", () => {
     expect(m.panel.text()).toContain(t("publish.err.approvalExpired"));
     expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close"), t("publish.retry")]);
   });
+  const buttons = (n: FakeNode) => n.all().filter(x => x.tag === "button").map(x => x.textContent);
+  const NEXT = commitOf("f6", "One on top", 4);
+  it("a branch with a commit on top goes out with a new yes to the new list, and not before", async () => {
+    let tip = SHA, refuse = true;
+    const m = mount({
+      ...repo, ...opened, git_publish_info: () => ({ ...info, branch: suggestBranch("a.ts"), commit: tip }), git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA,
+      git_publish_outgoing: a => { if (a?.commit !== tip) throw "publish:wrongBranch"; return outgoingOf(tip === SHA ? [commitOf("a1", "a.ts")] : [NEXT, commitOf("a1", "a.ts")]); },
+      git_publish_push: () => { if (refuse) { refuse = false; throw "publish:pushRejected"; } },
+    });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    tip = NEXT.id;
+    await m.press(m.panel, "publish.retry");
+    expect(m.panel.text()).toContain(t("publish.err.wrongBranch"));
+    await m.press(m.panel, "publish.sendAgain");
+    for (const said of [t("publish.branchMoved"), "One on top", t("publish.older", { n: 1 })]) expect(body.text()).toContain(said);
+    await m.press(body, "publish.cancel"); // a no leaves the approved commit as it was
+    await m.press(m.panel, "publish.close");
+    await m.press(m.line, "publish.sendAgain");
+    expect(body.text()).toContain(t("publish.branchMoved"));
+    expect(m.cmds().filter(c => c === "git_publish_push")).toHaveLength(1);
+    await m.press(body, "publish.sendAgain");
+    expect(m.calls.filter(c => c.cmd === "git_publish_push").map(c => c.args?.commit)).toEqual([SHA, NEXT.id]);
+    expect(m.panel.text()).toContain("#42");
+  });
+  it("another origin after the yes: the new repository is shown, and the branch goes there only after a new yes", async () => {
+    let now: string | null = info.repo;
+    const elsewhere = (a?: Record<string, unknown>) => { if (a?.repo !== now) throw "publish:originChanged"; };
+    const m = mount({
+      ...repo, git_publish_info: () => ({ ...info, repo: now, base: now === info.repo ? "main" : "trunk" }), git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA,
+      git_publish_push: a => { elsewhere(a); if (now === info.repo) now = "o/other"; }, github_open_pr: a => { elsewhere(a); return opened.github_open_pr(); },
+    });
+    await m.publish();
+    await m.press(body, "publish.confirm"); // the origin changes between push and PR
+    expect(m.panel.text()).toContain(t("publish.err.originChanged"));
+    expect(buttons(m.panel)).toEqual([t("publish.close"), t("publish.sendAgain")]);
+    now = null;
+    await m.press(m.panel, "publish.sendAgain");
+    expect(m.panel.text()).toContain(t("publish.noRepo"));
+    now = "o/other";
+    await m.press(m.panel, "publish.retry");
+    for (const said of ["o/other", "→ trunk", t("publish.repoMoved"), t("publish.outgoing", { n: 1 })]) expect(body.text()).toContain(said);
+    expect(m.cmds().filter(c => c === "git_publish_push")).toHaveLength(1);
+    await m.press(body, "publish.sendAgain");
+    expect(m.calls.filter(c => c.cmd === "git_publish_push").map(c => c.args?.repo)).toEqual([info.repo, "o/other"]);
+    expect(m.calls.filter(c => c.cmd === "github_open_pr").at(-1)!.args).toMatchObject({ repo: "o/other", base: "trunk" });
+    expect(m.panel.text()).toContain("#42");
+    expect(m.panel.all().find(n => n.attrs.role === "status")!.text()).toContain(t("publish.doneSub")); // said aloud
+  });
+  it("an uncertain push is remembered beside a later 'nothing was sent', until one succeeds", async () => {
+    let end: string | null = "publish:configInPush";
+    const m = mount({ ...repo, ...opened, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { if (end) throw end; } });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.configInPush"));
+    expect(m.panel.text()).not.toContain(t("publish.earlierUnsure"));
+    end = "publish:unsafeConfig";
+    await m.press(m.panel, "publish.retry");
+    expect(m.panel.text()).toContain(t("publish.err.unsafeConfig"));
+    expect(m.panel.text()).toContain(t("publish.earlierUnsure"));
+    await m.press(m.panel, "publish.close");
+    await m.press(m.line, "publish.sendAgain");
+    expect(body.text()).toContain(t("publish.earlierUnsure"));
+    end = null;
+    await m.press(body, "publish.sendAgain");
+    expect(m.panel.text()).toContain("#42");
+    end = "publish:network";
+    await m.press(m.panel, "publish.close");
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.network"));
+    expect(m.panel.text()).not.toContain(t("publish.earlierUnsure"));
+  });
+  it("a PR that is open without a link is finished: no second try and no line that says otherwise", async () => {
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, github_open_pr: () => { throw "publish:prNoLink"; } });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.prNoLink"));
+    expect(buttons(m.panel)).toEqual([t("publish.close")]);
+    await m.press(m.panel, "publish.close");
+    expect(m.line.hidden).toBe(true);
+  });
+  it("does not take the focus from somebody who types elsewhere when the form opens", async () => {
+    let read: (r: PublishReview) => void = () => {};
+    const m = mount({ ...repo, ...opened, git_publish_review: () => new Promise<PublishReview>(r => { read = r; }), git_publish_commit: () => SHA });
+    await m.press(Object.assign(new FakeNode("div"), { children: [m.ui.button as unknown as FakeNode] }), "publish.button").catch(() => {});
+    const elsewhere = new FakeNode("textarea");
+    focused = elsewhere;
+    read(reviewOf(ONE)); await settle();
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+    expect(focused).toBe(elsewhere);
+    focused = null;
+  });
   it("a branch that moved on stops before the native question, and the same try is not offered again", async () => {
     const asked: string[] = [], mem = createMemoryGovernance();
     const gov = { ...mem, request: (kind: string, detail: never) => { asked.push(kind); return mem.request(kind, detail); } } as Governance;
@@ -530,7 +635,7 @@ describe("the publish screens", () => {
     await m.publish();
     await m.press(body, "publish.confirm");
     expect(m.panel.text()).toContain(t("publish.err.wrongBranch"));
-    expect(m.panel.all().filter(n => n.tag === "button").map(n => n.textContent)).toEqual([t("publish.close")]);
+    expect(buttons(m.panel)).toEqual([t("publish.close"), t("publish.sendAgain")]);
     expect(asked).toEqual(["git.commit"]);
     expect(m.calls.find(c => c.cmd === "git_publish_outgoing")!.args).toMatchObject({ cwd: "/w", branch: suggestBranch("a.ts"), commit: SHA });
   });
@@ -572,7 +677,7 @@ describe("secrets and errors (criteria 4, 5, 6)", () => {
     }
   });
   it("renders a message for every code with no token wording, in all fourteen languages", () => {
-    const codes = ["pushRejected", "network", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "conflict", "branchExists", "identity", "commitFailed", "wrongBranch", "nothingToPublish", "tooMany", "cancelled", "keychain", "invalid", "unknown", "unsafeConfig", "changesChanged", "gitAuth", "noPat", "partlyStaged", "denied", "notSignedIn", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld"];
+    const codes = ["pushRejected", "network", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "conflict", "branchExists", "identity", "commitFailed", "wrongBranch", "nothingToPublish", "tooMany", "cancelled", "keychain", "invalid", "unknown", "unsafeConfig", "changesChanged", "gitAuth", "noPat", "partlyStaged", "denied", "notSignedIn", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld", "originChanged", "pushUnsure", "configInPush", "prUnsure", "prNoLink"];
     for (const l of LOCALES) for (const c of codes) {
       const m = MESSAGES[l][`publish.err.${c}`];
       expect(m, `${l}:${c}`).toBeTruthy();
@@ -653,6 +758,11 @@ describe("i18n (criterion 7)", () => {
     const used = new Set([...src.matchAll(/["'`](publish\.[\w.]+)["'`]/g)].map(m => m[1]));
     expect(keys.filter(k => !used.has(k))).toEqual([]);
     expect([...used].filter(k => !keys.includes(k))).toEqual([]);
+  });
+  it("the native question and the page say the same of a remote that is not known", () => {
+    const line = read("../../src-tauri/src/native_presentation.rs").split("\n").find(l => l.trim().startsWith('"remote_unknown" => Some(['))!;
+    const native = [...line.slice(line.indexOf("[")).matchAll(/"([^"]+)"/g)].map(m => m[1]);
+    expect(native).toEqual((["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const).map(l => MESSAGES[l]["publish.remoteUnknown"]));
   });
   it("the other languages are real translations, not the English text", () => {
     const short = new Set(["publish.repo", "publish.branchRow", "publish.filesRow", "publish.branch", "publish.errLabel"]);
