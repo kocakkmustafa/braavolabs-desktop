@@ -70,6 +70,7 @@ function errorKey(code: PublishErrorCode): string {
     case "tooMany": return "publish.err.tooMany";
     case "unsafeConfig": return "publish.err.unsafeConfig";
     case "changesChanged": return "publish.err.changesChanged";
+    case "partlyStaged": return "publish.err.partlyStaged";
     case "denied": return "publish.err.denied";
     case "notSignedIn": return "publish.err.notSignedIn";
     case "cancelled": return "publish.err.cancelled";

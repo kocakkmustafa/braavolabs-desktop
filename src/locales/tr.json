@@ -1070,6 +1070,7 @@
   "publish.keyRemoveText": "GitHub erişim anahtarınız bu bilgisayarın anahtarlığından silinir. PR açmak için yeniden bir anahtar bağlamanız gerekir. Anahtar, siz GitHub’da iptal edene kadar orada geçerli kalır.",
   "publish.keyRemoved": "GitHub anahtarı bu bilgisayardan kaldırıldı.",
   "publish.keyRemoveFailed": "GitHub anahtarı kaldırılamadı. Hâlâ bu bilgisayarda olabilir. Lütfen tekrar deneyin.",
+  "publish.err.partlyStaged": "Bir dosyanın değişikliklerinin yalnız bir kısmı Git’te hazırlanmış (stage). Dosyanın tamamını hazırlayın ya da hazırlamayı geri alın, sonra tekrar deneyin. Hiçbir şey gönderilmedi.",
   "publish.err.denied": "Bir kural bu adıma izin vermiyor. Bu adım ve sonrakiler çalıştırılmadı.",
   "publish.err.notSignedIn": "Oturumunuz açık değil. GitHub anahtarı hesabınıza bağlıdır; önce oturum açın, sonra tekrar deneyin.",
   "settings.page.about": "Hakkında",

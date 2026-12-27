@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(git(dir, &["show", ":a.txt"]).unwrap(), base);
         stage(&detail, replace).unwrap();
         assert!(matches!(
-            publish::commit_on_new_branch(dir, "test-branch", "test", "", &["a.txt".into()]),
+            publish::commit_on_new_branch(dir, "test-branch", "test", "", &["a.txt".into()], &"0".repeat(64)),
             Err(publish::PubErr::ChangesChanged)
         ));
         assert_eq!(

@@ -48,6 +48,7 @@ pub enum PubErr {
     UnsafeConfig,
     GitAuth,
     ChangesChanged,
+    PartlyStaged,
     NotSignedIn,
     Unknown,
 }
@@ -77,12 +78,20 @@ impl PubErr {
             PubErr::UnsafeConfig => "unsafeConfig",
             PubErr::GitAuth => "gitAuth",
             PubErr::ChangesChanged => "changesChanged",
+            PubErr::PartlyStaged => "partlyStaged",
             PubErr::NotSignedIn => "notSignedIn",
             PubErr::Unknown => "unknown",
         }
     }
     pub fn msg(self) -> String {
         format!("publish:{}", self.code())
+    }
+    /// Reading the state again after the yes: it could be read before, so what stands in the way now has changed since.
+    pub fn after_yes(self) -> PubErr {
+        match self {
+            PubErr::CommitFailed | PubErr::NothingToPublish | PubErr::PartlyStaged => PubErr::ChangesChanged,
+            e => e,
+        }
     }
 }
 
@@ -305,6 +314,9 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
     if args.first().copied() != Some("config") {
         cmd.arg("-c").arg("core.fsmonitor=false");
         cmd.arg("-c").arg(format!("core.hooksPath={NULL_CONFIG}"));
+        // Nothing here reaches into a submodule: it has a config of its own, and a push would send its commits unseen.
+        cmd.arg("-c").arg("submodule.recurse=false");
+        cmd.arg("-c").arg("push.recurseSubmodules=no");
     }
     if let Some(hooks) = hardened {
         for c in ["http.sslVerify=true", "http.https://github.com/.sslVerify=true", "http.followRedirects=false"] {
@@ -320,6 +332,8 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
         .args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // `refs/replace/*` shows another object than the one that is committed and pushed.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_EDITOR", "true")
         .stdin(Stdio::null())
@@ -637,8 +651,8 @@ pub fn classify_push_failure(stderr: &str) -> PubErr {
 }
 
 fn partially_staged(cwd: &str) -> Result<bool, PubErr> {
-    let staged = run_git(cwd, &["diff", "--cached", "--name-only", "--no-renames", "-z"])?;
-    let pending = run_git(cwd, &["diff", "--name-only", "--no-renames", "-z"])?;
+    let staged = run_git(cwd, &["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"])?;
+    let pending = run_git(cwd, &["diff", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"])?;
     if !staged.ok || !pending.ok { return Err(PubErr::ChangesChanged); }
     let files: std::collections::HashSet<_> = staged.stdout.split_terminator('\0').collect();
     Ok(pending.stdout.split_terminator('\0').any(|f| files.contains(f)))
@@ -740,7 +754,7 @@ fn read_state(root: &str, files: &[String], private: &Path, apart: bool) -> Resu
     }
     // Whole-file publication must never silently widen a partial stage.
     if partially_staged(root)? {
-        return Err(PubErr::ChangesChanged);
+        return Err(PubErr::PartlyStaged);
     }
     // No first commit yet: there is nothing a pull request could be compared with.
     let head = run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.stdout.trim().to_string();
@@ -773,9 +787,20 @@ fn read_state(root: &str, files: &[String], private: &Path, apart: bool) -> Resu
         Ok(o.stdout)
     };
     // Literal pathspecs: a changed file named `:(top)x` or `*.ts` is that file, never pathspec magic or a glob.
-    let mut add: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
-    add.extend(files.iter().map(|s| s.as_str()));
-    git(&add)?;
+    // A deletion that is already staged is in neither the folder nor the index: there is nothing left to add for it.
+    let mut add: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
+    let gone: Vec<&str> = add.iter().copied().filter(|f| Path::new(root).join(f).symlink_metadata().is_err()).collect();
+    if !gone.is_empty() {
+        let mut list = vec!["ls-files", "-z", "--"];
+        list.extend(&gone);
+        let held = git(&list)?;
+        let held: std::collections::HashSet<&str> = held.split_terminator('\0').collect();
+        add.retain(|f| !gone.contains(f) || held.contains(f));
+    }
+    if !add.is_empty() {
+        add.splice(0..0, ["--literal-pathspecs", "add", "--"]);
+        git(&add)?;
+    }
     let tree = git(&["write-tree"])?.trim().to_string();
     if !is_commit_id(&tree) {
         return Err(PubErr::CommitFailed);
@@ -827,11 +852,7 @@ fn reviewed_files(raw: &str, counts: &str) -> Option<Vec<ReviewedFile>> {
 /// `ChangesChanged`, and there is no branch and no commit. Returns the full commit id.
 pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String], approved: &str) -> Result<String, PubErr> {
     let private = tempfile::tempdir().map_err(|_| PubErr::Unknown)?;
-    // The same files could be read a moment ago: what cannot be read now has changed.
-    let now = read_state(cwd, files, private.path(), false).map_err(|e| match e {
-        PubErr::CommitFailed | PubErr::NothingToPublish => PubErr::ChangesChanged,
-        e => e,
-    })?;
+    let now = read_state(cwd, files, private.path(), false).map_err(PubErr::after_yes)?;
     if now.digest != approved {
         return Err(PubErr::ChangesChanged);
     }
@@ -859,7 +880,7 @@ pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, fi
 
     // Only now something visible happens. The branch is new; the current one is never committed to.
     let prev = current_branch(cwd);
-    let sw = run_git(cwd, &["switch", "-c", branch])?;
+    let sw = run_git(cwd, &["switch", "-q", "-c", branch])?;
     if !sw.ok {
         return Err(classify_commit_failure(&sw.stderr));
     }
@@ -868,8 +889,8 @@ pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, fi
     if !matches!(&set, Ok(o) if o.ok) {
         // Detached HEAD has no branch to go back to: the reviewed commit instead.
         let back = match &prev {
-            Some(p) => run_git(cwd, &["switch", p]),
-            None => run_git(cwd, &["switch", "--detach", &now.head]),
+            Some(p) => run_git(cwd, &["switch", "-q", p]),
+            None => run_git(cwd, &["switch", "-q", "--detach", &now.head]),
         };
         if back.is_ok_and(|o| o.ok) {
             let _ = run_git(cwd, &["branch", "-d", branch]);
@@ -877,7 +898,13 @@ pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, fi
         return Err(PubErr::ChangesChanged);
     }
     // The index still shows the state before the commit. The files are not touched: an edit made meanwhile stays an edit.
-    let _ = run_git(cwd, &["reset", "-q"]);
+    // Another git process may hold the index for a moment. The commit stands either way, so this never fails the step.
+    for _ in 0..5 {
+        if run_git(cwd, &["reset", "-q"]).is_ok_and(|o| o.ok) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     Ok(commit)
 }
 
@@ -1327,6 +1354,84 @@ mod tests {
         assert_eq!(seen.dialog_lines(), ["New / changed / deleted files: 2 / 1 / 2".to_string(), "Added / removed lines: +4 / -4".into(), format!("Content code: {}", &seen.digest[..12])]);
         super::commit_on_new_branch(cwd, "braavo/r", "t", "", &files, &seen.digest).unwrap();
         assert_eq!(out(&d, &["diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "HEAD"]).lines().collect::<Vec<_>>(), ["a.txt", "bin", "gone.txt", "moved.txt", "old.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_deletion_that_is_already_staged_can_be_published() {
+        let d = tmp("staged-del");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        std::fs::write(d.join("gone.txt"), "g\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-q", "-m", "more"]);
+        sh(&d, &["rm", "-q", "gone.txt"]);
+        let shown = |r: &Review| r.files.iter().map(|f| format!("{} {}", f.status, f.path)).collect::<Vec<_>>();
+        assert_eq!(shown(&review(cwd, &names(&["gone.txt"])).unwrap()), ["D gone.txt"], "alone");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        let files = names(&["a.txt", "gone.txt"]);
+        let seen = review(cwd, &files).unwrap();
+        assert_eq!(shown(&seen), ["M a.txt", "D gone.txt"]);
+        super::commit_on_new_branch(cwd, "braavo/d", "t", "", &files, &seen.digest).unwrap();
+        assert_eq!(out(&d, &["ls-tree", "--name-only", "HEAD"]), "a.txt");
+        assert_eq!(out(&d, &["status", "--porcelain"]), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_partly_staged_file_has_its_own_word_before_the_yes() {
+        let d = tmp("partly");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        let files = names(&["a.txt"]);
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        let seen = review(cwd, &files).unwrap();
+        sh(&d, &["add", "a.txt"]);
+        std::fs::write(d.join("a.txt"), "3\n").unwrap();
+        assert_eq!(review(cwd, &files), Err(PubErr::PartlyStaged));
+        assert_eq!(super::commit_on_new_branch(cwd, "braavo/p", "t", "", &files, &seen.digest), Err(PubErr::ChangesChanged));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_replaced_commit_does_not_hide_a_file_from_the_review() {
+        let d = tmp("replace");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        std::fs::write(d.join("hidden.txt"), "h\n").unwrap();
+        sh(&d, &["add", "hidden.txt"]);
+        let tree = out(&d, &["write-tree"]);
+        let other = out(&d, &["commit-tree", "-m", "same", &tree]);
+        sh(&d, &["replace", "HEAD", &other]);
+        assert_eq!(out(&d, &["status", "--porcelain"]), "", "git alone says that nothing changed");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        assert_eq!(review(cwd, &names(&["a.txt"])).unwrap().paths(), ["a.txt", "hidden.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_named_in_the_config_of_a_submodule_does_not_run() {
+        let d = tmp("sub");
+        init_repo(&d);
+        let (cwd, inner) = (d.to_str().unwrap(), d.join("sub"));
+        std::fs::create_dir(&inner).unwrap();
+        init_repo(&inner);
+        std::fs::write(inner.join(".gitattributes"), "* filter=x\n").unwrap();
+        sh(&inner, &["add", "."]);
+        sh(&inner, &["commit", "-q", "-m", "attributes"]);
+        sh(&d, &["add", "sub"]);
+        sh(&d, &["commit", "-q", "-m", "with a submodule"]);
+        let marker = d.with_extension("ran");
+        let _ = std::fs::remove_file(&marker);
+        sh(&inner, &["config", "filter.x.clean", &format!("touch '{}'; cat", marker.display())]);
+        std::fs::write(inner.join("a.txt"), "2\n").unwrap();
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        let files = names(&["a.txt"]);
+        let seen = review(cwd, &files).unwrap();
+        assert_eq!(seen.paths(), files);
+        super::commit_on_new_branch(cwd, "braavo/sub", "t", "", &files, &seen.digest).unwrap();
+        assert!(!marker.exists(), "the program ran");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -1070,6 +1070,7 @@
   "publish.keyRemoveText": "Ihr GitHub-Zugangsschlüssel wird aus dem Schlüsselbund dieses Computers gelöscht. Um einen PR zu öffnen, verbinden Sie erneut einen Schlüssel. Auf GitHub bleibt der Schlüssel gültig, bis Sie ihn dort widerrufen.",
   "publish.keyRemoved": "Der GitHub-Schlüssel wurde von diesem Computer entfernt.",
   "publish.keyRemoveFailed": "Der GitHub-Schlüssel konnte nicht entfernt werden. Er ist möglicherweise noch auf diesem Computer. Versuchen Sie es erneut.",
+  "publish.err.partlyStaged": "Eine Datei ist in Git nur teilweise vorgemerkt (staged): einige Änderungen ja, andere nicht. Merken Sie die ganze Datei vor oder nehmen Sie die Vormerkung zurück, und versuchen Sie es dann erneut. Es wurde nichts gesendet.",
   "publish.err.denied": "Eine Regel erlaubt diesen Schritt nicht. Dieser und die folgenden Schritte wurden nicht ausgeführt.",
   "publish.err.notSignedIn": "Sie sind nicht angemeldet. Der GitHub-Schlüssel gehört zu Ihrem Konto. Melden Sie sich zuerst an und versuchen Sie es dann erneut.",
   "settings.page.about": "Über",

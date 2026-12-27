@@ -1006,7 +1006,7 @@ fn publish_commit_blocking(app: AppHandle, token: String, cwd: String, branch: S
     // 1. Validate BEFORE the token is spent: a refusal never burns an approval.
     if !publish::is_valid_branch(&branch) { return Err(PubErr::InvalidBranch.msg()); }
     if !publish::valid_title(&title) || !publish::valid_body(&body) { return Err(PubErr::InvalidText.msg()); }
-    let (root, files, review) = publish_state(&cwd).map_err(|e| e.msg())?;
+    let (root, files, review) = publish_state(&cwd).map_err(|e| e.after_yes().msg())?;
     // 2. Spend the token bound to exactly these fields and this content. A refusal here almost always means something changed
     //    after it was approved.
     let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), title: Some(title.clone()), body: Some(body.clone()), files: Some(review.paths()), digest: Some(review.digest.clone()), ..Default::default() };

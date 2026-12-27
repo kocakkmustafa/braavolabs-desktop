@@ -1070,6 +1070,7 @@
   "publish.keyRemoveText": "Sua chave de acesso do GitHub é excluída do chaveiro deste computador. Para abrir um PR, você precisará conectar uma chave de novo. A chave continua válida no GitHub até você revogá-la lá.",
   "publish.keyRemoved": "A chave do GitHub foi removida deste computador.",
   "publish.keyRemoveFailed": "Não foi possível remover a chave do GitHub. Ela ainda pode estar neste computador. Tente novamente.",
+  "publish.err.partlyStaged": "Um arquivo está preparado no Git só em parte (stage): algumas alterações sim, outras não. Prepare o arquivo inteiro ou desfaça a preparação e tente novamente. Nada foi enviado.",
   "publish.err.denied": "Uma regra não permite esta etapa. Esta etapa e as seguintes não foram executadas.",
   "publish.err.notSignedIn": "Você ainda não entrou na sua conta. A chave do GitHub pertence à sua conta: entre primeiro e tente novamente.",
   "settings.page.about": "Sobre",

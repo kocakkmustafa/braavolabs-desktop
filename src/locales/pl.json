@@ -1095,6 +1095,7 @@
   "publish.keyRemoveText": "Twój klucz dostępu do GitHuba zostanie usunięty z pęku kluczy tego komputera. Aby otworzyć PR, trzeba będzie ponownie podłączyć klucz. Na GitHubie klucz pozostaje ważny, dopóki go tam nie unieważnisz.",
   "publish.keyRemoved": "Klucz GitHub został usunięty z tego komputera.",
   "publish.keyRemoveFailed": "Nie udało się usunąć klucza GitHub. Może nadal być na tym komputerze. Spróbuj ponownie.",
+  "publish.err.partlyStaged": "Jeden z plików jest w Git przygotowany tylko częściowo (stage): część zmian tak, część nie. Przygotuj cały plik albo cofnij przygotowanie, a potem spróbuj ponownie. Nic nie wysłano.",
   "publish.err.denied": "Reguła nie pozwala na ten krok. Ten krok i następne nie zostały wykonane.",
   "publish.err.notSignedIn": "Nie zalogowano się. Klucz GitHub należy do Twojego konta, więc najpierw się zaloguj, a potem spróbuj ponownie.",
   "settings.page.about": "O aplikacji",

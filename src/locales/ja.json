@@ -1070,6 +1070,7 @@
   "publish.keyRemoveText": "GitHubのアクセスキーがこのコンピューターのキーチェーンから削除されます。PRを開くには、もう一度キーを接続してください。GitHub側で取り消すまで、キーはGitHubで有効なままです。",
   "publish.keyRemoved": "GitHubキーをこのコンピューターから削除しました。",
   "publish.keyRemoveFailed": "GitHubキーを削除できませんでした。まだこのコンピューターに残っている可能性があります。もう一度お試しください。",
+  "publish.err.partlyStaged": "Gitで一部の変更だけがステージされているファイルがあります。ファイル全体をステージするか、ステージを取り消してから、もう一度お試しください。何も送信されていません。",
   "publish.err.denied": "ルールによりこの手順は許可されていません。この手順と以降の手順は実行されていません。",
   "publish.err.notSignedIn": "サインインしていません。GitHubキーはアカウントに属しています。先にサインインしてから、もう一度お試しください。",
   "settings.page.about": "このアプリについて",

@@ -1095,6 +1095,7 @@
   "publish.keyRemoveText": "Kunci akses GitHub Anda dihapus dari keychain komputer ini. Untuk membuka PR, Anda perlu menghubungkan kunci lagi. Kunci tetap berlaku di GitHub sampai Anda mencabutnya di sana.",
   "publish.keyRemoved": "Kunci GitHub sudah dihapus dari komputer ini.",
   "publish.keyRemoveFailed": "Kunci GitHub tidak bisa dihapus. Kunci mungkin masih ada di komputer ini. Coba lagi.",
+  "publish.err.partlyStaged": "Ada file yang baru disiapkan sebagian di Git (stage): sebagian perubahannya sudah, sebagian belum. Siapkan seluruh file atau batalkan penyiapannya, lalu coba lagi. Tidak ada yang dikirim.",
   "publish.err.denied": "Sebuah aturan tidak mengizinkan langkah ini. Langkah ini dan langkah berikutnya tidak dijalankan.",
   "publish.err.notSignedIn": "Anda belum masuk. Kunci GitHub terikat pada akun Anda, jadi masuk dulu, lalu coba lagi.",
   "settings.page.about": "Tentang",

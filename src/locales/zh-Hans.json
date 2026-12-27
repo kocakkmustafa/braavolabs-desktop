@@ -1095,6 +1095,7 @@
   "publish.keyRemoveText": "您的 GitHub 访问密钥将从这台电脑的钥匙串中删除。要创建 PR，您需要重新连接密钥。在您到 GitHub 上撤销之前，该密钥在 GitHub 上仍然有效。",
   "publish.keyRemoved": "已从这台电脑移除 GitHub 密钥。",
   "publish.keyRemoveFailed": "无法移除 GitHub 密钥。它可能仍在这台电脑上。请重试。",
+  "publish.err.partlyStaged": "Git 中有一个文件只暂存了部分更改。请暂存整个文件或取消暂存，然后重试。未发送任何内容。",
   "publish.err.denied": "有规则不允许此步骤。此步骤及后续步骤均未执行。",
   "publish.err.notSignedIn": "您尚未登录。GitHub 密钥属于您的账户，请先登录，然后重试。",
   "settings.page.about": "关于",

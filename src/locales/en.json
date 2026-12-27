@@ -1070,6 +1070,7 @@
   "publish.keyRemoveText": "Your GitHub access key is deleted from this computer’s keychain. To open a PR you connect a key again. The key stays valid on GitHub until you revoke it there.",
   "publish.keyRemoved": "The GitHub key was removed from this computer.",
   "publish.keyRemoveFailed": "The GitHub key could not be removed. It may still be on this computer. Try again.",
+  "publish.err.partlyStaged": "A file is only partly staged in Git: some of its changes are staged and some are not. Stage or unstage the whole file, then try again. Nothing was sent.",
   "publish.err.denied": "A rule does not allow this step. This step and the ones after it were not run.",
   "publish.err.notSignedIn": "You are not signed in. The GitHub key belongs to your account, so sign in first, then try again.",
   "settings.page.about": "About",

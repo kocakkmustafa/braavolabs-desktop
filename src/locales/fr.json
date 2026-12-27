@@ -1070,6 +1070,7 @@
   "publish.keyRemoveText": "Votre clé d’accès GitHub est supprimée du trousseau de cet ordinateur. Pour ouvrir une PR, vous devrez de nouveau connecter une clé. La clé reste valide sur GitHub tant que vous ne l’y révoquez pas.",
   "publish.keyRemoved": "La clé GitHub a été supprimée de cet ordinateur.",
   "publish.keyRemoveFailed": "La clé GitHub n’a pas pu être supprimée. Elle est peut-être encore sur cet ordinateur. Réessayez.",
+  "publish.err.partlyStaged": "Un fichier n’est indexé qu’en partie dans Git (stage) : certaines modifications le sont, d’autres non. Indexez le fichier entier ou retirez-le de l’index, puis réessayez. Rien n’a été envoyé.",
   "publish.err.denied": "Une règle n’autorise pas cette étape. Cette étape et les suivantes n’ont pas été exécutées.",
   "publish.err.notSignedIn": "Aucune session n’est ouverte. La clé GitHub est liée à votre compte : connectez-vous d’abord, puis réessayez.",
   "settings.page.about": "À propos",
