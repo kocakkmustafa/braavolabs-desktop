@@ -41,9 +41,10 @@ pub const CHANGED: &str = "preview changed";
 pub const CHANGED_NONE: &str = "preview changed: there is no preview for this input any more";
 pub const CHANGED_YES: &str = "preview changed: the yes was for another picture";
 pub const CHANGED_SINCE: &str = "preview changed: too old, or something was done since";
-pub const CHANGED_PERMISSION: &str = "preview changed: a permission of the system is gone";
 pub const CHANGED_PLACE: &str = "preview changed: the window moved during the check";
-/// The step is done in front, and another app stayed there.
+/// macOS no longer lets this app read or capture windows.
+pub const NO_PERMISSION: &str = "a permission of the system is gone; the action was cancelled";
+/// The step is done in front, and the app did not get there: another one stayed, or it does not run.
 pub const NOT_FRONT: &str = "the app did not come to the front; the action was cancelled";
 pub const TOOK_FOCUS: &str = "the app came to the front by itself, so background control stopped for this session";
 /// What the executor says when the step was ended here before its input.
@@ -140,10 +141,11 @@ impl Place {
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
     let native = native.strip_prefix(PART_SENT).unwrap_or(native);
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, CHANGED, NOT_FRONT, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, CHANGED, NO_PERMISSION, NOT_FRONT, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
-        CHANGED_NONE | CHANGED_YES | CHANGED_SINCE | CHANGED_PERMISSION | CHANGED_PLACE => Some(CHANGED),
+        CHANGED_NONE | CHANGED_YES | CHANGED_SINCE | CHANGED_PLACE | "window resized since capture" | "the target window is not the one in the last screenshot; take a new screenshot" => Some(CHANGED),
+        _ if native.starts_with("no visible window of ") => Some(NO_WINDOW),
         _ if native.starts_with("background control stopped") => Some(TOOK_FOCUS),
         _ if native.contains("in background mode") || native.contains("; background mode ") => Some(NOT_BEHIND),
         _ => native.ends_with(" is no longer in front").then_some(MOVED),
@@ -269,8 +271,13 @@ pub(crate) mod tests {
             assert_eq!(why(native), said, "{native}");
         }
         assert_eq!((why(CHANGED), why(NOT_FRONT)), (Some(CHANGED), Some(NOT_FRONT)));
+        assert_eq!(why(NO_PERMISSION), Some(NO_PERMISSION));
+        // Asked before the picture is compared, so these come first when the window is another one.
+        let window = crate::computer::check_bound_window(Some(1), 2).unwrap_err();
+        assert_eq!((why(window), why("window resized since capture")), (Some(CHANGED), Some(CHANGED)));
+        assert_eq!(why("no visible window of com.example.app to capture"), Some(NO_WINDOW));
         // The log tells these apart; the person reads one sentence for all of them.
-        for one in [CHANGED_NONE, CHANGED_YES, CHANGED_SINCE, CHANGED_PERMISSION, CHANGED_PLACE] {
+        for one in [CHANGED_NONE, CHANGED_YES, CHANGED_SINCE, CHANGED_PLACE] {
             assert!(one.starts_with(&format!("{CHANGED}: ")) && why(one) == Some(CHANGED), "{one}");
         }
         assert!(include_str!("lib.rs").contains("if s.outcome == \"failed\" { s.why = native.as_deref().and_then(computer_review::why); }"));

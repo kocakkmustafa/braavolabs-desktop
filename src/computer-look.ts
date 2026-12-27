@@ -21,7 +21,7 @@ export const lookNow = (raw: unknown) => lookSchema.safeParse(raw).data ?? null;
 /** Why there is no picture (`Why` in src-tauri/src/computer_look.rs), and its sentence. */
 export const NO_PICTURE = {
   no_picture_permission: "noPermission", no_picture_password: "noPassword", no_picture_window: "noWindow", no_picture_other_window: "noOtherWindow", no_picture_unread: "noPicture",
-  no_picture_changed: "changedMeanwhile", no_picture_capture: "noCapture", no_picture_ended: "overBefore", no_picture_no_answer: "noAnswer",
+  no_picture_changed: "changedMeanwhile", no_picture_capture: "noCapture", no_picture_ended: "overBefore", no_picture_too_long: "tooLong", no_picture_no_answer: "noAnswer",
 } as const;
 export type NoPicture = keyof typeof NO_PICTURE;
 export const isNoPicture = (end: string): end is NoPicture => Object.hasOwn(NO_PICTURE, end);

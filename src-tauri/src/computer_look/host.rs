@@ -1,6 +1,6 @@
 //! The one native function that decides what of a trial's window is seen, on macOS.
 
-use super::{cover, mark_empty, reading, Look, Node, Reading, Rect, Why, MAX_NODES, MAX_TEXT};
+use super::{cover, mark_empty, may_stay_shut, reading, Look, Node, Reading, Rect, Why, MAX_NODES, MAX_TEXT};
 use crate::computer::{self, WindowInfo};
 use core_foundation::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFType, CFTypeRef, TCFType};
@@ -31,8 +31,6 @@ const READ: Duration = Duration::from_secs(2);
 const STILL: Duration = Duration::from_millis(500);
 const UNSUPPORTED: i32 = -25205;
 const NO_VALUE: i32 = -25212;
-/// `kAXErrorFailure`: the app itself could not tell.
-const FAILURE: i32 = -25200;
 
 /// What was asked and what came back instead of an answer, for the log. Never a text of the app.
 struct Unclear {
@@ -127,12 +125,12 @@ fn place(el: &CFType) -> Clear<Option<Rect>> {
     Ok(pair(el, "AXPosition", 1)?.zip(pair(el, "AXSize", 2)?).map(|((x, y), (w, h))| (x, y, w, h)))
 }
 
-fn node(el: &CFType, role: String) -> Clear<Node> {
+fn node(el: &CFType, role: String, subrole: String) -> Clear<Node> {
     let mut texts = vec![];
     for name in ["AXValue", "AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"] {
         texts.extend(text(el, name)?);
     }
-    Ok(Node { role, subrole: text(el, "AXSubrole")?.unwrap_or_default(), texts, at: place(el)?, ..Default::default() })
+    Ok(Node { role, subrole, texts, at: place(el)?, ..Default::default() })
 }
 
 /// Everything in the one window of the process that is the captured one.
@@ -159,24 +157,28 @@ fn read(win: &WindowInfo, title: &str) -> Result<Reading, Why> {
     if ours.len() != 1 {
         return Err(Why::Unread(if ours.is_empty() { "the app does not name this window" } else { "two windows at one place" }.into()));
     }
-    // On macOS 27 the zoom button of every window lists parts and fails when it is asked for them. Which
-    // button that is says the window, never the role a part gives itself. No answer: no exception.
+    let much = || Why::Unread("too many parts or too much text".into());
+    // For `may_stay_shut`. No answer: no exception.
     let zoom = value(&ours[0], "AXZoomButton").ok().flatten();
     let mut open: Vec<_> = ours.into_iter().map(|w| (w, 0, false, false)).collect();
     let (mut nodes, mut parents, mut length) = (vec![], vec![], 0);
     while let Some((el, parent, bar, scrolls)) = open.pop() {
-        if nodes.len() >= MAX_NODES || Instant::now() > until {
+        if nodes.len() >= MAX_NODES {
+            return Err(much());
+        }
+        if Instant::now() > until {
             return Err(slow());
         }
         let role = text(&el, "AXRole").map_err(Unclear::why)?.unwrap_or_default();
+        let subrole = text(&el, "AXSubrole").map_err(|u| u.on(&role).why())?.unwrap_or_default();
         let (inside, shut) = match elements(&el, "AXChildren", pid) {
-            Err(u) if u.code == FAILURE && zoom.as_ref() == Some(&el) => (vec![], true),
+            Err(u) if may_stay_shut(u.code, zoom.as_ref() == Some(&el), !nodes.is_empty() && parent == 0, &role, &subrole) => (vec![], true),
             all => (all.map_err(|u| u.on(&role).why())?, false),
         };
-        let node = Node { bar, scrolls, shut, ..node(&el, role.clone()).map_err(|u| u.on(&role).why())? };
+        let node = Node { bar, scrolls, shut, ..node(&el, role.clone(), subrole).map_err(|u| u.on(&role).why())? };
         length += node.texts.iter().map(String::len).sum::<usize>();
         if length > MAX_TEXT {
-            return Err(slow());
+            return Err(much());
         }
         let (bar, scrolls) = (bar || matches!(node.role.as_str(), "AXToolbar" | "AXScrollBar"), scrolls || matches!(node.role.as_str(), "AXScrollArea" | "AXWebArea"));
         open.extend(inside.into_iter().map(|el| (el, nodes.len(), bar, scrolls)));

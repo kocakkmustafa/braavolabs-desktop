@@ -172,7 +172,7 @@ describe("a look the user starts", () => {
   it.each<[string, string, string]>([
     ["picture", "declined", "look.declined"], ["picture", "not_shown", "look.notShown"], ["picture", "no_picture_unread", "look.noPicture"], ["picture", "no_picture", "look.unknown"],
     ["picture", "no_picture_permission", "look.noPermission"], ["picture", "no_picture_password", "look.noPassword"], ["picture", "no_picture_window", "look.noWindow"], ["picture", "no_picture_other_window", "look.noOtherWindow"],
-    ["picture", "no_picture_changed", "look.changedMeanwhile"], ["picture", "no_picture_capture", "look.noCapture"], ["picture", "no_picture_ended", "look.overBefore"], ["picture", "no_picture_no_answer", "look.noAnswer"], ["open", "no_picture_no_answer", "look.notOpened"],
+    ["picture", "no_picture_changed", "look.changedMeanwhile"], ["picture", "no_picture_capture", "look.noCapture"], ["picture", "no_picture_ended", "look.overBefore"], ["picture", "no_picture_too_long", "look.tooLong"], ["picture", "no_picture_no_answer", "look.noAnswer"], ["open", "no_picture_no_answer", "look.notOpened"],
     ["picture", "else", "look.unknown"], ["open", "opened", "look.opened"], ["open", "declined", "look.openDeclined"],
     ["open", "not_shown", "look.notOpened"], ["open", "else", "work.unknown"],
   ])("%s that ended as %s", async (op, end, key) => {
@@ -554,7 +554,7 @@ describe("the pictures of a run's report", () => {
 it.each([...LOCALES])("has its words in %s", locale => {
   const l = makeT(locale);
   const keys = Object.keys(MESSAGES.en).filter(k => k.startsWith("computer.look.") || ["computer.work.picture", "computer.work.open", "computer.work.needsYes", "computer.work.notTaken"].includes(k));
-  expect(keys).toHaveLength(36);
+  expect(keys).toHaveLength(37);
   for (const key of keys) {
     expect(l(key, { app: "Notes", used: "3", of: "12", n: "4" }), key).not.toMatch(/computer\.\w|\{/);
     if (locale !== "en") expect(l(key), key).not.toBe(t(key));

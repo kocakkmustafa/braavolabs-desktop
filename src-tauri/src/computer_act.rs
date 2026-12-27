@@ -57,11 +57,11 @@ pub struct Seen {
 }
 
 impl Seen {
-    fn of<E: Element>(e: &E) -> Self {
+    pub fn of<E: Element>(e: &E) -> Self {
         Seen { says: e.says() }
     }
     /// Only two answers that differ are a change. An app that stops answering has not changed.
-    fn differs(&self, now: &Seen) -> bool {
+    pub fn differs(&self, now: &Seen) -> bool {
         let two = |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if a != b);
         self.says.iter().zip(&now.says).any(|(a, b)| two(a, b))
     }

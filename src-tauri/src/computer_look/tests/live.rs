@@ -19,7 +19,11 @@ impl Window {
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("live.dylib");
         let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/computer_look/tests/live.swift");
-        assert!(std::process::Command::new("swiftc").args(["-emit-library", "-o"]).arg(&out).arg(source).status().unwrap().success());
+        let made = std::process::Command::new("swiftc").args(["-emit-library", "-o"]).arg(&out).arg(source).status().is_ok_and(|s| s.success());
+        if !made {
+            std::fs::remove_dir_all(&dir).unwrap();
+            panic!("swiftc made no library");
+        }
         let path = CString::new(out.to_str().unwrap()).unwrap();
         // SAFETY: our own library, made a moment ago.
         let lib = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
@@ -122,9 +126,10 @@ fn whole() {
     let id = w.number();
     let pixels = || computer::host::pixels(id);
     w.act(11);
+    let size = computer::pick_window(&computer::host::list_windows(), &[std::process::id() as i32]).map(|w| (w.width, w.height)).unwrap();
     let approved = || {
         let with = pixels().unwrap();
-        let preview = Preview { app: "a".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(&with), title: String::new(), picture: None, place: None };
+        let preview = Preview { app: "a".into(), size, captured: Instant::now(), digest: Preview::fingerprint(&with), png: with.clone(), title: String::new(), picture: None, place: None };
         (preview, with)
     };
     let (preview, with) = approved();

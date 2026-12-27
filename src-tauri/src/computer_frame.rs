@@ -8,7 +8,8 @@
 //! Redaction: one flat colour per block of at least `MIN_CELL` points (not pixels: a Retina screen has
 //! two per point), at most `MAX_COLUMNS` wide, averaged and cut to 16 levels. The layout stays visible;
 //! text up to twice a block high (48 points) is not readable. Larger lettering can be guessed. The raw
-//! picture is decoded row by row and never kept. The blocks are then drawn at `LONG_EDGE` in the shape of
+//! picture is decoded row by row and not kept here (`computer::Preview` keeps it for the comparison before an
+//! input). The blocks are then drawn at `LONG_EDGE` in the shape of
 //! the window itself, so that the phone can put the point of the click where it is: the last block of a
 //! row is mostly cut. Encoding: 8-bit RGB, not interlaced, only IHDR, IDAT and IEND. Any error means no
 //! picture, and then no click the phone could approve.
@@ -27,7 +28,7 @@ impl std::fmt::Debug for Picture {
 }
 
 #[cfg(any(test, native_computer))]
-pub use make::redacted;
+pub use make::{pixels, redacted, Spot};
 #[cfg(any(test, target_os = "macos"))]
 pub use make::{encode_smooth, LONG_EDGE, MAX_SOURCE_PIXELS};
 
@@ -54,6 +55,75 @@ mod make {
             sha256: crate::computer_dispatch::hex(&Sha256::digest(&png)),
             png_base64: base64::engine::general_purpose::STANDARD.encode(&png),
         })
+    }
+
+    /// A capture as macOS or the driver gave it, to compare two of them.
+    pub struct Pixels {
+        width: usize,
+        height: usize,
+        /// Bytes per pixel.
+        size: usize,
+        kind: (png::ColorType, png::BitDepth),
+        data: Vec<u8>,
+    }
+
+    /// Where two captures differ, in pixels: left, top, right and bottom, the last two not in it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Spot(usize, usize, usize, usize);
+
+    /// A caret is no wider and no higher, in points.
+    const CARET: (f64, f64) = (4.0, 40.0);
+
+    /// `None`: it cannot be read, or not every pixel by itself.
+    pub fn pixels(source: &[u8]) -> Option<Pixels> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(source));
+        decoder.set_transformations(png::Transformations::IDENTITY);
+        let mut reader = decoder.read_info().ok()?;
+        let (width, height, interlaced) = { let i = reader.info(); (i.width as usize, i.height as usize, i.interlaced) };
+        let kind = reader.output_color_type();
+        let deep = match kind.1 { png::BitDepth::Eight => 1, png::BitDepth::Sixteen => 2, _ => return None };
+        if width == 0 || height == 0 || interlaced || kind.0 == png::ColorType::Indexed || width.checked_mul(height)? > MAX_SOURCE_PIXELS {
+            return None;
+        }
+        let size = kind.0.samples() * deep;
+        let mut data = vec![0; width * height * size];
+        let info = reader.next_frame(&mut data).ok()?;
+        (info.line_size == width * size && info.buffer_size() == data.len()).then_some(Pixels { width, height, size, kind, data })
+    }
+
+    impl Pixels {
+        /// `None`: captures of another size or kind, or no pixel that differs.
+        pub fn differs(&self, other: &Pixels) -> Option<Spot> {
+            if (self.width, self.height, self.kind) != (other.width, other.height, other.kind) {
+                return None;
+            }
+            let row = self.width * self.size;
+            let mut spot: Option<Spot> = None;
+            for (y, (a, b)) in self.data.chunks_exact(row).zip(other.data.chunks_exact(row)).enumerate() {
+                if a == b {
+                    continue;
+                }
+                let first = a.iter().zip(b).position(|(a, b)| a != b)? / self.size;
+                let last = a.iter().zip(b).rposition(|(a, b)| a != b)? / self.size;
+                let line = Spot(first, y, last + 1, y + 1);
+                spot = Some(spot.map_or(line, |s| s.with(line)));
+            }
+            spot
+        }
+        /// Pixels per point of a window of this size in points.
+        pub fn scale(&self, points: (f64, f64)) -> f64 {
+            self.width as f64 / points.0
+        }
+    }
+
+    impl Spot {
+        /// The smallest one that holds both.
+        pub fn with(self, other: Spot) -> Spot {
+            Spot(self.0.min(other.0), self.1.min(other.1), self.2.max(other.2), self.3.max(other.3))
+        }
+        pub fn is_caret(self, scale: f64) -> bool {
+            (0.5..=8.0).contains(&scale) && (self.2 - self.0) as f64 <= CARET.0 * scale && (self.3 - self.1) as f64 <= CARET.1 * scale
+        }
     }
 
     /// The averages of a capture of `width` x `height` pixels in blocks of `cell` pixels.

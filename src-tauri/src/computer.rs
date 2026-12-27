@@ -195,6 +195,9 @@ pub struct Preview {
     pub size: (f64, f64),
     pub captured: Instant,
     pub digest: [u8; 32],
+    /// The capture itself, only in the memory of this process and only while the preview counts: what a caret
+    /// is measured against (`verify_again`).
+    pub png: Vec<u8>,
     /// The title of the window at the moment of the capture: the phone shows it with the picture.
     pub title: String,
     /// The redacted picture of this very capture (computer_frame.rs), the one a phone can approve.
@@ -250,15 +253,29 @@ impl Preview {
 
     /// As `verify`, for at most `wait`: the window must show the very same picture once more, byte for byte.
     /// A caret that blinks is gone and comes back, so its window passes at the moment it looks as it did.
-    /// Nothing else is let through: what differs in one more point, or never looks the same again, is refused.
+    /// Only a difference that is no larger than a caret, and stays at one place, is waited for at all. Every
+    /// other one is refused at once, also when it would be gone a moment later.
     /// `fresh` is a new capture, `current` the questions that must hold before each further one.
     pub fn verify_again(&self, wait: std::time::Duration, fresh: impl Fn() -> Option<Vec<u8>>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
         let end = Instant::now() + wait;
+        let (mut shown, mut place) = (None, None);
         loop {
-            let same = self.verify(fresh().as_deref());
+            let now = fresh();
+            let same = self.verify(now.as_deref());
             if same.is_ok() || Instant::now() >= end {
                 return same;
             }
+            if shown.is_none() {
+                shown = crate::computer_frame::pixels(&self.png);
+            }
+            let other = now.as_deref().and_then(crate::computer_frame::pixels);
+            let (Some(shown), Some(other)) = (&shown, &other) else { return same };
+            let Some(spot) = shown.differs(other) else { return same };
+            let all = place.map_or(spot, |p: crate::computer_frame::Spot| p.with(spot));
+            if !all.is_caret(shown.scale(self.size)) {
+                return same;
+            }
+            place = Some(all);
             std::thread::sleep(std::time::Duration::from_millis(30));
             current()?;
         }
@@ -334,7 +351,7 @@ impl Session {
     /// The same capture, only looked at: the dialog says where an input from outside goes.
     pub fn preview_for(&self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<&Preview, String> {
         let Some(frame) = self.preview.as_ref() else {
-            return Err("capture a fresh preview".into());
+            return Err(crate::computer_review::CHANGED_NONE.into());
         };
         if frame.captured.elapsed() >= Duration::from_secs(60) || frame.app != app
             || revision != Some(self.revision().to_string().as_str()) || self.shot_window.is_none()
@@ -759,6 +776,10 @@ pub fn authorize_beside_notices(
     hit: impl Fn(f64, f64) -> Option<u32>,
 ) -> Result<(f64, f64), String> {
     let all = authorize_point(frame, captured, windows, screens, x, y);
+    // The list is not trusted alone: macOS must give the click to this window too.
+    if let Ok(point) = &all {
+        return if hit(point.0, point.1) == Some(frame.id) { all } else { Err(crate::computer_review::COVERED.into()) };
+    }
     if all.as_ref().err().map(String::as_str) != Some(crate::computer_review::COVERED) {
         return all;
     }
@@ -1557,7 +1578,7 @@ mod tests {
         let first = one.revision();
         one.record_action(true, true, Some(3));
         assert_eq!(one.revision(), first + 1);
-        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), title: "List".into(), picture: None, place: None });
+        two.preview = Some(Preview { app: "notes".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(b"x"), png: vec![], title: "List".into(), picture: None, place: None });
         assert!(two.take_preview("notes", Some(&first.to_string())).is_err());
         let own = two.revision().to_string();
         // What the platform is told is the capture a click would take, and telling it does not spend it.
@@ -1912,7 +1933,9 @@ mod tests {
         let real = at(9, 99, 3, 100.0, 50.0, 200.0, 200.0);
         assert_eq!(ask(&[notice.clone(), real.clone(), frame.clone()], Some(2)), covered(), "a real cover below it");
         assert_eq!(ask(&[real, notice, frame.clone()], Some(2)), covered(), "a real cover above it");
-        assert_eq!(ask(std::slice::from_ref(&frame), None), Ok((110.0, 60.0)), "without a notification nobody else is asked");
+        // Nothing covers it by the list: macOS is asked all the same.
+        assert_eq!(ask(std::slice::from_ref(&frame), Some(2)), Ok((110.0, 60.0)));
+        for hit in [Some(47), None] { assert_eq!(ask(std::slice::from_ref(&frame), hit), covered(), "{hit:?}"); }
         assert!(authorize_beside_notices(&frame, Some(3), &list, &screens, 10.0, 10.0, |_| true, |_, _| Some(2)).unwrap_err().contains("take a new screenshot"));
     }
 
@@ -2067,7 +2090,7 @@ mod tests {
         ExternalSource { kind: SourceKind::Sdk, label: label.into() }
     }
     fn shot() -> Option<Preview> {
-        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), title: String::new(), picture: None, place: None })
+        Some(Preview { app: "notes".into(), size: (10.0, 10.0), captured: Instant::now(), digest: Preview::fingerprint(b"a"), png: vec![], title: String::new(), picture: None, place: None })
     }
 
     #[test]
@@ -2085,49 +2108,78 @@ mod tests {
     }
 
     /// Pictures one after the other, the last one again and again; and how often one was taken.
-    fn film<'a>(pictures: &'a [&'a str], taken: &'a std::cell::Cell<usize>) -> impl Fn() -> Option<Vec<u8>> + 'a {
+    fn film<'a>(pictures: &'a [Vec<u8>], taken: &'a std::cell::Cell<usize>) -> impl Fn() -> Option<Vec<u8>> + 'a {
         move || {
             let at = taken.replace(taken.get() + 1);
-            Some(pictures[at.min(pictures.len() - 1)].as_bytes().to_vec())
+            Some(pictures[at.min(pictures.len() - 1)].clone())
         }
+    }
+
+    /// A white window of 200 x 100 points on a screen with two pixels per point, with these grey boxes (in points).
+    fn drawn(boxes: &[(u32, u32, u32, u32, u8)]) -> Vec<u8> {
+        crate::computer_frame::tests::capture(400, 200, png::ColorType::Rgba, |x, y| {
+            let on = boxes.iter().rev().find(|b| (b.0 * 2..(b.0 + b.2) * 2).contains(&x) && (b.1 * 2..(b.1 + b.3) * 2).contains(&y));
+            let grey = on.map_or(255, |b| b.4);
+            vec![grey, grey, grey, 255]
+        })
     }
 
     #[test]
     fn a_blinking_caret_is_waited_out_and_every_other_difference_is_refused() {
-        let wait = Duration::from_millis(200);
-        let seen = Preview { digest: Preview::fingerprint(b"pay 100 |"), ..shot().unwrap() };
-        let ask = |pictures: &[&str]| {
+        type Box = (u32, u32, u32, u32, u8);
+        let wait = Duration::from_millis(400);
+        let (text, caret): (Box, Box) = ((10, 10, 60, 16, 0), (72, 9, 2, 18, 0));
+        let approved = drawn(&[text, caret]);
+        let seen = Preview { digest: Preview::fingerprint(&approved), png: approved.clone(), size: (200.0, 100.0), ..shot().unwrap() };
+        let ask = |pictures: &[Vec<u8>]| {
             let taken = std::cell::Cell::new(0);
             (seen.verify_again(wait, film(pictures, &taken), || Ok(())), taken.get())
         };
-        assert_eq!(ask(&["pay 100 |"]), (Ok(()), 1));
+        assert_eq!(ask(std::slice::from_ref(&approved)), (Ok(()), 1));
         // The caret is gone, or fades, and comes back: only the very same picture passes.
-        assert_eq!(ask(&["pay 100  ", "pay 100 .", "pay 100 |"]), (Ok(()), 3));
-        // Another digit, another word, a moved button, a new dialog of the same size: also while a caret
-        // blinks beside it, the approved picture never comes again.
-        for other in [["pay 900 |", "pay 900  "], ["get 100 |", "get 100  "], [" pay 100|", " pay 100 "], ["sure?   |", "sure?    "], ["pay 100  ", "pay 100  "]] {
-            let film: Vec<&str> = other.iter().cycle().take(200).copied().collect();
-            let (end, taken) = ask(&film);
-            assert_eq!(end.unwrap_err(), "preview changed", "{other:?}");
-            assert!(taken > 2, "{other:?}");
+        let (gone, fading) = (drawn(&[text]), drawn(&[text, (72, 9, 2, 18, 120)]));
+        assert_eq!(ask(&[gone.clone(), fading, approved.clone()]), (Ok(()), 3));
+        // It never comes back: refused, after the wait.
+        let (end, taken) = ask(std::slice::from_ref(&gone));
+        assert!(end.is_err() && taken > 2);
+        // Something else changed. It is refused at once, and also when the approved picture would come right
+        // after it: a page that changes back and forth, a dialog that was there for a moment.
+        for (name, other) in [
+            ("another digit", drawn(&[text, (30, 12, 6, 10, 255), caret])),
+            ("a moved button", drawn(&[(12, 10, 60, 16, 0), caret])),
+            ("a dialog of the same size", drawn(&[(0, 0, 200, 100, 90)])),
+            ("a caret at another place", drawn(&[text, (92, 9, 2, 18, 0)])),
+            ("a line longer than a caret", drawn(&[text, caret, (100, 10, 2, 41, 0)])),
+            ("a line wider than a caret", drawn(&[text, caret, (100, 10, 5, 10, 0)])),
+            ("another size", crate::computer_frame::tests::capture(402, 200, png::ColorType::Rgba, |_, _| vec![255; 4])),
+            ("no picture at all", vec![]),
+            ("not to be read", b"other".to_vec()),
+        ] {
+            assert_eq!(ask(&[other.clone(), approved.clone()]), (Err("preview changed".into()), 1), "{name}");
+            // Behind a caret that blinked first it is no different.
+            assert_eq!(ask(&[gone.clone(), other, approved.clone()]), (Err("preview changed".into()), 2), "{name}");
         }
+        // Two small things at two places are no caret, whichever is seen first.
+        let there = drawn(&[text, caret, (150, 60, 2, 10, 0)]);
+        assert_eq!(ask(&[gone.clone(), there, approved.clone()]).0, Err("preview changed".into()));
         // No capture is no picture, and a Stop ends the waiting at once.
-        assert!(seen.verify_again(wait, || None, || Ok(())).is_err() && seen.verify_again(wait, || Some(vec![]), || Ok(())).is_err());
-        let taken = std::cell::Cell::new(0);
-        assert_eq!(seen.verify_again(Duration::from_secs(60), film(&["other"], &taken), || Err("stopped".into())), Err("stopped".into()));
+        assert!(seen.verify_again(wait, || None, || Ok(())).is_err());
+        let (taken, film_of) = (std::cell::Cell::new(0), [gone]);
+        assert_eq!(seen.verify_again(Duration::from_secs(60), film(&film_of, &taken), || Err("stopped".into())), Err("stopped".into()));
         assert_eq!(taken.get(), 1);
-        assert!((2..=3).contains(&CARET.as_secs()), "two blinks, and no longer");
+        assert_eq!(CARET, Duration::from_millis(2400), "two blinks, and no longer");
+        assert_eq!(include_str!("lib.rs").matches("frame.verify_again(computer::CARET, || host::supervised_frame(window), current)").count(), 1);
     }
 
     #[test]
     fn the_first_picture_is_not_one_of_a_caret_that_fades() {
         let taken = std::cell::Cell::new(0);
-        assert_eq!(steady(film(&["|", ".", " ", " ", "|"], &taken)).unwrap(), b" ");
+        assert_eq!(steady(film(&["|", ".", " ", " ", "|"].map(|p| p.as_bytes().to_vec()), &taken)).unwrap(), b" ");
         assert_eq!(taken.get(), 4);
         assert_eq!(steady(|| None), None);
         // What never stands still: the last one, after a fixed number.
-        let (all, taken) = ((0..50).map(|n| n.to_string()).collect::<Vec<_>>(), std::cell::Cell::new(0));
-        assert_eq!(steady(film(&all.iter().map(String::as_str).collect::<Vec<_>>(), &taken)).unwrap(), b"8");
+        let (all, taken) = ((0..50).map(|n| n.to_string().into_bytes()).collect::<Vec<_>>(), std::cell::Cell::new(0));
+        assert_eq!(steady(film(&all, &taken)).unwrap(), b"8");
     }
 
     /// What lies over the point is asked before the picture is compared, and once more behind that wait:

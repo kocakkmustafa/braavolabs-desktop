@@ -82,6 +82,8 @@ pub enum Why {
     NotCaptured,
     /// The yes, the trial or the step ended first, or no question could be asked.
     Ended,
+    /// The question could not have been shown whole.
+    TooLong,
     /// Nobody answered the question.
     NoAnswer,
 }
@@ -98,10 +100,12 @@ impl Why {
             Why::Changed => "no_picture_changed",
             Why::NotCaptured => "no_picture_capture",
             Why::Ended => "no_picture_ended",
+            Why::TooLong => "no_picture_too_long",
             Why::NoAnswer => "no_picture_no_answer",
         }
     }
     /// For the log of this computer.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     pub fn note(&self) -> String {
         let word = &self.word()["no_picture_".len()..];
         match self {
@@ -371,6 +375,19 @@ pub const MAX_TEXT: usize = 200_000;
 const MARGIN: f64 = 6.0;
 /// No button of a title bar is larger, in points.
 const TITLE_BUTTON: f64 = 40.0;
+/// And none ends lower below the upper edge of its window, also beside a high toolbar.
+const TITLE_BAR: f64 = 80.0;
+
+/// `kAXErrorFailure`: the app itself could not tell.
+const FAILURE: i32 = -25200;
+
+/// On macOS 27 the zoom button of every window lists parts and fails when it is asked for them. Only that is
+/// let through: this one error, of the one element the window itself names as its zoom button, which lies in
+/// the window directly and is a button of that kind. Its place is then black in the picture.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn may_stay_shut(code: i32, named: bool, in_window: bool, role: &str, subrole: &str) -> bool {
+    code == FAILURE && named && in_window && role == "AXButton" && matches!(subrole, "AXZoomButton" | "AXFullScreenButton")
+}
 
 // Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.
 const BARE: &[&str] = &["", "AXWindow", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSplitter", "AXScrollArea", "AXScrollBar", "AXWebArea", "AXToolbar", "AXCanvas"];
@@ -433,13 +450,13 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Result<Reading, &'st
         if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
             return Err(NO_PLACE);
         }
-        if n.shut && (w > TITLE_BUTTON || h > TITLE_BUTTON) {
-            return Err("a button of the title bar is too large for one");
+        if n.shut && (w > TITLE_BUTTON || h > TITLE_BUTTON || y < frame.1 || y + h > frame.1 + TITLE_BAR) {
+            return Err("a button of the title bar is too large for one, or not there");
         }
         let (left, top) = ((x - MARGIN - frame.0).max(0.0), (y - MARGIN - frame.1).max(0.0));
         let (right, bottom) = ((x + w + MARGIN - frame.0).min(frame.2), (y + h + MARGIN - frame.1).min(frame.3));
         if right <= left || bottom <= top {
-            if n.scrolls {
+            if n.scrolls && !n.shut {
                 continue; // scrolled out of the window
             }
             return Err(NO_PLACE); // a wrong place: it may be drawn anywhere

@@ -1393,7 +1393,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   });
   it("says what kept the app from the front instead of only that there is no picture", async () => {
     const w = await clickPane(cmd => { if (cmd === "computer_dispatch") throw "the app did not come to the front; the action was cancelled"; return undefined; });
-    await w.shows("Mail did not come to the front, because another app stayed there.");
+    await w.shows("Mail did not come to the front: another app stayed there, or Mail is no longer running.");
     expect(w.calls).not.toContain("computer_executor_look");
     w.end();
   });

@@ -394,16 +394,35 @@ fn the_zoom_button_nobody_can_look_into_is_black_and_never_large() {
     let zoom = |at| Node { subrole: "AXZoomButton".into(), shut: true, ..node("AXButton", "", at) };
     let read = |n: Node| reading("Login", FRAME, &[window.clone(), ok.clone(), n]);
     assert_eq!(read(zoom(Some((140.0, 60.0, 14.0, 16.0)))).unwrap().hidden, [(34.0, 4.0, 26.0, 28.0)]);
-    for at in [None, Some((140.0, 60.0, 41.0, 16.0)), Some((140.0, 60.0, 14.0, 41.0)), Some((140.0, 60.0, 0.0, 16.0)), Some((900.0, 900.0, 14.0, 16.0)), Some(FRAME)] {
+    for at in [None, Some((140.0, 60.0, 41.0, 16.0)), Some((140.0, 60.0, 14.0, 41.0)), Some((140.0, 60.0, 0.0, 16.0)), Some((900.0, 900.0, 14.0, 16.0)), Some((140.0, 130.0, 14.0, 16.0)), Some((140.0, 40.0, 14.0, 16.0)), Some(FRAME)] {
         assert!(read(zoom(at)).is_err(), "{at:?}");
+        assert!(read(Node { scrolls: true, ..zoom(at) }).is_err(), "{at:?}: never left out without a black place");
     }
     // It tells nothing about the window by itself.
     assert!(reading("Login", FRAME, &[window.clone(), zoom(Some((140.0, 60.0, 14.0, 16.0)))]).is_err());
 }
 
 #[test]
+fn only_the_zoom_button_that_the_window_names_may_keep_its_parts_to_itself() {
+    for kind in ["AXZoomButton", "AXFullScreenButton"] {
+        assert!(may_stay_shut(-25200, true, true, "AXButton", kind));
+        // Another error, another element, one deeper down.
+        for (code, named, direct) in [(-25204, true, true), (-25202, true, true), (0, true, true), (-25200, false, true), (-25200, true, false)] {
+            assert!(!may_stay_shut(code, named, direct, "AXButton", kind), "{code} {named} {direct}");
+        }
+    }
+    // Whatever the window names: a field, a group or another button is not one.
+    for (role, subrole) in [("AXGroup", "AXZoomButton"), ("AXTextField", "AXZoomButton"), ("AXTextField", "AXSecureTextField"), ("AXButton", "AXCloseButton"), ("AXButton", "")] {
+        assert!(!may_stay_shut(-25200, true, true, role, subrole), "{role} {subrole}");
+    }
+    let host = include_str!("host.rs");
+    assert_eq!(host.matches("may_stay_shut(u.code, zoom.as_ref() == Some(&el), !nodes.is_empty() && parent == 0, &role, &subrole)").count(), 1);
+    assert_eq!(host.matches(", true)").count(), 1, "one way to a shut element");
+}
+
+#[test]
 fn every_reason_has_its_own_word_and_the_server_hears_one() {
-    let all = [Why::Permission, Why::Password, Why::NoWindow, Why::OtherWindow, Why::Unread("AXButton AXChildren -25200".into()), Why::Changed, Why::NotCaptured, Why::Ended, Why::NoAnswer];
+    let all = [Why::Permission, Why::Password, Why::NoWindow, Why::OtherWindow, Why::Unread("AXButton AXChildren -25200".into()), Why::Changed, Why::NotCaptured, Why::Ended, Why::TooLong, Why::NoAnswer];
     let words: std::collections::HashSet<_> = all.iter().map(Why::word).collect();
     assert_eq!(words.len(), all.len());
     let page = include_str!("../../../src/computer-look.ts");

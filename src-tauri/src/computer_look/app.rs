@@ -130,7 +130,7 @@ mod mac {
             let minutes = TIME.min(trial_left).as_secs().min(session_left) / 60;
             let until = dispatch::Deadline::after(now(), wall(), minutes * 60_000);
             let Some(window) = port.app.get_webview_window(MAIN_WINDOW_LABEL).filter(|_| minutes > 0) else { return Sight::NoPicture(Why::Ended) };
-            let Some(question) = question(ask, minutes) else { return Sight::NoPicture(Why::Ended) };
+            let Some(question) = question(ask, minutes) else { return Sight::NoPicture(Why::TooLong) };
             let same = || wanted() && looker(port, ask).is_some_and(|(w, _)| w == who);
             let asked = Instant::now();
             match crate::asked_while(&port.app, &window, crate::native_confirm_while(&port.app, &window, &question), same).await {

@@ -164,6 +164,8 @@ export const worksBehind = (op: string, keys?: string): boolean =>
 export const NOT_BEHIND = "this step cannot be done in the background";
 export const MENU_OPEN = "a menu of the app is open";
 export const CHANGED = "preview changed";
+/** macOS no longer lets Braavolabs read or capture windows. */
+export const NO_PERMISSION = "a permission of the system is gone; the action was cancelled";
 /** Behind a colon stands which check it was (`CHANGED_…` in computer_review.rs). */
 export const isChanged = (why: string): boolean => why === CHANGED || why.startsWith(`${CHANGED}: `);
 export const NOT_FRONT = "the app did not come to the front; the action was cancelled";

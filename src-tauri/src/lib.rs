@@ -5848,7 +5848,7 @@ impl ComputerState {
 fn computer_preview_requires_same_app_and_latest_unspent_capture() {
     let state = ComputerState::default();
     let id = state.start("0").unwrap().id;
-    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A"), title: "List".into(), picture: Some(computer_frame::Picture { png_base64: String::new(), sha256: computer_dispatch::tests::PICTURE.into() }), place: None }), window_id: Some(3),
+    let image = || Ok(ComputerOut { ok: true, frame: Some(computer::Preview { app: "notes".into(), captured: std::time::Instant::now(), size: (240.0, 120.0), digest: computer::Preview::fingerprint(b"screen A"), png: vec![], title: "List".into(), picture: Some(computer_frame::Picture { png_base64: String::new(), sha256: computer_dispatch::tests::PICTURE.into() }), place: None }), window_id: Some(3),
         points_width: Some(240.0), points_height: Some(120.0), ..Default::default() });
     let first = state.finish_action(&id, true, image()).unwrap().revision.unwrap();
     let second = state.finish_action(&id, true, image()).unwrap().revision.unwrap();
@@ -6043,7 +6043,7 @@ fn the_dialog_says_where_an_outside_text_or_key_goes() {
     let id = state.start("0").unwrap().id;
     let source = computer::ExternalSource { kind: computer::SourceKind::Sdk, label: "Agent SDK".into() };
     let taken = |place: Option<computer_review::Place>| {
-        let frame = computer::Preview { app: "com.apple.Notes".into(), size: (10.0, 10.0), captured: std::time::Instant::now(), digest: computer::Preview::fingerprint(b"a"), title: "As pictured".into(), picture: None, place };
+        let frame = computer::Preview { app: "com.apple.Notes".into(), size: (10.0, 10.0), captured: std::time::Instant::now(), digest: computer::Preview::fingerprint(b"a"), png: vec![], title: "As pictured".into(), picture: None, place };
         state.finish_action_for(&id, true, Some(&source), Ok(ComputerOut { ok: true, window_id: Some(3), frame: Some(frame), ..Default::default() })).unwrap().revision.unwrap().to_string()
     };
     let asked = |op: &str, revision: &str| ActionDetail { app: Some("com.apple.Notes".into()), selector: Some(id.clone()), interact_kind: Some(op.into()), value: Some("hi".into()),
@@ -6142,7 +6142,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
-                    return Err(computer_review::CHANGED_PERMISSION.into());
+                    return Err(computer_review::NO_PERMISSION.into());
                 }
                 // Off macOS no permission stands behind an input: the screen can be locked, or show another session.
                 if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err("the screen is locked or in use by another session".into()); }
@@ -6228,8 +6228,8 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 Some(p) => Some(p.window_id),
                 None => state.in_session(&session_id, |s| s.shot_window_for(source))?,
             };
-            // The window still shows what the input was chosen on, or shows it again within two blinks of a
-            // caret: the very same picture, byte for byte. Anything else that differs stays different.
+            // The window still shows what the input was chosen on, byte for byte, or differs only where a caret
+            // blinks and shows it again within two blinks. Anything else that differs is refused at once.
             let same_picture = || -> Result<(), String> {
                 let Some((_, frame)) = &preview else { return Ok(()) };
                 let window = shot_window.ok_or(computer_review::CHANGED_NONE)?;
@@ -6265,7 +6265,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
                     current()?;
-                    if !host::screen_granted() { return Err(computer_review::CHANGED_PERMISSION.into()); }
+                    if !host::screen_granted() { return Err(computer_review::NO_PERMISSION.into()); }
                     let captured = std::time::Instant::now();
                     // For a program outside: where keys would go while this picture is taken.
                     let keyboard = || outside.and_then(|_| computer_review::place(&target, "key").ok());
@@ -6289,9 +6289,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // A window resized between its measure and the capture has no true scale: then no picture.
                     let (across, down) = (f64::from(w) / pw, f64::from(h) / ph);
                     let picture = if title.is_some() && (across - down).abs() < 0.02 { computer_frame::redacted(&png, across) } else { None };
-                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), title: title.unwrap_or_default(), picture, place: before.filter(|p| p.window_id == win.id && keyboard().as_ref() == Some(p)) }), revision: None };
+                    let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), png, title: title.unwrap_or_default(), picture, place: before.filter(|p| p.window_id == win.id && keyboard().as_ref() == Some(p)) }), revision: None };
                     current()?;
-                    if !host::screen_granted() { return Err(computer_review::CHANGED_PERMISSION.into()); }
+                    if !host::screen_granted() { return Err(computer_review::NO_PERMISSION.into()); }
                     Ok(result)
                 }
                 "click" | "double_click" | "right_click" => {
@@ -6327,6 +6327,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     }
                     no_method()?;
                     same_picture()?;
+                    no_method()?; // the picture may have waited for a caret
                     exact_place()?;
                     current()?;
                     in_front()?;
@@ -6340,8 +6341,10 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     // After the window came to the front: macOS can change the layout together with it.
                     let press = computer_keys::look_up(worker_app, &combo, background)?;
                     let act = deliver.ready("key", None, Some(combo.as_str()), shot_window)?;
-                    // The look-up may have waited for the main thread, so the place is read after it.
                     same_picture()?;
+                    // That may have waited for a caret, and the layout must still give the same key. The question
+                    // can wait for the main thread, so the place is read after it.
+                    if computer_keys::look_up(worker_app, &combo, background)? != press { return Err(computer_review::NO_KEY.into()); }
                     exact_place()?;
                     current()?;
                     in_front()?;
