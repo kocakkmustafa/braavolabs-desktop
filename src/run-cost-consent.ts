@@ -22,6 +22,7 @@
  * or spends anything; the only requests are the quote (read only) and the run
  * start the caller asked for.
  */
+import { readReason } from "./refusal";
 import { apiFetch, type RawResult } from "./client";
 import type { Config } from "./config";
 
@@ -293,12 +294,12 @@ export async function startRunWithConsent(d: StartDeps): Promise<StartOutcome> {
     return { status: "failed", httpStatus: 0 };
   }
   if (res.status >= 200 && res.status < 300) return { status: "started", run: res.body };
-  const b = res.body as { code?: unknown; details?: { quote?: unknown } } | null;
+  const b = res.body as { code?: unknown; errorReason?: unknown; details?: { quote?: unknown } } | null;
   if (res.status === 409 && (b?.code === "cost-consent-stale" || b?.code === "cost-consent-required")) {
     const fresh = parseRunCostQuote(b.details?.quote, d.pipelineId);
     return { status: "reoffer", offer: fresh ? { quote: fresh, fetchedAt: now() } : null };
   }
   // Refusals about an earlier start whose answer was lost: that run may exist, so this is not "nothing was started".
-  const mayHaveStarted = ["REQUEST_RUNNING", "REQUEST_RESULT_GONE", "REQUEST_OUTCOME_UNKNOWN"].includes(String(b?.code));
+  const mayHaveStarted = ["REQUEST_RUNNING", "REQUEST_RESULT_GONE", "REQUEST_OUTCOME_UNKNOWN"].includes(String(b?.code)) || !!readReason(b?.errorReason)?.params.mayHaveCost;
   return { status: "failed", httpStatus: mayHaveStarted ? 0 : res.status };
 }

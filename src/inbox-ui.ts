@@ -1,4 +1,5 @@
 import { runSpend } from "./runSpend";
+import { saidHandoff, wholeText } from "./refusal";
 import { runReceiptExtras } from "./receiptCoverage";
 import { chatLabels } from "./run-chat";
 import { formatUsd, getLocale } from "./i18n";
@@ -335,7 +336,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
               const o = await decider.decide(a, d, d === "APPROVED" && reason ? reason.value : undefined);
               if (disposed) return;
               for (const shown of adviceRows.values()) shown.forget(); // a decision moves the budget and the month: no older reading stays beside another card
-              if (o.ok) msg.textContent = "";
+              if (o.ok) msg.textContent = o.handoff ? wholeText(saidHandoff(o.handoff.error, o.handoff.errorReason, t)) : "";
               else if (o.reason === "withdrawn") { btn.disabled = false; return; } // rejected meanwhile: the rejection says how it ended
               else msg.textContent = t(o.reason === "look" ? o.say : o.reason === "onlyNo" ? "inbox.outside.onlyNo" : `inbox.${o.reason}`);
               if (!o.ok && (o.reason === "reasonNeeded" || o.reason === "answerNeeded")) reason?.focus();

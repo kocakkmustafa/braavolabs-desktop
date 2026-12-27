@@ -26,11 +26,19 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   RUN_LIMIT_TOO_SMALL: { key: "limitTooSmall", money: ["limitUsd", "callUsd", "leftUsd", "neededUsd"] },
   MONTH_LIMIT_REACHED: { key: "monthLimit" },
   RUN_BUDGET_NO_ROOM: { key: "monthLimit" },
-  RUN_BUDGET_EXHAUSTED: { key: "budgetUsed" },
-  ACTION_OVER_BUDGET: { key: "budgetUsed" },
+  // An older server also says it after an action that ran and was paid: only its text tells.
+  RUN_BUDGET_EXHAUSTED: { key: "budgetUsed", detail: true },
+  ACTION_OVER_BUDGET: { key: "budgetUsed", detail: true },
   RUN_COST_SHARE: { key: "costShare", money: ["costUsd", "budgetUsd"], count: ["percent"] },
   CONNECTOR_CAP_REACHED: { key: "connectorCap", detail: true },
   BUDGET_INVALID: { key: "budgetInvalid", detail: true },
+  CONNECTOR_CAP_GONE: { key: "connectorGone" },
+  // The work ran, or a part of it: never "start again".
+  JOB_BUDGET_OVER_AFTER_WORK: { key: "afterWork", detail: true },
+  RUN_BUDGET_EXHAUSTED_AFTER_ACTION: { key: "afterAction", detail: true },
+  STOPPED_AFTER_WORK: { key: "stoppedAfterWork", detail: true },
+  HANDOFF_INCOMPLETE: { key: "handoff", detail: true },
+  "cost-limit-not-enforced": { key: "limitLost" },
   SPEND_STOPPED: { key: "limitReached" },
   RUN_LOOP_LIMIT: { key: "loopLimit" },
   SPEND_BUDGET_UNREADABLE: { key: "unreadable" },
@@ -40,7 +48,9 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   OWN_KEY_NEEDED: { key: "key" },
   MEMBER_KEY_NEEDED: { key: "memberKey" },
   SPEND_PRICE_UNKNOWN: { key: "price" },
-  TEAM_MODEL_DENIED: { key: "team" },
+  // An older server also says it when the rules could not be read.
+  TEAM_MODEL_DENIED: { key: "team", detail: true },
+  TEAM_RULES_UNREADABLE: { key: "teamUnread" },
   SPEND_COMPANY_NEEDED: { key: "company" },
   SPEND_COMPANY_INACTIVE: { key: "company" },
   SPEND_COMPANY_UNKNOWN: { key: "company" },
@@ -68,6 +78,11 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
 const SCOPED = new Set(["MONTH_LIMIT_REACHED", "SPEND_STOPPED"]);
 const SCOPES = new Set<unknown>(["tenant", "company", "project", "agent", "run", "job"]);
 
+/** Sentences that say of themselves that money may have been spent. */
+const SAYS_COST = new Set(["budgetUsed", "jobLimit", "unreadable", "afterWork", "afterAction", "stoppedAfterWork", "outcomeUnknown", "costShare", "loopLimit", "limitLost"]);
+/** Japanese and Chinese put no space between two sentences. */
+const join = (first: string, then: string): string => `${first}${first.endsWith("。") ? "" : " "}${then}`;
+
 function sentenceOf({ code, params }: ErrorReason): Sentence | undefined {
   // A job stops at its money, or at its time, steps, tokens or retries: only the first is "raise the budget".
   if (code === "JOB_BUDGET_EXHAUSTED") return { key: params.limit === "usd" ? "budgetUsed" : "jobLimit", detail: true };
@@ -92,7 +107,9 @@ function sentence(reason: ErrorReason, t: Translator): string | null {
       ? formatNumber(value, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value);
   }
   const said = t(`refusal.${known.key}`, values), { scope } = reason.params;
-  return SCOPED.has(reason.code) && SCOPES.has(scope) ? `${said}${said.endsWith("。") ? "" : " "}${t(`refusal.of.${scope}`)}` : said;
+  const whole = SCOPED.has(reason.code) && SCOPES.has(scope) ? join(said, t(`refusal.of.${scope}`)) : said;
+  // Something was sent or paid before this refusal.
+  return reason.params.mayHaveCost && !SAYS_COST.has(known.key) ? join(whole, t("refusal.paidBefore")) : whole;
 }
 
 /** A text of the server and what it sent beside it. Without a text and without a known code nothing is guessed. */
@@ -100,7 +117,17 @@ export function saidText(text: string | undefined, reason: unknown, t: Translato
   const known = readReason(reason), said = known && sentence(known, t);
   const detail = redactSummary(text ?? "").trim();
   if (said) return sentenceOf(known)!.detail && detail ? { said, detail } : { said };
-  return detail ? { said: t("refusal.general"), detail } : { said: t("refusal.noWords") };
+  const general = t(detail ? "refusal.general" : "refusal.noWords"), whole = known?.params.mayHaveCost ? join(t("refusal.paidBefore"), general) : general;
+  return detail ? { said: whole, detail } : { said: whole };
+}
+
+/** An approval that was saved while the takeover behind it did not complete: that first, then why, as far as the server says it. */
+export function saidHandoff(text: string | undefined, reason: unknown, t: Translator): Said {
+  const first = t("refusal.handoff"), known = readReason(reason);
+  if (!known && !text?.trim()) return { said: first };
+  const { said, detail } = saidText(text, reason, t);
+  const whole = known?.code === "HANDOFF_INCOMPLETE" ? said : join(first, said);
+  return detail ? { said: whole, detail } : { said: whole };
 }
 
 /** Why a compare has no final answer. The words of a cancelled one are ours. */
@@ -112,12 +139,13 @@ export function compareFailure(v: CompareView, t: Translator): Said {
 /** The label above a compare that has no final answer. */
 export const compareStatus = (v: CompareView, t: Translator): string => v.status === "CANCELLED" ? t("chat.statusCancelled") : t("chat.statusNoFinal");
 
-/** What the server says of a refused request; null when its body names no reason that has a sentence here. */
+/** What the server says of a refused request; null when its body names no reason that has a sentence here, nor says that
+ * earlier work may have cost money. */
 export function saidReason(body: unknown, text: string, t: Translator): Said | null {
   const { errorReason, code, details } = (body ?? {}) as { errorReason?: unknown; code?: unknown; details?: { scope?: unknown } };
   // The chat refuses some calls with a SPEND_ code alone, also on an older server.
   const reason = readReason(errorReason) ?? (typeof code === "string" && code.startsWith("SPEND_") ? { code, params: { scope: details?.scope } } : null);
-  return reason && sentence(reason, t) ? saidText(text, reason, t) : null;
+  return reason && (reason.params.mayHaveCost || sentence(reason, t)) ? saidText(text, reason, t) : null;
 }
 
 /** An error that already speaks the person's language. */
