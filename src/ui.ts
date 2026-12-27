@@ -3336,8 +3336,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             if (!ownsRun()) return;
             removeThinking(thinking);
             showAnswerMotion(res.content);
-                renderPlainAnswer(scroll, res.content, t, res.cut);
-                renderStatusCard(scroll, t, res.model ?? "", seeDetails);
+            renderPlainAnswer(scroll, res.content, t);
+            renderStatusCard(scroll, t, res.model ?? "", seeDetails);
             renderSourceInspector(inspectorBody, t("chat.localSource"), res.model, t);
             recordRun("assistant", res.content);
             await deps.gov.settle("local.dispatch", "success", localDetail);
@@ -3402,7 +3402,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
                   : await directChat(provider, apiKey, model, wire, { signal: controller.signal });
                 if (!ownsRun()) return;
                 removeThinking(thinking);
-                showAnswerMotion(res.content, res.cut);
+                showAnswerMotion(res.content);
                 renderPlainAnswer(scroll, res.content, t, res.cut);
                 renderStatusCard(scroll, t, res.model ?? "", seeDetails);
                 renderSourceInspector(inspectorBody, t("chat.directSource", { provider }), res.model, t);
