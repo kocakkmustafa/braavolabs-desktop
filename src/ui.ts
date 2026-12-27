@@ -214,7 +214,7 @@ import { isSetupDone, isSetupEnabled } from "./setup";
 import { starterSource } from "./starter-demo";
 import { mountSetup, pairingSteps } from "./setup-view";
 import { buildAbout, mountUpdate } from "./update-view";
-import { actionWords, reasonWords } from "./action-words";
+import { actionWords, idBeside, reasonWords } from "./action-words";
 import { renderIntro, renderStrip, stripView, summaryLine, vcIcon, type VcAction } from "./voice-chat-view";
 import { createBrowserPane } from "./browser-pane";
 import { openSitePermissionsPane } from "./site-permissions-pane";
@@ -4044,7 +4044,10 @@ function showApprovalModal(
 
     const detailBox = el("div", "approve-detail");
     const actionRow = el("div", "approve-kv");
-    actionRow.append(el("span", "approve-k", t("gov.approveAction")), el("span", "approve-v", kind ? actionWords(t, kind, detail) : detail.summary ?? ""));
+    const action = el("span", "approve-v", kind ? actionWords(t, kind, detail) : detail.summary ?? "");
+    const appId = kind ? idBeside(kind, detail) : null;
+    if (appId) action.append(ltr(el("small", "approve-id mono", appId)));
+    actionRow.append(el("span", "approve-k", t("gov.approveAction")), action);
     const reasonRow = el("div", "approve-kv");
     reasonRow.append(el("span", "approve-k", t("gov.approveReason")), el("span", "approve-v", kind ? reasonWords(t, reason) : reason));
     detailBox.append(actionRow, reasonRow);

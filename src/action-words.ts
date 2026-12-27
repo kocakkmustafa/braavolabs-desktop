@@ -4,7 +4,7 @@
 import type { ActionDetail } from "./governance";
 import type { Translator } from "./i18n";
 import { isSpawnVendor, VENDOR_SPECS } from "./spawn";
-import { scrollWays } from "./visible-text";
+import { scrollWays, visible } from "./visible-text";
 
 /** The reasons of `classifyAction` (governance.ts) and `classify` (src-tauri/src/lib.rs) a person can read. A test keeps them complete. */
 const REASONS: Readonly<Record<string, string>> = {
@@ -28,7 +28,7 @@ export const reasonWords = (t: Translator, reason: string): string => (Object.ha
  */
 function appOf(detail: ActionDetail): string {
   const id = detail.app ?? "";
-  if (!detail.interactKind) return id;
+  if (!detail.interactKind) return detail.appName || id;
   const { value = "", x, y } = detail;
   const what = { type: `type ${value.length} chars`, key: `press ${value}`, scroll: `scroll ${value}` }[detail.interactKind] ?? `${detail.interactKind.replace("_", " ")} at ${x},${y}`;
   const from = detail.externalSource ? (detail.summary ?? "").replace(/^\[external [^\]]*\] /, "") : detail.summary ?? "";
@@ -36,8 +36,15 @@ function appOf(detail: ActionDetail): string {
   return said.startsWith(`${what} in `) ? said.slice(what.length + 4) || id : id;
 }
 
+/** The app says its name itself: a sign nobody could see gets a mark, and the name stays on one line. */
+const named = (detail: ActionDetail): string => visible(appOf(detail), true).map(p => p.text).join("");
+
+/** The bundle id, to stand small beside words that call the app by its name. */
+export const idBeside = (kind: string, detail: ActionDetail): string | null =>
+  (kind === "computer.read" || kind === "computer.interact") && detail.app && named(detail) !== detail.app ? detail.app : null;
+
 function computer(t: Translator, kind: string, detail: ActionDetail): string | null {
-  const app = appOf(detail);
+  const app = named(detail);
   if (kind === "computer.read") return t("gov.act.screen", { app });
   const at = `(${detail.x}, ${detail.y})`;
   switch (detail.interactKind) {

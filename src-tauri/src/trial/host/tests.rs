@@ -20,7 +20,7 @@ pub(crate) fn place() -> Place {
 
 impl Place {
     pub fn how(&self, network: bool, limit: Duration) -> Launch {
-        Launch { home: self.home.clone(), base: self.base.clone(), network, limit }
+        Launch { home: self.home.clone(), base: self.base.clone(), network, limit, pulse: answering() }
     }
     /// What the app wrote into its own home, once it wrote `word` there.
     pub fn wrote(&self, word: &str) -> String {
@@ -35,6 +35,13 @@ impl Place {
     pub fn runs(&self) -> Vec<PathBuf> {
         std::fs::read_dir(&self.base).unwrap().flatten().map(|e| e.path()).collect()
     }
+}
+
+/// A main thread that answers at once.
+fn answering() -> Pulse {
+    let answered = Arc::new(AtomicBool::new(true));
+    let own = answered.clone();
+    Pulse::new(move || own.store(true, SeqCst), answered)
 }
 
 /// bash without any other program: the app may start none.
@@ -343,6 +350,78 @@ fn it_ends_with_the_time_and_with_the_session() {
     live.store(false, SeqCst);
     assert_eq!(run.ends(), End::SessionOver);
     assert!(p.runs().is_empty());
+}
+
+/// Only for a trial this test started and that still runs.
+fn signal(run: &Started, signal: i32) {
+    // SAFETY: our own child, which nobody collected yet.
+    assert_eq!(unsafe { libc::kill(run.pid, signal) }, 0);
+}
+
+#[test]
+fn a_paused_app_has_not_closed_and_can_be_stopped() {
+    let p = place();
+    let run = start(&p, "", false, MINUTE, || true);
+    p.wrote("done");
+    signal(&run, libc::SIGSTOP);
+    assert!(run.over.recv_timeout(Duration::from_secs(1)).is_err(), "paused is not closed");
+    signal(&run, libc::SIGCONT);
+    assert!(run.over.recv_timeout(Duration::from_millis(500)).is_err(), "it goes on");
+    signal(&run, libc::SIGSTOP);
+    let began = Instant::now();
+    run.stopped();
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert!(p.runs().is_empty());
+}
+
+/// An app that uses a whole processor and ignores every signal a program can ignore. No child of it can
+/// leave the group and stay behind: it may start none, and it cannot leave the group itself either.
+#[test]
+fn an_app_that_spins_and_ignores_every_polite_signal_is_gone_within_five_seconds() {
+    let p = place();
+    // 147 is setsid.
+    let run = start(&p, r#"exec /usr/bin/perl -e '
+        $| = 1;
+        for (keys %SIG) { $SIG{$_} = "IGNORE" unless /KILL|STOP/ }
+        for (qw(TERM INT HUP QUIT)) { kill $_, $$ }
+        my $child = fork();
+        if (defined $child && $child == 0) { syscall(147); while (1) {} }
+        print defined $child ? "child\n" : "alone\n";
+        print "left\n" if syscall(147) > 0;
+        print "done\n";
+        while (1) {}'"#, false, MINUTE, || true);
+    let text = p.wrote("done");
+    assert!(text.contains("alone") && !text.contains("child") && !text.contains("left"), "{text}");
+    let began = Instant::now();
+    run.stopped();
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+/// The stop of a person goes through the main thread. While that hangs, nobody could press anything.
+#[test]
+fn it_ends_by_itself_when_the_main_thread_of_braavolabs_hangs() {
+    let p = place();
+    let app = check_app(&make_app(&p.home.join(FOLDER), "Demo", "com.acme.demo", ""), &p.home).unwrap();
+    let (tx, over) = mpsc::channel();
+    let how = Launch { pulse: Pulse::new(|| (), Arc::default()), ..p.how(false, MINUTE) };
+    let began = Instant::now();
+    launch(&app, how, Arc::default(), || true, |_| (), move |end| { let _ = tx.send(end); }).unwrap();
+    assert_eq!(over.recv_timeout(Duration::from_secs(10)), Ok(End::Frozen));
+    assert!(began.elapsed() >= Duration::from_secs(2) && p.runs().is_empty());
+}
+
+/// Every text field asks the password helper for suggestions. The app is told not to ask, and the helper stays denied.
+#[test]
+fn it_is_told_not_to_ask_for_passwords_and_could_not_get_them() {
+    let p = place();
+    let run = start(&p, "echo \"told=$*\"", true, MINUTE, || true);
+    let text = p.wrote("done");
+    run.stopped();
+    assert!(text.contains("told=-NSAutoFillHeuristicsEnabled NO\n"), "{text}");
+    for network in [false, true] {
+        let rules = profile(Path::new("/Users/dev/Developer/Demo.app"), Path::new("/Users/dev"), &[PathBuf::from("/private/x")], network);
+        assert!(rules.contains("(deny mach-lookup (xpc-service-name-regex #\"\"))") && !rules.contains("(allow mach-lookup"), "{rules}");
+    }
 }
 
 #[test]

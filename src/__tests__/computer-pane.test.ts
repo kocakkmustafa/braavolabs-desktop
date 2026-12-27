@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MENU_OPEN, NOT_BEHIND, UNSEEN } from "../computer";
+import { COVERED, MENU_OPEN, NOT_BEHIND, UNSEEN } from "../computer";
 import { createComputerPane, type ComputerStatus } from "../computer-pane";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
@@ -802,6 +802,7 @@ describe("supervised preview step", () => {
     [undefined, "Click sent"],
     [NOT_BEHIND, "This step cannot be done in the background."],
     [MENU_OPEN, "A menu is open in Notes. Nothing was done on this Mac."],
+    [COVERED, "Another window lies over that point in Notes, for example a notification. Nothing was done on this Mac."],
     [UNSEEN, "It is not known whether the step happened."],
     ["com.example.notes took focus during a background action; background control stopped for this session", "It is not known whether the step happened."],
   ])("a click on the picture in the background asks once and tells how it ended: %s", async (error, text) => {

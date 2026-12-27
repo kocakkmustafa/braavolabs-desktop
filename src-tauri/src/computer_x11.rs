@@ -19,7 +19,7 @@ use super::{authorize_point, pick_window, ScreenRect, WindowInfo};
 use crate::computer_atspi as tree;
 use crate::computer_board::{agreed, Board, Kind, Press, Row, ALT, CONTROL, SHIFT};
 use crate::computer_platform::{current_os, Os};
-use crate::computer_review::{Element, NO_KEY};
+use crate::computer_review::{Element, COVERED, NO_KEY};
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::{composite, randr, res, screensaver, xinput, xkb, xproto::*, xtest};
@@ -30,7 +30,6 @@ const HELD: &str = "a key or a mouse button is held down; nothing was sent";
 const CAPS: &str = "Caps Lock is on; nothing was sent";
 const BUSY: &str = "the screen is locked, or another program holds the keyboard or the mouse";
 const REFUSED: &str = "the X server did not take the input";
-const COVERED: &str = "another window covers that point; the action was cancelled";
 
 const PRESS: u8 = 2;
 const RELEASE: u8 = 3;

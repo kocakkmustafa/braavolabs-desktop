@@ -15,6 +15,8 @@ use tauri::{AppHandle, State, WebviewWindow};
 #[cfg(target_os = "macos")]
 pub mod host;
 #[cfg(target_os = "macos")]
+mod pulse;
+#[cfg(target_os = "macos")]
 mod run;
 #[cfg(target_os = "macos")]
 pub use run::TrialState;
@@ -46,7 +48,7 @@ pub struct TrialView {
     /// The user's setting for the next trial. Off until they turn it on.
     pub network: bool,
     pub run: Option<RunView>,
-    /// Why the last run of this app start ended: stopped, time, session or closed.
+    /// Why the last run of this app start ended: stopped, time, session, closed or frozen.
     pub ended: Option<&'static str>,
 }
 

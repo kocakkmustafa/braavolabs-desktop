@@ -1,11 +1,12 @@
 //! BIL-04: the one trial that may run, its setting, and the way from the user's yes to the launch.
 
 use super::host::{self, End, Launch, TrialApp};
+use super::pulse::Pulse;
 use super::{RunView, TrialView};
 use crate::{computer, computer_dispatch, native_presentation, ComputerState, Governance};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
@@ -237,8 +238,15 @@ fn session_of(state: &ComputerState, control_id: &str) -> Option<String> {
     slot.session.as_ref().filter(|s| !s.manual && s.control_id == control_id && s.exhausted().is_none()).map(|s| s.id.clone())
 }
 
+/// Never waits: whoever holds the state at this moment may itself hang, and the watch over the trial goes
+/// on. The next look decides then.
 fn runs(state: &ComputerState, session: &str) -> bool {
-    state.0.lock().is_ok_and(|slot| slot.session.as_ref().is_some_and(|s| s.id == session && s.exhausted().is_none()))
+    let slot = match state.0.try_lock() {
+        Ok(slot) => slot,
+        Err(TryLockError::WouldBlock) => return true,
+        Err(TryLockError::Poisoned(_)) => return false,
+    };
+    slot.session.as_ref().is_some_and(|s| s.id == session && s.exhausted().is_none())
 }
 
 /// One launch, right after the user's yes: a permit for exactly this bundle and network setting, in
@@ -299,7 +307,7 @@ pub async fn start(app: &AppHandle, window: &WebviewWindow, control_id: &str, as
             if over() { return Err("nobody waits for this app any more".to_string()); }
             permit(&computer, &control, &target, network, Instant::now())?;
             remember(&dir, target.bundle_id())?;
-            let how = Launch { home, base: dir.join("app-trials"), network, limit: TRIAL_MAX };
+            let how = Launch { home, base: dir.join("app-trials"), network, limit: TRIAL_MAX, pulse: Pulse::of_main_thread() };
             trial.launch(&target, how, move || runs(&computer, &session) && !over(), move |end| audit(&logger, "ended", &format!("{id} · {}", end.word()), computer_dispatch::wall_ms()))
         })();
         match &started {

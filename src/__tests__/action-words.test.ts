@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { actionWords, reasonWords } from "../action-words";
+import { actionWords, idBeside, reasonWords } from "../action-words";
 import { browserActionToGate } from "../browser";
 import { computerActionToGate } from "../computer";
 import { LOCALES, makeT } from "../i18n";
@@ -31,7 +31,7 @@ describe("what a question for approval says", () => {
   it("names the app, the point, the keys and the way", () => {
     const t = makeT("tr");
     const said = (i: number) => actionWords(t, steps[i].kind, steps[i].detail);
-    expect(said(0)).toBe("com.example.notes penceresinin görüntüsünü alma.");
+    expect(said(0)).toBe("Notes in the background penceresinin görüntüsünü alma.");
     expect(said(1)).toBe("Notes in the background uygulamasında tek tıklama. (3, 4)");
     expect(said(4)).toContain("Karakter sayısı: 13.");
     expect(said(5)).toContain("cmd+s");
@@ -40,6 +40,26 @@ describe("what a question for approval says", () => {
     expect(actionWords(t, behind.kind, behind.detail)).toBe(`${said(1)} ${t("computer.work.reviewBehind")}`);
     const outside = { ...behind.detail, externalSource: { kind: "sdk" as const, label: "Helper" }, summary: `[external sdk:Helper] ${behind.detail.summary}` };
     expect(actionWords(t, behind.kind, outside)).toBe(`${t("gov.act.outside", { name: "sdk / Helper" })} ${said(1)} ${t("computer.work.reviewBehind")}`);
+  });
+  it("names the app also when only a picture is asked for, with its id beside it and no hidden sign", () => {
+    const t = makeT("tr");
+    const read = (name?: string) => computerActionToGate({ op: "screenshot" }, { bundleId: "com.example.notes", ...(name === undefined ? {} : { name }) }, "0123456789").detail;
+    expect(idBeside("computer.read", read("Notes"))).toBe("com.example.notes");
+    expect(read("Notes").summary, "what is signed and logged stays as it is").toBe("read the screen (session 01234567)");
+    for (const none of [undefined, ""]) {
+      expect(actionWords(t, "computer.read", read(none))).toBe("com.example.notes penceresinin görüntüsünü alma.");
+      expect(idBeside("computer.read", read(none))).toBeNull();
+    }
+    expect(actionWords(t, "computer.read", read("No‮tes\nx"))).toBe("No[U+202E]tes↵x penceresinin görüntüsünü alma.");
+    const click = computerActionToGate({ op: "click", x: 3, y: 4 }, { bundleId: "com.example.notes", name: "No‮tes" }, "0123456789").detail;
+    expect(actionWords(t, "computer.interact", click)).toContain("No[U+202E]tes uygulamasında");
+    expect(idBeside("computer.interact", click)).toBe("com.example.notes");
+    expect(idBeside("browser.read", {})).toBeNull();
+  });
+  it("speaks to the person politely in Turkish", () => {
+    const t = makeT("tr");
+    for (const key of ["gov.approveBody", "gov.policyHint", "gov.decisionApproval", "gov.rejectedByUser", "gov.remaining", "companion.waitingHere", "gov.kindDirectDispatch", "advice.note"])
+      expect(t(key), key).not.toMatch(/(^|\s)(sen|sana|senin)(\s|$|,)|reddettin\.|Onayın |onaylaman |anahtarınla /i);
   });
   it("shows what it does not know as it came", () => {
     const t = makeT("tr");
