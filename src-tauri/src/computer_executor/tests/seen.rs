@@ -53,9 +53,13 @@ fn a_picture_is_signed_sent_once_and_kept_only_then() {
 fn every_other_end_sends_a_word_and_no_picture() {
     run(|| async {
         for (sight, word) in [(Sight::Declined, "declined"), (Sight::NotShown, "not_shown"), (Sight::NoPicture(crate::computer_look::Why::Password), "no_picture")] {
+            // The page of this computer hears why there is none, the server only that there is none.
+            let told = if word == "no_picture" { "no_picture_password" } else { word };
             let d = Desk::looking(sight);
-            assert_eq!(d.see(PICTURE, false).await, Ok(word));
+            assert_eq!(d.see(PICTURE, false).await, Ok(told));
             let sent = d.sent();
+            assert_eq!(sent[0]["outcome"], word);
+            assert!(!sent[0].to_string().contains("password"));
             assert_eq!((sent.len(), &sent[0]["width"], &sent[0]["pngSha256"], sent[0].get("pngBase64")), (1, &json!(0), &json!(""), None));
             assert!(lock(&d.server.book).kept.is_empty());
         }

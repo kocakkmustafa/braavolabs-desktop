@@ -1,5 +1,7 @@
 //! With a real window of macOS, and by hand, because it needs a screen and `swiftc`:
-//! `cargo test --lib -- --ignored --test-threads=1 --nocapture a_real_window`
+//! `cargo test --lib -- --ignored --nocapture a_real_window`
+//! AppKit wants the first thread of a process, and a test never runs there. So the test starts its own
+//! program once more, and that one shows the window before anything else of it begins.
 //! The window belongs to the test itself, so no permission of macOS is asked or used. What another
 //! process answers through its permission is not shown here.
 
@@ -61,9 +63,40 @@ impl Window {
     }
 }
 
+const ASKED: &str = "BRAAVO_TEST_LOOK_LIVE";
+
+#[used]
+#[link_section = "__DATA,__mod_init_func"]
+static FIRST: extern "C" fn() = {
+    extern "C" fn first() {
+        if std::env::var_os(ASKED).is_some() {
+            let good = std::panic::catch_unwind(whole).is_ok();
+            std::process::exit(if good { 0 } else { 1 });
+        }
+    }
+    first
+};
+
 #[test]
 #[ignore = "needs a screen and swiftc"]
 fn a_real_window_gives_a_picture_with_its_secrets_black() {
+    let mut own = std::process::Command::new(std::env::current_exe().unwrap()).env(ASKED, "1").spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    let said = loop {
+        if let Some(said) = own.try_wait().unwrap() {
+            break said;
+        }
+        if Instant::now() > end {
+            own.kill().unwrap();
+            own.wait().unwrap();
+            panic!("it did not end");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(said.success(), "{said}");
+}
+
+fn whole() {
     let w = Window::open();
     let look = w.seen(None);
     println!("{look:?}");
@@ -80,14 +113,21 @@ fn a_real_window_gives_a_picture_with_its_secrets_black() {
     println!("{two:?}");
     assert_eq!(two, Err(Why::Unread("two windows at one place".into())));
     w.act(8);
-    assert!(w.seen(None).is_ok());
+    w.run(1000); // a window that closes fades out
+    let again = w.seen(None);
+    println!("{again:?}");
+    assert!(again.is_ok());
 
     // The click after a yes, with real pictures of the same window.
     let id = w.number();
     let pixels = || computer::host::pixels(id);
     w.act(11);
-    let with = pixels().unwrap();
-    let preview = Preview { app: "a".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(&with), title: String::new(), picture: None, place: None };
+    let approved = || {
+        let with = pixels().unwrap();
+        let preview = Preview { app: "a".into(), size: (1.0, 1.0), captured: Instant::now(), digest: Preview::fingerprint(&with), title: String::new(), picture: None, place: None };
+        (preview, with)
+    };
+    let (preview, with) = approved();
     w.act(12);
     assert_ne!(pixels().unwrap(), with, "the caret is gone");
     let wait = Duration::from_millis(1500);
@@ -103,12 +143,15 @@ fn a_real_window_gives_a_picture_with_its_secrets_black() {
     println!("the caret came back after {} looks", turns.get());
     // The same caret beside a real change: the approved picture never comes again.
     for (name, change, back) in [("another digit", 1, 2), ("another letter", 3, 4), ("a button two points further", 5, 6)] {
+        // Each time a picture of its own, with the caret, that passes as long as nothing changes.
+        w.act(11);
+        let (preview, _) = approved();
+        preview.verify_again(wait, pixels, blink).expect("nothing changed");
         w.act(change);
         let end = preview.verify_again(wait, pixels, blink);
         println!("{name}: {end:?}");
         assert!(end.is_err(), "{name}");
         w.act(back);
-        preview.verify_again(wait, pixels, blink).expect("back as it was");
     }
     // A new window of the same size and title over it is another window with another picture.
     w.act(7);
