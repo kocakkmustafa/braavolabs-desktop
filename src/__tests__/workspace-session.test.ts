@@ -1302,11 +1302,9 @@ describe("a Stop after an earlier model had answered", () => {
     expect(kept.map(e => e.role)).toEqual(["user", "error", "error"]);
     expect(kept[1].text).toBe("refusal.stoppedAnswer (A · small)\nrefusal.stoppedAnswerNote\n\nEarly");
   });
-  it("without an answer: no button either where work may have been paid, and the button as before where the server says nothing of it", async () => {
-    const paid = await ask(stop);
-    expect(paid.renderStoppedAnswer).not.toHaveBeenCalled();
-    expect(paid.retries).toEqual([undefined]);
-    for (const body of [{ error: "x", code: "SCOPE_STOPPED" }, { ...stop, errorReason: { code: "SCOPE_STOPPED", params: {} } }])
-      expect((await ask(body)).retries).toEqual([expect.any(Function)]);
+  it("an older server sends none: the reason alone, with its button as before", async () => {
+    const f = await ask(stop);
+    expect(f.renderStoppedAnswer).not.toHaveBeenCalled();
+    expect(f.retries).toEqual([expect.any(Function)]);
   });
 });

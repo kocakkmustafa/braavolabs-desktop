@@ -79,7 +79,7 @@ const SCOPED = new Set(["MONTH_LIMIT_REACHED", "SPEND_STOPPED"]);
 const SCOPES = new Set<unknown>(["tenant", "company", "project", "agent", "run", "job"]);
 
 /** Sentences that say of themselves that money may have been spent. */
-const SAYS_COST = new Set(["budgetInvalid", "companyPaid", "budgetUsed", "jobLimit", "unreadable", "afterWork", "afterAction", "stoppedAfterWork", "outcomeUnknown", "costShare", "loopLimit", "limitLost"]);
+const SAYS_COST = new Set(["budgetUsed", "jobLimit", "unreadable", "afterWork", "afterAction", "stoppedAfterWork", "outcomeUnknown", "costShare", "loopLimit", "limitLost"]);
 /** Japanese and Chinese put no space between two sentences. */
 const join = (first: string, then: string): string => `${first}${first.endsWith("。") ? "" : " "}${then}`;
 
@@ -106,12 +106,10 @@ function sentence(reason: ErrorReason, t: Translator): string | null {
     values[field] = known.money?.includes(field)
       ? formatNumber(value, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value);
   }
-  // The warning stands before the invitation to try again.
-  const key = known.key === "company" && reason.params.mayHaveCost ? "companyPaid" : known.key;
-  const said = t(`refusal.${key}`, values), { scope } = reason.params;
+  const said = t(`refusal.${known.key}`, values), { scope } = reason.params;
   const whole = SCOPED.has(reason.code) && SCOPES.has(scope) ? join(said, t(`refusal.of.${scope}`)) : said;
   // Something was sent or paid before this refusal.
-  return reason.params.mayHaveCost && !SAYS_COST.has(key) ? join(whole, t("refusal.paidBefore")) : whole;
+  return reason.params.mayHaveCost && !SAYS_COST.has(known.key) ? join(whole, t("refusal.paidBefore")) : whole;
 }
 
 /** A text of the server and what it sent beside it. Without a text and without a known code nothing is guessed. */
@@ -149,10 +147,6 @@ export function saidReason(body: unknown, text: string, t: Translator): Said | n
   const reason = readReason(errorReason) ?? (typeof code === "string" && code.startsWith("SPEND_") ? { code, params: { scope: details?.scope } } : null);
   return reason && (reason.params.mayHaveCost || sentence(reason, t)) ? saidText(text, reason, t) : null;
 }
-
-/** The server says that work before this refusal may have been paid. */
-export const mayHaveCost = (e: unknown): boolean =>
-  e instanceof ApiError && !!readReason((e.body as { errorReason?: unknown } | undefined)?.errorReason)?.params.mayHaveCost;
 
 /** What an earlier model had answered before a Stop ended the question; null when the server sent none. */
 export interface StoppedAnswer { text: string; by: string }
