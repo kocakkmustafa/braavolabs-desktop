@@ -10,8 +10,8 @@ import type { Governance } from "./governance";
 import type { ChangeView } from "./changes";
 import { ltr } from "./bidi";
 import {
-  byteSort, draftProblems, errorCode, publishSummary, runPublish, suggestBranch,
-  type PublishDraft, type PublishErrorCode, type PublishFailure, type PublishInfo, type PublishStep,
+  draftProblems, errorCode, keyStatus, publishSummary, readReview, removeKey, reviewCounts, runPublish, suggestBranch,
+  type PublishDraft, type PublishErrorCode, type PublishFailure, type PublishInfo, type PublishReview, type PublishStep,
 } from "./publish";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
@@ -29,7 +29,7 @@ export interface PublishUiDeps {
   contain: (card: HTMLElement, dismiss: () => void) => () => void;
   copy?: (text: string) => Promise<void>;
 }
-export interface PublishUi { button: HTMLButtonElement; note: HTMLElement; panel: HTMLElement; sync(): void }
+export interface PublishUi { button: HTMLButtonElement; note: HTMLElement; panel: HTMLElement; key: HTMLElement; sync(): void }
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag);
@@ -70,6 +70,8 @@ function errorKey(code: PublishErrorCode): string {
     case "tooMany": return "publish.err.tooMany";
     case "unsafeConfig": return "publish.err.unsafeConfig";
     case "changesChanged": return "publish.err.changesChanged";
+    case "denied": return "publish.err.denied";
+    case "notSignedIn": return "publish.err.notSignedIn";
     case "cancelled": return "publish.err.cancelled";
     case "keychainUnavailable": return "publish.err.keychain";
     case "invalidBranch": case "invalidText": case "secretFile": return "publish.err.invalid";
@@ -86,10 +88,19 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   const note = make("div", "changes-empty pb-none", t("publish.none"));
   const panel = make("div", "pb-panel");
   panel.hidden = true;
+  // Always within reach, also with no changes and no repository: whoever connected a key can take it away again.
+  const key = make("div", "pb-key");
+  const keyRemove = btn("set-btn", t("publish.keyRemove"), () => removeDialog());
+  keyRemove.hidden = true;
+  const keySaid = make("span", "pb-copied"); keySaid.setAttribute("role", "status");
+  key.append(keyRemove, keySaid);
 
   let draft: PublishDraft = { branch: "", title: "", body: "", draft: false };
   let info: PublishInfo = { branch: null, repo: null, base: "main" };
-  let files: string[] = [];
+  let review: PublishReview | undefined;
+  let sha: string | undefined;
+  let keyAsk = 0;
+  let opening = false;
   let branchTouched = false;
   let running = false;
 
@@ -101,6 +112,15 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     button.disabled = n === 0 || running;
     note.hidden = n !== 0;
     button.hidden = n === 0 && false;
+    keyRemove.disabled = running;
+    void syncKey();
+  }
+
+  /** Offers "remove" only when the host says that this account has a key here. A late answer never overwrites a newer one. */
+  async function syncKey() {
+    const mine = ++keyAsk;
+    const st = await keyStatus(deps.invoke);
+    if (mine === keyAsk) keyRemove.hidden = st?.connected !== true;
   }
 
   function header(title: string, back: boolean): HTMLElement {
@@ -111,18 +131,26 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   }
 
   async function open() {
+    if (opening || running) return;
+    opening = true;
+    try { await prepare(); } finally { opening = false; }
+  }
+
+  async function prepare() {
     const cwd = deps.cwd();
     const views = deps.views();
     if (!cwd || views.length === 0) return;
     try { info = (await deps.invoke("git_publish_info", { cwd })) as PublishInfo; } catch { info = { branch: null, repo: null, base: "main" }; }
     const sum = publishSummary(views);
-    files = byteSort(views.map(v => v.path));
     if (!info?.repo) return showError("notGithub", "commit", false);
     if (sum.secrets.length) return showSecrets(sum.secrets);
     const names = views.slice(0, 3).map(v => v.file).join(", ");
     draft = { branch: suggestBranch(names), title: names, body: "", draft: false };
     branchTouched = false;
-    showPrepare(views);
+    sha = undefined;
+    // From here on everything shown and approved is this one state, read by the host.
+    try { review = await readReview(deps.invoke, cwd); } catch (e) { review = undefined; return showError(errorCode(e), "commit", false); }
+    showPrepare(review);
   }
 
   function showSecrets(names: string[]) {
@@ -143,8 +171,8 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     return { wrap, err, head };
   }
 
-  function showPrepare(views: ChangeView[], problems: string[] = []) {
-    const sum = publishSummary(views);
+  function showPrepare(of: PublishReview, problems: string[] = []) {
+    const sum = reviewCounts(of);
     const summary = make("div", "pb-summary");
     const counts = make("div", "pb-line mono");
     counts.append(make("span", undefined, t("publish.filesChanged", { n: sum.files })), document.createTextNode("  "), make("span", "diff-add", `+${sum.added}`), document.createTextNode(" "), make("span", "diff-del", `−${sum.removed}`));
@@ -214,7 +242,8 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     row(t("publish.repo"), info.repo ?? "", true);
     row(t("publish.branchRow"), `${draft.branch.trim()} → ${info.base}`, true);
     row(t("publish.prTitle"), draft.title.trim());
-    row(t("publish.filesRow"), t("publish.filesChanged", { n: files.length }));
+    const sum = reviewCounts(review!);
+    row(t("publish.filesRow"), `${t("publish.filesChanged", { n: sum.files })} · +${sum.added} −${sum.removed}`);
     const warn = make("div", "pb-info");
     warn.append(make("span", "pb-glyph", "▲"), make("span", undefined, t("publish.warn")));
     const btns = make("div", "approve-btns");
@@ -245,10 +274,12 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
       try {
         await deps.invoke("github_pat_set", { pat: value });
         end();
+        keySaid.textContent = "";
+        void syncKey();
         then();
       } catch (e) {
         const c = errorCode(e);
-        err.textContent = c === "keychainUnavailable" ? t("publish.err.keychain") : t("publish.keyBad");
+        err.textContent = c === "keychainUnavailable" ? t("publish.err.keychain") : c === "notSignedIn" ? t("publish.err.notSignedIn") : t("publish.keyBad");
       }
     });
     const btns = make("div", "approve-btns");
@@ -256,6 +287,26 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     card.append(make("h3", "approve-title", t("publish.connectTitle")), status("ask", t("publish.pending")), make("div", "approve-body", t("publish.connectText")), lab, input, err, noteEl, btns);
     end = overlay(card, () => {});
     input.focus();
+  }
+
+  function removeDialog() {
+    const card = make("div", "approve-card pb-modal");
+    keySaid.textContent = "";
+    let end = () => {};
+    const cancel = btn("approve-reject", t("publish.cancel"), () => end());
+    const yes = btn("approve-approve", t("publish.keyRemove"), async () => {
+      yes.disabled = true;
+      let said: string;
+      try { await removeKey(deps.invoke); said = t("publish.keyRemoved"); } catch { said = t("publish.keyRemoveFailed"); }
+      end();
+      await syncKey();
+      keySaid.textContent = said;
+    });
+    const btns = make("div", "approve-btns");
+    btns.append(cancel, yes);
+    card.append(make("h3", "approve-title", t("publish.keyRemoveTitle")), make("div", "approve-body", t("publish.keyRemoveText")), btns);
+    end = overlay(card, () => {});
+    cancel.focus();
   }
 
   const STEPS: PublishStep[] = ["commit", "push", "pr"];
@@ -282,8 +333,9 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const res = await runPublish({
       invoke: deps.invoke, gov: deps.gov,
       onStep: (s, st) => { state[s] = st; showProgress(state); },
-    }, { cwd: deps.cwd(), info, draft, files, from });
+    }, { cwd: deps.cwd(), info, draft, review, from, sha: from === "commit" ? undefined : sha });
     running = false;
+    sha = res.sha;
     sync();
     if (res.ok) return showDone(res.number, res.url);
     showError(res.code, res.step, true, res);
@@ -316,13 +368,14 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const actions = make("div", "pb-actions");
     actions.append(btn("set-btn", t("publish.close"), () => { close(); refreshList(); }));
     if (KEY_CODES.has(code) && (fail?.step ?? step) === "pr") actions.append(btn("set-btn", t("publish.keyUpdate"), () => connectDialog(() => void start(fail?.step ?? step))));
-    if (retry && step === "commit" && code !== "cancelled" && code !== "identity") actions.append(btn("set-btn", t("publish.changeBranch"), () => showPrepare(deps.views())));
+    if (retry && step === "commit" && code !== "cancelled" && code !== "identity" && code !== "denied") actions.append(btn("set-btn", t("publish.changeBranch"), () => showPrepare(review!)));
     // A changed file list needs a fresh look at the changes, not a blind retry of the same list.
-    if (retry) actions.append(btn("set-btn primary", t("publish.retry"), () => void (code === "changesChanged" ? open() : start(fail?.step ?? step))));
+    // A rule says the same again, so no second try is offered.
+    if (retry && code !== "denied") actions.append(btn("set-btn primary", t("publish.retry"), () => void (code === "changesChanged" ? open() : start(fail?.step ?? step))));
     show(header(t("publish.title"), false), card, actions);
   }
 
   function refreshList() { /* the host list re-reads on its own refresh button; nothing to do here */ }
 
-  return { button, note, panel, sync };
+  return { button, note, panel, key, sync };
 }

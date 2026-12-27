@@ -64,6 +64,10 @@ pub fn message<'a>(locale: &str, key: &'a str) -> &'a str {
         "field_unnamed" => Some(["The app gives this field no name.", "Uygulama bu alana bir ad vermiyor.", "La app no da nombre a este campo.", "O app não dá nome a este campo.", "Die App gibt diesem Feld keinen Namen.", "L’app ne donne pas de nom à ce champ.", "アプリはこの入力欄の名前を示していません。", "لا يعطي التطبيق اسمًا لهذا الحقل.", "L’app non dà un nome a questo campo.", "앱이 이 입력란의 이름을 알려 주지 않습니다.", "Aplikasi tidak memberi nama kolom ini.", "Aplikacja nie podaje nazwy tego pola.", "ऐप इस फ़ील्ड का नाम नहीं बताता।", "应用没有给出此输入框的名称。"]),
         "Window" => Some(["Window", "Pencere", "Ventana", "Janela", "Fenster", "Fenêtre", "ウインドウ", "النافذة", "Finestra", "창", "Jendela", "Okno", "विंडो", "窗口"]),
         "Field" => Some(["Field", "Alan", "Campo", "Campo", "Feld", "Champ", "入力欄", "الحقل", "Campo", "입력란", "Kolom", "Pole", "फ़ील्ड", "输入框"]),
+        "New / changed / deleted files" => Some(["New / changed / deleted files", "Yeni / değişen / silinen dosyalar", "Archivos nuevos / modificados / eliminados", "Arquivos novos / alterados / excluídos", "Neue / geänderte / gelöschte Dateien", "Fichiers nouveaux / modifiés / supprimés", "新規 / 変更 / 削除されたファイル", "الملفات الجديدة / المعدّلة / المحذوفة", "File nuovi / modificati / eliminati", "새 파일 / 변경된 파일 / 삭제된 파일", "File baru / diubah / dihapus", "Pliki nowe / zmienione / usunięte", "नई / बदली / हटाई गई फ़ाइलें", "新增 / 更改 / 删除的文件"]),
+        "Added / removed lines" => Some(["Added / removed lines", "Eklenen / silinen satırlar", "Líneas agregadas / eliminadas", "Linhas adicionadas / removidas", "Hinzugefügte / entfernte Zeilen", "Lignes ajoutées / supprimées", "追加 / 削除された行", "الأسطر المضافة / المحذوفة", "Righe aggiunte / rimosse", "추가된 줄 / 삭제된 줄", "Baris ditambahkan / dihapus", "Wiersze dodane / usunięte", "जोड़ी / हटाई गई पंक्तियाँ", "新增 / 删除的行"]),
+        "Content code" => Some(["Content code", "İçerik kodu", "Código del contenido", "Código do conteúdo", "Inhaltscode", "Code du contenu", "内容コード", "رمز المحتوى", "Codice del contenuto", "내용 코드", "Kode isi", "Kod zawartości", "सामग्री कोड", "内容代码"]),
+        "Commit" => Some(["Commit", "Kayıt (commit)", "Confirmación (commit)", "Registro (commit)", "Commit-Kennung", "Validation (commit)", "コミット", "الإيداع (commit)", "Registrazione (commit)", "커밋", "Rekaman (commit)", "Zatwierdzenie (commit)", "कमिट", "提交"]),
         _ => crate::computer_look::words::of(key),
     };
     translations.map(|values| values[index(locale)]).unwrap_or(key)
@@ -91,6 +95,18 @@ pub fn body(locale: &str, enforced: &str) -> String {
             let input = "Arguments: {\"value\":\"Allow: ABC \\n 日本語\"}";
             assert!(body(locale, input).ends_with("{\"value\":\"Allow: ABC \\n 日本語\"}"));
         }
+    }
+    #[test] fn the_lines_about_a_commit_have_a_label_in_every_locale_and_keep_their_numbers() {
+        let input = "New / changed / deleted files: 1 / 2 / 3\nAdded / removed lines: +4 / -5\nContent code: a1b2c3\nCommit: d4e5f6";
+        let mut seen = std::collections::HashSet::new();
+        for locale in LOCALES {
+            let out = body(locale, input);
+            for (line, value) in out.lines().zip([": 1 / 2 / 3", ": +4 / -5", ": a1b2c3", ": d4e5f6"]) {
+                assert!(line.ends_with(value), "{out}");
+                assert!(seen.insert(line.to_string()), "{locale} repeats another locale: {line}");
+            }
+        }
+        assert_eq!(seen.len(), 4 * LOCALES.len());
     }
     #[test] fn external_request_lines_are_translated_in_every_locale() {
         let input = format!("{}\nClaimed source: SDK / Allow: x\n{}", message("en", "external_request"), message("en", "external_read_once"));

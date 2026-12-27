@@ -2,8 +2,9 @@
 //!
 //! Deliberately NOT a general git or HTTP bridge. Three governed actions, each with fixed argv and
 //! a one-time approval token bound to its exact fields (see `lib.rs`):
-//!   * `git.commit` — `git switch -c <branch>`, `git add -- <changed files>`, `git commit`
-//!   * `git.push`   — `git push --no-verify <verified github.com url> <branch>` (never force, delete or a refspec; no token)
+//!   * `git.commit` — the reviewed state (see `review`), written with `commit-tree` onto a new branch
+//!   * `git.push`   — `git push --no-verify <verified github.com url> <approved commit>:refs/heads/<branch>` (never force or
+//!     delete, no other refspec; no token)
 //!   * `github.pr`  — `POST /repos/{owner}/{repo}/pulls` on api.github.com with the user's own PAT
 //!
 //! The PAT lives only in the OS keychain. It is read here, inside the host, for exactly ONE use: the
@@ -47,6 +48,7 @@ pub enum PubErr {
     UnsafeConfig,
     GitAuth,
     ChangesChanged,
+    NotSignedIn,
     Unknown,
 }
 
@@ -75,6 +77,7 @@ impl PubErr {
             PubErr::UnsafeConfig => "unsafeConfig",
             PubErr::GitAuth => "gitAuth",
             PubErr::ChangesChanged => "changesChanged",
+            PubErr::NotSignedIn => "notSignedIn",
             PubErr::Unknown => "unknown",
         }
     }
@@ -194,9 +197,21 @@ pub fn push_argv_denied(argv: &[String], expected_url: &str) -> bool {
             return true;
         }
     }
-    // exactly: push --no-verify <the verified explicit URL> <branch>. Never the `origin` name: its URL, pushurl and any
-    // insteadOf rewrite live in repo config the user's tooling (or a hostile repo) controls.
-    !(a.len() == 4 && a[0] == "push" && a[1] == "--no-verify" && a[2] == expected_url && is_valid_branch(a[3]))
+    // exactly: push --no-verify <the verified explicit URL> <commit>:refs/heads/<branch>. Never the `origin` name: its URL,
+    // pushurl and any insteadOf rewrite live in repo config the user's tooling (or a hostile repo) controls. The source is
+    // always a full commit id: git would read a branch name only later, and somebody may have moved it by then.
+    !(a.len() == 4 && a[0] == "push" && a[1] == "--no-verify" && a[2] == expected_url
+        && a[3].split_once(":refs/heads/").is_some_and(|(commit, branch)| is_commit_id(commit) && is_valid_branch(branch)))
+}
+
+/// A full git object id (SHA-1 or SHA-256 repository), never a name or an abbreviation.
+pub fn is_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The push of ONE commit to one branch. The commit is named by its id, so nothing added later can go out with it.
+pub fn push_argv(url: &str, commit: &str, branch: &str) -> Vec<String> {
+    vec!["push".into(), "--no-verify".into(), url.into(), format!("{commit}:refs/heads/{branch}")]
 }
 
 /// The one URL a push may go to, built from the approved owner/repo (never from `origin`'s raw string).
@@ -461,8 +476,8 @@ impl Drop for TempHooks {
 /// The push, as ONE call: re-check the repo config, push to the explicit URL with the hardened flags (a fresh empty hooks
 /// dir under `tmp_root`, deleted afterwards), then re-check that the config did not change during the push. No token is
 /// involved: authentication is the user's own git identity (credential helper or SSH), never prompted for (`GIT_TERMINAL_PROMPT=0`).
-pub fn guarded_push(cwd: &str, url: &str, branch: &str, tmp_root: &Path) -> Result<GitOut, PubErr> {
-    guarded_push_inner(cwd, url, branch, tmp_root, true, PUSH_TIMEOUT)
+pub fn guarded_push(cwd: &str, url: &str, commit: &str, branch: &str, tmp_root: &Path) -> Result<GitOut, PubErr> {
+    guarded_push_inner(cwd, url, commit, branch, tmp_root, true, PUSH_TIMEOUT)
 }
 
 /// Overall limit for one push; past it the child is killed and the step fails as `Network`.
@@ -478,10 +493,14 @@ fn ssh_batch_env(cwd: &str) -> Vec<(&'static str, String)> {
 }
 
 /// `verify_target` is false only in tests that push to a local bare repository (not a github.com URL).
-fn guarded_push_inner(cwd: &str, url: &str, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<GitOut, PubErr> {
-    let argv: Vec<String> = ["push", "--no-verify", url, branch].iter().map(|s| s.to_string()).collect();
-    if argv[3] != branch || !is_valid_branch(branch) || argv.iter().any(|a| a.starts_with('+') || a.starts_with("--force") || a == "--delete") {
+fn guarded_push_inner(cwd: &str, url: &str, commit: &str, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<GitOut, PubErr> {
+    let argv = push_argv(url, commit, branch);
+    if push_argv_denied(&argv, url) {
         return Err(PubErr::InvalidBranch);
+    }
+    // The branch must still stand on the approved commit. If it moves after this look, the approved commit goes out all the same.
+    if branch_commit(cwd, branch).as_deref() != Some(commit) {
+        return Err(PubErr::WrongBranch);
     }
     let expected = parse_github_remote(url).map(|(o, r, _)| (o, r)).unwrap_or_default();
     if !push_config_clean(cwd, &expected) || (verify_target && !push_target_matches(cwd, url, &expected)) {
@@ -518,6 +537,13 @@ pub fn current_branch(cwd: &str) -> Option<String> {
     let o = run_git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
     let b = o.stdout.trim().to_string();
     (o.ok && !b.is_empty() && b != "HEAD").then_some(b)
+}
+
+/// The commit a local branch stands on.
+pub fn branch_commit(cwd: &str, branch: &str) -> Option<String> {
+    let o = run_git(cwd, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")]).ok()?;
+    let id = o.stdout.trim().to_string();
+    (o.ok && is_commit_id(&id)).then_some(id)
 }
 
 /// The repository root. `git status` reports paths relative to it, so `git add` must run there, not in a subfolder.
@@ -610,8 +636,6 @@ pub fn classify_push_failure(stderr: &str) -> PubErr {
     }
 }
 
-/// The commit half, after approval: `git switch -c`, `git add -- <files>`, `git commit`. Returns the short SHA.
-/// On a failure after the switch it goes back to the previous branch and removes the new one with the safe `-d`.
 fn partially_staged(cwd: &str) -> Result<bool, PubErr> {
     let staged = run_git(cwd, &["diff", "--cached", "--name-only", "--no-renames", "-z"])?;
     let pending = run_git(cwd, &["diff", "--name-only", "--no-renames", "-z"])?;
@@ -620,62 +644,241 @@ fn partially_staged(cwd: &str) -> Result<bool, PubErr> {
     Ok(pending.stdout.split_terminator('\0').any(|f| files.contains(f)))
 }
 
-pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String]) -> Result<String, PubErr> {
-    if !exec_config_clean(cwd) {
+// ── the reviewed state ───────────────────────────────────────────────────────
+
+/// One path of the reviewed state, as the commit will hold it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReviewedFile {
+    pub path: String,
+    /// `A` new, `M` changed, `D` deleted, `T` another type (for example a file that became a link).
+    pub status: String,
+    pub added: u64,
+    pub removed: u64,
+}
+
+/// The exact state a commit would hold right now. `digest` covers the commit it is built on, the tree, and for every path
+/// the kind of change, both file modes and both content ids. The token of `git.commit` is bound to it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Review {
+    pub digest: String,
+    pub files: Vec<ReviewedFile>,
+    #[serde(skip)]
+    head: String,
+    #[serde(skip)]
+    tree: String,
+}
+
+impl Review {
+    pub fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.path.clone()).collect()
+    }
+    /// What the native dialog says about this state; made here, never by the page.
+    pub fn dialog_lines(&self) -> Vec<String> {
+        let count = |s: &str| self.files.iter().filter(|f| f.status == s).count();
+        let (new, deleted) = (count("A"), count("D"));
+        let (added, removed) = self.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        // Label, then numbers only: the label is what `native_presentation::body` translates.
+        vec![
+            format!("New / changed / deleted files: {new} / {} / {deleted}", self.files.len() - new - deleted),
+            format!("Added / removed lines: +{added} / -{removed}"),
+            format!("Content code: {}", &self.digest[..12]),
+        ]
+    }
+}
+
+/// The states shown last. The gate asks for approval of a commit only for one of these: what the dialog says of the
+/// content comes from here, not from the page. Paths and counts only, no content.
+#[derive(Default)]
+pub struct Reviews(std::sync::Mutex<Vec<(String, Review)>>);
+impl Reviews {
+    const KEPT: usize = 8;
+    pub fn keep(&self, cwd: &str, review: &Review) {
+        let mut all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|(c, r)| !(c == cwd && r.digest == review.digest));
+        if all.len() >= Self::KEPT {
+            all.remove(0);
+        }
+        all.push((cwd.to_string(), review.clone()));
+    }
+    pub fn find(&self, cwd: &str, digest: &str) -> Option<Review> {
+        let all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        all.iter().find(|(c, r)| c == cwd && r.digest == digest).map(|(_, r)| r.clone())
+    }
+}
+
+/// An object folder as git reads it in a list of folders: quoted when the name holds the separator.
+fn alternate(path: &Path) -> String {
+    let p = path.to_string_lossy();
+    if !cfg!(windows) && (p.contains(':') || p.starts_with('"')) {
+        return format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    p.to_string()
+}
+
+/// A path inside the git folder, wherever that is (a linked worktree keeps its index elsewhere).
+fn git_path(root: &str, name: &str) -> Result<std::path::PathBuf, PubErr> {
+    let o = run_git(root, &["rev-parse", "--git-path", name])?;
+    let p = o.stdout.trim_end_matches(['\r', '\n']);
+    if !o.ok || p.is_empty() {
+        return Err(PubErr::Unknown);
+    }
+    Ok(Path::new(root).join(p))
+}
+
+/// Read what a commit of `files` would hold, without touching the repository: a private copy of the index, and a private
+/// folder for new objects.
+pub fn review(root: &str, files: &[String]) -> Result<Review, PubErr> {
+    let private = tempfile::tempdir().map_err(|_| PubErr::Unknown)?;
+    read_state(root, files, private.path(), true)
+}
+
+/// `apart`: new objects go to the private folder too. Otherwise they are written into the repository, for the commit itself.
+fn read_state(root: &str, files: &[String], private: &Path, apart: bool) -> Result<Review, PubErr> {
+    use sha2::{Digest, Sha256};
+    if !exec_config_clean(root) {
         return Err(PubErr::UnsafeConfig);
     }
     // Whole-file publication must never silently widen a partial stage.
-    if partially_staged(cwd)? { return Err(PubErr::ChangesChanged); }
+    if partially_staged(root)? {
+        return Err(PubErr::ChangesChanged);
+    }
+    // No first commit yet: there is nothing a pull request could be compared with.
+    let head = run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.stdout.trim().to_string();
+    if !is_commit_id(&head) {
+        return Err(PubErr::CommitFailed);
+    }
+
+    let index = private.join("index");
+    std::fs::copy(git_path(root, "index")?, &index).map_err(|_| PubErr::CommitFailed)?;
+    // Git trusts the size and time of a file that is older than the index. An index from 1970 makes it read the content.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&index)
+        .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)))
+        .map_err(|_| PubErr::Unknown)?;
+    let mut env = vec![("GIT_INDEX_FILE", index.to_string_lossy().to_string()), ("GIT_LITERAL_PATHSPECS", "1".to_string())];
+    if apart {
+        let objects = private.join("objects");
+        std::fs::create_dir(&objects).map_err(|_| PubErr::Unknown)?;
+        env.push(("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate(&git_path(root, "objects")?)));
+        env.push(("GIT_OBJECT_DIRECTORY", objects.to_string_lossy().to_string()));
+    }
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let git = |args: &[&str]| -> Result<String, PubErr> {
+        let o = run_git_with(root, args, &env, None)?;
+        // A name that is not UTF-8 cannot be shown as it is: refuse rather than show another one.
+        if !o.ok || o.stdout.contains('\u{fffd}') {
+            return Err(PubErr::CommitFailed);
+        }
+        Ok(o.stdout)
+    };
+    // Literal pathspecs: a changed file named `:(top)x` or `*.ts` is that file, never pathspec magic or a glob.
+    let mut add: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
+    add.extend(files.iter().map(|s| s.as_str()));
+    git(&add)?;
+    let tree = git(&["write-tree"])?.trim().to_string();
+    if !is_commit_id(&tree) {
+        return Err(PubErr::CommitFailed);
+    }
+    let diff = |form: &str| {
+        git(&["diff-tree", "-r", "-z", form, "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", &head, &tree])
+    };
+    let raw = diff("--raw")?;
+    let counts = diff("--numstat")?;
+    let files = reviewed_files(&raw, &counts).ok_or(PubErr::Unknown)?;
+    if files.is_empty() {
+        return Err(PubErr::NothingToPublish);
+    }
+
+    let mut hash = Sha256::new();
+    for part in ["braavo.publish.review.v1", head.as_str(), tree.as_str(), raw.as_str()] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    Ok(Review { digest: format!("{:x}", hash.finalize()), files, head, tree })
+}
+
+/// `diff-tree -z`: `:<mode> <mode> <id> <id> <kind>\0<path>\0`, and `<added>\t<removed>\t<path>\0` for the line counts
+/// (`-` for a binary file, counted as 0). Byte order of the paths. Anything else is not guessed at.
+fn reviewed_files(raw: &str, counts: &str) -> Option<Vec<ReviewedFile>> {
+    let mut lines: std::collections::HashMap<&str, (u64, u64)> = std::collections::HashMap::new();
+    for entry in counts.split_terminator('\0') {
+        let mut parts = entry.splitn(3, '\t');
+        let (added, removed, path) = (parts.next()?, parts.next()?, parts.next()?);
+        lines.insert(path, (added.parse().unwrap_or(0), removed.parse().unwrap_or(0)));
+    }
+    let mut out = Vec::new();
+    let mut parts = raw.split_terminator('\0');
+    while let Some(head) = parts.next() {
+        let status = head.strip_prefix(':')?.rsplit(' ').next()?;
+        let path = parts.next()?;
+        if !matches!(status, "A" | "M" | "D" | "T") {
+            return None;
+        }
+        let (added, removed) = lines.get(path).copied().unwrap_or((0, 0));
+        out.push(ReviewedFile { path: path.to_string(), status: status.to_string(), added, removed });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Some(out)
+}
+
+/// The commit half, after approval. Reads the state once more and writes the commit from exactly the tree it has just
+/// compared with the approved digest: neither a file nor the index is read again after that. A difference is
+/// `ChangesChanged`, and there is no branch and no commit. Returns the full commit id.
+pub fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String], approved: &str) -> Result<String, PubErr> {
+    let private = tempfile::tempdir().map_err(|_| PubErr::Unknown)?;
+    // The same files could be read a moment ago: what cannot be read now has changed.
+    let now = read_state(cwd, files, private.path(), false).map_err(|e| match e {
+        PubErr::CommitFailed | PubErr::NothingToPublish => PubErr::ChangesChanged,
+        e => e,
+    })?;
+    if now.digest != approved {
+        return Err(PubErr::ChangesChanged);
+    }
+
+    // `commit-tree` runs no hook. It does not read `commit.gpgSign`, so a wish to sign is passed on.
+    let signs = run_git(cwd, &["config", "--type=bool", "--get", "commit.gpgsign"])?;
+    // Right before the command that may run a signing program: the config may have changed since the first look.
+    if !exec_config_clean(cwd) {
+        return Err(PubErr::UnsafeConfig);
+    }
+    let mut args: Vec<&str> = vec!["commit-tree"];
+    if signs.ok && signs.stdout.trim() == "true" {
+        args.push("-S");
+    }
+    args.extend(["-p", now.head.as_str(), "-m", title.trim()]);
+    if !body.trim().is_empty() {
+        args.extend(["-m", body.trim()]);
+    }
+    args.push(&now.tree);
+    let made = run_git(cwd, &args)?;
+    let commit = made.stdout.trim().to_string();
+    if !made.ok || !is_commit_id(&commit) {
+        return Err(classify_commit_failure(&made.stderr));
+    }
+
+    // Only now something visible happens. The branch is new; the current one is never committed to.
     let prev = current_branch(cwd);
-    // Detached HEAD has no branch to go back to: remember the commit instead.
-    let prev_sha = run_git(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string());
     let sw = run_git(cwd, &["switch", "-c", branch])?;
     if !sw.ok {
         return Err(classify_commit_failure(&sw.stderr));
     }
-    let undo = || {
-        let back = match (&prev, &prev_sha) {
-            (Some(p), _) => run_git(cwd, &["switch", p]),
-            (None, Some(sha)) => run_git(cwd, &["switch", "--detach", sha]),
-            _ => return,
+    // Moves the new branch only from the commit that was reviewed: if HEAD moved meanwhile, git refuses.
+    let set = run_git(cwd, &["update-ref", "-m", "commit: prepared for publishing", &format!("refs/heads/{branch}"), &commit, &now.head]);
+    if !matches!(&set, Ok(o) if o.ok) {
+        // Detached HEAD has no branch to go back to: the reviewed commit instead.
+        let back = match &prev {
+            Some(p) => run_git(cwd, &["switch", p]),
+            None => run_git(cwd, &["switch", "--detach", &now.head]),
         };
-        if back.map(|o| o.ok).unwrap_or(false) {
+        if back.is_ok_and(|o| o.ok) {
             let _ = run_git(cwd, &["branch", "-d", branch]);
         }
-    };
-    // Literal pathspecs: a changed file named `:(top)x` or `*.ts` is that file, never pathspec magic or a glob.
-    // Re-check right before the commands that run clean filters / signing: the config may have changed since the first look.
-    if !exec_config_clean(cwd) {
-        undo();
-        return Err(PubErr::UnsafeConfig);
+        return Err(PubErr::ChangesChanged);
     }
-    let mut add: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
-    add.extend(files.iter().map(|s| s.as_str()));
-    match run_git_with(cwd, &add, &[("GIT_LITERAL_PATHSPECS", "1")], None) {
-        Ok(o) if o.ok => {}
-        _ => {
-            undo();
-            return Err(PubErr::CommitFailed);
-        }
-    }
-    // `--no-verify` as well as the pinned empty hooks dir: no pre-commit / commit-msg hook from the repo runs here.
-    let mut commit: Vec<&str> = vec!["commit", "--no-verify", "-m", title.trim()];
-    if !body.trim().is_empty() {
-        commit.push("-m");
-        commit.push(body.trim());
-    }
-    match run_git(cwd, &commit) {
-        Ok(o) if o.ok => {}
-        Ok(o) => {
-            undo();
-            return Err(classify_commit_failure(&o.stderr));
-        }
-        Err(e) => {
-            undo();
-            return Err(e);
-        }
-    }
-    Ok(run_git(cwd, &["rev-parse", "--short", "HEAD"]).map(|o| o.stdout.trim().to_string()).unwrap_or_default())
+    // The index still shows the state before the commit. The files are not touched: an edit made meanwhile stays an edit.
+    let _ = run_git(cwd, &["reset", "-q"]);
+    Ok(commit)
 }
 
 // ── GitHub PR over curl (no new crate; the token travels on stdin only) ──────
@@ -823,8 +1026,15 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let url = push_url("o", "r", true);
         assert_eq!(url, "https://github.com/o/r.git");
-        assert!(!push_argv_denied(&a(&["push", "--no-verify", &url, "braavo/x"]), &url));
-        assert!(push_argv_denied(&a(&["push", &url, "braavo/x"]), &url), "--no-verify is part of the shape");
+        let id = "0f".repeat(20);
+        assert!(!push_argv_denied(&push_argv(&url, &id, "braavo/x"), &url));
+        assert!(!push_argv_denied(&push_argv(&url, &"0f".repeat(32), "braavo/x"), &url), "a SHA-256 repository");
+        assert!(push_argv_denied(&a(&["push", &url, &format!("{id}:refs/heads/braavo/x")]), &url), "--no-verify is part of the shape");
+        // only a full id is a source, and only a plain branch is a target
+        for spec in ["braavo/x".to_string(), "HEAD:refs/heads/x".into(), "main:refs/heads/x".into(), format!("{}:refs/heads/x", &id[..12]), format!("{}:refs/heads/x", id.to_uppercase()),
+            format!("{id}:x"), format!("{id}:refs/tags/x"), format!("{id}:refs/heads/"), format!("{id}:refs/heads/a:b"), format!("+{id}:refs/heads/x"), ":refs/heads/x".into()] {
+            assert!(push_argv_denied(&a(&["push", "--no-verify", &url, &spec]), &url), "{spec}");
+        }
         for bad in [
             a(&["push", "--force", &url, "x"]),
             a(&["push", &url, "+x"]),
@@ -1017,6 +1227,165 @@ mod tests {
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         sh(d, &["add", "a.txt"]);
         sh(d, &["commit", "-q", "-m", "init"]);
+    }
+
+    /// Look, say yes to exactly that, commit: what the older tests below mean by a commit.
+    fn commit_on_new_branch(cwd: &str, branch: &str, title: &str, body: &str, files: &[String]) -> Result<String, PubErr> {
+        let seen = review(cwd, files)?;
+        super::commit_on_new_branch(cwd, branch, title, body, files, &seen.digest)
+    }
+    fn out(cwd: &Path, args: &[&str]) -> String {
+        let o = Command::new("git").args(args).current_dir(cwd).env("GIT_CONFIG_GLOBAL", NULL_CONFIG).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim_end().to_string()
+    }
+    fn names(files: &[&str]) -> Vec<String> {
+        files.iter().map(|f| f.to_string()).collect()
+    }
+
+    #[test]
+    fn a_file_changed_after_the_yes_means_no_commit_and_no_branch() {
+        let d = tmp("after-yes");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        let files = names(&["a.txt", "new.txt"]);
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        std::fs::write(d.join("new.txt"), "x\n").unwrap();
+        let time = std::fs::metadata(d.join("a.txt")).unwrap().modified().unwrap();
+        let seen = review(cwd, &files).unwrap();
+        let (head, all) = (out(&d, &["rev-parse", "HEAD"]), out(&d, &["for-each-ref"]));
+        let refused = |what: &str| {
+            assert_eq!(super::commit_on_new_branch(cwd, "braavo/late", "t", "", &files, &seen.digest), Err(PubErr::ChangesChanged), "{what}");
+            assert_eq!((out(&d, &["rev-parse", "HEAD"]), out(&d, &["for-each-ref"])), (head.clone(), all.clone()), "{what}: nothing was committed");
+            assert_eq!(current_branch(cwd).as_deref(), Some("main"), "{what}");
+            assert_eq!(out(&d, &["diff", "--cached", "--name-only"]), "", "{what}: nothing was staged either");
+        };
+        // other content of the same length, with the old time put back
+        std::fs::write(d.join("a.txt"), "3\n").unwrap();
+        std::fs::OpenOptions::new().write(true).open(d.join("a.txt")).unwrap().set_modified(time).unwrap();
+        refused("content");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        std::fs::remove_file(d.join("new.txt")).unwrap();
+        refused("a new file is gone");
+        std::fs::write(d.join("new.txt"), "x\n").unwrap();
+        std::fs::remove_file(d.join("a.txt")).unwrap();
+        refused("changed became deleted");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(d.join("a.txt"), std::fs::Permissions::from_mode(m)).unwrap();
+            mode(0o755);
+            refused("a file became a program");
+            mode(0o644);
+        }
+        // all of it back as it was shown: the yes still fits
+        let commit = super::commit_on_new_branch(cwd, "braavo/late", "t", "", &files, &seen.digest).unwrap();
+        assert_eq!(out(&d, &["rev-parse", "HEAD"]), commit);
+        assert_eq!(out(&d, &["show", "HEAD:a.txt"]), "2");
+        assert_eq!(out(&d, &["status", "--porcelain"]), "", "index and files agree with the commit");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_commit_or_a_staged_file_added_after_the_yes_is_a_change_too() {
+        let d = tmp("after-yes-git");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        let files = names(&["a.txt"]);
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        let seen = review(cwd, &files).unwrap();
+        std::fs::write(d.join("staged.txt"), "s\n").unwrap();
+        sh(&d, &["add", "staged.txt"]);
+        assert_eq!(super::commit_on_new_branch(cwd, "braavo/s", "t", "", &files, &seen.digest), Err(PubErr::ChangesChanged), "the index would bring a file nobody saw");
+        sh(&d, &["commit", "-q", "-m", "somebody else", "--", "staged.txt"]);
+        assert_eq!(super::commit_on_new_branch(cwd, "braavo/s", "t", "", &files, &seen.digest), Err(PubErr::ChangesChanged), "another commit underneath");
+        assert_eq!(out(&d, &["branch", "--list", "braavo/*"]), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_review_names_everything_the_commit_will_hold_and_writes_nothing() {
+        let d = tmp("review");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        for (f, text) in [("old.txt", "1\n2\n3\n"), ("gone.txt", "g\n")] { std::fs::write(d.join(f), text).unwrap(); }
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-q", "-m", "more"]);
+        // a staged rename: `git status` lists only the new name
+        sh(&d, &["mv", "old.txt", "moved.txt"]);
+        std::fs::remove_file(d.join("gone.txt")).unwrap();
+        std::fs::write(d.join("a.txt"), "1\n2\n").unwrap();
+        std::fs::write(d.join("bin"), [0u8, 159, 146, 150]).unwrap();
+        let files = names(&["a.txt", "bin", "gone.txt", "moved.txt"]);
+        let before = (out(&d, &["count-objects"]), out(&d, &["status", "--porcelain"]), out(&d, &["for-each-ref"]));
+        let seen = review(cwd, &files).unwrap();
+        assert_eq!((out(&d, &["count-objects"]), out(&d, &["status", "--porcelain"]), out(&d, &["for-each-ref"])), before, "looking leaves no object, no index and no ref behind");
+        let shown: Vec<_> = seen.files.iter().map(|f| (f.path.as_str(), f.status.as_str(), f.added, f.removed)).collect();
+        assert_eq!(shown, [("a.txt", "M", 1, 0), ("bin", "A", 0, 0), ("gone.txt", "D", 0, 1), ("moved.txt", "A", 3, 0), ("old.txt", "D", 0, 3)]);
+        assert_eq!(review(cwd, &files).unwrap(), seen, "the same state has the same digest");
+        assert_eq!(seen.dialog_lines(), ["New / changed / deleted files: 2 / 1 / 2".to_string(), "Added / removed lines: +4 / -4".into(), format!("Content code: {}", &seen.digest[..12])]);
+        super::commit_on_new_branch(cwd, "braavo/r", "t", "", &files, &seen.digest).unwrap();
+        assert_eq!(out(&d, &["diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "HEAD"]).lines().collect::<Vec<_>>(), ["a.txt", "bin", "gone.txt", "moved.txt", "old.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_digest_tells_every_kind_of_difference_apart() {
+        let d = tmp("digest");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let mut note = |files: &[&str]| assert!(seen.insert(review(cwd, &names(files)).unwrap().digest), "{files:?}");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        note(&["a.txt"]);
+        std::fs::write(d.join("a.txt"), "2").unwrap();
+        note(&["a.txt"]);
+        std::fs::write(d.join("b.txt"), "x").unwrap();
+        note(&["a.txt", "b.txt"]);
+        std::fs::rename(d.join("b.txt"), d.join("c.txt")).unwrap(); // same content, other name
+        note(&["a.txt", "c.txt"]);
+        std::fs::remove_file(d.join("a.txt")).unwrap();
+        note(&["a.txt", "c.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nothing_new_goes_out_with_a_push_that_was_approved_before() {
+        let root = tmp("late-commit");
+        let (work, bare) = (root.join("w"), root.join("o.git"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        init_repo(&work);
+        let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
+        std::fs::write(work.join("a.txt"), "2\n").unwrap();
+        let approved = commit_on_new_branch(cwd, "braavo/p", "t", "", &names(&["a.txt"])).unwrap();
+        std::fs::write(work.join("a.txt"), "3\n").unwrap();
+        sh(&work, &["commit", "-q", "-am", "added after the yes"]);
+        assert_eq!(guarded_push_inner(cwd, url, &approved, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::WrongBranch));
+        assert_eq!(out(&bare, &["for-each-ref"]), "", "nothing arrived");
+        // Even when the branch moves after the last look, the argv itself carries the approved commit and no other.
+        let argv = push_argv(url, &approved, "braavo/p");
+        assert!(run_git(cwd, &argv.iter().map(String::as_str).collect::<Vec<_>>()).unwrap().ok);
+        assert_eq!(out(&bare, &["rev-parse", "braavo/p"]), approved);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_name_with_a_colon_is_one_object_folder() {
+        assert_eq!(alternate(Path::new("/w/.git/objects")), "/w/.git/objects");
+        #[cfg(unix)]
+        {
+            assert_eq!(alternate(Path::new("/w:x/.git/objects")), "\"/w:x/.git/objects\"");
+            let root = tmp("colon");
+            let d = root.join("a:b");
+            std::fs::create_dir_all(&d).unwrap();
+            init_repo(&d);
+            std::fs::write(d.join("a.txt"), "2\n").unwrap();
+            assert!(review(d.to_str().unwrap(), &names(&["a.txt"])).is_ok());
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
@@ -1292,15 +1661,16 @@ mod tests {
         }
         let tmp_root = root.join("tmp");
         let (cwd, url) = (work.to_str().unwrap(), bare.to_str().unwrap());
+        let id = branch_commit(cwd, "braavo/g").unwrap();
         sh(&work, &["config", "credential.helper", "!echo pwned"]);
-        assert_eq!(guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig), "a repo-level credential helper refuses the push");
+        assert_eq!(guarded_push_inner(cwd, url, &id, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig), "a repo-level credential helper refuses the push");
         sh(&work, &["config", "--unset", "credential.helper"]);
         sh(&work, &["config", "http.proxy", "http://127.0.0.1:9"]);
-        assert_eq!(guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig));
+        assert_eq!(guarded_push_inner(cwd, url, &id, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig));
         sh(&work, &["config", "--unset", "http.proxy"]);
-        assert_eq!(guarded_push_inner(cwd, url, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::InvalidBranch));
-        assert_eq!(guarded_push(cwd, url, "braavo/g", &tmp_root).err(), Some(PubErr::UnsafeConfig), "a target that is not the approved github.com repository is never pushed to");
-        let o = guarded_push_inner(cwd, url, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).unwrap();
+        assert_eq!(guarded_push_inner(cwd, url, &id, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::InvalidBranch));
+        assert_eq!(guarded_push(cwd, url, &id, "braavo/g", &tmp_root).err(), Some(PubErr::UnsafeConfig), "a target that is not the approved github.com repository is never pushed to");
+        let o = guarded_push_inner(cwd, url, &id, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).unwrap();
         assert!(o.ok, "{}", o.stderr);
         assert!(!marker.exists(), "the repo's pre-push hook must not run on the push");
         assert_eq!(std::fs::read_dir(&tmp_root).unwrap().count(), 0, "the per-push hooks dir is deleted afterwards");

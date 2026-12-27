@@ -4,10 +4,12 @@
  *
  * Nothing here writes or reaches the network by itself: every effect is a host command that needs a one-time
  * approval token for its exact fields (native dialog). The GitHub token never passes through this module: it
- * is stored and used by the host only. Errors arrive as `publish:<code>` and map to words, never raw output.
+ * is stored and used by the host only. A yes to a commit is a yes to one state of the files: the host makes a digest over
+ * path, kind of change and content (`git_publish_review`), binds it to the token and compares again before it commits. The
+ * push names the id of that commit. Errors arrive as `publish:<code>` and map to words, never raw output.
  */
 import type { ActionDetail, Governance } from "./governance";
-import { changeSummary, toChangeViews, type ChangeView } from "./changes";
+import { changeSummary, type ChangeView } from "./changes";
 
 // UI-10b merge edildi; açma kurucu kararı: bu bayrak hiçbir yapıda açılmaz ve varsayılanı açılmaz (açmak kurucu işidir, ayrı).
 // Kodda bu anahtara "1" yazan bir yol yoktur (publish.test.ts kilitler).
@@ -71,8 +73,8 @@ export function publishSummary(views: ChangeView[]): PublishSummary {
 export type PublishErrorCode =
   | "invalidBranch" | "invalidText" | "nothingToPublish" | "tooMany" | "secretFile" | "notGithub" | "noPat" | "keychainUnavailable"
   | "branchExists" | "identity" | "commitFailed" | "wrongBranch" | "pushRejected" | "noWriteAccess" | "unauthorized" | "notFound"
-  | "rateLimit" | "network" | "conflict" | "unsafeConfig" | "gitAuth" | "changesChanged" | "cancelled" | "unknown";
-const CODES: readonly string[] = ["invalidBranch", "invalidText", "nothingToPublish", "tooMany", "secretFile", "notGithub", "noPat", "keychainUnavailable", "branchExists", "identity", "commitFailed", "wrongBranch", "pushRejected", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "network", "conflict", "unsafeConfig", "gitAuth", "changesChanged", "cancelled", "unknown"];
+  | "rateLimit" | "network" | "conflict" | "unsafeConfig" | "gitAuth" | "changesChanged" | "denied" | "notSignedIn" | "cancelled" | "unknown";
+const CODES: readonly string[] = ["invalidBranch", "invalidText", "nothingToPublish", "tooMany", "secretFile", "notGithub", "noPat", "keychainUnavailable", "branchExists", "identity", "commitFailed", "wrongBranch", "pushRejected", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "network", "conflict", "unsafeConfig", "gitAuth", "changesChanged", "denied", "notSignedIn", "cancelled", "unknown"];
 
 /** `publish:<code>` from the host becomes a known code; anything else (including free text) becomes "unknown". The text itself is dropped. */
 export function errorCode(e: unknown): PublishErrorCode {
@@ -94,16 +96,39 @@ export function byteSort(files: readonly string[]): string[] {
 export type PublishStep = "commit" | "push" | "pr";
 export interface PublishInfo { branch: string | null; repo: string | null; base: string }
 export interface PublishOutcome { ok: true; number: number; url: string; sha: string }
-export interface PublishFailure { ok: false; step: PublishStep; code: PublishErrorCode }
+/** `sha`: the commit that was approved and made, so that a later try goes on with that one and no other. */
+export interface PublishFailure { ok: false; step: PublishStep; code: PublishErrorCode; sha?: string }
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-export interface RunDeps { invoke: Invoke; gov: Governance; onStep?: (step: PublishStep, state: "run" | "done") => void }
-export interface RunInput { cwd: string; info: PublishInfo; draft: PublishDraft; files: string[]; from?: PublishStep }
+/** One state of the files, as the host read it. `status`: A new, D deleted, anything else changed. */
+export interface ReviewedFile { path: string; status: string; added: number; removed: number }
+export interface PublishReview { digest: string; files: ReviewedFile[] }
+/** Reads the state from the host right now. Throws `publish:<code>`; an answer of another shape is "unknown". */
+export async function readReview(invoke: Invoke, cwd: string): Promise<PublishReview> {
+  const r = (await invoke("git_publish_review", { cwd })) as PublishReview | null | undefined;
+  if (!r || typeof r.digest !== "string" || !r.digest || !Array.isArray(r.files)) throw new Error("publish:unknown");
+  return r;
+}
+export function reviewCounts(r: PublishReview): { files: number; added: number; removed: number } {
+  return r.files.reduce((s, f) => ({ files: s.files + 1, added: s.added + f.added, removed: s.removed + f.removed }), { files: 0, added: 0, removed: 0 });
+}
+const isCommitId = (s: unknown): s is string => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
-/** One governed step: request -> native approval -> one-time token -> host command. Refusal or denial is "cancelled"/the deny code; nothing ran. */
+/** The key belongs to the workspace and person signed in on this computer. An unreadable state is null, never "connected". */
+export async function keyStatus(invoke: Invoke): Promise<{ connected?: boolean; signedIn?: boolean } | null> {
+  return (await invoke("github_pat_status").catch(() => null)) as { connected?: boolean; signedIn?: boolean } | null;
+}
+export async function removeKey(invoke: Invoke): Promise<void> {
+  await invoke("github_pat_clear");
+}
+
+export interface RunDeps { invoke: Invoke; gov: Governance; onStep?: (step: PublishStep, state: "run" | "done") => void }
+export interface RunInput { cwd: string; info: PublishInfo; draft: PublishDraft; review?: PublishReview; from?: PublishStep; sha?: string }
+
+/** One governed step: request -> native approval -> one-time token -> host command. A no from the person is "cancelled", a no from a rule is "denied"; nothing ran. */
 async function gated<T>(deps: RunDeps, kind: string, detail: ActionDetail, run: (token: string) => Promise<T>): Promise<T> {
   const r = await deps.gov.request(kind, detail);
-  if (r.decision === "deny") throw new Error("publish:invalidBranch");
+  if (r.decision === "deny") throw new Error("publish:denied");
   let token = r.token;
   if (r.decision !== "auto-allow") {
     try { token = (await deps.gov.approve(r.actionId)).token; } catch { throw new Error("publish:cancelled"); }
@@ -122,42 +147,44 @@ async function gated<T>(deps: RunDeps, kind: string, detail: ActionDetail, run: 
 const ORDER: PublishStep[] = ["commit", "push", "pr"];
 /** Runs commit, push, PR in order (from `from` on a retry). Stops at the first failure and says which step. */
 export async function runPublish(deps: RunDeps, input: RunInput): Promise<PublishOutcome | PublishFailure> {
-  const { cwd, info, draft } = input;
-  let files = byteSort(input.files);
+  const { cwd, info, draft, review } = input;
   const branch = draft.branch.trim(), title = draft.title.trim(), body = draft.body.trim();
   const repo = info.repo ?? "";
-  let sha = "";
+  let sha = input.sha ?? "";
   let step: PublishStep = input.from ?? "commit";
   try {
-    if (step === "commit") {
-      // The list the user confirmed must still be what is on disk. Read it from the host right now, not from the screen.
-      const fresh = byteSort(toChangeViews(await deps.invoke("git_changed_files", { cwd })).map(v => v.path));
-      if (fresh.length !== files.length || fresh.some((f, i) => f !== files[i])) return { ok: false, step: "commit", code: "changesChanged" };
-      files = fresh;
-    }
+    if (!isValidBranch(branch)) throw new Error("publish:invalidBranch");
+    // The state the user confirmed must still be what is on disk, before anything is asked. The host compares again when it commits.
+    if (step === "commit" && (!review || (await readReview(deps.invoke, cwd)).digest !== review.digest)) throw new Error("publish:changesChanged");
+    // A push names the commit that was approved. Without one there is nothing to push.
+    if (step === "push" && !isCommitId(sha)) throw new Error("publish:wrongBranch");
     for (const s of ORDER.slice(ORDER.indexOf(step))) {
       step = s;
       deps.onStep?.(s, "run");
       if (s === "commit") {
-        sha = String(await gated(deps, "git.commit", { summary: "git commit", cwd, branch, title, body, files }, token =>
-          deps.invoke("git_publish_commit", { token, cwd, branch, title, body, ts: Date.now() })));
+        const files = byteSort(review!.files.map(f => f.path));
+        const made = await gated(deps, "git.commit", { summary: "git commit", cwd, branch, title, body, files, digest: review!.digest }, token =>
+          deps.invoke("git_publish_commit", { token, cwd, branch, title, body, ts: Date.now() }));
+        if (!isCommitId(made)) throw new Error("publish:unknown");
+        sha = made;
       } else if (s === "push") {
-        await gated(deps, "git.push", { summary: "git push", cwd, branch, repo }, token => deps.invoke("git_publish_push", { token, cwd, branch, ts: Date.now() }));
+        await gated(deps, "git.push", { summary: "git push", cwd, branch, repo, commit: sha }, token => deps.invoke("git_publish_push", { token, cwd, branch, commit: sha, ts: Date.now() }));
       } else {
         // Not connected: say so BEFORE the approval dialog, so no approval is spent on a step that cannot run.
-        const st = (await deps.invoke("github_pat_status").catch(() => null)) as { connected?: boolean } | null;
-        if (st && st.connected === false) throw new Error("publish:noPat");
+        const st = await keyStatus(deps.invoke);
+        if (st?.signedIn === false) throw new Error("publish:notSignedIn");
+        if (st?.connected === false) throw new Error("publish:noPat");
         const pr = (await gated(deps, "github.pr", { summary: "open pull request", cwd, branch, base: info.base, repo, title, body, draft: draft.draft }, token =>
           deps.invoke("github_open_pr", { token, cwd, branch, base: info.base, title, body, draft: draft.draft, ts: Date.now() }))) as { number?: unknown; url?: unknown };
         deps.onStep?.(s, "done");
         const url = typeof pr?.url === "string" && pr.url.startsWith("https://github.com/") ? pr.url : "";
-        if (!url || typeof pr.number !== "number") return { ok: false, step: s, code: "unknown" };
+        if (!url || typeof pr.number !== "number") return { ok: false, step: s, code: "unknown", sha };
         return { ok: true, number: pr.number, url, sha };
       }
       deps.onStep?.(s, "done");
     }
   } catch (e) {
-    return { ok: false, step, code: errorCode(e) };
+    return { ok: false, step, code: errorCode(e), ...(sha ? { sha } : {}) };
   }
   return { ok: false, step, code: "unknown" };
 }

@@ -829,7 +829,20 @@ fn changed_files_in(cwd: &str) -> Result<Vec<GitChange>, String> {
 // spend the one-time token bound to the EXACT fields → run fixed argv / one HTTPS call. The PAT is read
 // here only; the webview can set, clear and ask "is one stored", never read it. Errors are `publish:<code>`.
 
+/// The name of an earlier build: one key for the whole computer, whoever was signed in. Only ever deleted.
 const GH_PAT_ACCOUNT: &str = "github.pat";
+
+/// Where the GitHub key of one account is kept: the API, the workspace and the person, as for the key of this computer.
+fn pat_account(owner: &computer_executor::key::Owner) -> String {
+    use sha2::{Digest, Sha256};
+    let text = serde_json::json!([owner.api, owner.tenant_id, owner.user_id]).to_string();
+    format!("{GH_PAT_ACCOUNT}.{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// Whose GitHub key is meant. `None` = nobody is signed in, and then no key can be named.
+fn pat_owner(app: &AppHandle, dir: &Path, backend: &dyn SecretBackend) -> Option<computer_executor::key::Owner> {
+    api_proxy::native_session(&app.state(), dir, backend).map(|(owner, _)| owner)
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -851,7 +864,12 @@ fn git_publish_info(cwd: String) -> Result<PublishInfo, String> {
     })
 }
 
-fn store_pat(backend: &dyn SecretBackend, pat: &str) -> Result<(), publish::PubErr> {
+/// A key under the old name belongs to nobody in particular: it goes, and is never read or taken over.
+fn drop_unowned_pat(backend: &dyn SecretBackend) -> Result<(), publish::PubErr> {
+    backend.delete(GH_PAT_ACCOUNT).map_err(|_| publish::PubErr::KeychainUnavailable)
+}
+
+fn store_pat(backend: &dyn SecretBackend, owner: Option<&computer_executor::key::Owner>, pat: &str) -> Result<(), publish::PubErr> {
     if !publish::pat_shape_ok(pat) {
         return Err(publish::PubErr::InvalidText);
     }
@@ -859,30 +877,101 @@ fn store_pat(backend: &dyn SecretBackend, pat: &str) -> Result<(), publish::PubE
     if !backend.secure() {
         return Err(publish::PubErr::KeychainUnavailable);
     }
-    backend.set(GH_PAT_ACCOUNT, pat.trim()).map_err(|_| publish::PubErr::KeychainUnavailable)
+    drop_unowned_pat(backend)?;
+    let owner = owner.ok_or(publish::PubErr::NotSignedIn)?;
+    backend.set(&pat_account(owner), pat.trim()).map_err(|_| publish::PubErr::KeychainUnavailable)
+}
+
+/// The key of this account, for the host's own use only.
+fn read_pat(backend: &dyn SecretBackend, owner: Option<&computer_executor::key::Owner>) -> Result<Option<String>, publish::PubErr> {
+    drop_unowned_pat(backend)?;
+    let Some(owner) = owner else { return Ok(None) };
+    backend.get(&pat_account(owner)).map_err(|_| publish::PubErr::KeychainUnavailable)
+}
+
+/// Removed means looked at again and not found. The keys of other accounts stay.
+fn remove_pat(backend: &dyn SecretBackend, owner: Option<&computer_executor::key::Owner>) -> Result<(), publish::PubErr> {
+    drop_unowned_pat(backend)?;
+    let name = pat_account(owner.ok_or(publish::PubErr::NotSignedIn)?);
+    backend.delete(&name).map_err(|_| publish::PubErr::KeychainUnavailable)?;
+    match backend.get(&name) {
+        Ok(None) => Ok(()),
+        _ => Err(publish::PubErr::KeychainUnavailable),
+    }
 }
 
 #[tauri::command]
 fn github_pat_set(app: AppHandle, gov: State<'_, Governance>, pat: String) -> Result<(), String> {
     gov.0.lock().map_err(|_| "gate poisoned")?.invalidate_all();
     let dir = config_dir(&app)?;
-    store_pat(make_backend(&dir).as_ref(), &pat).map_err(|e| e.msg())
+    let be = make_backend(&dir);
+    store_pat(be.as_ref(), pat_owner(&app, &dir, be.as_ref()).as_ref(), &pat).map_err(|e| e.msg())
 }
 
+/// Remove the GitHub key of the signed-in account from this computer. The page asks first.
 #[tauri::command]
 fn github_pat_clear(app: AppHandle, gov: State<'_, Governance>) -> Result<(), String> {
     gov.0.lock().map_err(|_| "gate poisoned")?.invalidate_all();
     let dir = config_dir(&app)?;
-    make_backend(&dir).delete(GH_PAT_ACCOUNT)
+    let be = make_backend(&dir);
+    remove_pat(be.as_ref(), pat_owner(&app, &dir, be.as_ref()).as_ref()).map_err(|e| e.msg())
 }
 
-/// Whether a token is stored, and whether the store is the OS keychain. Never the value.
+/// Whether this account has a key here, and whether the store is the OS keychain. Never the value.
 #[tauri::command]
 fn github_pat_status(app: AppHandle) -> Result<serde_json::Value, String> {
     let dir = config_dir(&app)?;
     let be = make_backend(&dir);
-    let connected = be.get(GH_PAT_ACCOUNT)?.is_some();
-    Ok(serde_json::json!({ "connected": connected, "secure": be.secure() }))
+    let owner = pat_owner(&app, &dir, be.as_ref());
+    let connected = read_pat(be.as_ref(), owner.as_ref()).map_err(|e| e.msg())?.is_some();
+    Ok(serde_json::json!({ "connected": connected, "signedIn": owner.is_some(), "secure": be.secure() }))
+}
+
+/// The files that would be committed, and exactly their state right now. Writes nothing into the repository.
+fn publish_state(cwd: &str) -> Result<(String, Vec<String>, publish::Review), publish::PubErr> {
+    use publish::PubErr;
+    check_git_cwd(cwd).map_err(|_| PubErr::Unknown)?;
+    // `git status` paths are relative to the repository ROOT, so everything below runs there, never in a subfolder.
+    let root = publish::repo_root(cwd).ok_or(PubErr::Unknown)?;
+    if sandbox::is_sensitive_dir(&root) { return Err(PubErr::Unknown); }
+    let changes = changed_files_in(&root).map_err(|_| PubErr::Unknown)?;
+    if changes.len() >= GIT_MAX_ENTRIES { return Err(PubErr::TooMany); }
+    let files = publish::canonical_files(changes.into_iter().map(|c| c.path).collect());
+    publish::validate_publish_files(&files)?; // empty / traversal / secret-looking, before a file is read
+    let review = publish::review(&root, &files)?;
+    // The commit can hold more names than the list, such as the old name of a renamed file.
+    publish::validate_publish_files(&review.paths())?;
+    if review.files.len() >= 2 * GIT_MAX_ENTRIES { return Err(PubErr::TooMany); }
+    Ok((root, files, review))
+}
+
+/// What the person is shown before anything is asked. Only a state read here can be approved (see `request_action`).
+#[tauri::command]
+async fn git_publish_review(app: AppHandle, cwd: String) -> Result<publish::Review, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, _, review) = publish_state(&cwd).map_err(|e| e.msg())?;
+        app.state::<publish::Reviews>().keep(&cwd, &review);
+        Ok(review)
+    })
+    .await
+    .map_err(|_| publish::PubErr::Unknown.msg())?
+}
+
+/// A commit is asked about only for a state this host has read, with exactly its files. Its counts go into the dialog.
+/// A push names a full commit id.
+fn publish_detail(reviews: &publish::Reviews, kind: &str, detail: &mut ActionDetail) -> Result<(), String> {
+    detail.review_lines.clear();
+    match kind {
+        "git.commit" => {
+            let review = detail.cwd.as_deref().zip(detail.digest.as_deref()).and_then(|(cwd, digest)| reviews.find(cwd, digest))
+                .filter(|r| detail.files.as_ref() == Some(&r.paths()))
+                .ok_or_else(|| publish::PubErr::ChangesChanged.msg())?;
+            detail.review_lines = review.dialog_lines();
+        }
+        "git.push" if !detail.commit.as_deref().is_some_and(publish::is_commit_id) => return Err(publish::PubErr::WrongBranch.msg()),
+        _ => {}
+    }
+    Ok(())
 }
 
 fn spend_publish_token(app: &AppHandle, token: &str, kind: &str, detail: &ActionDetail, ts: u64, audit: &str) -> Result<(), String> {
@@ -915,37 +1004,30 @@ async fn git_publish_commit(app: AppHandle, token: String, cwd: String, branch: 
 fn publish_commit_blocking(app: AppHandle, token: String, cwd: String, branch: String, title: String, body: String, ts: u64) -> Result<String, String> {
     use publish::PubErr;
     // 1. Validate BEFORE the token is spent: a refusal never burns an approval.
-    check_git_cwd(&cwd).map_err(|_| PubErr::Unknown.msg())?;
     if !publish::is_valid_branch(&branch) { return Err(PubErr::InvalidBranch.msg()); }
     if !publish::valid_title(&title) || !publish::valid_body(&body) { return Err(PubErr::InvalidText.msg()); }
-    // `git status` paths are relative to the repository ROOT, so everything below runs there, never in a subfolder.
-    let root = publish::repo_root(&cwd).ok_or_else(|| PubErr::Unknown.msg())?;
-    if sandbox::is_sensitive_dir(&root) { return Err(PubErr::Unknown.msg()); }
-    let changes = changed_files_in(&root).map_err(|_| PubErr::Unknown.msg())?;
-    if changes.len() >= GIT_MAX_ENTRIES { return Err(PubErr::TooMany.msg()); }
-    // Canonical byte order, the same rule the UI uses: the token is bound to this exact list.
-    let files = publish::canonical_files(changes.into_iter().map(|c| c.path).collect());
-    publish::validate_publish_files(&files).map_err(|e| e.msg())?; // empty / traversal / secret-looking
-    // 2. Spend the token bound to exactly these fields. A refusal here almost always means the list changed after it was approved.
-    let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), title: Some(title.clone()), body: Some(body.clone()), files: Some(files.clone()), ..Default::default() };
-    spend_publish_token(&app, &token, "git.commit", &detail, ts, &format!("git commit on {branch}: {} files", files.len())).map_err(|_| PubErr::ChangesChanged.msg())?;
-    // 3. Fixed argv (publish::commit_on_new_branch). `switch -c` first: the current branch is never committed to.
-    let sha = publish::commit_on_new_branch(&root, &branch, &title, &body, &files).map_err(|e| {
+    let (root, files, review) = publish_state(&cwd).map_err(|e| e.msg())?;
+    // 2. Spend the token bound to exactly these fields and this content. A refusal here almost always means something changed
+    //    after it was approved.
+    let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), title: Some(title.clone()), body: Some(body.clone()), files: Some(review.paths()), digest: Some(review.digest.clone()), ..Default::default() };
+    spend_publish_token(&app, &token, "git.commit", &detail, ts, &format!("git commit on {branch}: {} files", review.files.len())).map_err(|_| PubErr::ChangesChanged.msg())?;
+    // 3. Reads the state once more, compares it, and commits exactly what it compared. The current branch is never committed to.
+    let commit = publish::commit_on_new_branch(&root, &branch, &title, &body, &files, &review.digest).map_err(|e| {
         audit_publish(&app, "git.commit", "error", e.code(), ts);
         e.msg()
     })?;
-    audit_publish(&app, "git.commit", "success", &format!("committed {} files on {branch}", files.len()), ts);
-    Ok(sha)
+    audit_publish(&app, "git.commit", "success", &format!("committed {} files on {branch}", review.files.len()), ts);
+    Ok(commit)
 }
 
 #[tauri::command]
-async fn git_publish_push(app: AppHandle, token: String, cwd: String, branch: String, ts: Option<u64>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || publish_push_blocking(app, token, cwd, branch, ts.unwrap_or(0)))
+async fn git_publish_push(app: AppHandle, token: String, cwd: String, branch: String, commit: String, ts: Option<u64>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || publish_push_blocking(app, token, cwd, branch, commit, ts.unwrap_or(0)))
         .await
         .map_err(|_| publish::PubErr::Unknown.msg())?
 }
 
-fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: String, ts: u64) -> Result<(), String> {
+fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: String, commit: String, ts: u64) -> Result<(), String> {
     use publish::PubErr;
     check_git_cwd(&cwd).map_err(|_| PubErr::Unknown.msg())?;
     if !publish::is_valid_branch(&branch) { return Err(PubErr::InvalidBranch.msg()); }
@@ -953,14 +1035,16 @@ fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: Str
     let slug = format!("{owner}/{repo}");
     // The push goes to an explicit URL built from the approved owner/repo, never to the `origin` name.
     let url = publish::push_url(&owner, &repo, https);
-    let argv: Vec<String> = ["push", "--no-verify", url.as_str(), branch.as_str()].iter().map(|s| s.to_string()).collect();
+    let argv = publish::push_argv(&url, &commit, &branch);
     if publish::push_argv_denied(&argv, &url) { return Err(PubErr::InvalidBranch.msg()); } // force/delete/refspec/other target: never
     if publish::current_branch(&cwd).as_deref() != Some(branch.as_str()) { return Err(PubErr::WrongBranch.msg()); }
-    let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), repo: Some(slug.clone()), ..Default::default() };
+    // Another commit on the branch since the yes: nothing goes out. The commit itself is bound into the token.
+    if publish::branch_commit(&cwd, &branch).as_deref() != Some(commit.as_str()) { return Err(PubErr::WrongBranch.msg()); }
+    let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), repo: Some(slug.clone()), commit: Some(commit.clone()), ..Default::default() };
     spend_publish_token(&app, &token, "git.push", &detail, ts, &format!("git push {branch} to {slug}"))?;
     // Config re-check, push (fresh empty 0700 hooks dir, deleted after) and a post-push config re-check: ONE call.
     let tmp_root = config_dir(&app)?.join("tmp");
-    let out = publish::guarded_push(&cwd, &url, &branch, &tmp_root).map_err(|e| {
+    let out = publish::guarded_push(&cwd, &url, &commit, &branch, &tmp_root).map_err(|e| {
         audit_publish(&app, "git.push", "error", e.code(), ts);
         e.msg()
     })?;
@@ -996,7 +1080,10 @@ fn open_pr_blocking(app: AppHandle, token: String, cwd: String, branch: String, 
     let (owner, repo, _) = publish::origin_remote(&cwd).ok_or_else(|| PubErr::NotGithub.msg())?;
     let slug = format!("{owner}/{repo}");
     let dir = config_dir(&app)?;
-    let pat = make_backend(&dir).get(GH_PAT_ACCOUNT)?.ok_or_else(|| PubErr::NoPat.msg())?;
+    let be = make_backend(&dir);
+    // Read before the token is spent. Another sign-in ends every open approval, so this key and that yes are one account's.
+    let account = pat_owner(&app, &dir, be.as_ref()).ok_or_else(|| PubErr::NotSignedIn.msg())?;
+    let pat = read_pat(be.as_ref(), Some(&account)).map_err(|e| e.msg())?.ok_or_else(|| PubErr::NoPat.msg())?;
     let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), base: Some(base.clone()), repo: Some(slug.clone()), title: Some(title.clone()), body: Some(body.clone()), draft: Some(draft), ..Default::default() };
     spend_publish_token(&app, &token, "github.pr", &detail, ts, &format!("open PR {branch} -> {base} in {slug}"))?;
     let payload = publish::pr_payload(&title, &body, &branch, &base, draft);
@@ -1230,6 +1317,12 @@ struct ActionDetail {
     body: Option<String>,
     files: Option<Vec<String>>,
     draft: Option<bool>,
+    /// git.commit: the reviewed content (`publish::Review::digest`). git.push: the full id of the commit that goes out.
+    digest: Option<String>,
+    commit: Option<String>,
+    /// git.commit: what this host read of that content, for the dialog. Only native sets it.
+    #[serde(skip)]
+    review_lines: Vec<String>,
     /// computer.* (BIL-07): the step does not take the focus. Bound, so that a step approved for the
     /// front never runs in the background, nor the other way round.
     background: Option<bool>,
@@ -1269,7 +1362,7 @@ impl ActionDetail {
     /// struct, so adding the fields keeps host mint/consume in step.
     fn binding(&self, kind: &str) -> String {
         format!(
-            "{kind}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{kind}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             self.argv,
             self.cwd,
             self.path,
@@ -1293,7 +1386,9 @@ impl ActionDetail {
             self.body,
             self.files,
             self.draft,
-            self.background.unwrap_or(false)
+            self.background.unwrap_or(false),
+            self.digest,
+            self.commit
         ) + &self.external_source.as_ref().map(|s| format!("|{}|{:?}|{:?}", s.binding(), self.revision, self.outside_call)).unwrap_or_default()
     }
     fn summary_or(&self, kind: &str) -> String {
@@ -1403,6 +1498,11 @@ impl ActionDetail {
                 let shown: Vec<String> = files.iter().take(5).map(|f| sanitize_field(f)).collect();
                 let more = if files.len() > 5 { format!(" (+{} more)", files.len() - 5) } else { String::new() };
                 lines.push(format!("Files ({}): {}{}", files.len(), shown.join(", "), more));
+            }
+            lines.extend(self.review_lines.iter().map(|line| sanitize_field(line)));
+            // The first characters, as git shows it: `redact` would hide the whole id. The token is bound to all of it.
+            if let Some(commit) = self.commit.as_ref().filter(|_| kind == "git.push") {
+                lines.push(format!("Commit: {}", sanitize_field(&commit.chars().take(12).collect::<String>())));
             }
         }
         if let Some(server) = &self.server {
@@ -1769,6 +1869,7 @@ fn request_action(app: AppHandle, window: tauri::WebviewWindow, gov: State<'_, G
     } else {
         classify(&kind, detail.argv.as_deref().unwrap_or(&[]), detail.path.as_deref())
     };
+    if decision != "deny" { publish_detail(&app.state::<publish::Reviews>(), &kind, &mut detail)?; }
     if decision != "deny" { detail.outside_place = outside_place(&app.state::<ComputerState>(), &kind, &detail)?; }
     // Trust surface for the native dialog is derived from the ENFORCED fields,
     // NOT the webview's free-text summary (S-012 HIGH fix). For command.run,
@@ -4896,6 +4997,8 @@ mod governance_tests {
             ActionDetail { body: Some("x".into()), ..d.clone() },
             ActionDetail { files: Some(vec!["only.ts".into()]), ..d.clone() },
             ActionDetail { draft: Some(false), ..d.clone() },
+            ActionDetail { digest: Some("d".into()), ..d.clone() },
+            ActionDetail { commit: Some("c".into()), ..d.clone() },
         ] {
             assert_ne!(change.binding("github.pr"), b);
         }
@@ -4913,17 +5016,168 @@ mod governance_tests {
         fn secure(&self) -> bool { self.secure }
     }
 
+    /// Shaped like a GitHub key and made up right now.
+    fn made_up_pat() -> String {
+        let mut bytes = [0u8; 20];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).unwrap();
+        let random: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}_{random}", ["github", "pat"].join("_"))
+    }
+    fn account(api: &str, tenant: &str, user: &str) -> computer_executor::key::Owner {
+        computer_executor::key::Owner { api: api.into(), tenant_id: tenant.into(), user_id: user.into() }
+    }
+
     #[test]
     fn pat_goes_only_to_a_secure_backend_and_is_never_listed() {
+        let (me, pat) = (account("https://api.invalid", "t1", "u1"), made_up_pat());
         let weak = PatMock::new(false);
-        assert_eq!(store_pat(&weak, "github_pat_11ABCDEFG0123456789_abcdefghijklmnop"), Err(publish::PubErr::KeychainUnavailable));
+        assert_eq!(store_pat(&weak, Some(&me), &pat), Err(publish::PubErr::KeychainUnavailable));
         assert!(weak.store.lock().unwrap().is_empty(), "nothing written to a non-keychain store");
         let ok = PatMock::new(true);
-        assert_eq!(store_pat(&ok, "short"), Err(publish::PubErr::InvalidText));
-        store_pat(&ok, "github_pat_11ABCDEFG0123456789_abcdefghijklmnop").unwrap();
-        assert!(ok.store.lock().unwrap().contains_key(GH_PAT_ACCOUNT));
+        assert_eq!(store_pat(&ok, Some(&me), "short"), Err(publish::PubErr::InvalidText));
+        store_pat(&ok, Some(&me), &pat).unwrap();
+        assert_eq!(ok.store.lock().unwrap().keys().cloned().collect::<Vec<_>>(), [pat_account(&me)]);
+        for part in ["api.invalid", "t1", "u1"] {
+            assert!(!pat_account(&me).contains(part), "the name does not say whose key it is");
+        }
         // sanitize/redact scrub a PAT even if one reached an audit-bound string
-        assert!(!sanitize_field("failed with github_pat_11ABCDEFG0123456789_abcdefghijklmnop here").contains("github_pat_11"));
+        assert!(!sanitize_field(&format!("failed with {pat} here")).contains(&pat));
+    }
+
+    #[test]
+    fn a_second_account_on_the_same_mac_login_has_no_github_key() {
+        let be = PatMock::new(true);
+        let (me, pat) = (account("https://api.invalid", "t1", "u1"), made_up_pat());
+        store_pat(&be, Some(&me), &pat).unwrap();
+        assert_eq!(read_pat(&be, Some(&me)).unwrap().as_ref(), Some(&pat));
+        // another person, another workspace of the same person, the same names on another API, names that run into each other
+        for other in [account("https://api.invalid", "t1", "u2"), account("https://api.invalid", "t2", "u1"), account("https://other.invalid", "t1", "u1"), account("https://api.invalid", "t1u", "1")] {
+            assert_eq!(read_pat(&be, Some(&other)), Ok(None), "{other:?}");
+            remove_pat(&be, Some(&other)).unwrap();
+        }
+        // signed out: no key can be read, stored or removed
+        assert_eq!(read_pat(&be, None), Ok(None));
+        assert_eq!(store_pat(&be, None, &made_up_pat()), Err(publish::PubErr::NotSignedIn));
+        assert_eq!(remove_pat(&be, None), Err(publish::PubErr::NotSignedIn));
+        assert_eq!(read_pat(&be, Some(&me)).unwrap().as_ref(), Some(&pat), "my key is still mine after all that");
+    }
+
+    #[test]
+    fn a_removed_github_key_is_gone_and_only_that_one() {
+        let be = PatMock::new(true);
+        let (me, other) = (account("https://api.invalid", "t1", "u1"), account("https://api.invalid", "t1", "u2"));
+        for who in [&me, &other] { store_pat(&be, Some(who), &made_up_pat()).unwrap(); }
+        remove_pat(&be, Some(&me)).unwrap();
+        assert_eq!(read_pat(&be, Some(&me)), Ok(None));
+        assert!(read_pat(&be, Some(&other)).unwrap().is_some());
+        remove_pat(&be, Some(&me)).unwrap(); // once more is no fault
+
+        /// Says that it deleted, and did not.
+        struct Stuck(PatMock);
+        impl SecretBackend for Stuck {
+            fn set(&self, a: &str, s: &str) -> Result<(), String> { self.0.set(a, s) }
+            fn get(&self, a: &str) -> Result<Option<String>, String> { self.0.get(a) }
+            fn delete(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn secure(&self) -> bool { true }
+        }
+        let stuck = Stuck(PatMock::new(true));
+        store_pat(&stuck, Some(&me), &made_up_pat()).unwrap();
+        assert_eq!(remove_pat(&stuck, Some(&me)), Err(publish::PubErr::KeychainUnavailable), "never called removed while it stands there");
+    }
+
+    #[test]
+    fn a_github_key_under_the_old_name_is_deleted_and_never_taken_over() {
+        let me = account("https://api.invalid", "t1", "u1");
+        let with_old = || { let be = PatMock::new(true); be.set(GH_PAT_ACCOUNT, &made_up_pat()).unwrap(); be };
+        let old_gone = |be: &PatMock| !be.store.lock().unwrap().contains_key(GH_PAT_ACCOUNT);
+        let be = with_old();
+        assert_eq!(read_pat(&be, Some(&me)), Ok(None), "the old key is nobody's");
+        assert!(old_gone(&be));
+        let be = with_old();
+        assert_eq!(read_pat(&be, None), Ok(None));
+        assert!(old_gone(&be));
+        let (be, pat) = (with_old(), made_up_pat());
+        store_pat(&be, Some(&me), &pat).unwrap();
+        assert!(old_gone(&be));
+        assert_eq!(read_pat(&be, Some(&me)).unwrap(), Some(pat));
+        let be = with_old();
+        remove_pat(&be, Some(&me)).unwrap();
+        assert!(old_gone(&be));
+    }
+
+    /// A small repository with one edit and one new file, for the gate of a commit.
+    fn edited_repo(dir: &Path) {
+        let g = |a: &[&str]| { let o = std::process::Command::new("git").args(a).current_dir(dir).env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).output().unwrap(); assert!(o.status.success(), "{a:?}"); };
+        g(&["init", "-q", "-b", "main"]); g(&["config", "user.email", "t@e.test"]); g(&["config", "user.name", "T"]);
+        fs::write(dir.join("a.ts"), "1\n").unwrap();
+        g(&["add", "."]); g(&["commit", "-q", "-m", "i"]);
+        fs::write(dir.join("a.ts"), "2\n").unwrap();
+        fs::write(dir.join("b.ts"), "new\n").unwrap();
+    }
+
+    #[test]
+    fn a_yes_to_a_commit_is_spent_only_on_the_content_it_was_given_for() {
+        let dir = tempfile::tempdir().unwrap();
+        edited_repo(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        let detail = |r: &publish::Review| ActionDetail { cwd: Some(cwd.into()), branch: Some("braavo/x".into()), title: Some("t".into()), body: Some("".into()), files: Some(r.paths()), digest: Some(r.digest.clone()), ..Default::default() };
+        let (_, _, seen) = publish_state(cwd).unwrap();
+        let mut gate = GateState::default();
+        seed_token(&mut gate, "tok-c", "git.commit", &detail(&seen).binding("git.commit"));
+        // the same names, the same length, other content
+        fs::write(dir.path().join("a.ts"), "3\n").unwrap();
+        let (_, _, now) = publish_state(cwd).unwrap();
+        assert_eq!(now.paths(), seen.paths());
+        assert_ne!(now.digest, seen.digest);
+        assert!(!try_consume_token(&mut gate, "tok-c", "git.commit", &detail(&now).binding("git.commit")));
+        // back to what was shown: the yes counts, once
+        fs::write(dir.path().join("a.ts"), "2\n").unwrap();
+        let (_, _, back) = publish_state(cwd).unwrap();
+        assert!(try_consume_token(&mut gate, "tok-c", "git.commit", &detail(&back).binding("git.commit")));
+        assert!(!try_consume_token(&mut gate, "tok-c", "git.commit", &detail(&back).binding("git.commit")));
+    }
+
+    #[test]
+    fn a_commit_is_asked_about_only_for_a_state_this_host_has_read() {
+        let dir = tempfile::tempdir().unwrap();
+        edited_repo(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        let (_, _, seen) = publish_state(cwd).unwrap();
+        let reviews = publish::Reviews::default();
+        let ask = |d: &ActionDetail| { let mut d = d.clone(); publish_detail(&reviews, "git.commit", &mut d).map(|()| d) };
+        let good = ActionDetail { cwd: Some(cwd.into()), branch: Some("braavo/x".into()), files: Some(seen.paths()), digest: Some(seen.digest.clone()), review_lines: vec!["Content code: nothing at all".into()], ..Default::default() };
+        let changed = Err(publish::PubErr::ChangesChanged.msg());
+        assert_eq!(ask(&good).map(|_| ()), changed, "not read yet");
+        reviews.keep(cwd, &seen);
+        let shown = ask(&good).unwrap().enforced_dialog_text("git.commit");
+        assert!(shown.contains("Files (2): a.ts, b.ts"), "{shown}");
+        assert!(shown.contains(&format!("New / changed / deleted files: 1 / 1 / 0\nAdded / removed lines: +2 / -1\nContent code: {}", &seen.digest[..12])), "{shown}");
+        assert!(!shown.contains("nothing at all"), "the page does not word it: {shown}");
+        for other in [
+            ActionDetail { digest: None, ..good.clone() },
+            ActionDetail { digest: Some("0".repeat(64)), ..good.clone() },
+            ActionDetail { cwd: Some("/elsewhere".into()), ..good.clone() },
+            ActionDetail { files: Some(vec!["a.ts".into()]), ..good.clone() },
+            ActionDetail { files: None, ..good.clone() },
+        ] {
+            assert_eq!(ask(&other).map(|_| ()), changed);
+        }
+    }
+
+    #[test]
+    fn a_push_is_asked_about_only_with_a_full_commit_id_and_bound_to_it() {
+        let reviews = publish::Reviews::default();
+        let push = |commit: Option<&str>| ActionDetail { cwd: Some("/w".into()), branch: Some("braavo/x".into()), repo: Some("o/r".into()), commit: commit.map(String::from), ..Default::default() };
+        for bad in [None, Some(""), Some("abc1234"), Some("HEAD"), Some("braavo/x")] {
+            assert_eq!(publish_detail(&reviews, "git.push", &mut push(bad)), Err(publish::PubErr::WrongBranch.msg()), "{bad:?}");
+        }
+        let (one, two) = ("a1".repeat(20), "b2".repeat(20));
+        publish_detail(&reviews, "git.push", &mut push(Some(&one))).unwrap();
+        assert!(push(Some(&one)).enforced_dialog_text("git.push").contains("Commit: a1a1a1a1a1a1"));
+        assert_ne!(push(Some(&one)).binding("git.push"), push(Some(&two)).binding("git.push"));
+        // other kinds are not touched
+        publish_detail(&reviews, "github.pr", &mut push(None)).unwrap();
+        publish_detail(&reviews, "command.run", &mut ActionDetail::default()).unwrap();
     }
 
     #[test]
@@ -7183,6 +7437,7 @@ pub fn run() {
             if webview.label() == MAIN_WINDOW_LABEL && load.event() == tauri::webview::PageLoadEvent::Started { webview.state::<computer_external::ExternalState>().close(); webview.state::<computer_executor::awake::Awake>().page_gone(); }
         })
         .manage(Governance(Mutex::new(GateState::default())))
+        .manage(publish::Reviews::default()) // BRA-UI-10: the states shown for approval, in memory only
         .manage(api.browser.clone())
         .manage(api.computer.clone())
         .manage(trial::TrialState::default()) // BIL-04: one trial at a time; off without the switch of the build
@@ -7292,6 +7547,7 @@ pub fn run() {
             hunks::git_hunks,
             hunks::git_stage_hunk,
             git_publish_info,
+            git_publish_review,
             git_publish_commit,
             git_publish_push,
             github_open_pr,

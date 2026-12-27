@@ -1165,7 +1165,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         t, invoke: invokeFn, get gov() { return deps.gov; }, cwd: () => changesPathInput.value.trim(), views: () => lastViews, contain: containDialog,
         setListHidden: (hidden: boolean) => { changesHead.hidden = hidden; changesRow.hidden = hidden; changesBody.hidden = hidden; publishUi?.button && (publishUi.button.hidden = hidden); publishUi?.note && (publishUi.note.hidden = hidden || lastViews.length !== 0); },
       });
-      changesSec.append(publishUi.button, publishUi.note, publishUi.panel);
+      changesSec.append(publishUi.button, publishUi.note, publishUi.panel, publishUi.key);
     }
   }
   let hunksEnabled = false;

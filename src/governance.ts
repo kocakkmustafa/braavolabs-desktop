@@ -181,6 +181,10 @@ export interface ActionDetail {
   body?: string;
   files?: string[];
   draft?: boolean;
+  /** git.commit: the digest over path, kind of change and content of every file, as the host read it (`git_publish_review`). Bound. */
+  digest?: string;
+  /** git.push: the full id of the commit that goes out. Bound. */
+  commit?: string;
   /** computer.* from outside the user's own pane (BIL-11): the caller's claimed source. Bound into the token
    * here, so an approval for an external request is not spendable as a pane action. A Rust host that does not bind and
    * show it is refused by the intake (docs/external-computer-control.md). */
@@ -535,6 +539,8 @@ function bindingKey(kind: string, detail: ActionDetail): string {
     d.background === true,
     d.externalSource ? [d.externalSource.kind, d.externalSource.label] : null,
     d.revision ?? null,
+    d.digest ?? null,
+    d.commit ?? null,
   ]);
 }
 
