@@ -158,7 +158,7 @@ describe("approval gate (criterion 3)", () => {
   });
   it("says 'not certain' of a push or PR request that ended without a word of the host, and only of those", async () => {
     for (const [cmd, step, code] of [["git_publish_push", "push", "pushUnsure"], ["github_open_pr", "pr", "prUnsure"]] as const) {
-      for (const msg of ["the task was dropped", "publish:network extra"]) expect(await run(createMemoryGovernance(), host({ cmd, msg }).invoke), msg).toMatchObject({ ok: false, step, code });
+      for (const msg of ["the task was dropped", "publish:network extra", "publish:newerCode"]) expect(await run(createMemoryGovernance(), host({ cmd, msg }).invoke), msg).toMatchObject({ ok: false, step, code });
       expect(await run(createMemoryGovernance(), host({ cmd, msg: "publish:network" }).invoke)).toMatchObject({ ok: false, step, code: "network" });
     }
     expect(await run(createMemoryGovernance(), host({ cmd: "git_publish_commit", msg: "x" }).invoke)).toMatchObject({ step: "commit", code: "unknown" });
@@ -584,6 +584,23 @@ describe("the publish screens", () => {
     expect(m.panel.text()).toContain("#42");
     expect(m.panel.all().find(n => n.attrs.role === "status")!.text()).toContain(t("publish.doneSub")); // said aloud
   });
+  it("a success in another repository does not settle what is uncertain in the first", async () => {
+    let now = info.repo, end: string | null = "publish:pushUnsure";
+    const m = mount({ ...repo, ...opened, git_publish_info: () => ({ ...info, repo: now }), git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { if (end) throw end; } });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    now = "o/other"; end = null;
+    await m.press(m.panel, "publish.close");
+    await m.press(m.line, "publish.sendAgain");
+    await m.press(body, "publish.sendAgain");
+    expect(m.panel.text()).toContain("#42");
+    now = info.repo; end = "publish:unknown"; // the host proves that nothing went out this time
+    await m.press(m.panel, "publish.close");
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain(t("publish.err.stepFailed"));
+    expect(m.panel.text()).toContain(t("publish.earlierUnsure"));
+  });
   it("an uncertain push is remembered beside a later 'nothing was sent', until one succeeds", async () => {
     let end: string | null = "publish:configInPush";
     const m = mount({ ...repo, ...opened, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { if (end) throw end; } });
@@ -677,7 +694,7 @@ describe("secrets and errors (criteria 4, 5, 6)", () => {
     }
   });
   it("renders a message for every code with no token wording, in all fourteen languages", () => {
-    const codes = ["pushRejected", "network", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "conflict", "branchExists", "identity", "commitFailed", "wrongBranch", "nothingToPublish", "tooMany", "cancelled", "keychain", "invalid", "unknown", "unsafeConfig", "changesChanged", "gitAuth", "noPat", "partlyStaged", "denied", "notSignedIn", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld", "originChanged", "pushUnsure", "configInPush", "prUnsure", "prNoLink"];
+    const codes = ["pushRejected", "network", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "conflict", "branchExists", "identity", "commitFailed", "wrongBranch", "nothingToPublish", "tooMany", "cancelled", "keychain", "invalid", "unknown", "unsafeConfig", "changesChanged", "gitAuth", "noPat", "partlyStaged", "denied", "notSignedIn", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld", "originChanged", "pushUnsure", "configInPush", "prUnsure", "prNoLink", "stepFailed"];
     for (const l of LOCALES) for (const c of codes) {
       const m = MESSAGES[l][`publish.err.${c}`];
       expect(m, `${l}:${c}`).toBeTruthy();

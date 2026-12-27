@@ -1122,6 +1122,7 @@
   "publish.err.prUnsure": "无法确定 PR 是否已创建。重试之前，请先在 GitHub 上查看。",
   "publish.err.prNoLink": "PR 已创建，但 GitHub 未返回可用的链接。您可以在 GitHub 上的仓库中找到它。未合并任何内容。",
   "publish.err.originChanged": "此文件夹（origin）不再指向您确认的仓库。此步骤未执行。请重新发送以查看现在是哪个仓库，然后再决定。",
+  "publish.err.stepFailed": "此步骤未能完成。此步骤未发送任何内容。您可以重试。",
   "publish.earlierUnsure": "之前的一次尝试没有确定的结果：当时发送的内容可能已在 GitHub 上。请先到那里查看。",
   "publish.branchMoved": "自您上次确认后，分支已发生变化。现在将发送的是此处列出的提交。",
   "publish.repoMoved": "这与您上次确认的仓库不是同一个。",

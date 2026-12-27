@@ -1122,6 +1122,7 @@
   "publish.err.prUnsure": "PR이 열렸는지 확실하지 않습니다. 다시 시도하기 전에 GitHub에서 확인하세요.",
   "publish.err.prNoLink": "PR은 열렸지만 GitHub가 사용할 수 있는 링크를 보내지 않았습니다. GitHub의 저장소에서 찾을 수 있습니다. 병합된 것은 없습니다.",
   "publish.err.originChanged": "이 폴더(origin)가 더 이상 확인하신 저장소를 가리키지 않습니다. 이 단계는 실행되지 않았습니다. 다시 보내기를 눌러 지금 어떤 저장소인지 확인한 뒤 결정하세요.",
+  "publish.err.stepFailed": "이 단계를 완료하지 못했습니다. 이 단계에서는 아무것도 전송되지 않았습니다. 다시 시도할 수 있습니다.",
   "publish.earlierUnsure": "이전 시도는 결과가 확실하지 않습니다. 그때 보낸 내용이 이미 GitHub에 있을 수 있습니다. 먼저 GitHub를 확인하세요.",
   "publish.branchMoved": "마지막으로 확인한 뒤 브랜치가 바뀌었습니다. 이제 전송될 것은 여기에 나열된 커밋입니다.",
   "publish.repoMoved": "마지막으로 확인하신 저장소와 다른 저장소입니다.",

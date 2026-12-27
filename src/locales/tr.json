@@ -1097,6 +1097,7 @@
   "publish.err.prUnsure": "PR’ın açılıp açılmadığı kesin değil. Tekrar denemeden önce GitHub’a bakın.",
   "publish.err.prNoLink": "PR açıldı, ama GitHub kullanılabilir bir bağlantı göndermedi. Onu GitHub’da depoda bulabilirsiniz. Hiçbir şey birleştirilmedi.",
   "publish.err.originChanged": "Bu klasör (origin) artık onayladığınız depoyu göstermiyor. Bu adım çalıştırılmadı. Şimdi hangi depo olduğunu görmek için yeniden gönderin, sonra karar verin.",
+  "publish.err.stepFailed": "Bu adım tamamlanamadı. Bu adımda hiçbir şey gönderilmedi. Tekrar deneyebilirsiniz.",
   "publish.earlierUnsure": "Önceki bir denemenin sonucu kesin değildi: gönderdiği şey GitHub’a ulaşmış olabilir. Önce oraya bakın.",
   "publish.branchMoved": "Son onayınızdan beri dal değişti. Şimdi gönderilecek olanlar burada listelenen kayıtlardır.",
   "publish.repoMoved": "Bu, son onayladığınız depodan başka bir depo.",

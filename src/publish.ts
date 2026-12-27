@@ -88,7 +88,8 @@ export function errorCode(e: unknown): PublishErrorCode {
 
 /** An error of a command that sends: without a code of the host nothing proves that nothing went out. */
 const orUnsure = (unsure: "pushUnsure" | "prUnsure") => (e: unknown): never => {
-  throw /^publish:\w+$/.test(String(e instanceof Error ? e.message : e).trim()) ? e : new Error(`publish:${unsure}`);
+  // The host's own "unknown" does prove it: its uncertain ends have codes of their own.
+  throw errorCode(e) !== "unknown" || String(e instanceof Error ? e.message : e).trim() === "publish:unknown" ? e : new Error(`publish:${unsure}`);
 };
 
 const utf8 = new TextEncoder();

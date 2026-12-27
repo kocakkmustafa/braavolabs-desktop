@@ -118,7 +118,7 @@ describe("a refused request", () => {
     expect(en("refusal.noAnswer")).toMatch(/not certain whether the request arrived/);
     // The words this app's host uses, and no others.
     const host = readFileSync(new URL("../../src-tauri/src/api_proxy.rs", import.meta.url), "utf8");
-    for (const words of ["API request failed", "API request timed out", "API stream failed", "API stream timed out", "API response failed"]) {
+    for (const words of ["API request failed", "API request timed out", "API stream failed", "API stream timed out", "API response failed", "API response too large"]) {
       expect(host).toContain(`"${words}"`);
       expect(isNoAnswer(new Error(words)), words).toBe(true);
     }

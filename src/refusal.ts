@@ -125,7 +125,7 @@ export class SaidError extends Error {}
 
 /** How a request without a whole answer ends: the words of the web views, then those of this app's host (`api_proxy.rs`).
  * The words and not the type, because `direct.ts` keeps only the words. */
-const NO_ANSWER = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|NetworkError|The network connection was lost|API (?:request|response|stream) (?:failed|timed out))/i;
+const NO_ANSWER = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|NetworkError|The network connection was lost|API (?:request|response|stream) (?:failed|timed out|too large))/i;
 export function isNoAnswer(e: unknown): boolean {
   if (e instanceof ApiError || e instanceof DirectApiError) return false;
   const { name, message } = (e ?? {}) as { name?: unknown; message?: unknown };

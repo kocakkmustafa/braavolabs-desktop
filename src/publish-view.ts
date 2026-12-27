@@ -127,9 +127,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
 
   // What a closed error card leaves behind, by folder. In memory only: after a restart of the app it is not offered.
   const unfinished = new Map<string, Unfinished>();
-  /** Folder and branch of a try that ended without certainty, until one succeeds. */
-  const unsure = new Set<string>();
+  /** Folder and branch of a try that ended without certainty, each with the repositories it went to, until one succeeds there. */
+  const unsure = new Map<string, Set<string | null>>();
   const place = () => JSON.stringify([folder, draft.branch.trim()]);
+  const settled = () => { const at = unsure.get(place()); at?.delete(info.repo); if (!at?.size) unsure.delete(place()); };
   const again = make("div", "pb-again");
   again.hidden = true;
 
@@ -478,13 +479,13 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     showProgress(state);
     const res = await runPublish({
       invoke: deps.invoke, gov: deps.gov,
-      onStep: (s, st) => { state[s] = st; if (s === "push" && st === "done") unsure.delete(place()); showProgress(state); },
+      onStep: (s, st) => { state[s] = st; if (s === "push" && st === "done") settled(); showProgress(state); },
     }, { cwd: folder, info, draft, review, from, sha: from === "commit" ? undefined : sha, seen });
     running = false;
     sha = res.sha;
     const opened = res.ok || res.code === "prNoLink";
-    if (opened) unsure.delete(place());
-    else if (UNSURE.has(res.code)) unsure.add(place());
+    if (opened) settled();
+    else if (UNSURE.has(res.code)) unsure.set(place(), (unsure.get(place()) ?? new Set()).add(info.repo));
     if (opened) unfinished.delete(folder);
     else if (res.sha && res.step !== "commit" && res.code !== "denied") unfinished.set(folder, { info, draft, sha: res.sha, step: res.step });
     sync();
@@ -518,7 +519,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   function showError(code: PublishErrorCode, step: PublishStep, retry: boolean, fail?: PublishFailure) {
     const card = make("div", "pb-card pb-failed");
     card.setAttribute("role", "alert");
-    card.append(status("err", t("publish.errLabel")), make("p", "pb-text", t(errorKey(code))));
+    card.append(status("err", t("publish.errLabel")), make("p", "pb-text", code === "unknown" && step !== "commit" ? t("publish.err.stepFailed") : t(errorKey(code))));
     const at = fail?.step ?? step;
     // "Nothing was sent" is said of this try only.
     if (at !== "commit" && !UNSURE.has(code) && code !== "prNoLink" && unsure.has(place())) card.append(make("p", "pb-text", t("publish.earlierUnsure")));
