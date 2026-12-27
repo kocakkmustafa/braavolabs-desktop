@@ -93,6 +93,13 @@ describe("work before the refusal that may have cost money", () => {
       expect([said.startsWith(before), said.endsWith(t("refusal.general")), detail]).toEqual([true, true, "raw"]);
     }
   });
+  it("the answer of an earlier model is read from a real refusal; an older server or an odd value gives none", async () => {
+    const answer = async (stoppedAnswer: unknown) => refusal.stoppedAnswer(await refused(409, { error: "x", code: "SCOPE_STOPPED", stoppedAnswer }));
+    expect(await answer({ text: "Early", provider: "A", model: "small" })).toEqual({ text: "Early", by: "A · small" });
+    expect(await answer({ text: "Early", provider: 5 })).toEqual({ text: "Early", by: "" });
+    for (const odd of [undefined, null, "x", {}, { text: 5 }, { text: "  " }]) expect(await answer(odd)).toBeNull();
+    for (const e of [null, undefined, new Error("x"), new ApiError(409, "x")]) expect(refusal.stoppedAnswer(e)).toBeNull();
+  });
   it("nobody is invited to repeat work that ran", () => {
     for (const code of ["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK"]) {
       const { said, detail } = saidText("raw", { code, params: { mayHaveCost: 1 } }, en);
@@ -174,7 +181,7 @@ describe("the results of a compare", () => {
   interface N { cls: string; text: string; kids: N[]; append(...kids: N[]): void; setAttribute(): void; addEventListener(): void }
   const node = (_tag: string, cls = "", text = ""): N => ({ cls, text, kids: [], append(...kids) { this.kids.push(...kids); }, setAttribute() {}, addEventListener() {} });
   const all = (n: N): N[] => [n, ...n.kids.flatMap(all)];
-  const page = runInNewContext(ts.transpileModule(`${["saidNodes", "renderCompareAnswer", "renderErrorCard", "renderCompareInspector"].map(part).join("\n")}\n({ renderCompareAnswer, renderErrorCard, renderCompareInspector });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+  const page = runInNewContext(ts.transpileModule(`${["saidNodes", "renderCompareAnswer", "renderErrorCard", "renderCompareInspector", "renderStoppedAnswer"].map(part).join("\n")}\n({ renderCompareAnswer, renderErrorCard, renderCompareInspector, renderStoppedAnswer });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
     ...refusal, formatUsd, makeT, getLocale: () => "en", icon: () => node("i"), speakButton: () => null, chipBlock: () => node("div"), el: node, document: { createTextNode: (text: string) => node("#", "", text) },
   });
   const draw = (session: unknown) => { const scroll = node("section"); page.renderCompareAnswer(scroll, toCompareView(session), en); return all(scroll); };
@@ -204,6 +211,11 @@ describe("the results of a compare", () => {
     expect(["FAILED", "CANCELLED", "TIMED_OUT"].map(label)).toEqual(["No final answer", "Cancelled", "No final answer"]);
     // Cancelled here: our own words, whatever the server had written.
     expect(view({ status: "CANCELLED", error: "Cancelled.", errorReason: { code: "SPEND_HALTED" } })).toEqual({ said: "Cancelled." });
+  });
+  it("the answer of an earlier model carries its mark and the warning, never the label of a final answer", () => {
+    const scroll = node("section");
+    page.renderStoppedAnswer(scroll, { text: "Early", by: "A · small" }, en);
+    expect(texts(all(scroll))).toEqual([en("refusal.stoppedAnswer"), en("refusal.stoppedAnswerNote"), "Early", "A · small"]);
   });
   it("the error card puts the server's text below the sentence", () => {
     const scroll = node("section");

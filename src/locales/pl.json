@@ -1797,6 +1797,8 @@
   "refusal.connectorGone": "Ten konektor został wyłączony lub nie ma już pułapu wydatków, dlatego tej akcji nie wykonano. Sprawdź go w ustawieniach marketplace.",
   "refusal.handoff": "Twoja decyzja została zapisana, ale przejęcie nie zostało ukończone. Sprawdź stan uruchomienia, zanim uruchomisz je ponownie.",
   "refusal.paidBefore": "To, co wykonano wcześniej, mogło kosztować.",
+  "refusal.stoppedAnswer": "Odpowiedź wcześniejszego modelu",
+  "refusal.stoppedAnswerNote": "Pracę zatrzymano, zanim odpowiedział kolejny model. To tylko odpowiedź modelu zapytanego wcześniej. Może być niepełna lub błędna i mogła kosztować.",
   "refusal.limitLost": "Zatwierdzonego limitu kosztów nie można już zagwarantować, więc nie kontynuowano. Praca, która już została wykonana, mogła kosztować. Sprawdź ją, zanim uruchomisz ponownie; wtedy zobaczysz aktualny limit.",
   "refusal.general": "Komunikat serwera:",
   "refusal.limitReached": "Osiągnięto limit wydatków.",

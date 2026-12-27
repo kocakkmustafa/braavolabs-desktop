@@ -1772,6 +1772,8 @@
   "refusal.connectorGone": "Bu bağlayıcı kapatıldığı ya da artık bir harcama sınırı olmadığı için bu işlem yapılmadı. Pazar yeri ayarlarından kontrol edin.",
   "refusal.handoff": "Kararınız kaydedildi, ancak devir tamamlanmadı. Çalıştırmayı yeniden başlatmadan önce durumuna bakın.",
   "refusal.paidBefore": "Bundan önce yapılanlar ücretli olmuş olabilir.",
+  "refusal.stoppedAnswer": "Daha önce sorulan modelin yanıtı",
+  "refusal.stoppedAnswerNote": "İş, sonraki model yanıt vermeden durduruldu. Bu yalnızca daha önce sorulan bir modelin yanıtıdır. Eksik ya da yanlış olabilir ve ücretli olmuş olabilir.",
   "refusal.limitLost": "Onayladığınız maliyet sınırı artık garanti edilemediği için devam edilmedi. Daha önce yapılan işler ücretli olmuş olabilir. Çalıştırmayı yeniden başlatmadan önce bunlara bakın; güncel sınırı o zaman görürsünüz.",
   "refusal.general": "Sunucunun iletisi:",
   "refusal.limitReached": "Bir harcama limitine ulaşıldı.",
