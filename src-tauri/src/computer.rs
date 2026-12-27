@@ -2006,7 +2006,7 @@ mod tests {
         assert_eq!(ask(&[WindowInfo { layer: 25, ..notice.clone() }, frame.clone()], Some(2)), covered(), "another layer");
         let real = at(9, 99, 3, 100.0, 50.0, 200.0, 200.0);
         assert_eq!(ask(&[notice.clone(), real.clone(), frame.clone()], Some(2)), covered(), "a real cover below it");
-        assert_eq!(ask(&[real, notice, frame.clone()], Some(2)), covered(), "a real cover above it");
+        assert_eq!(ask(&[real, notice.clone(), frame.clone()], Some(2)), covered(), "a real cover above it");
         // Nothing covers it by the list: macOS is asked all the same.
         assert_eq!(ask(std::slice::from_ref(&frame), Some(2)), Ok((110.0, 60.0)));
         for hit in [Some(47), None] { assert_eq!(ask(std::slice::from_ref(&frame), hit), Err(crate::computer_review::COVERED_HIT.to_string()), "{hit:?}: the log tells it from a window of the list"); }
