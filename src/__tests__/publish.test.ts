@@ -322,17 +322,19 @@ describe("file list order and freshness (reviewer HIGH/MEDIUM)", () => {
 });
 
 // No DOM library in this repository: a small stand-in, as in bidi-ltr.test.ts.
+let focused: FakeNode | null = null;
 class FakeNode {
   className = ""; dir = ""; hidden = false; type = ""; disabled = false; value = ""; textContent = "";
   children: FakeNode[] = []; attrs: Record<string, string> = {}; on: Record<string, () => unknown> = {}; parent?: FakeNode;
   constructor(public tag: string) {}
   append(...n: unknown[]) { for (const x of n) { if (x === undefined) continue; const c = typeof x === "string" ? Object.assign(new FakeNode("#text"), { textContent: x }) : (x as FakeNode); c.parent = this; this.children.push(c); } }
   replaceChildren(...n: unknown[]) { this.children = []; this.append(...n); }
-  remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
+  remove() { if (focused && this.contains(focused)) focused = null; if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
   get lastElementChild() { return this.children[this.children.length - 1]; }
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
   addEventListener(k: string, f: () => unknown) { this.on[k] = f; }
-  focus() {}
+  focus() { focused = this; }
+  contains(n: FakeNode) { return this.all().includes(n); }
   all(): FakeNode[] { return [this, ...this.children.flatMap(c => c.all())]; }
   text(): string { return this.all().map(n => n.textContent).join(" "); }
 }
@@ -343,7 +345,7 @@ describe("the publish screens", () => {
   let body: FakeNode;
   beforeAll(() => {
     body = new FakeNode("body");
-    (globalThis as { document?: unknown }).document = { body, createElement: (x: string) => new FakeNode(x), createTextNode: (x: string) => Object.assign(new FakeNode("#text"), { textContent: x }) };
+    (globalThis as { document?: unknown }).document = { body, get activeElement() { return focused; }, createElement: (x: string) => new FakeNode(x), createTextNode: (x: string) => Object.assign(new FakeNode("#text"), { textContent: x }) };
   });
   afterAll(() => { (globalThis as { document?: unknown }).document = saved; });
   const t = makeT("en");
@@ -539,6 +541,15 @@ describe("the publish screens", () => {
     await m.publish();
     await m.press(body, "publish.confirm");
     expect(during).toContain("Older one");
+    expect(focused).toBe(m.panel);
+    const elsewhere = new FakeNode("textarea");
+    await m.publish();
+    const ok = body.all().find(n => n.textContent === t("publish.confirm"))!;
+    focused = elsewhere; // typing in the chat while the steps run
+    await ok.on.click(); await settle();
+    expect(m.panel.text()).toContain("#42");
+    expect(m.panel.text()).not.toContain("Older one");
+    expect(focused).toBe(elsewhere);
   });
   it("says that a rule does not allow it, and offers no second try", async () => {
     const gov = { ...createMemoryGovernance(), request: async (kind: string) => ({ actionId: "a", kind, decision: "deny", reason: "rule" }) } as Governance;

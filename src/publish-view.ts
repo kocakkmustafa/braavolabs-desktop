@@ -106,6 +106,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   const { t } = deps;
   const button = btn("set-btn primary pb-open", t("publish.button"), () => void open());
   const note = make("div", "changes-empty pb-none", t("publish.none"));
+  note.tabIndex = -1;
   const panel = make("div", "pb-panel");
   panel.hidden = true;
   panel.tabIndex = -1;
@@ -134,10 +135,15 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   let branchTouched = false;
   let running = false;
 
-  const show = (...nodes: Node[]) => { panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain(); panel.focus(); };
+  /** Whether the focus is here or nowhere. Somebody who types elsewhere while a step runs keeps it. */
+  const focusIsOurs = () => {
+    const at = document.activeElement;
+    return !at || at === document.body || at === button || panel.contains(at) || again.contains(at);
+  };
+  const show = (...nodes: Node[]) => { const ours = focusIsOurs(); panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain(); if (ours) panel.focus(); };
   const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); restFocus(); };
   /** What had the focus is gone: it goes to the next step there is. */
-  const restFocus = () => (again.hidden ? button : (again.lastElementChild as HTMLElement)).focus();
+  const restFocus = () => (!again.hidden ? (again.lastElementChild as HTMLElement) : button.disabled ? note : button).focus();
 
   function sync() {
     const n = deps.views().length;
@@ -427,7 +433,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     }
     const keep = make("div", "pb-info");
     keep.append(make("span", "pb-glyph", "ⓘ"), make("span", undefined, t("publish.keepOpen")));
-    show(header(t("publish.progressTitle"), false), list, ...going, keep);
+    show(header(t("publish.progressTitle"), false), list, ...(state.push === "done" ? [] : going), keep);
   }
 
   async function start(from: PublishStep) {
