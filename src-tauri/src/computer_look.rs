@@ -355,7 +355,7 @@ pub struct Node {
     pub bar: bool,
     /// It is inside something that scrolls, so it can lie outside the window.
     pub scrolls: bool,
-    /// macOS' own zoom button of this window, whose parts the app cannot name. Its place is blacked out.
+    /// macOS' own zoom button of this window, whose parts were not read, see [`may_stay_shut`]. Its place is blacked out.
     pub shut: bool,
 }
 
@@ -378,15 +378,40 @@ const TITLE_BUTTON: f64 = 40.0;
 /// And none ends lower below the upper edge of its window, also beside a high toolbar.
 const TITLE_BAR: f64 = 80.0;
 
-/// `kAXErrorFailure`: the app itself could not tell.
-const FAILURE: i32 = -25200;
-
-/// On macOS 27 the zoom button of every window lists parts and fails when it is asked for them. Only that is
-/// let through: this one error, of the one element the window itself names as its zoom button, which lies in
-/// the window directly and is a button of that kind. Its place is then black in the picture.
+/// The one thing a look waits for: macOS shows a window of an app that has just started a moment before the app
+/// itself names it.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-pub fn may_stay_shut(code: i32, named: bool, in_window: bool, role: &str, subrole: &str) -> bool {
-    code == FAILURE && named && in_window && role == "AXButton" && matches!(subrole, "AXZoomButton" | "AXFullScreenButton")
+pub const UNNAMED: &str = "the app does not name this window";
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+const NAMED_IN: Duration = Duration::from_secs(2);
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+/// Asks anew while the app names no window that fits, two seconds at most. Every other answer counts at once.
+/// `ask` finds the window and its title anew each time; `may` comes right before it: the yes, the process, no
+/// password being typed. `past`: since the first question.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn once_named<T>(ask: impl Fn() -> Result<T, Why>, may: impl Fn() -> Result<(), Why>, past: impl Fn() -> Duration, rest: impl Fn(Duration)) -> Result<T, Why> {
+    loop {
+        match ask() {
+            Err(Why::Unread(why)) if why == UNNAMED && past() + ASK_AGAIN < NAMED_IN => {
+                rest(ASK_AGAIN);
+                may()?;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// macOS' own zoom button is not asked for its parts. In an app on trial it makes them anew at nearly every
+/// question and they are gone within milliseconds, so they can never be read; in this process the question
+/// itself fails. What it would say about them is not known then,
+/// and an app that puts a field in there keeps it to itself, as it can with any part it does not name.
+/// Only that one element is taken as it is: the one the window itself names as its zoom button,
+/// which lies in the window directly and is a button of that kind. Its place is then black in the picture.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn may_stay_shut(named: bool, in_window: bool, role: &str, subrole: &str) -> bool {
+    named && in_window && role == "AXButton" && matches!(subrole, "AXZoomButton" | "AXFullScreenButton")
 }
 
 // Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.

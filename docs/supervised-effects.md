@@ -126,6 +126,9 @@ A question to macOS can hang: the window list, the accessibility of a busy app, 
   late answer leads to no input. The same after 20 s without a sign of life: "this computer did not answer in time".
 - An app is not opened or brought to the front either: that is asked directly before it too. "Stop waiting" also ends the
   picture that is taken for a step's click.
+- An app on trial comes to the front through Braavolabs when another app is there: macOS lets only the app in front hand
+  that on. So Braavolabs comes forward itself for a moment, only in a step with a yes of its own. A picture the session
+  takes without asking again does not do that: with another app in front it ends with "did not come to the front".
 - Limits: 2 s for each accessibility question (set for the whole app), 5 s for `open`, 10 s for a picture and for the
   place that is shown on the phone. The status of the pane is read off the main thread, because a Stop arrives there.
 - When an input had begun, the end is told as "not known", never as "nothing was done".
@@ -159,6 +162,8 @@ picture is taken. macOS only.
 - Blacked out on the pixels, before the picture is made smaller, encoded or sent: marked password fields and texts the
   app reports that have a known form of a key, a card number or an IBAN, in the digits of the common scripts and with spaces, dashes, dots or slashes
   between them, each 6 points wider on every side. A longer number that holds such a run by chance is covered too.
+- An app that has just started may name its window a moment after macOS shows it. For that alone the look asks again, for
+  2 s at most, with the yes, the process, the window and its title checked anew each time.
 - No picture at all when that is not certain: the app does not answer in 2 s, says something else half a second later,
   has more than 200,000 bytes of text, an element cannot be read, has no place or a wrong one, a part of the window
   tells nothing about what is in it (a web page, a drawing surface, a large empty box), two windows could be meant, title, place or content changed
@@ -178,6 +183,8 @@ Limits with the switch on:
 - It believes what the app says about itself. An app that draws a password without marking the field shows it. That is
   why only an app the user built and started as a trial can be seen.
 - A drawing that is no element at all cannot be noticed: beside other elements it is in the picture as it is.
+- macOS' own zoom button of the window is not asked for its parts, because in a trial they are gone before they can be read. Its
+  place is black, at most 40 x 40 points in the title bar. Parts an app puts below that button stay unnoticed too.
 - An app that tells macOS nothing, or only empty boxes, gives no picture. Some web views and games are like that.
 - The agent can write what it read into its output, and the AI company keeps the picture under its own terms.
 - Nobody has looked at it on a real Mac yet.

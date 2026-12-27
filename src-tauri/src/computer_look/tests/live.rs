@@ -2,32 +2,24 @@
 //! `cargo test --lib -- --ignored --nocapture a_real_window`
 //! AppKit wants the first thread of a process, and a test never runs there. So the test starts its own
 //! program once more, and that one shows the window before anything else of it begins.
-//! The window belongs to the test itself, so no permission of macOS is asked or used. What another
-//! process answers through its permission is not shown here.
+//! It runs under the profile of a trial, as every app does that the agent may look at: free, macOS answers
+//! differently. The window belongs to the test itself, so no permission of macOS is asked or used. What
+//! another process answers through its permission is shown by `runner.rs`.
 
 use super::*;
 use crate::computer::{self, Preview};
 use std::ffi::{c_void, CString};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 struct Window {
     lib: *mut c_void,
 }
 impl Window {
-    fn open() -> Window {
-        let dir = std::env::temp_dir().join(format!("look-live-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let out = dir.join("live.dylib");
-        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/computer_look/tests/live.swift");
-        let made = std::process::Command::new("swiftc").args(["-emit-library", "-o"]).arg(&out).arg(source).status().is_ok_and(|s| s.success());
-        if !made {
-            std::fs::remove_dir_all(&dir).unwrap();
-            panic!("swiftc made no library");
-        }
-        let path = CString::new(out.to_str().unwrap()).unwrap();
+    fn open(library: &std::ffi::OsStr) -> Window {
+        let path = CString::new(library.to_str().unwrap()).unwrap();
         // SAFETY: our own library, made a moment ago.
         let lib = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(!lib.is_null());
         let w = Window { lib };
         // SAFETY: the type of the function in live.swift.
@@ -73,8 +65,8 @@ const ASKED: &str = "BRAAVO_TEST_LOOK_LIVE";
 #[link_section = "__DATA,__mod_init_func"]
 static FIRST: extern "C" fn() = {
     extern "C" fn first() {
-        if std::env::var_os(ASKED).is_some() {
-            let good = std::panic::catch_unwind(whole).is_ok();
+        if let Some(library) = std::env::var_os(ASKED) {
+            let good = std::panic::catch_unwind(|| whole(&library)).is_ok();
             std::process::exit(if good { 0 } else { 1 });
         }
     }
@@ -84,7 +76,13 @@ static FIRST: extern "C" fn() = {
 #[test]
 #[ignore = "needs a screen and swiftc"]
 fn a_real_window_gives_a_picture_with_its_secrets_black() {
-    let mut own = std::process::Command::new(std::env::current_exe().unwrap()).env(ASKED, "1").spawn().unwrap();
+    // Made before the profile holds: under it nothing starts another program.
+    let dir = tempfile::tempdir().unwrap();
+    let place = std::fs::canonicalize(dir.path()).unwrap();
+    let library = place.join("live.dylib");
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/computer_look/tests/live.swift");
+    assert!(std::process::Command::new("swiftc").args(["-emit-library", "-o"]).arg(&library).arg(source).status().is_ok_and(|s| s.success()), "swiftc made no library");
+    let mut own = crate::trial::host::tests::under_profile(&std::env::current_exe().unwrap(), &place).env(ASKED, &library).spawn().unwrap();
     let end = Instant::now() + Duration::from_secs(120);
     let said = loop {
         if let Some(said) = own.try_wait().unwrap() {
@@ -100,8 +98,10 @@ fn a_real_window_gives_a_picture_with_its_secrets_black() {
     assert!(said.success(), "{said}");
 }
 
-fn whole() {
-    let w = Window::open();
+fn whole(library: &std::ffi::OsStr) {
+    // It is really held: no file of the user can be read, not even the source of this test.
+    assert!(std::fs::read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/computer_look/tests/live.swift"))).is_err(), "the profile does not hold");
+    let w = Window::open(library);
     let look = w.seen(None);
     println!("{look:?}");
     assert_eq!(look.unwrap().hidden, 3, "the password field, the card number, the zoom button");
