@@ -2,7 +2,7 @@
 // the sentences and what they may claim about money come from the web app (platform packages/ui/lib/refusal.ts). A code that is
 // not known here, or an older server without the field, gives a general sentence with the server's own text small below it.
 import { isolated } from "./bidi";
-import { ApiError } from "./client";
+import { ApiError, AuthenticationPersistenceError } from "./client";
 import { DirectApiError } from "./direct";
 import { redactSummary } from "./governance";
 import { formatNumber, type Translator } from "./i18n";
@@ -109,6 +109,9 @@ export function compareFailure(v: CompareView, t: Translator): Said {
   return saidText(v.error, v.errorReason, t);
 }
 
+/** The label above a compare that has no final answer. */
+export const compareStatus = (v: CompareView, t: Translator): string => v.status === "CANCELLED" ? t("chat.statusCancelled") : t("chat.statusNoFinal");
+
 /** What the server says of a refused request; null when its body names no reason that has a sentence here. */
 export function saidReason(body: unknown, text: string, t: Translator): Said | null {
   const { errorReason, code, details } = (body ?? {}) as { errorReason?: unknown; code?: unknown; details?: { scope?: unknown } };
@@ -120,11 +123,22 @@ export function saidReason(body: unknown, text: string, t: Translator): Said | n
 /** An error that already speaks the person's language. */
 export class SaidError extends Error {}
 
+/** How a request without a whole answer ends: the words of the web views, then those of this app's host (`api_proxy.rs`).
+ * The words and not the type, because `direct.ts` keeps only the words. */
+const NO_ANSWER = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|NetworkError|The network connection was lost|API (?:request|response|stream) (?:failed|timed out|too large))/i;
+export function isNoAnswer(e: unknown): boolean {
+  if (e instanceof ApiError || e instanceof DirectApiError) return false;
+  const { name, message } = (e ?? {}) as { name?: unknown; message?: unknown };
+  return name === "TimeoutError" || NO_ANSWER.test(String(message ?? e));
+}
+
 /** Any failure of a request, for a card or a line. What is no answer of a server stays as it is. */
 export function saidError(e: unknown, t: Translator): Said {
   if (e instanceof SaidError) return { said: e.message };
   if (e instanceof DirectApiError) return e.message.trim() ? { said: t("refusal.provider"), detail: redactSummary(`${e.status} · ${e.message}`) }
-    : { said: t("refusal.noWords"), detail: String(e.status) };
+    : { said: t("refusal.providerNoWords"), detail: String(e.status) };
+  if (isNoAnswer(e)) return { said: t("refusal.noAnswer") };
+  if (e instanceof AuthenticationPersistenceError) return { said: t("refusal.sessionNotSaved") };
   if (!(e instanceof ApiError)) return { said: redactSummary(String(e)) };
   if (e.translated || !e.status) return { said: redactSummary(e.message) };
   const text = e.message ? `${e.status} · ${e.message}` : String(e.status);

@@ -185,7 +185,7 @@ export function toCompareView(session: any): CompareView {
     synthesisParsed: has ? mm.synthesisParsed === true : false,
     totalCostUsd: has ? metric(mm.totalCostUsd) : null,
     error: typeof session?.error === "string" && session.error.trim() ? session.error
-      : invalidSynthesis ? String(mm.synthesizerError || "Invalid structured synthesis") : undefined,
+      : invalidSynthesis && mm.synthesizerError ? String(mm.synthesizerError) : undefined,
     // A session that failed at the synthesis has the text of that step; the reason stands beside the step.
     errorReason: session?.errorReason ?? (invalidSynthesis ? mm.synthesizerErrorReason : undefined),
     synthesizerError: has && typeof mm.synthesizerError === "string" ? mm.synthesizerError : undefined,

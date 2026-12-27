@@ -74,14 +74,23 @@ export type PublishErrorCode =
   | "invalidBranch" | "invalidText" | "nothingToPublish" | "tooMany" | "secretFile" | "notGithub" | "noPat" | "keychainUnavailable"
   | "branchExists" | "identity" | "commitFailed" | "wrongBranch" | "pushRejected" | "noWriteAccess" | "unauthorized" | "notFound"
   | "rateLimit" | "network" | "conflict" | "unsafeConfig" | "gitAuth" | "changesChanged" | "partlyStaged" | "denied" | "notSignedIn" | "cancelled"
-  | "outgoingChanged" | "remoteMoved" | "tooManyCommits" | "secretOutgoing" | "nestedOnly" | "approvalExpired" | "keychainUnreadable" | "gitTooOld" | "unknown";
-const CODES: readonly string[] = ["invalidBranch", "invalidText", "nothingToPublish", "tooMany", "secretFile", "notGithub", "noPat", "keychainUnavailable", "branchExists", "identity", "commitFailed", "wrongBranch", "pushRejected", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "network", "conflict", "unsafeConfig", "gitAuth", "changesChanged", "partlyStaged", "denied", "notSignedIn", "cancelled", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld", "unknown"];
+  | "outgoingChanged" | "remoteMoved" | "tooManyCommits" | "secretOutgoing" | "nestedOnly" | "approvalExpired" | "keychainUnreadable" | "gitTooOld"
+  | "originChanged" | "pushUnsure" | "configInPush" | "prUnsure" | "prNoLink" | "unknown";
+const CODES: readonly string[] = ["invalidBranch", "invalidText", "nothingToPublish", "tooMany", "secretFile", "notGithub", "noPat", "keychainUnavailable", "branchExists", "identity", "commitFailed", "wrongBranch", "pushRejected", "noWriteAccess", "unauthorized", "notFound", "rateLimit", "network", "conflict", "unsafeConfig", "gitAuth", "changesChanged", "partlyStaged", "denied", "notSignedIn", "cancelled", "outgoingChanged", "remoteMoved", "tooManyCommits", "secretOutgoing", "nestedOnly", "approvalExpired", "keychainUnreadable", "gitTooOld", "originChanged", "pushUnsure", "configInPush", "prUnsure", "prNoLink", "unknown"];
+/** After these nobody knows whether something arrived at GitHub. */
+export const UNSURE: ReadonlySet<PublishErrorCode> = new Set(["pushUnsure", "configInPush", "prUnsure"]);
 
 /** `publish:<code>` from the host becomes a known code; anything else (including free text) becomes "unknown". The text itself is dropped. */
 export function errorCode(e: unknown): PublishErrorCode {
   const m = /^publish:(\w+)$/.exec(String(e instanceof Error ? e.message : e).trim());
   return m && CODES.includes(m[1]) ? (m[1] as PublishErrorCode) : "unknown";
 }
+
+/** An error of a command that sends: without a code of the host nothing proves that nothing went out. */
+const orUnsure = (unsure: "pushUnsure" | "prUnsure") => (e: unknown): never => {
+  // The host's own "unknown" does prove it: its uncertain ends have codes of their own.
+  throw errorCode(e) !== "unknown" || String(e instanceof Error ? e.message : e).trim() === "publish:unknown" ? e : new Error(`publish:${unsure}`);
+};
 
 const utf8 = new TextEncoder();
 /** THE canonical file order: UTF-8 byte order, duplicates dropped. The host sorts the same way before it binds the token
@@ -95,7 +104,8 @@ export function byteSort(files: readonly string[]): string[] {
 }
 
 export type PublishStep = "commit" | "push" | "pr";
-export interface PublishInfo { branch: string | null; repo: string | null; base: string }
+/** `commit`: the one that `branch` stands on now. */
+export interface PublishInfo { branch: string | null; repo: string | null; base: string; commit?: string | null }
 export interface PublishOutcome { ok: true; number: number; url: string; sha: string }
 /** `sha`: the commit that was approved and made, so that a later try goes on with that one and no other. */
 export interface PublishFailure { ok: false; step: PublishStep; code: PublishErrorCode; sha?: string }
@@ -125,7 +135,7 @@ export async function readReview(invoke: Invoke, cwd: string): Promise<PublishRe
 export function reviewCounts(r: PublishReview): { files: number; added: number; removed: number } {
   return r.files.reduce((s, f) => ({ files: s.files + 1, added: s.added + f.added, removed: s.removed + f.removed }), { files: 0, added: 0, removed: 0 });
 }
-const isCommitId = (s: unknown): s is string => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
+export const isCommitId = (s: unknown): s is string => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
 /** The key belongs to the workspace and person signed in on this computer. A state that is not known is null, never "connected"; `unreadable`: the keychain refused. */
 export interface KeyStatus { connected?: boolean; signedIn?: boolean; unreadable?: true }
@@ -188,7 +198,7 @@ export async function runPublish(deps: RunDeps, input: RunInput): Promise<Publis
         const list = await readOutgoing(deps.invoke, cwd, branch, sha);
         const seen = new Set([sha, ...(input.seen ?? review?.older.commits.map(c => c.id) ?? [])]);
         if (!list.commits.every(c => seen.has(c.id))) throw new Error("publish:outgoingChanged");
-        await gated(deps, "git.push", { summary: "git push", cwd, branch, repo, commit: sha, digest: list.digest }, token => deps.invoke("git_publish_push", { token, cwd, branch, commit: sha, ts: Date.now() }));
+        await gated(deps, "git.push", { summary: "git push", cwd, branch, repo, commit: sha, digest: list.digest }, token => deps.invoke("git_publish_push", { token, cwd, branch, repo, commit: sha, ts: Date.now() }).catch(orUnsure("pushUnsure")));
       } else {
         // Not connected: say so BEFORE the approval dialog, so no approval is spent on a step that cannot run.
         const st = await keyStatus(deps.invoke);
@@ -196,10 +206,10 @@ export async function runPublish(deps: RunDeps, input: RunInput): Promise<Publis
         if (st?.signedIn === false) throw new Error("publish:notSignedIn");
         if (st?.connected === false) throw new Error("publish:noPat");
         const pr = (await gated(deps, "github.pr", { summary: "open pull request", cwd, branch, base: info.base, repo, title, body, draft: draft.draft }, token =>
-          deps.invoke("github_open_pr", { token, cwd, branch, base: info.base, title, body, draft: draft.draft, ts: Date.now() }))) as { number?: unknown; url?: unknown };
+          deps.invoke("github_open_pr", { token, cwd, branch, base: info.base, repo, title, body, draft: draft.draft, ts: Date.now() }).catch(orUnsure("prUnsure")))) as { number?: unknown; url?: unknown };
         deps.onStep?.(s, "done");
         const url = typeof pr?.url === "string" && pr.url.startsWith("https://github.com/") ? pr.url : "";
-        if (!url || typeof pr.number !== "number") return { ok: false, step: s, code: "unknown", sha };
+        if (!url || typeof pr.number !== "number") return { ok: false, step: s, code: "prNoLink", sha };
         return { ok: true, number: pr.number, url, sha };
       }
       deps.onStep?.(s, "done");
