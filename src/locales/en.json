@@ -1472,6 +1472,8 @@
   "callerGrants.refused": "The server refused this. Nothing was changed.",
   "callerGrants.unclear": "No clear answer: the change may or may not have happened. Look at the list or load it again.",
   "computer.work.code": "This Mac must be connected with a code first. Nothing was done on this Mac. Enter the code below, then check for tasks and start the step again.",
+  "paid.before": "This request was already sent once and may have been paid, but its result is no longer available. Look whether it is there first: starting again may cost again.",
+  "paid.running": "This request is still being worked on. Send it again in a moment to get its result; it is not started a second time.",
   "caller.required": "The server accepts this only from a connected computer. Open “{page}” in the settings, go to “{title}” and choose “{button}”. If you do not see it there, update the app.",
   "sites.title": "Sites an agent may read",
   "sites.note": "An agent reads a site only after you allow it. A permission holds for all pages of one site and for one agent. You can end it at any time.",

@@ -1497,6 +1497,8 @@
   "callerGrants.refused": "Server menolak. Tidak ada yang diubah.",
   "callerGrants.unclear": "Tidak ada jawaban yang jelas: perubahan mungkin terjadi, mungkin tidak. Lihat daftarnya atau muat ulang.",
   "computer.work.code": "Mac ini harus dihubungkan dengan kode terlebih dahulu. Tidak ada yang dilakukan di Mac ini. Masukkan kode di bawah, lalu periksa tugas dan mulai langkah itu lagi.",
+  "paid.before": "Permintaan ini sudah pernah dikirim sekali dan mungkin sudah dibayar, tetapi hasilnya tidak tersedia lagi. Periksa dulu apakah hasilnya ada: memulai lagi dapat menimbulkan biaya lagi.",
+  "paid.running": "Permintaan ini masih dikerjakan. Kirim lagi sebentar lagi untuk mendapatkan hasilnya; permintaan tidak dimulai dua kali.",
   "caller.required": "Server hanya menerima ini dari komputer yang terhubung. Buka “{page}” di pengaturan, buka “{title}”, lalu pilih “{button}”. Jika tidak terlihat di sana, perbarui aplikasi.",
   "sites.title": "Situs yang boleh dibaca agen",
   "sites.note": "Agen hanya membaca situs setelah Anda mengizinkannya. Izin berlaku untuk semua halaman satu situs dan untuk satu agen. Anda dapat mengakhirinya kapan saja.",

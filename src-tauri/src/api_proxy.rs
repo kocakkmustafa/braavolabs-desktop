@@ -401,6 +401,7 @@ fn exposable(name: &str) -> bool {
             | "x-next-cursor"
             | "x-total-count"
             | "x-request-id"
+            | "idempotency-replayed"
     ) || name.starts_with("x-ratelimit-")
 }
 
@@ -2086,7 +2087,7 @@ mod tests {
 
     #[test]
     fn response_headers_are_an_allowlist() {
-        for ok in ["x-next-cursor", "content-type", "retry-after", "x-ratelimit-remaining"] {
+        for ok in ["idempotency-replayed", "x-next-cursor", "content-type", "retry-after", "x-ratelimit-remaining"] {
             assert!(exposable(ok), "{ok}");
         }
         for bad in ["set-cookie", "set-cookie2", "authorization", "www-authenticate", "x-auth-token", "proxy-authenticate"] {

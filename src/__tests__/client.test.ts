@@ -133,7 +133,7 @@ describe("command wrappers", () => {
     const cfg = { ...baseCfg(), token: "t" };
     const out = await startCompare(cfg, { companyId: "c1", query: "why is the sky blue", maxCandidates: 2 }, { fetchImpl });
     expect(out).toEqual({ id: "s1", status: "PENDING" });
-    expect(captured.url).toBe("https://host/api/v1/research/compare");
+    expect(captured.url).toMatch(/^https:\/\/host\/api\/v1\/research\/compare\?once=[0-9a-f-]{36}$/);
     expect(captured.method).toBe("POST");
     expect(captured.body).toEqual({ companyId: "c1", query: "why is the sky blue", maxCandidates: 2 });
   });
@@ -173,7 +173,7 @@ describe("command wrappers", () => {
     const cfg = { ...baseCfg(), token: "t" };
     const out = await cascade(cfg, { prompt: "meaning of life?", confidenceThreshold: 0.8 }, { fetchImpl });
     expect(out.answer).toBe("42");
-    expect(captured.url).toBe("https://host/api/v1/research/cascade");
+    expect(captured.url).toMatch(/^https:\/\/host\/api\/v1\/research\/cascade\?once=[0-9a-f-]{36}$/);
     expect(captured.body).toEqual({ prompt: "meaning of life?", confidenceThreshold: 0.8 });
     expect(captured.body).not.toHaveProperty("companyId");
   });

@@ -23,6 +23,7 @@ import { withinRequestBudget } from "./request-budget";
 import { type Config, saveConfig } from "./config";
 import { createHostFetch, hostSignedOut } from "./host-api";
 import type { InboxBucket, JobReceipt, JobRunRow } from "./jobTypes";
+import { payOnce } from "./paid-once";
 import { getLocale, makeT } from "./i18n";
 import { parseCompareSelectionOptions, type CompareSelectionOptions, type ModelSelection } from "./compare-selection";
 
@@ -30,6 +31,10 @@ export class ApiError extends Error {
   status: number;
   /** Stable server code, when the answer carried one. */
   code?: string;
+  /** The words are the server's own, not those of a proxy in front of it. */
+  serverError?: boolean;
+  /** It is the first answer to a paid request, given again. */
+  replayed?: boolean;
   constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
@@ -71,6 +76,8 @@ type FetchLike = (url: string, init?: any) => Promise<any>;
 export interface RequestOpts {
   method?: string;
   body?: unknown;
+  /** It costs money: the same press is paid once, also when its answer is lost (paid-once.ts). */
+  paid?: boolean;
   auth?: boolean;
   raw?: boolean;
   /** Return a successful response without consuming its streaming body. */
@@ -228,6 +235,11 @@ async function refreshSession(
 }
 
 
+/** Answers to a paid request that was sent before, in the person's language. */
+const PAID_BEFORE: Record<string, string> = {
+  REQUEST_RESULT_GONE: "paid.before", REQUEST_OUTCOME_UNKNOWN: "paid.before", REQUEST_RUNNING: "paid.running",
+};
+
 /**
  * JSON request against the configured API base. Bearer auth by default,
  * exactly one transparent refresh on 401 (never on `/auth/*` — guards the
@@ -235,7 +247,10 @@ async function refreshSession(
  * {status,body} so callers can branch on codes instead of catching.
  */
 export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
-  const { cfg } = opts;
+  const { cfg, paid, ...single } = opts;
+  if (paid) {
+    return payOnce(`${cfg.apiUrl}\n${path}\n${JSON.stringify(opts.body)}`, id => apiFetch(`${path}?once=${id}`, { ...single, cfg }), opts.signal);
+  }
   const owner = captureSession(cfg);
   const authed = opts.auth !== false;
   const save = opts.save ?? saveConfig;
@@ -267,6 +282,8 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
 
   // EK1-06: the server takes this only from a connected computer. Say how to connect it; asking again would not help.
   const explain = <B>(status: number, body: B): B => {
+    const known = status === 409 ? PAID_BEFORE[String((body as { code?: unknown } | null)?.code)] : undefined;
+    if (known) return { ...body, error: makeT(getLocale())(known) };
     if (status !== 403 || (body as { code?: unknown } | null)?.code !== "CALLER_IDENTITY_REQUIRED") return body;
     const t = makeT(getLocale());
     const words = t("caller.required", { page: t("settings.page.approvals"), title: t("callerGrants.title"), button: t("callerGrants.connect") });
@@ -312,7 +329,10 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
     const b = explain(res.status, (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: unknown });
     assertSession(cfg, owner);
     leaveClosedAccount(res.status, b);
-    throw new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);
+    const error = new ApiError(res.status, b.error ?? b.message ?? res.statusText, typeof b.code === "string" ? b.code : undefined);
+    error.serverError = !!(b.error || b.message);
+    error.replayed = res.headers?.get?.("Idempotency-Replayed") === "true";
+    throw error;
   }
   if (opts.stream) return res;
   opts.onHeaders?.(res.headers);
@@ -501,7 +521,7 @@ export async function startCompare(
   o.signal?.addEventListener("abort", abort, { once: true });
   try {
     return await withinRequestBudget(signal => apiFetch(path, {
-      method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal, dispatchSignal: o.signal,
+      method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal, dispatchSignal: o.signal, paid: true,
     }), { signal: response.signal });
   } finally {
     clearTimeout(deadline);
@@ -638,7 +658,7 @@ export async function cascade(
   if (p.budgetUsdCap !== undefined) body.budgetUsdCap = p.budgetUsdCap;
   if (p.conversationId !== undefined) body.conversationId = p.conversationId;
   if (p.companyId !== undefined) body.companyId = p.companyId;
-  return withinRequestBudget(signal => apiFetch("/research/cascade", { method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), o);
+  return withinRequestBudget(signal => apiFetch("/research/cascade", { method: "POST", paid: true, body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal }), o);
 }
 
 type ConvOpts = { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void> };

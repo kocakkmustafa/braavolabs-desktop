@@ -1472,6 +1472,8 @@
   "callerGrants.refused": "Le serveur a refusé. Rien n’a été modifié.",
   "callerGrants.unclear": "Pas de réponse claire : la modification a peut-être eu lieu, peut-être pas. Regardez la liste ou rechargez-la.",
   "computer.work.code": "Ce Mac doit d’abord être connecté avec un code. Rien n’a été fait sur ce Mac. Saisissez le code ci-dessous, puis recherchez les tâches et relancez l’étape.",
+  "paid.before": "Cette demande a déjà été envoyée une fois et a peut-être été payée, mais son résultat n’est plus disponible. Vérifiez d’abord s’il est présent : la relancer peut coûter à nouveau.",
+  "paid.running": "Cette demande est encore en cours. Renvoyez-la dans un instant pour obtenir le résultat ; elle n’est pas démarrée une seconde fois.",
   "caller.required": "Le serveur n’accepte cela que d’un ordinateur connecté. Ouvrez « {page} » dans les réglages, allez à « {title} » et choisissez « {button} ». Si vous ne le voyez pas, mettez l’application à jour.",
   "sites.title": "Sites qu’un agent peut lire",
   "sites.note": "Un agent ne lit un site qu’après votre autorisation. Elle vaut pour toutes les pages d’un site et pour un seul agent. Vous pouvez y mettre fin à tout moment.",

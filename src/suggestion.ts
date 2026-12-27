@@ -70,7 +70,7 @@ export function openSuggestion(host: HTMLElement, cfg: Config, t: Translate, rea
     try {
       const fetchImpl = (await pinned) ?? undefined;
       if (!live() || (native && !fetchImpl)) return finish("instruction.failed");
-      const result = await apiFetch(path + "draft", { cfg, fetchImpl, method: "POST", body: { description } });
+      const result = await apiFetch(path + "draft", { cfg, fetchImpl, method: "POST", paid: true, body: { description } });
       if (!live()) return finish("instruction.failed");
       const draft = schema.parse(result.draft);
       detail.textContent = JSON.stringify({ companyId: id, ...draft }, null, 2);

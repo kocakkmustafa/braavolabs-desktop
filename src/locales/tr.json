@@ -1472,6 +1472,8 @@
   "callerGrants.refused": "Sunucu bunu reddetti. Hiçbir şey değişmedi.",
   "callerGrants.unclear": "Net bir yanıt yok: değişiklik yapılmış da olabilir, yapılmamış da. Listeye bakın ya da yeniden yükleyin.",
   "computer.work.code": "Önce bu Mac’in bir kodla bağlanması gerekiyor. Bu Mac’te hiçbir şey yapılmadı. Kodu aşağıya yazın, sonra görevleri denetleyip adımı yeniden başlatın.",
+  "paid.before": "Bu istek daha önce bir kez gönderildi ve ücreti alınmış olabilir, ama sonucu artık elde değil. Önce sonucun oluşup oluşmadığına bakın: yeniden başlatmak yeniden ücret doğurabilir.",
+  "paid.running": "Bu istek üzerinde hâlâ çalışılıyor. Sonucunu almak için birazdan yeniden gönderin; ikinci kez başlatılmaz.",
   "caller.required": "Sunucu bunu yalnızca bağlı bir bilgisayardan kabul ediyor. Ayarlarda “{page}” sayfasını açın, “{title}” bölümünde “{button}” seçeneğini seçin. Orada görmüyorsanız uygulamayı güncelleyin.",
   "sites.title": "Ajanın okuyabileceği siteler",
   "sites.note": "Bir ajan, siz izin vermeden hiçbir siteyi okumaz. İzin tek bir sitenin bütün sayfaları ve tek bir ajan için geçerlidir. İstediğiniz zaman sona erdirebilirsiniz.",
