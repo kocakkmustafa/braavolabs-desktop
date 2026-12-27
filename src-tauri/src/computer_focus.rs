@@ -137,7 +137,7 @@ impl Deliver {
 mod mac {
     use super::*;
     use crate::computer::{self, host, ScreenRect};
-    use crate::computer_act::{self, mac::Ax, Act};
+    use crate::computer_act::{self, mac::Ax, Act, Element, Seen};
     use crate::computer_review::NOT_BEHIND;
     use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
     use core_foundation::string::{CFString, CFStringRef};
@@ -228,14 +228,18 @@ mod mac {
         pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
                 Deliver::Hid => host::click(x, y, kind, || { current()?; go() }),
-                Deliver::Pid(bg) => bg.act(act, || {
-                    current()?;
-                    // Still the same element under the point.
-                    match act {
-                        Some(Act::Press { on, .. }) if Ax::app(bg.pid).and_then(|app| app.at(x, y)).as_ref() == Some(on) => Ok(()),
-                        _ => Err("target moved".into()),
-                    }
-                }, &current, &go),
+                Deliver::Pid(bg) => {
+                    // Still the same element under the point, and it says what it said. Also right before the
+                    // press: `current` may have waited for a caret, and a list can use one row for another entry.
+                    let same = || -> Result<(), String> {
+                        current()?;
+                        match act {
+                            Some(Act::Press { on, before }) if Ax::app(bg.pid).and_then(|app| app.at(x, y)).as_ref() == Some(on) && !on.gone() && !before.differs(&Seen::of(on)) => Ok(()),
+                            _ => Err("target moved".into()),
+                        }
+                    };
+                    bg.act(act, same, same, &go)
+                }
             }
         }
 

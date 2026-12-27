@@ -9,8 +9,8 @@ import { untilStopped } from "./until-stopped";
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { COVERED, computerActionToGate, governedComputer, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
-import { createDispatchTurn, nativeDispatchPort, refusalOf, type DispatchPort, type ReadRun, type StepRef } from "./computer-dispatch";
+import { COVERED, computerActionToGate, governedComputer, isChanged, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
+import { createDispatchTurn, nativeDispatchPort, refusalOf, type DispatchPort, type ReadRun, type Refusal, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { looksOn } from "./computer-look";
 import { stopAfterSleep } from "./sleep-signal";
@@ -225,7 +225,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       const ask = el("button", "set-btn", t("computer.ask"));
       ask.addEventListener("click", () => void invoke("computer_request_access", { kind: key }).then(refresh, e => say(message(e), true)));
       const open = el("button", "set-btn", t("computer.openSettings"));
-      open.addEventListener("click", () => void invoke("computer_open_settings", { pane: key }).catch(e => say(said(message(e)), true)));
+      open.addEventListener("click", () => void invoke("computer_open_settings", { pane: key }).catch(e => say(said(message(e), ""), true)));
       row.append(ask, open);
       card.append(row);
       if (key === "screen") card.append(el("p", "cp-hint", t("computer.restartNote")));
@@ -530,13 +530,19 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     }
   }
 
-  const said = (why: string) => (refusalOf(why) === "slow" ? t("computer.work.slow") : why);
+  const said = (why: string, app: string) => {
+    const known = refusalOf(why);
+    return known === "slow" || known === "notFront" || known === "noPermission" || known === "locked" ? t(`computer.work.${known}`, { app }) : why;
+  };
+  /** Why the last capture gave no picture, for a step that needed it. */
+  let unshot: Refusal | undefined;
   async function screenshot(app: TargetApp, behind = background): Promise<void> {
     if (disposed || stopping || stopFailed || deps.stopping?.() || savingApps || !session.id || !state || !canRead(state, app.bundleId)) return;
     unsure = "";
     clearPreview();
     previewApp = app.bundleId;
     forget.hidden = false;
+    unshot = undefined;
     const request = preview;
     const recordOutcome = review?.begin();
     // An approval belongs to the session that requested it, even if the host replaces it while waiting.
@@ -577,7 +583,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         return;
       }
       say(t("computer.shotDone", { width: String(out.result.width ?? 0), height: String(out.result.height ?? 0) }));
-    } catch (e) { if (current()) say(message(e) === "preview changed" ? t("computer.refreshPreview") : said(message(e)), true); }
+    } catch (e) {
+      if (current()) {
+        const why = message(e), known = refusalOf(why);
+        if (known === "notFront" || known === "slow" || known === "noPermission" || known === "locked") unshot = known;
+        say(isChanged(why) ? t("computer.refreshPreview") : said(why, app.name ?? app.bundleId), true);
+      }
+    }
     finally {
       if (current()) recordOutcome?.(shot.hidden ? "missing" : "shown");
       if (current() && shot.hidden) {
@@ -660,10 +672,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       } catch (e) {
         const why = message(e);
         // BIL-07: the app has nothing there that can be pressed in the background, or showed no change after it.
-        if (current()) say(why === "preview changed" ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
+        if (current()) say(isChanged(why) ? t("computer.refreshPreview") : why === NOT_BEHIND ? t("computer.work.notBehind")
           : why === MENU_OPEN || why === COVERED ? t(`computer.work.${why === COVERED ? "covered" : "menuOpen"}`, { app: selected.app.name ?? selected.app.bundleId })
           : why === UNSEEN || why.includes("took focus during a background action") ? t("computer.work.unknown", { app: selected.app.name ?? selected.app.bundleId })
-          : said(why), true);
+          : said(why, selected.app.name ?? selected.app.bundleId), true);
       }
       finally {
         if (request === preview) {
@@ -779,7 +791,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       await untilStopped(screenshot({ bundleId: bundle, name: state?.apps.find(a => a.bundleId === bundle)?.name }, !!look.background), signal, undefined)
         .finally(() => signal.removeEventListener("abort", end));
       if (signal.aborted || !current()) return "denied" as const;
-      if (clickTarget?.app.bundleId !== bundle) { progress.refused?.("noPicture"); return "denied" as const; }
+      if (clickTarget?.app.bundleId !== bundle) { progress.refused?.(unshot ?? "noPicture"); return "denied" as const; }
       click = await untilStopped(effects.look(control, look, signal, progress.refused, progress.point, progress.picture), signal, null);
     } finally { waiting = false; }
     if (!click) return "denied" as const;

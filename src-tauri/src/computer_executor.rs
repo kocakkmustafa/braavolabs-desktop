@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 
 use crate::computer_dispatch::{self as dispatch, Deadline, Executor, Pin as DispatchPin, Work};
 use crate::computer_frame::Picture;
-use crate::computer_look::{Look, Sight};
+use crate::computer_look::{Look, Sight, Why};
 use crate::computer_review::{Place, Review, NOT_BEHIND, TOO_LONG, UNSHOWN};
 use key::Identity;
 
@@ -782,14 +782,14 @@ impl ExecutorState {
             }
             // The app was closed or the time ran out since: what was seen stays here.
             if matches!(sight, Sight::Picture(_)) && !turn.port.still(&ask) {
-                sight = Sight::NoPicture;
+                sight = Sight::NoPicture(Why::Ended);
             }
             match turn.seen(&ask, &sight).await {
                 Ok((201, _)) => {
                     if let Sight::Picture(look) = &sight {
                         turn.port.keep(&ask, look, true);
                     }
-                    return Ok(sight.word());
+                    return Ok(sight.told());
                 }
                 // Nothing was taken: it may only have met a report in the server's database.
                 Ok((409, _)) if tries < 2 => tokio::time::sleep(RETRY).await,

@@ -76,8 +76,8 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("the system the host names", () => {
   const keys = Object.keys(MESSAGES.en).filter(k => k.startsWith("computer."));
-  // Never shown away from macOS: the permission cards, and what says that only macOS works.
-  const onlyMac = ["computer.ask", "computer.unsupported"];
+  // Never shown away from macOS: the permission cards, what says that only macOS works, and the agent's own look.
+  const onlyMac = ["computer.ask", "computer.unsupported", "computer.look.noPermission"];
 
   it.each([...LOCALES])("%s: no computer text speaks of a Mac on Windows or Linux", locale => {
     const t = wordsFor(makeT(locale), () => ({ os: "windows" }));
@@ -1034,9 +1034,9 @@ describe("supervised preview step", () => {
     pane.dispose();
   });
 
-  it("requires a new preview and approval after a host content mismatch", async () => {
+  it.each(["preview changed", "preview changed: the window moved during the check"])("requires a new preview and approval after a host content mismatch: %s", async (why) => {
     const { pane, gate, dispatch, click, shot, root } = await preview();
-    dispatch.mockRejectedValueOnce("preview changed");
+    dispatch.mockRejectedValueOnce(why);
     await click();
     expect(root.all().some(n => n.textContent.includes("Capture a new preview and approve again"))).toBe(true);
     expect(shot.src).toBeUndefined();
@@ -1388,6 +1388,12 @@ describe("one supervised computer turn (synthetic only)", () => {
   it("asks the phone nothing when there is no picture", async () => {
     const w = await clickPane(cmd => (cmd === "computer_dispatch" ? { ok: false, error: "preview changed" } : undefined));
     await w.shows("There is no fresh picture of Mail.");
+    expect(w.calls).not.toContain("computer_executor_look");
+    w.end();
+  });
+  it("says what kept the app from the front instead of only that there is no picture", async () => {
+    const w = await clickPane(cmd => { if (cmd === "computer_dispatch") throw "the app did not come to the front; the action was cancelled"; return undefined; });
+    await w.shows("Mail did not come to the front: another app stayed there, or Mail is no longer running.");
     expect(w.calls).not.toContain("computer_executor_look");
     w.end();
   });

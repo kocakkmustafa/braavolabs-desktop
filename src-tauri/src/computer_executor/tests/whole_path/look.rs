@@ -45,7 +45,7 @@ impl Eyes {
         let (now, wall) = (Instant::now(), dispatch::wall_ms());
         if !self.yes.open(&who, now, wall) {
             if follow || !wanted() {
-                return Sight::NoPicture;
+                return Sight::NoPicture(crate::computer_look::Why::NoAnswer);
             }
             self.asked += 1;
             if self.no {
@@ -55,7 +55,7 @@ impl Eyes {
             self.yes.allow(who.clone(), TIME.as_millis() as u64, now, wall);
         }
         if self.yes.take(&who, now, wall).is_none() || !wanted() {
-            return Sight::NoPicture;
+            return Sight::NoPicture(crate::computer_look::Why::NoAnswer);
         }
         let node = |role: &str, at| Node { role: role.into(), at, ..Default::default() };
         let nodes = [node("AXWindow", None), node("AXButton", None), node("AXSecureTextField", Some(FIELD))];
