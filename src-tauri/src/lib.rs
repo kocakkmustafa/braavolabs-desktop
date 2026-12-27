@@ -1623,6 +1623,11 @@ impl GateState {
     fn take_dialog_origin(&mut self, action_id: &str, own: &'static str) -> &'static str {
         self.dialog_reject_origin.remove(action_id).unwrap_or(own)
     }
+    /// Whether an Allow for this open question still counts. The one clock for the gate and for the dialog.
+    fn allow_counts(&self, rec: &Bound) -> bool {
+        let mcp = rec.kind.starts_with("mcp.");
+        self.dialogs.contains(&rec.action_id) && self.scope.current(rec.stamp, mcp) && (!mcp || self.mcp_plans.contains_key(&rec.action_id))
+    }
     fn invalidate_mcp(&mut self) {
         self.scope.registry_changed();
         self.pending.retain(|_, r| !r.kind.starts_with("mcp."));
@@ -1845,25 +1850,30 @@ async fn approve_action(
     // webview's free-text summary — the human confirms what actually runs.
     // A program outside this app that hangs up or is removed, or a Stop, takes its question away: that is a no.
     let outside = app.state::<computer_external::ExternalState>();
+    // It stands no longer than an Allow counts: exactly this question goes, whichever other one is on top.
+    let counts = || gov.0.lock().is_ok_and(|gate| gate.allow_counts(&rec));
+    // An action that is already over is not asked about, and the wish to allow it came too late.
+    let allowed = std::sync::atomic::AtomicBool::new(!counts());
     let asked = async {
-        // A step at the computer can be stopped while its question is open: then exactly this question goes,
-        // whichever other one is on top. Everything else is asked as before.
-        if !rec.kind.starts_with("computer.") { return native_confirm(&app, Some(&window), &rec.dialog_text).await; }
-        let open = || gov.0.lock().is_ok_and(|gate| gate.dialogs.contains(&action_id));
-        computer_external::while_wanted(native_confirm_while(&app, &window, &rec.dialog_text), open).await == Some(true)
+        let answer = async {
+            let yes = if rec.kind.starts_with("computer.") { native_confirm_while(&app, &window, &rec.dialog_text).await } else { native_confirm(&app, Some(&window), &rec.dialog_text).await };
+            allowed.store(yes, std::sync::atomic::Ordering::SeqCst);
+            yes
+        };
+        computer_external::while_wanted(answer, counts).await == Some(true)
     };
     let approved = computer_external::while_open(&outside, rec.outside_call.as_deref(), asked).await;
 
     let mut gate = gov.0.lock().map_err(|_| "gate poisoned")?;
-    let dialog_current = gate.dialogs.remove(&action_id);
+    let current = gate.allow_counts(&rec);
+    gate.dialogs.remove(&action_id);
     // A reject that arrived while the dialog was open (Codex P2): its origin tells the line, not the approve that opened it.
     let origin = gate.take_dialog_origin(&action_id, origin);
-    let current = dialog_current && gate.scope.current(rec.stamp, rec.kind.starts_with("mcp."))
-        && (!rec.kind.starts_with("mcp.") || gate.mcp_plans.contains_key(&rec.action_id));
     if !approved || !current {
         gate.mcp_plans.remove(&rec.action_id);
         // Deny / dismiss / timeout → fail-closed: no token, honest audit.
         audit_append_origin(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts, origin);
+        if let Some(words) = late_words(gate, allowed.into_inner()) { tell_allowed_late(&app, Some(&window), &words); }
         return Ok(serde_json::json!({ "token": serde_json::Value::Null }));
     }
     let token = mint_id("tok", gate.seq + 1);
@@ -1872,13 +1882,11 @@ async fn approve_action(
     Ok(serde_json::json!({ "token": token }))
 }
 
-/// Close a still-open approval sheet after Kill or expiry. A late click was
-/// already fail-closed (the gate is no longer current), but a lingering
-/// Allow/Deny sheet misleads the user. Dismissing it resolves the pending
-/// `native_confirm` as deny, and a question of `ask_sheet` as not answered: the
-/// sheet on top may be one that nobody meant to close. macOS shows the parented dialog as a sheet; other
-/// platforms keep their app-modal dialog behaviour.
-fn dismiss_approval_sheet(window: &tauri::WebviewWindow) {
+/// Take every open question off the screen after a Stop, also those that wait behind the one on top. A late
+/// click was already fail-closed (the gate is no longer current), but a lingering Allow/Deny sheet misleads
+/// the user. Nobody chose this end: an approval is not given, and a website question that waits goes on
+/// waiting. macOS shows a question as a sheet; other platforms keep their app-modal dialog behaviour.
+fn dismiss_approval_sheets(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     {
         let owned = window.clone();
@@ -1887,7 +1895,8 @@ fn dismiss_approval_sheet(window: &tauri::WebviewWindow) {
                 // SAFETY: Tauri returns this window's live NSWindow; it is only
                 // touched here, on the main thread, for the duration of the call.
                 let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast() };
-                if let Some(sheet) = ns_window.attachedSheet() {
+                // The one on the screen stands first. From the back, so that none comes up in between.
+                for sheet in ns_window.sheets().to_vec().into_iter().rev() {
                     ns_window.endSheet(&sheet);
                 }
             }
@@ -1922,16 +1931,46 @@ async fn native_site_answer(app: &AppHandle, window: &tauri::WebviewWindow, enfo
 }
 
 /// Whether an Allow was pressed after its question had ended. Windows and Linux keep the dialog on the
-/// screen then, and the person must not believe that it counted.
+/// screen then, and on macOS a press can cross with the end. The person must not believe that it counted.
 fn allowed_too_late(sent: Result<(), bool>) -> bool {
     sent == Err(true)
 }
 
+/// The words for an Allow that did not count. It takes the lock and gives it back: a dialog asks the main
+/// thread for its window and waits, and commands on the main thread take the same lock.
+fn late_words(gate: std::sync::MutexGuard<'_, GateState>, allowed: bool) -> Option<String> {
+    allowed.then(|| native_presentation::message(&gate.ui_locale, "allowed_late").to_string())
+}
+
+/// Say that an Allow did not count. Never while a lock is held, see [`late_words`].
+fn tell_allowed_late(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, words: &str) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    let mut told = app.dialog().message(words).title("Braavolabs").kind(MessageDialogKind::Info);
+    if let Some(window) = parent { told = told.parent(window); }
+    told.show(|_| {});
+}
+
+/// `while_wanted` for a question to the person: an Allow that crossed with its end is told as well.
+async fn asked_while(app: &AppHandle, window: &tauri::WebviewWindow, ask: impl std::future::Future<Output = bool>, wanted: impl Fn() -> bool) -> Option<bool> {
+    let allowed = std::sync::atomic::AtomicBool::new(false);
+    let answer = computer_external::while_wanted(async {
+        let yes = ask.await;
+        allowed.store(yes, std::sync::atomic::Ordering::SeqCst);
+        yes
+    }, wanted).await;
+    if answer.is_none() && allowed.into_inner() {
+        let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
+        tell_allowed_late(app, Some(window), native_presentation::message(&locale, "allowed_late"));
+    }
+    answer
+}
+
 /// The same with the difference between a no and a dialog that closed without an answer (`None`).
+/// On macOS it is a sheet of its own: it leaves the screen when this future ends, and takes no other with it.
 async fn native_answer(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, enforced_body: &str) -> Option<bool> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     #[cfg(target_os = "macos")]
-    if let Some(window) = parent.filter(|_| from_outside(enforced_body)) { return ask_sheet(app, window, enforced_body, false).await; }
+    if let Some(window) = parent { return ask_sheet(app, window, enforced_body, !from_outside(enforced_body)).await; }
 
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let locale = app.try_state::<Governance>().and_then(|state| state.0.lock().ok().map(|gate| gate.ui_locale.clone())).unwrap_or_else(|| "en".into());
@@ -1959,20 +1998,12 @@ async fn native_answer(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, e
             // denied. An Allow that comes then is told, never counted.
             if allowed_too_late(tx.send(ok)) {
                 let (app, parent, words) = late;
-                let mut told = app.dialog().message(words).title("Braavolabs").kind(MessageDialogKind::Info);
-                if let Some(window) = &parent { told = told.parent(window); }
-                told.show(|_| {});
+                tell_allowed_late(&app, parent.as_ref(), &words);
             }
         });
 
-    match tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await {
-        Ok(Ok(choice)) => Some(choice),  // human clicked
-        Ok(Err(_)) => None,              // sender dropped → deny
-        Err(_) => {                      // timed out → deny (fail-closed)
-            if let Some(window) = parent { dismiss_approval_sheet(window); }
-            None
-        }
-    }
+    // Pressed, or `None`: the sender was dropped or the time ended → deny (fail-closed).
+    tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await.ok()?.ok()
 }
 
 /// BIL-11: the first line native writes for a request from outside this app, and only for one.
@@ -1981,8 +2012,8 @@ fn from_outside(enforced_body: &str) -> bool {
     enforced_body.lines().next() == Some(native_presentation::message("en", "external_request"))
 }
 
-/// A question that leaves the screen when its future is dropped, for `while_wanted`. The sheet of the
-/// dialog plugin would stay, with an Allow that does nothing. Windows and Linux cannot close theirs.
+/// The same with Deny as the default, for a question that can be taken back (`while_wanted`). It leaves the
+/// screen when its future is dropped. Windows and Linux cannot close theirs: there a late Allow is told.
 async fn native_confirm_while(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body: &str) -> bool {
     #[cfg(target_os = "macos")]
     { ask_sheet(app, window, enforced_body, false).await == Some(true) }
@@ -2005,6 +2036,7 @@ async fn ask_sheet(app: &AppHandle, window: &tauri::WebviewWindow, enforced_body
         allow: text("Allow").into(),
         deny: text("Deny").into(),
         allow_first,
+        late: text("allowed_late").into(),
     }, tx);
     tokio::time::timeout(APPROVAL_DIALOG_TIMEOUT, rx).await.ok()?.ok()
 }
@@ -2053,7 +2085,7 @@ async fn invalidate_actions(app: AppHandle, gov: State<'_, Governance>) -> Resul
     // Kill also closes an approval that is still on screen; its late answer
     // could not run anything, but it should not stay clickable.
     if approval_open {
-        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) { dismiss_approval_sheet(&window); }
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) { dismiss_approval_sheets(&window); }
     }
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(state) = app.try_state::<pty::PtyHostState>() { state.kill_all(); }
@@ -4679,6 +4711,63 @@ mod governance_tests {
         let source = include_str!("lib.rs").replace("\r\n", "\n");
         let body = source.split_once("\nasync fn native_answer(").unwrap().1.split_once("\n}\n").unwrap().0;
         assert!(body.contains("if allowed_too_late(tx.send(ok)) {") && body.contains("text(\"allowed_late\")"));
+        assert!(include_str!("computer_external/question.rs").contains("if crate::allowed_too_late(answer.send(yes)) {"));
+        for name in ["\nasync fn computer_external_step(", "\nasync fn computer_effect_give_up("] {
+            assert!(source.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.contains(" asked_while(&app, &window, native_confirm"), "{name}");
+        }
+        assert!(include_str!("computer_look/app.rs").contains("match crate::asked_while(&port.app, &window, crate::native_confirm_while("));
+        // An Allow that crossed with the end of its action, or came when it was over, is told too.
+        let approve = source.split_once("\nasync fn approve_action(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let order = ["AtomicBool::new(!counts())", "allowed.store(yes,", "while_wanted(answer, counts)", "let current = gate.allow_counts(&rec)", "\"rejected\"", "= late_words(gate, allowed.into_inner()) { tell_allowed_late(", "gate.tokens.insert("].map(|s| approve.find(s).expect(s));
+        assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
+        assert_eq!(approve.matches("tell_allowed_late(").count(), 1, "only with the lock given back");
+    }
+
+    /// The dialog waits for the main thread, and the main thread may wait for this lock.
+    #[test]
+    fn the_words_for_a_late_allow_come_with_the_lock_given_back() {
+        let gov = Governance(Mutex::new(GateState::default()));
+        gov.0.lock().unwrap().ui_locale = "de".into();
+        let words = late_words(gov.0.lock().unwrap(), true);
+        assert!(gov.0.try_lock().is_ok(), "free when they are told");
+        assert_eq!(words.as_deref(), Some(native_presentation::message("de", "allowed_late")));
+        assert_eq!(late_words(gov.0.lock().unwrap(), false), None);
+        assert!(gov.0.try_lock().is_ok());
+    }
+
+    /// The end of the question on the screen is the end of the action: a preview that was read for long
+    /// leaves less time for the dialog, and never one whose Allow does nothing.
+    #[test]
+    fn an_allow_counts_until_a_stop_a_no_or_the_end_of_its_own_time() {
+        let bound = |gate: &GateState, id: &str, kind: &str, lifetime| Bound {
+            action_id: id.into(), kind: kind.into(), binding: String::new(), summary: String::new(), dialog_text: String::new(),
+            stamp: gate.scope.stamp(lifetime), outside_call: None,
+        };
+        let mut gate = GateState::default();
+        let rec = bound(&gate, "act_1", "command.run", APPROVAL_DIALOG_TIMEOUT);
+        assert!(!gate.allow_counts(&rec), "not asked");
+        gate.dialogs.insert("act_1".into());
+        assert!(gate.allow_counts(&rec));
+        let over = bound(&gate, "act_1", "command.run", std::time::Duration::ZERO);
+        assert!(!gate.allow_counts(&over), "the time began with the preview");
+        let mcp = bound(&gate, "act_1", "mcp.tool", APPROVAL_DIALOG_TIMEOUT);
+        assert!(!gate.allow_counts(&mcp), "its plan is gone");
+        gate.reject_while_dialog_open("act_1", "phone");
+        assert!(!gate.allow_counts(&rec), "refused elsewhere");
+        gate.dialogs.insert("act_1".into());
+        gate.invalidate_all();
+        gate.dialogs.insert("act_1".into());
+        assert!(!gate.allow_counts(&rec), "stopped");
+    }
+
+    #[test]
+    fn a_stop_takes_the_waiting_sheets_first() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let body = |name: &str| source.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
+        assert!(body("\nfn dismiss_approval_sheets(").contains("ns_window.sheets().to_vec().into_iter().rev()"));
+        assert!(body("\nasync fn invalidate_actions(").contains("dismiss_approval_sheets(&window)"));
+        // On macOS every question is a sheet that goes with its future.
+        assert!(body("\nasync fn native_answer(").contains("if let Some(window) = parent { return ask_sheet("));
     }
 
     #[test]
@@ -6752,7 +6841,7 @@ async fn computer_external_step(app: AppHandle, window: tauri::WebviewWindow, st
         if !offered.iter().any(|o| o.is(&step)) { return Err("this step is not offered to a computer".into()); }
     }
     let wanted = || outside.is_open(&call) && executor.now() == since && state.in_control(&control_id);
-    let answer = computer_external::while_wanted(native_confirm(&app, Some(&window), &question), wanted).await;
+    let answer = asked_while(&app, &window, native_confirm(&app, Some(&window), &question), wanted).await;
     let passed = answer == Some(true) && outside.pass(&call, &step);
     audit(if passed { "passed to the phone" } else { "rejected" });
     if passed { Ok(()) } else { Err(if answer == Some(false) { "the user said no on this computer" } else { "stopped" }.into()) }
@@ -6918,7 +7007,7 @@ async fn computer_effect_give_up(app: AppHandle, window: tauri::WebviewWindow, g
     let place = if computer_executor::key::here(backend.as_ref(), &owner).as_ref() == Some(&stuck.computer_id) { native_presentation::STUCK_HERE } else { native_presentation::STUCK_ELSEWHERE };
     let question = format!("{}\n\n{}\n{}", native_presentation::message(&locale, "give_up_effect"), native_presentation::message(&locale, place), stuck.since);
     // A Stop takes the question away. That is no answer of the user, so the page may not say so either.
-    match computer_external::while_wanted(native_confirm_while(&app, &window, &question), || executor.now() == since).await {
+    match asked_while(&app, &window, native_confirm_while(&app, &window, &question), || executor.now() == since).await {
         Some(true) => {}
         Some(false) => return Ok(None),
         None => {

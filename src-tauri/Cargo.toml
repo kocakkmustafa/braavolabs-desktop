@@ -77,7 +77,7 @@ block2 = "0.6"
 # Plan 5.8 computer control: the frontmost app's bundle id (NSString), screen size and
 # input events (CGEvent; "highsierra" adds the scroll-wheel event), and the Accessibility
 # focus check (AXUIElement through core-foundation). Same versions tao/tauri already lock.
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
 core-graphics = { version = "0.25", features = ["highsierra", "elcapitan"] }
 core-foundation = "0.10"
 

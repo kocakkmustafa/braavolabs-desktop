@@ -132,7 +132,7 @@ mod mac {
             let Some(question) = question(ask, minutes) else { return Sight::NoPicture };
             let same = || wanted() && looker(port, ask).is_some_and(|(w, _)| w == who);
             let asked = Instant::now();
-            match while_wanted(crate::native_confirm_while(&port.app, &window, &question), same).await {
+            match crate::asked_while(&port.app, &window, crate::native_confirm_while(&port.app, &window, &question), same).await {
                 Some(true) => {
                     state.with(|m| m.allow(who.clone(), until.left_ms(now(), wall()), now(), wall()));
                     // A Stop that came between the answer and here has already ended the yes before this one.
