@@ -1412,7 +1412,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_named_in_the_config_of_a_submodule_does_not_run() {
-        let d = tmp("sub");
+        let d = tmp("submodule");
         init_repo(&d);
         let (cwd, inner) = (d.to_str().unwrap(), d.join("sub"));
         std::fs::create_dir(&inner).unwrap();
