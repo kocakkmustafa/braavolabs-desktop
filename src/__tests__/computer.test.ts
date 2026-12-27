@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys, COVERED, MENU_OPEN, NOT_BEHIND, UNSEEN, worksBehind,
+  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys, COVERED, isCovered, MENU_OPEN, NOT_BEHIND, UNSEEN, worksBehind,
   type ComputerAction, type ComputerDriver,
 } from "../computer";
 import { classifyAction, createMemoryGovernance } from "../governance";
@@ -144,6 +144,9 @@ describe("governedComputer", () => {
     expect(rust("computer_review")).toContain(`pub const NOT_BEHIND: &str = "${NOT_BEHIND}";`);
     expect(rust("computer_review")).toContain(`pub const MENU_OPEN: &str = "${MENU_OPEN}";`);
     expect(rust("computer_review")).toContain(`pub const COVERED: &str = "${COVERED}";`);
+    // The one with a note behind it is the same reason, and nothing else is.
+    const noted = /pub const COVERED_HIT: &str = "([^"]+)";/.exec(rust("computer_review"))![1];
+    expect([noted, COVERED, `${COVERED} not`, "covered"].map(isCovered)).toEqual([true, true, false, false]);
     expect(rust("computer_act")).toContain(`pub const UNSEEN: &str = "${UNSEEN}";`);
     // The pane reads "not known" out of these words.
     const taken = "took focus during a background action";

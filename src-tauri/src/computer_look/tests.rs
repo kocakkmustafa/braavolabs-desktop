@@ -394,7 +394,7 @@ fn the_zoom_button_nobody_can_look_into_is_black_and_never_large() {
     let zoom = |at| Node { subrole: "AXZoomButton".into(), shut: true, ..node("AXButton", "", at) };
     let read = |n: Node| reading("Login", FRAME, &[window.clone(), ok.clone(), n]);
     assert_eq!(read(zoom(Some((140.0, 60.0, 14.0, 16.0)))).unwrap().hidden, [(34.0, 4.0, 26.0, 28.0)]);
-    for at in [None, Some((140.0, 60.0, 41.0, 16.0)), Some((140.0, 60.0, 14.0, 41.0)), Some((140.0, 60.0, 0.0, 16.0)), Some((900.0, 900.0, 14.0, 16.0)), Some((140.0, 130.0, 14.0, 16.0)), Some((140.0, 40.0, 14.0, 16.0)), Some(FRAME)] {
+    for at in [None, Some((140.0, 60.0, 41.0, 16.0)), Some((140.0, 60.0, 14.0, 41.0)), Some((140.0, 60.0, 0.0, 16.0)), Some((900.0, 900.0, 14.0, 16.0)), Some((900.0, 60.0, 14.0, 16.0)), Some((140.0, 130.0, 14.0, 16.0)), Some((140.0, 40.0, 14.0, 16.0)), Some(FRAME)] {
         assert!(read(zoom(at)).is_err(), "{at:?}");
         assert!(read(Node { scrolls: true, ..zoom(at) }).is_err(), "{at:?}: never left out without a black place");
     }

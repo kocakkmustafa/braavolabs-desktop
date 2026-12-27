@@ -380,7 +380,9 @@ const TITLE_BAR: f64 = 80.0;
 
 /// macOS' own zoom button is not asked for its parts. In an app on trial it makes them anew at nearly every
 /// question and they are gone within milliseconds, so they can never be read; in this process the question
-/// itself fails. Only that one element is taken as it is: the one the window itself names as its zoom button,
+/// itself fails. What it would say about them is not known then,
+/// and an app that puts a field in there keeps it to itself, as it can with any part it does not name.
+/// Only that one element is taken as it is: the one the window itself names as its zoom button,
 /// which lies in the window directly and is a button of that kind. Its place is then black in the picture.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn may_stay_shut(named: bool, in_window: bool, role: &str, subrole: &str) -> bool {

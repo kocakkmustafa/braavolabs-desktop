@@ -758,11 +758,13 @@ pub fn authorize_point(
     Ok((sx, sy))
 }
 
-/// Bring an app to the front and wait until it is there, at most 1.5 s. macOS lets only the app in front hand
-/// the front on: while another one is there, `app` answers no at once and nothing ever comes. Then this app
-/// comes forward first and hands it on. `may` is asked last before each of the two.
+/// Bring an app to the front and wait until it is there, about two seconds at most. macOS lets only the app in
+/// front hand the front on: while another one is there, `app` answers no at once and nothing ever comes. Then
+/// this app comes forward first and hands it on, but only in a step a person was `asked` about: a look the
+/// session may take by itself takes the keyboard from nobody. `may` is asked last before each of the two.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn forward_through(
+    asked: bool,
     may: impl Fn() -> Result<(), String>,
     there: impl Fn() -> bool,
     app: impl Fn() -> bool,
@@ -776,6 +778,9 @@ pub fn forward_through(
     }
     may()?;
     if !app() {
+        if !asked {
+            return Ok(false);
+        }
         may()?;
         if !own() {
             return Ok(false);
@@ -1171,15 +1176,15 @@ pub mod host {
         Ok(false)
     }
 
-    /// The same for one process: never opens or starts anything.
-    pub fn bring_forward_pid(pid: i32, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
+    /// The same for one process: never opens or starts anything. `asked`: see `forward_through`.
+    pub fn bring_forward_pid(pid: i32, asked: bool, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
         use objc2_app_kit::{NSApplicationActivationOptions as Options, NSRunningApplication, NSWorkspace};
         let front = |pid: i32| NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return Ok(false) };
         #[allow(deprecated)] // the only way for an app to come forward by itself; without it macOS refuses
         let own = || NSRunningApplication::currentApplication().activateWithOptions(Options::ActivateIgnoringOtherApps);
         let me = std::process::id() as i32;
-        super::forward_through(&may, || front(pid), || app.activateWithOptions(Options::ActivateAllWindows), own, || front(me), std::thread::sleep)
+        super::forward_through(asked, &may, || front(pid), || app.activateWithOptions(Options::ActivateAllWindows), own, || front(me), std::thread::sleep)
     }
 
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {
@@ -1954,18 +1959,24 @@ mod tests {
     fn an_app_comes_to_the_front_also_while_another_one_is_there() {
         use std::cell::{Cell, RefCell};
         // macOS in small: only the app in front may hand the front on; anybody may come forward itself.
-        let run = |first: &'static str, stop_after: usize, own_may: bool| {
-            let (front, log, asked) = (Cell::new(first), RefCell::new(vec![]), Cell::new(0));
-            let may = || { asked.set(asked.get() + 1); log.borrow_mut().push("may"); if asked.get() > stop_after { Err("stopped".to_string()) } else { Ok(()) } };
+        let run_for = |asked: bool, first: &'static str, stop_after: usize, own_may: bool| {
+            let (front, log, times, coming) = (Cell::new(first), RefCell::new(vec![]), Cell::new(0), Cell::new(0));
+            let may = || { times.set(times.get() + 1); log.borrow_mut().push("may"); if times.get() > stop_after { Err("stopped".to_string()) } else { Ok(()) } };
             let app = || { log.borrow_mut().push("app"); let ok = front.get() == "me"; if ok { front.set("app"); } ok };
-            let own = || { log.borrow_mut().push("own"); if own_may { front.set("me"); } own_may };
-            let end = forward_through(may, || front.get() == "app", app, own, || front.get() == "me", |_| ());
+            let own = || { log.borrow_mut().push("own"); if own_may { coming.set(3); } own_may };
+            // It answers yes at once and is there a little later, as macOS does it.
+            let rest = |_| if coming.get() > 0 { coming.set(coming.get() - 1); if coming.get() == 0 { front.set("me"); } };
+            let end = forward_through(asked, may, || front.get() == "app", app, own, || front.get() == "me", rest);
             (end, log.take(), front.get())
         };
+        let run = |first, stop_after, own_may| run_for(true, first, stop_after, own_may);
         assert_eq!(run("app", 9, true), (Ok(true), vec![], "app"), "it is there already");
         assert_eq!(run("me", 9, true), (Ok(true), vec!["may", "app"], "app"));
         assert_eq!(run("other", 9, true), (Ok(true), vec!["may", "app", "may", "own", "may", "app"], "app"), "somebody works in another app");
         assert_eq!(run("other", 9, false), (Ok(false), vec!["may", "app", "may", "own"], "other"), "macOS does not let this app forward");
+        // Nobody was asked about this step: it comes only when macOS lets it, and this app stays where it is.
+        assert_eq!(run_for(false, "other", 9, true), (Ok(false), vec!["may", "app"], "other"));
+        assert_eq!(run_for(false, "me", 9, true), (Ok(true), vec!["may", "app"], "app"));
         // A Stop is heard before each of the steps.
         for (after, last) in [(0, "may"), (1, "may"), (2, "may")] {
             let (end, log, front) = run("other", after, true);
@@ -1974,7 +1985,7 @@ mod tests {
         }
         // It never gets there: no input, after 1.5 s.
         let slept = Cell::new(0);
-        assert_eq!(forward_through(|| Ok(()), || false, || true, || true, || true, |t| slept.set(slept.get() + t.as_millis())), Ok(false));
+        assert_eq!(forward_through(true, || Ok(()), || false, || true, || true, || true, |t| slept.set(slept.get() + t.as_millis())), Ok(false));
         assert_eq!(slept.get(), 1500);
     }
 

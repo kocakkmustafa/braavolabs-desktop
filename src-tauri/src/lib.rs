@@ -6550,6 +6550,9 @@ struct Started {
     /// the front in its place.
     #[cfg(target_os = "macos")]
     tried: Option<i32>,
+    /// A person said yes to this very step. Only then may Braavolabs come to the front itself.
+    #[cfg(target_os = "macos")]
+    asked: bool,
 }
 
 /// The native action itself, shared by the token path (`computer_dispatch`) and the supervised
@@ -6618,7 +6621,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             // An app that was tried is brought forward by its process: by its id macOS would open it, not isolated.
             #[cfg(target_os = "macos")]
             let forward = || match trial::tried_process(worker_app, &target)? {
-                Some(Some(open)) => host::bring_forward_pid(open, may),
+                Some(Some(open)) => host::bring_forward_pid(open, started.asked, may),
                 Some(None) => Ok(false),
                 None => host::bring_forward(&target, may),
             };
@@ -6870,6 +6873,8 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         since: (op == "screenshot" && source.is_none()).then(|| app.state::<computer_executor::ExecutorState>().now()),
         #[cfg(target_os = "macos")]
         tried: app.state::<trial::TrialState>().pid_of(&input.app),
+        #[cfg(target_os = "macos")]
+        asked: token.is_some(),
     };
     let mut detail = input.detail(kind);
     detail.outside_call = source.as_ref().and_then(|s| app.state::<computer_external::ExternalState>().open(s));
@@ -7559,6 +7564,8 @@ async fn computer_effect_apply(
             since: None, // the executor itself says whether this step may go on
             #[cfg(target_os = "macos")]
             tried,
+            #[cfg(target_os = "macos")]
+            asked: true,
         };
         let step = std::sync::Arc::new(computer_step::Step::default());
         let worker_step = step.clone();

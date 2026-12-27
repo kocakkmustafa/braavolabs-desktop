@@ -37,6 +37,14 @@ impl Place {
     }
 }
 
+/// A program of a test under the rules of a trial, with a folder that is its own.
+pub(crate) fn under_profile(program: &Path, own: &Path) -> Command {
+    let rules = profile(program, &std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap(), &[own.to_path_buf()], false);
+    let mut c = Command::new("/usr/bin/sandbox-exec");
+    c.args(["-p", &rules, "--"]).arg(program).args(QUIET).env("HOME", own).env("CFFIXED_USER_HOME", own).env("TMPDIR", own);
+    c
+}
+
 /// A main thread that answers at once.
 pub(crate) fn answering() -> Pulse {
     let answered = Arc::new(AtomicBool::new(true));

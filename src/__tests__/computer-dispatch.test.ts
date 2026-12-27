@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 import { createDispatchTurn, nativeDispatchPort, REFUSALS, refusalOf, ticketFor, type Released } from "../computer-dispatch";
+import { COVERED } from "../computer";
 import { createHandoff } from "../computer-handoff";
 
 // The platform's own vector of a typed text. Its window is widened here: only the shape counts in the webview.
@@ -101,6 +102,7 @@ describe("the native port", () => {
     }
     expect(refusalOf(new Error("bad dispatch signature"))).toBe("refused");
     expect(refusalOf("not stopped")).toBe("refused");
+    expect(refusalOf(`${COVERED}: macOS would give the click to another one`)).toBe("covered");
   });
   describe("a click an agent asked for", () => {
     const look = { ...STEP, op: "look" };

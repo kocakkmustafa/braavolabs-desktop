@@ -803,6 +803,7 @@ describe("supervised preview step", () => {
     [NOT_BEHIND, "This step cannot be done in the background."],
     [MENU_OPEN, "A menu is open in Notes. Nothing was done on this Mac."],
     [COVERED, "Another window lies over that point in Notes, for example a notification. Nothing was done on this Mac."],
+    [`${COVERED}: macOS would give the click to another one`, "Another window lies over that point in Notes, for example a notification. Nothing was done on this Mac."],
     [UNSEEN, "It is not known whether the step happened."],
     ["com.example.notes took focus during a background action; background control stopped for this session", "It is not known whether the step happened."],
   ])("a click on the picture in the background asks once and tells how it ended: %s", async (error, text) => {
