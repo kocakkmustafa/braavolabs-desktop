@@ -31,7 +31,6 @@ pub enum PubErr {
     NothingToPublish,
     TooMany,
     SecretFile,
-    NotGithub,
     NoPat,
     KeychainUnavailable,
     BranchExists,
@@ -64,6 +63,16 @@ pub enum PubErr {
     /// The keychain refused to be read: whether there is a key, or a sign-in, is not known.
     KeychainUnreadable,
     GitTooOld,
+    /// The origin names another repository than the one that was approved.
+    OriginChanged,
+    /// The push ran, and nothing proves whether the branch arrived.
+    PushUnsure,
+    /// The repository's config changed while the push ran: neither where it went nor whether it arrived is certain.
+    ConfigInPush,
+    /// The request for the PR may have reached GitHub, and nothing proves whether it was opened.
+    PrUnsure,
+    /// GitHub says that the PR is there, but sent no link that may be shown.
+    PrNoLink,
     Unknown,
 }
 
@@ -75,7 +84,6 @@ impl PubErr {
             PubErr::NothingToPublish => "nothingToPublish",
             PubErr::TooMany => "tooMany",
             PubErr::SecretFile => "secretFile",
-            PubErr::NotGithub => "notGithub",
             PubErr::NoPat => "noPat",
             PubErr::KeychainUnavailable => "keychainUnavailable",
             PubErr::BranchExists => "branchExists",
@@ -102,6 +110,11 @@ impl PubErr {
             PubErr::ApprovalExpired => "approvalExpired",
             PubErr::KeychainUnreadable => "keychainUnreadable",
             PubErr::GitTooOld => "gitTooOld",
+            PubErr::OriginChanged => "originChanged",
+            PubErr::PushUnsure => "pushUnsure",
+            PubErr::ConfigInPush => "configInPush",
+            PubErr::PrUnsure => "prUnsure",
+            PubErr::PrNoLink => "prNoLink",
             PubErr::Unknown => "unknown",
         }
     }
@@ -579,11 +592,13 @@ impl Drop for TempHooks {
 ///
 /// `approved` is the list the person said yes to. It is read again here, and then held against what the other side says it
 /// has: the local notes about the remote may be old, or written by somebody else.
-pub fn guarded_push(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path) -> Result<GitOut, PubErr> {
+///
+/// `Ok`: the other side took the branch. Every error but `PushUnsure` and `ConfigInPush` proves that it did not.
+pub fn guarded_push(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path) -> Result<(), PubErr> {
     guarded_push_inner(cwd, url, approved, branch, tmp_root, true, PUSH_TIMEOUT)
 }
 
-/// Overall limit for one push; past it the child is killed and the step fails as `Network`.
+/// Overall limit for one push; past it the child is killed, and whether the branch arrived is not known.
 pub const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// ssh must never wait for a passphrase or a host-key question (no terminal): `BatchMode=yes` plus a connect timeout, unless the
@@ -596,7 +611,7 @@ fn ssh_batch_env(cwd: &str) -> Vec<(&'static str, String)> {
 }
 
 /// `verify_target` is false only in tests that push to a local bare repository (not a github.com URL).
-fn guarded_push_inner(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<GitOut, PubErr> {
+fn guarded_push_inner(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<(), PubErr> {
     let commit = approved.commit.as_str();
     let argv = push_argv(url, commit, branch);
     if push_argv_denied(&argv, url) {
@@ -619,18 +634,40 @@ fn guarded_push_inner(cwd: &str, url: &str, approved: &Outgoing, branch: &str, t
     let env: Vec<(&str, &str)> = ssh.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let there = run_git_full(cwd, &["ls-remote", "--heads", "--tags", url], &env, Some(&hooks.0), Some(timeout))?;
     if !there.ok {
-        return Ok(there); // no answer, no sign-in: the same reasons as for the push itself
+        return Err(classify_push_failure(&there.stderr)); // no answer, no sign-in: nothing has gone out yet
     }
     if not_there(cwd, commit, &there.stdout)?.iter().any(|id| !approved.commits.iter().any(|c| c.id == *id)) {
         return Err(PubErr::RemoteMoved);
     }
     let out = run_git_full(cwd, &args, &env, Some(&hooks.0), Some(timeout));
     drop(hooks);
-    let out = out?;
     if !push_config_clean(cwd, &expected) {
-        return Err(PubErr::UnsafeConfig);
+        return Err(PubErr::ConfigInPush);
     }
-    Ok(out)
+    match out {
+        Ok(o) if o.ok => Ok(()),
+        Ok(o) => Err(after_push(&o.stderr)),
+        Err(_) => Err(PubErr::PushUnsure),
+    }
+}
+
+/// What a push that ran and did not succeed proves. `PushUnsure` unless the other side refused the branch, or the
+/// connection was never made: a line that broke in between says nothing about what had arrived.
+pub fn after_push(stderr: &str) -> PubErr {
+    let lines: Vec<String> = stderr.lines().map(|l| l.trim().to_ascii_lowercase()).collect();
+    let has = |w: &str| lines.iter().any(|l| l.contains(w));
+    let why = classify_push_failure(stderr);
+    if lines.iter().any(|l| l.starts_with("! [rejected]") || l.starts_with("! [remote rejected]")) {
+        return if why == PubErr::GitAuth { why } else { PubErr::PushRejected };
+    }
+    // An HTTP answer that refuses the upload itself.
+    let refused = lines.iter().any(|l| l.contains("rpc failed") && ["401", "403", "404"].iter().any(|c| has_status_code(l, c)));
+    let broken = ["rpc failed", "hung up", "unexpected disconnect", "early eof", "[remote failure]"].iter().any(|w| has(w));
+    match why {
+        PubErr::Unknown => PubErr::PushUnsure,
+        _ if broken && !refused => PubErr::PushUnsure,
+        why => why,
+    }
 }
 
 /// The push goes where the user approved: `origin`'s push URL (as git resolves it, rewrites included) and the explicit URL
@@ -952,6 +989,23 @@ fn not_there(cwd: &str, commit: &str, refs: &str) -> Result<Vec<String>, PubErr>
     ids(run_git_input(cwd, &["rev-list", "--ignore-missing", "--stdin"], &[], None, None, Some(input))?)
 }
 
+/// Separate repositories that git already knows here and that stand on another commit than the index says, or are gone. A
+/// commit made here leaves them as they were. Reads which commit they stand on and starts nothing inside them.
+pub fn moved_links(root: &str) -> Result<Vec<String>, PubErr> {
+    let o = run_git(root, &["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=dirty"])?;
+    if !o.ok {
+        return Err(PubErr::Unknown);
+    }
+    let mut out = Vec::new();
+    let mut parts = o.stdout.split_terminator('\0');
+    while let (Some(head), Some(path)) = (parts.next(), parts.next()) {
+        if head.starts_with(":160000 ") {
+            out.push(path.to_string());
+        }
+    }
+    Ok(out)
+}
+
 /// The states shown last. The gate asks for approval of a commit only for one of these: what the dialog says of the
 /// content comes from here, not from the page. Paths and counts only, no content.
 #[derive(Default)]
@@ -1218,7 +1272,8 @@ pub fn pr_payload(title: &str, body: &str, head: &str, base: &str, draft: bool) 
     serde_json::json!({ "title": title.trim(), "body": body, "head": head, "base": base, "draft": draft }).to_string()
 }
 
-/// Map an HTTP status (+ message text) to a code. Pure, so the table is tested.
+/// Map an HTTP status (+ message text) other than 201 to a code. Pure, so the table is tested. Only a 3xx and a 4xx prove that no
+/// PR was opened.
 pub fn classify_http(status: u16, message: &str) -> PubErr {
     let m = message.to_ascii_lowercase();
     match status {
@@ -1231,7 +1286,9 @@ pub fn classify_http(status: u16, message: &str) -> PubErr {
         422 if m.contains("no commits between") => PubErr::NothingToPublish,
         422 => PubErr::Conflict,
         409 => PubErr::Conflict,
-        _ => PubErr::Unknown,
+        400..=499 => PubErr::Unknown,
+        // A server that failed may have done it before it failed.
+        _ => PubErr::PrUnsure,
     }
 }
 
@@ -1271,11 +1328,11 @@ pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| PubErr::Network)?;
+        .map_err(|_| PubErr::Unknown)?;
     let mut out = String::new();
     let io = (|| -> Result<(), PubErr> {
         child.stdin.take().ok_or(PubErr::Unknown)?.write_all(cfg.as_bytes()).map_err(|_| PubErr::Unknown)?;
-        child.stdout.take().ok_or(PubErr::Unknown)?.take(1 << 20).read_to_string(&mut out).map_err(|_| PubErr::Network)?;
+        child.stdout.take().ok_or(PubErr::Unknown)?.take(1 << 20).read_to_string(&mut out).map_err(|_| PubErr::PrUnsure)?;
         Ok(())
     })();
     if let Err(e) = io {
@@ -1284,23 +1341,34 @@ pub fn open_pr(api_base: &str, pat: &str, owner: &str, repo: &str, payload: &str
         let _ = child.wait();
         return Err(e);
     }
-    let status = child.wait().map_err(|_| PubErr::Network)?;
+    let status = child.wait().map_err(|_| PubErr::PrUnsure)?;
     if !status.success() {
-        return Err(PubErr::Network); // DNS, connect, TLS, timeout: no HTTP answer at all
+        return Err(no_answer(status.code()));
     }
     parse_pr_response(&out)
 }
 
+/// curl ended without a whole answer. "Never sent" is said only where curl's own exit code proves it: no name (5, 6), no connection
+/// (7), a certificate that was not accepted (60). Its numbers do not: a time above 0 can stand there after a refused connection,
+/// and 0 bytes of request are reported although the request arrived. A time limit (28) or a failed TLS (35) can come before or after
+/// the request, so they and everything else say nothing about what GitHub did with it.
+fn no_answer(exit: Option<i32>) -> PubErr {
+    match exit {
+        Some(5 | 6 | 7 | 60) => PubErr::Network,
+        _ => PubErr::PrUnsure,
+    }
+}
+
 pub fn parse_pr_response(out: &str) -> Result<PrOut, PubErr> {
-    let (body, code) = out.rsplit_once('\n').ok_or(PubErr::Unknown)?;
-    let status: u16 = code.trim().parse().map_err(|_| PubErr::Unknown)?;
+    let (body, end) = out.rsplit_once('\n').ok_or(PubErr::PrUnsure)?;
+    let status: u16 = end.split_whitespace().last().and_then(|code| code.parse().ok()).ok_or(PubErr::PrUnsure)?;
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
     if status == 201 {
-        let number = v.get("number").and_then(|n| n.as_u64()).ok_or(PubErr::Unknown)?;
+        let number = v.get("number").and_then(|n| n.as_u64()).ok_or(PubErr::PrNoLink)?;
         let url = v.get("html_url").and_then(|u| u.as_str()).unwrap_or("");
         // Only a github.com page may be shown or opened from here.
         if !url.starts_with("https://github.com/") || url.len() > 300 || url.chars().any(|c| c.is_control() || c == ' ') {
-            return Err(PubErr::Unknown);
+            return Err(PubErr::PrNoLink);
         }
         return Ok(PrOut { number, url: url.to_string() });
     }
@@ -1400,7 +1468,10 @@ mod tests {
         assert_eq!(classify_http(404, "Not Found"), PubErr::NotFound);
         assert_eq!(classify_http(422, "A pull request already exists for o:b"), PubErr::Conflict);
         assert_eq!(classify_http(422, "No commits between main and b"), PubErr::NothingToPublish);
-        assert_eq!(classify_http(500, ""), PubErr::Unknown);
+        assert_eq!(classify_http(400, ""), PubErr::Unknown);
+        for odd in [200, 202, 500, 502, 504] {
+            assert_eq!(classify_http(odd, ""), PubErr::PrUnsure, "{odd}");
+        }
     }
 
     #[test]
@@ -1423,9 +1494,9 @@ mod tests {
     fn parse_response_accepts_only_github_urls() {
         let ok = "{\"number\":42,\"html_url\":\"https://github.com/o/r/pull/42\"}\n201";
         assert_eq!(parse_pr_response(ok), Ok(PrOut { number: 42, url: "https://github.com/o/r/pull/42".into() }));
-        assert_eq!(parse_pr_response("{\"number\":1,\"html_url\":\"https://evil.com/x\"}\n201"), Err(PubErr::Unknown));
+        assert_eq!(parse_pr_response("{\"number\":1,\"html_url\":\"https://evil.com/x\"}\n201"), Err(PubErr::PrNoLink));
         assert_eq!(parse_pr_response("{\"message\":\"Bad credentials\"}\n401"), Err(PubErr::Unauthorized));
-        assert_eq!(parse_pr_response("garbage"), Err(PubErr::Unknown));
+        assert_eq!(parse_pr_response("garbage"), Err(PubErr::PrUnsure));
     }
 
     #[test]
@@ -1937,7 +2008,7 @@ mod tests {
         // A tag of the person's own, and a setting that takes tags along: it stays here.
         sh(&work, &["tag", "-a", "private-note", "-m", "for me only", &first]);
         sh(&work, &["config", "push.followTags", "true"]);
-        assert!(push(&all).unwrap().ok);
+        assert_eq!(push(&all), Ok(()));
         assert_eq!(out(&bare, &["rev-parse", "braavo/p"]), commit);
         assert_eq!(arrived(), "refs/heads/braavo/p\nrefs/heads/main", "nothing but the branch");
 
@@ -1946,9 +2017,9 @@ mod tests {
         sh(&root, &["clone", "-q", "-b", "main", url, other.to_str().unwrap()]);
         sh(&other, &["-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", "by somebody else"]);
         sh(&other, &["push", "-q", "origin", "main"]);
-        assert!(push(&all).unwrap().ok);
+        assert_eq!(push(&all), Ok(()));
         // No such place: the answer of git itself, for the same words as a push that fails.
-        assert!(!guarded_push_inner(cwd, root.join("nowhere").to_str().unwrap(), &all, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).unwrap().ok);
+        assert_eq!(guarded_push_inner(cwd, root.join("nowhere").to_str().unwrap(), &all, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::Unknown));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2228,6 +2299,94 @@ mod tests {
     }
 
     #[test]
+    fn a_push_that_ran_says_not_sent_only_when_that_is_proven() {
+        use PubErr::*;
+        for (said, want) in [
+            (" ! [rejected]        x -> x (fetch first)", PushRejected),
+            (" ! [remote rejected] x -> x (Internal Server Error)", PushRejected),
+            ("remote: error: GH013: Repository rule violations found\n ! [remote rejected] x -> x (push declined due to repository rule violations)", PushRejected),
+            (" ! [remote failure]  x -> x (remote failed to report status)", PushUnsure),
+            ("error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nfatal: the remote end hung up unexpectedly", GitAuth),
+            ("error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: the remote end hung up unexpectedly", PushUnsure),
+            ("error: RPC failed; curl 28 Operation timed out\nfatal: the remote end hung up unexpectedly", PushUnsure),
+            ("error: RPC failed; curl 7 connection refused\nsend-pack: unexpected disconnect while reading sideband packet", PushUnsure),
+            ("client_loop: send disconnect: Broken pipe\nfatal: the remote end hung up unexpectedly", PushUnsure),
+            ("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com", Network),
+            ("fatal: Authentication failed for 'https://github.com/o/r.git/'", GitAuth),
+            ("", PushUnsure),
+        ] {
+            assert_eq!(after_push(said), want, "{said}");
+        }
+    }
+
+    /// The other side runs `script` when a push arrives, before it takes the branch.
+    #[cfg(unix)]
+    fn when_a_push_arrives(bare: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = bare.join("hooks/pre-receive");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)] // the hook is a /bin/sh script made executable with chmod
+    #[test]
+    fn a_fault_found_after_the_push_never_says_that_nothing_was_sent() {
+        let (root, work, bare) = with_older("after-push", 0);
+        let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
+        sh(&work, &["switch", "-q", "-c", "braavo/p"]);
+        let list = outgoing(cwd, &head(&work)).unwrap();
+        let push = |seconds: u64| guarded_push_inner(cwd, url, &list, "braavo/p", &tmp_root, false, std::time::Duration::from_secs(seconds));
+        let arrived = || out(&bare, &["for-each-ref", "--format=%(refname)"]);
+
+        // The other side says no: nothing arrived, and that is proven.
+        when_a_push_arrives(&bare, "exit 1");
+        assert_eq!(push(60), Err(PubErr::PushRejected));
+        assert_eq!(arrived(), "");
+
+        // No answer in time.
+        when_a_push_arrives(&bare, "sleep 6");
+        assert_eq!(push(3), Err(PubErr::PushUnsure));
+
+        // The branch arrives, and meanwhile somebody writes another address into the config.
+        when_a_push_arrives(&bare, &format!("git config --file '{}' http.proxy http://127.0.0.1:9", work.join(".git/config").display()));
+        assert_eq!(push(60), Err(PubErr::ConfigInPush));
+        assert_eq!(arrived(), "refs/heads/braavo/p");
+        // The next try finds it before anything goes out.
+        assert_eq!(push(60), Err(PubErr::UnsafeConfig));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pr_request_without_an_answer_is_not_called_unsent() {
+        for never_sent in [5, 6, 7, 60] {
+            assert_eq!(no_answer(Some(never_sent)), PubErr::Network, "{never_sent}");
+        }
+        for maybe in [Some(18), Some(28), Some(35), Some(52), Some(55), Some(56), None] {
+            assert_eq!(no_answer(maybe), PubErr::PrUnsure, "{maybe:?}");
+        }
+        if Command::new(curl_bin()).arg("--version").output().is_err() {
+            return;
+        }
+        // The request arrives, and the line is cut before an answer.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut first = [0u8; 4];
+            s.read_exact(&mut first).unwrap();
+            first
+        });
+        assert_eq!(open_pr(&base, "made-up", "o", "r", &pr_payload("t", "", "b", "main", false)), Err(PubErr::PrUnsure));
+        assert_eq!(&h.join().unwrap(), b"POST");
+        for (status, reply, want) in [("502 Bad Gateway", "", PubErr::PrUnsure), ("201 Created", "{\"number\":7}", PubErr::PrNoLink)] {
+            let (base, h) = mock(status, reply);
+            assert_eq!(open_pr(&base, "made-up", "o", "r", &pr_payload("t", "", "b", "main", false)), Err(want), "{status}");
+            h.join().unwrap();
+        }
+    }
+
+    #[test]
     fn an_unreadable_config_is_not_clean() {
         let root = tmp("badcfg");
         let d = root.join("w");
@@ -2303,8 +2462,7 @@ mod tests {
         sh(&work, &["config", "--unset", "http.proxy"]);
         assert_eq!(guarded_push_inner(cwd, url, &list, "+x:y", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::InvalidBranch));
         assert_eq!(guarded_push(cwd, url, &list, "braavo/g", &tmp_root).err(), Some(PubErr::UnsafeConfig), "a target that is not the approved github.com repository is never pushed to");
-        let o = guarded_push_inner(cwd, url, &list, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).unwrap();
-        assert!(o.ok, "{}", o.stderr);
+        assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/g", &tmp_root, false, PUSH_TIMEOUT), Ok(()));
         assert!(!marker.exists(), "the repo's pre-push hook must not run on the push");
         assert_eq!(std::fs::read_dir(&tmp_root).unwrap().count(), 0, "the per-push hooks dir is deleted afterwards");
         let heads = Command::new("git").args(["branch", "--list"]).current_dir(&bare).output().unwrap();

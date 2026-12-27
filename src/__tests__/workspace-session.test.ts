@@ -410,7 +410,8 @@ describe("current server Compare terminal outcomes in the actual workspace", () 
     const painted = text(scroll);
     expect(painted).toContain("paid candidate fallback");
     expect(painted).toContain(formatUsd(0.002));
-    expect(painted).toContain("FAILED");
+    expect(painted).toContain("chat.statusNoFinal");
+    expect(painted).not.toContain("FAILED"); // the server's code is no word for a person
     expect(painted).toContain(partial.synthesizerError);
     expect(painted).not.toContain("chat.finalAnswer");
     expect(painted).not.toContain("chat.unparsed");
