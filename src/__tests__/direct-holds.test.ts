@@ -208,7 +208,7 @@ it("chat names a company only when it is given, and the two server refusals have
   await cascade(cfg(), { prompt: "p", companyId: "c1" }, { fetchImpl });
   expect(bodies).toEqual([{ prompt: "p" }, { prompt: "p", companyId: "c1" }]);
   expect(["SPEND_COMPANY_NEEDED", "SPEND_COMPANY_UNKNOWN", "SPEND_STOPPED", "SPEND_COST_WAITING", "SPEND_PRICE_UNKNOWN", "OTHER", "constructor", undefined].map(spendRefusal))
-    .toEqual(["company", "company", "budget", "waiting", "unpriced", null, null, null]);
+    .toEqual(["company", "own", "budget", "waiting", "unpriced", null, null, null]);
 });
 
 it("the screen uses the reservation only behind the switch and only when signed in", () => {

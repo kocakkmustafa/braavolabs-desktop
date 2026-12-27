@@ -128,11 +128,16 @@ export interface CompareView {
   consensus: string[];
   disagreements: string[];
   perModel: CompareCandidateView[];
-  failed: { provider: string; model: string; error: string }[];
+  /** `errorReason`: what the server sent beside the text (refusal.ts). */
+  failed: { provider: string; model: string; error: string; errorReason?: unknown }[];
   synthesisParsed: boolean;
   totalCostUsd: number | null;
   /** Server-persisted error string on a FAILED session, if any. */
   error?: string;
+  errorReason?: unknown;
+  /** Why the answers could not be put together, when the server names a reason. */
+  synthesizerError?: string;
+  synthesizerErrorReason?: unknown;
 }
 
 /**
@@ -174,12 +179,17 @@ export function toCompareView(session: any): CompareView {
             provider: String(f?.provider ?? ""),
             model: String(f?.model ?? ""),
             error: String(f?.error ?? ""),
+            errorReason: f?.errorReason,
           }))
         : [],
     synthesisParsed: has ? mm.synthesisParsed === true : false,
     totalCostUsd: has ? metric(mm.totalCostUsd) : null,
     error: typeof session?.error === "string" && session.error.trim() ? session.error
       : invalidSynthesis ? String(mm.synthesizerError || "Invalid structured synthesis") : undefined,
+    // A session that failed at the synthesis has the text of that step; the reason stands beside the step.
+    errorReason: session?.errorReason ?? (invalidSynthesis ? mm.synthesizerErrorReason : undefined),
+    synthesizerError: has && typeof mm.synthesizerError === "string" ? mm.synthesizerError : undefined,
+    synthesizerErrorReason: has ? mm.synthesizerErrorReason : undefined,
   };
 }
 

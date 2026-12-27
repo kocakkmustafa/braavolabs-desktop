@@ -175,6 +175,13 @@ it("shows a refusal in the server's words and an unclear answer as unclear", asy
   await x.click("Release"); await x.click("Release", 1);
   expect(x.root.textContent).toContain("The server refused: \u2068Insufficient permissions\u2069");
   expect(x.root.textContent).toContain("Stopped: the whole team");
+  s.answer.change = { status: 409, body: { error: "raw", code: "SCOPE_STOPPED", errorReason: { code: "STOPPED_BY_SUPPORT", params: {} } } };
+  await x.click("Release"); await x.click("Release", 1);
+  expect(x.root.textContent).toContain("The server refused: \u2068This work was stopped by support. Contact support to go on.\u2069");
+  expect(x.root.textContent).not.toContain("raw");
+  s.answer.change = { status: 422, body: { error: "raw", errorReason: { code: "ACTION_NOT_RUN", params: {} } } };
+  await x.click("Release"); await x.click("Release", 1);
+  expect(x.root.textContent).toContain("The server refused: \u2068This action was not run.\u2069raw");
   for (const change of ["throw" as const, { status: 502, body: {} }, { status: 200, body: { success: true, scope: "company", released: [] } }, { status: 200, body: {} }]) {
     s.answer.change = change;
     await x.click("Release"); await x.click("Release", 1);

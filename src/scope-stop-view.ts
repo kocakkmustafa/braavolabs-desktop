@@ -6,6 +6,7 @@ import { isolated } from "./bidi";
 import type { RequestOpts } from "./client";
 import type { Config } from "./config";
 import { getLocale } from "./i18n";
+import { saidReason, type Said } from "./refusal";
 import { createScopeStop, type ChangeResult, type Latch, type StopScope, type StopTarget } from "./scope-stop";
 
 /** How long the first list may take before the block is shown without it. */
@@ -151,10 +152,12 @@ export function mountScopeStop(d: { t: T; cfg: Config; reason?: string; current:
     function show(got: Latch[] | "unknown" | "off") {
       if (got === "off") { root.hidden = true; root.replaceChildren(); } else draw(got);
     }
+    /** A refusal without a reason known here: the server's own words inside our sentence. */
+    const why = (r: ChangeResult): Said => r.kind !== "refused" ? { said: "" } : saidReason(r.body, r.reason, t) ?? { said: r.reason };
     const said = (r: ChangeResult): string =>
       r.kind === "stopped" ? [t("scopeStop.done", { count: r.stopped }), ...(r.failed ? [t("scopeStop.partial", { count: r.failed })] : [])].join(" ")
         : r.kind === "released" ? t(r.count ? "scopeStop.released" : "scopeStop.nothing")
-          : r.kind === "refused" ? t("scopeStop.refused", { reason: isolated(r.reason) }) : t("scopeStop.unclear");
+          : r.kind === "refused" ? t("scopeStop.refused", { reason: isolated(why(r).said) }) : t("scopeStop.unclear");
     async function send() {
       if (!asked) return;
       const { kind, target } = asked;
@@ -167,6 +170,8 @@ export function mountScopeStop(d: { t: T; cfg: Config; reason?: string; current:
       for (const n of controls) n.disabled = false;
       ask();
       status.textContent = said(result);
+      const { detail } = why(result);
+      if (detail) status.append(el("div", "said-detail", detail));
       const at = document.activeElement; // disabling dropped the focus; the user may have moved on meanwhile
       if (!at || at === document.body || root.contains(at)) stop.focus();
       await refresh();

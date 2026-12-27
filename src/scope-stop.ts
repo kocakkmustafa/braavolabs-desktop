@@ -21,8 +21,8 @@ export type StopList = Latch[] | "off";
 export type ChangeResult =
   | { kind: "stopped"; stopped: number; failed: number }
   | { kind: "released"; count: number }
-  /** The server said no; nothing changed. Its own words. */
-  | { kind: "refused"; reason: string }
+  /** The server said no; nothing changed. Its own words, and its whole answer for the reason in it. */
+  | { kind: "refused"; reason: string; body?: unknown }
   /** No clear answer: the change may or may not have happened. */
   | { kind: "unclear" };
 
@@ -74,7 +74,7 @@ export function createScopeStop(o: { cfg: Config; fetchImpl?: RequestOpts["fetch
     } catch { return { kind: "unclear" }; }
     const { status, body } = answer;
     if (status >= 400 && status < 500 && status !== 408) {
-      return { kind: "refused", reason: text(body?.error) ? body.error : text(body?.message) ? body.message : String(status) };
+      return { kind: "refused", reason: text(body?.error) ? body.error : text(body?.message) ? body.message : String(status), body };
     }
     if (status !== 200 || body?.scope !== target.scope) return { kind: "unclear" };
     if (kind === "release") return body.success === true && ids(body.released) ? { kind: "released", count: body.released.length } : { kind: "unclear" };
