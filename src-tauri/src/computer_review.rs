@@ -44,6 +44,13 @@ pub const CHANGED_SINCE: &str = "preview changed: too old, or something was done
 pub const CHANGED_PLACE: &str = "preview changed: the window moved during the check";
 /// macOS no longer lets this app read or capture windows.
 pub const NO_PERMISSION: &str = "a permission of the system is gone; the action was cancelled";
+/// Off macOS no permission stands behind an input.
+pub const LOCKED: &str = "the screen is locked or in use by another session";
+/// Why windows can no longer be read or captured.
+#[cfg_attr(not(native_computer), allow(dead_code))]
+pub fn lost_access() -> &'static str {
+    if cfg!(target_os = "macos") { NO_PERMISSION } else { LOCKED }
+}
 /// The step is done in front, and the app did not get there: another one stayed, or it does not run.
 pub const NOT_FRONT: &str = "the app did not come to the front; the action was cancelled";
 pub const TOOK_FOCUS: &str = "the app came to the front by itself, so background control stopped for this session";

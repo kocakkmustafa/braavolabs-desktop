@@ -5828,6 +5828,12 @@ impl ComputerState {
         self.finish_action_for(id, read, None, result)
     }
 
+    /// A preview that is too old serves nothing any more, and it holds the capture itself.
+    fn forget_old_preview(&self) {
+        if let Some(s) = self.0.lock().unwrap_or_else(|e| e.into_inner()).session.as_mut() {
+            if s.preview.as_ref().is_some_and(|p| p.captured.elapsed() >= computer::PREVIEW_FOR) { s.preview = None; }
+        }
+    }
     fn finish_action_for(&self, id: &str, read: bool, source: Option<&computer::ExternalSource>, mut result: Result<ComputerOut, String>) -> Result<ComputerOut, String> {
         // A late screenshot must neither leave the host nor grant a replacement session.
         self.in_session(id, |s| {
@@ -5854,6 +5860,14 @@ fn computer_preview_requires_same_app_and_latest_unspent_capture() {
     let second = state.finish_action(&id, true, image()).unwrap().revision.unwrap();
     assert_eq!(second, first + 1);
     let (first, second) = (first.to_string(), second.to_string());
+    let held = || state.in_session(&id, |s| s.preview.is_some()).unwrap();
+    state.forget_old_preview();
+    assert!(held(), "a fresh one stays");
+    let fresh = state.in_session(&id, |s| s.preview.clone()).unwrap();
+    state.in_session(&id, |s| s.preview.as_mut().unwrap().captured -= computer::PREVIEW_FOR).unwrap();
+    state.forget_old_preview();
+    assert!(!held(), "the capture does not stay in memory");
+    state.in_session(&id, |s| s.preview = fresh).unwrap();
     state.in_session(&id, |s| {
         assert!(s.take_preview("notes", None).is_err());
         assert!(s.take_preview("notes", Some(first.as_str())).is_err());
@@ -6142,10 +6156,10 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
-                    return Err(computer_review::NO_PERMISSION.into());
+                    return Err(computer_review::lost_access().into());
                 }
                 // Off macOS no permission stands behind an input: the screen can be locked, or show another session.
-                if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err("the screen is locked or in use by another session".into()); }
+                if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err(computer_review::LOCKED.into()); }
                 if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && step.begun()))) { return Err(computer_review::CHANGED_SINCE.into()); }
                 // There the questions above can take seconds, so the time is read once more behind them.
                 if !cfg!(target_os = "macos") && op_owned != "type" { computer_dispatch::in_time(until)?; }
@@ -6265,7 +6279,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
                     current()?;
-                    if !host::screen_granted() { return Err(computer_review::NO_PERMISSION.into()); }
+                    if !host::screen_granted() { return Err(computer_review::lost_access().into()); }
                     let captured = std::time::Instant::now();
                     // For a program outside: where keys would go while this picture is taken.
                     let keyboard = || outside.and_then(|_| computer_review::place(&target, "key").ok());
@@ -6291,7 +6305,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let picture = if title.is_some() && (across - down).abs() < 0.02 { computer_frame::redacted(&png, across) } else { None };
                     let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), png, title: title.unwrap_or_default(), picture, place: before.filter(|p| p.window_id == win.id && keyboard().as_ref() == Some(p)) }), revision: None };
                     current()?;
-                    if !host::screen_granted() { return Err(computer_review::NO_PERMISSION.into()); }
+                    if !host::screen_granted() { return Err(computer_review::lost_access().into()); }
                     Ok(result)
                 }
                 "click" | "double_click" | "right_click" => {
@@ -6344,7 +6358,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     same_picture()?;
                     // That may have waited for a caret, and the layout must still give the same key. The question
                     // can wait for the main thread, so the place is read after it.
-                    if computer_keys::look_up(worker_app, &combo, background)? != press { return Err(computer_review::NO_KEY.into()); }
+                    if computer_keys::look_up(worker_app, &combo, background)? != press { return Err("the keyboard layout changed during the check".into()); }
                     exact_place()?;
                     current()?;
                     in_front()?;
@@ -6529,6 +6543,13 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         // A question asked while the capture was made is about none that is left. After a stop the question
         // that is open now belongs to a later step.
         if kept() { new_capture(); }
+        if result.is_ok() && kind == "computer.read" {
+            let state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(computer::PREVIEW_FOR + std::time::Duration::from_secs(1)).await;
+                state.forget_old_preview();
+            });
+        }
         match &result {
             Ok(_) => audit("success", ""),
             Err(e) => audit("error", e),

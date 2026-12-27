@@ -206,6 +206,9 @@ pub struct Preview {
     pub place: Option<crate::computer_review::Place>,
 }
 
+/// How long an input can be chosen on a preview.
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
+pub const PREVIEW_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// More than two blinks of a caret of macOS, which is there for half a second in about every second.
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub const CARET: std::time::Duration = std::time::Duration::from_millis(2400);
@@ -353,7 +356,7 @@ impl Session {
         let Some(frame) = self.preview.as_ref() else {
             return Err(crate::computer_review::CHANGED_NONE.into());
         };
-        if frame.captured.elapsed() >= Duration::from_secs(60) || frame.app != app
+        if frame.captured.elapsed() >= PREVIEW_FOR || frame.app != app
             || revision != Some(self.revision().to_string().as_str()) || self.shot_window.is_none()
             || self.capture_source.as_ref() != source || (source.is_none() && !self.read_granted) {
             return Err(crate::computer_review::CHANGED_NONE.into());
