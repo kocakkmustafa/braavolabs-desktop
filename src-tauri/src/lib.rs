@@ -784,16 +784,17 @@ fn changed_files_in(cwd: &str) -> Result<Vec<GitChange>, String> {
 
     // Status first: it is the set of paths that changed at all (including
     // untracked ones, which have no numstat line).
-    let status_out = run(&["-c", "core.quotepath=off", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=all"])?;
+    let status_out = run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"])?;
     let mut changes: Vec<GitChange> = Vec::new();
-    for line in status_out.lines().take(GIT_MAX_ENTRIES) {
-        if line.len() < 4 {
-            continue;
+    // `-z`: every name as it is, never quoted. A renamed or copied file is followed by its old name, which is skipped here.
+    let mut entries = status_out.split_terminator('\0');
+    while changes.len() < GIT_MAX_ENTRIES {
+        let Some(entry) = entries.next() else { break };
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        if code.contains(['R', 'C']) {
+            entries.next();
         }
-        let code = line[..2].trim().to_string();
-        let raw = line[3..].trim();
-        // Renames read "old -> new"; the new path is what the user cares about.
-        let path = raw.rsplit(" -> ").next().unwrap_or(raw).trim_matches('"').to_string();
+        let (code, path) = (code.trim().to_string(), path.to_string());
         if path.is_empty() {
             continue;
         }
@@ -803,12 +804,12 @@ fn changed_files_in(cwd: &str) -> Result<Vec<GitChange>, String> {
     // Then numstat for the +/- counts on TRACKED changes (HEAD..worktree,
     // staged included). Untracked files simply keep 0/0 — honest: git has no
     // diff for a file it has never seen.
-    if let Ok(numstat) = run(&["diff", "--numstat", "--ignore-submodules=all", "HEAD"]) {
-        for line in numstat.lines() {
-            let mut parts = line.split('\t');
+    if let Ok(numstat) = run(&["diff", "--numstat", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]) {
+        for line in numstat.split_terminator('\0') {
+            let mut parts = line.splitn(3, '\t');
             let a = parts.next().unwrap_or("");
             let r = parts.next().unwrap_or("");
-            let p = parts.next().unwrap_or("").trim();
+            let p = parts.next().unwrap_or("");
             if p.is_empty() {
                 continue;
             }
@@ -5135,6 +5136,25 @@ mod governance_tests {
         let (_, _, back) = publish_state(cwd).unwrap();
         assert!(try_consume_token(&mut gate, "tok-c", "git.commit", &detail(&back).binding("git.commit")));
         assert!(!try_consume_token(&mut gate, "tok-c", "git.commit", &detail(&back).binding("git.commit")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_quotes_or_a_tab_and_a_renamed_file_are_listed_and_reviewed_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        edited_repo(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        for name in ["we\"ird.txt", "ta\tb.txt", " a -> b "] { fs::write(dir.path().join(name), "1\n").unwrap(); }
+        let listed: Vec<String> = changed_files_in(cwd).unwrap().into_iter().map(|c| c.path).collect();
+        let (_, _, seen) = publish_state(cwd).unwrap();
+        for name in ["we\"ird.txt", "ta\tb.txt", " a -> b "] {
+            assert!(listed.contains(&name.to_string()) && seen.paths().contains(&name.to_string()), "{name:?}: {listed:?}");
+        }
+        for args in [&["add", "-A"][..], &["-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-q", "-m", "all"], &["mv", "we\"ird.txt", "plain.txt"], &["mv", "ta\tb.txt", "zz.txt"]] {
+            assert!(std::process::Command::new("git").args(args).current_dir(cwd).status().unwrap().success());
+        }
+        let moved: Vec<String> = changed_files_in(cwd).unwrap().into_iter().map(|c| c.path).collect();
+        assert_eq!(moved, ["plain.txt", "zz.txt"], "a rename is one entry, under its new name");
     }
 
     #[test]

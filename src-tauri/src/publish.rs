@@ -86,10 +86,10 @@ impl PubErr {
     pub fn msg(self) -> String {
         format!("publish:{}", self.code())
     }
-    /// Reading the state again after the yes: it could be read before, so what stands in the way now has changed since.
+    /// Reading the state again after the yes: what these say was not so before, so it has changed since.
     pub fn after_yes(self) -> PubErr {
         match self {
-            PubErr::CommitFailed | PubErr::NothingToPublish | PubErr::PartlyStaged => PubErr::ChangesChanged,
+            PubErr::NothingToPublish | PubErr::PartlyStaged => PubErr::ChangesChanged,
             e => e,
         }
     }
@@ -334,6 +334,8 @@ pub fn run_git_full(cwd: &str, args: &[&str], extra_env: &[(&str, &str)], harden
         .env("GIT_TERMINAL_PROMPT", "0")
         // `refs/replace/*` shows another object than the one that is committed and pushed.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // A missing object is not fetched: the repository's own config names the program for that.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_EDITOR", "true")
         .stdin(Stdio::null())
@@ -787,15 +789,29 @@ fn read_state(root: &str, files: &[String], private: &Path, apart: bool) -> Resu
         Ok(o.stdout)
     };
     // Literal pathspecs: a changed file named `:(top)x` or `*.ts` is that file, never pathspec magic or a glob.
-    // A deletion that is already staged is in neither the folder nor the index: there is nothing left to add for it.
-    let mut add: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
+    let set = |text: &str| text.split_terminator('\0').map(String::from).collect::<std::collections::HashSet<_>>();
+    // A deletion that is already staged stands in the index: there is nothing left to add for it.
+    let staged_gone = set(&git(&["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=all", "--diff-filter=D", "-z"])?);
+    let on_disk = |f: &str| Path::new(root).join(f).symlink_metadata().is_ok_and(|m| !m.is_dir());
+    let (dropped, mut add): (Vec<&str>, Vec<&str>) = files.iter().map(|s| s.as_str()).partition(|f| staged_gone.contains(*f));
+    // Taken out of git but kept in the folder: fine when git ignores the file. Otherwise it is new and deleted at once.
+    let kept: Vec<&str> = dropped.into_iter().filter(|f| on_disk(f)).collect();
+    if !kept.is_empty() {
+        let mut list = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        list.extend(&kept);
+        if !git(&list)?.is_empty() {
+            return Err(PubErr::PartlyStaged);
+        }
+    }
+    // Neither in the folder nor known to git: the list is no longer true. Never leave a name out in silence.
     let gone: Vec<&str> = add.iter().copied().filter(|f| Path::new(root).join(f).symlink_metadata().is_err()).collect();
     if !gone.is_empty() {
         let mut list = vec!["ls-files", "-z", "--"];
         list.extend(&gone);
-        let held = git(&list)?;
-        let held: std::collections::HashSet<&str> = held.split_terminator('\0').collect();
-        add.retain(|f| !gone.contains(f) || held.contains(f));
+        let held = set(&git(&list)?);
+        if gone.iter().any(|f| !held.contains(*f)) {
+            return Err(PubErr::ChangesChanged);
+        }
     }
     if !add.is_empty() {
         add.splice(0..0, ["--literal-pathspecs", "add", "--"]);
@@ -1375,6 +1391,27 @@ mod tests {
         super::commit_on_new_branch(cwd, "braavo/d", "t", "", &files, &seen.digest).unwrap();
         assert_eq!(out(&d, &["ls-tree", "--name-only", "HEAD"]), "a.txt");
         assert_eq!(out(&d, &["status", "--porcelain"]), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_taken_out_of_git_and_kept_in_the_folder_goes_out_as_deleted_only_when_it_is_ignored() {
+        let d = tmp("cached");
+        init_repo(&d);
+        let cwd = d.to_str().unwrap();
+        std::fs::write(d.join("built.js"), "b\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-q", "-m", "more"]);
+        sh(&d, &["rm", "-q", "--cached", "built.js"]);
+        assert_eq!(review(cwd, &names(&["built.js"])), Err(PubErr::PartlyStaged), "deleted and new at once");
+        std::fs::write(d.join(".gitignore"), "built.js\n").unwrap();
+        let files = names(&[".gitignore", "built.js"]);
+        let seen = review(cwd, &files).unwrap();
+        assert_eq!(seen.files.iter().map(|f| format!("{} {}", f.status, f.path)).collect::<Vec<_>>(), ["A .gitignore", "D built.js"]);
+        super::commit_on_new_branch(cwd, "braavo/c", "t", "", &files, &seen.digest).unwrap();
+        assert_eq!(out(&d, &["ls-tree", "--name-only", "HEAD"]), ".gitignore\na.txt");
+        assert!(d.join("built.js").exists(), "the file itself stays");
+        assert_eq!(review(cwd, &names(&["a.txt", "never-there.txt"])), Err(PubErr::ChangesChanged), "no name is left out in silence");
         let _ = std::fs::remove_dir_all(&d);
     }
 

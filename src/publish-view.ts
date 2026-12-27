@@ -75,7 +75,8 @@ function errorKey(code: PublishErrorCode): string {
     case "notSignedIn": return "publish.err.notSignedIn";
     case "cancelled": return "publish.err.cancelled";
     case "keychainUnavailable": return "publish.err.keychain";
-    case "invalidBranch": case "invalidText": case "secretFile": return "publish.err.invalid";
+    case "secretFile": return "publish.secretTitle";
+    case "invalidBranch": case "invalidText": return "publish.err.invalid";
     case "notGithub": return "publish.noRepo";
     default: return "publish.err.unknown";
   }
@@ -102,6 +103,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   let sha: string | undefined;
   let keyAsk = 0;
   let opening = false;
+  let folder = "";
   let branchTouched = false;
   let running = false;
 
@@ -149,6 +151,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     draft = { branch: suggestBranch(names), title: names, body: "", draft: false };
     branchTouched = false;
     sha = undefined;
+    folder = cwd;
     // From here on everything shown and approved is this one state, read by the host.
     try { review = await readReview(deps.invoke, cwd); } catch (e) { review = undefined; return showError(errorCode(e), "commit", false); }
     showPrepare(review);
@@ -334,7 +337,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const res = await runPublish({
       invoke: deps.invoke, gov: deps.gov,
       onStep: (s, st) => { state[s] = st; showProgress(state); },
-    }, { cwd: deps.cwd(), info, draft, review, from, sha: from === "commit" ? undefined : sha });
+    }, { cwd: folder, info, draft, review, from, sha: from === "commit" ? undefined : sha });
     running = false;
     sha = res.sha;
     sync();
