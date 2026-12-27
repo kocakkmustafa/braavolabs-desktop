@@ -18,7 +18,14 @@ const count = z.number().int().positive();
 const lookSchema = z.object({ app: z.string().min(1), used: count, of: count });
 export const lookNow = (raw: unknown) => lookSchema.safeParse(raw).data ?? null;
 
-export const SIGHT_ENDS = ["picture", "opened", "declined", "not_shown", "no_picture"] as const;
+/** Why there is no picture (`Why` in src-tauri/src/computer_look.rs), and its sentence. */
+export const NO_PICTURE = {
+  no_picture_permission: "noPermission", no_picture_password: "noPassword", no_picture_window: "noWindow", no_picture_other_window: "noOtherWindow", no_picture_unread: "noPicture",
+  no_picture_changed: "changedMeanwhile", no_picture_capture: "noCapture", no_picture_ended: "overBefore", no_picture_no_answer: "noAnswer",
+} as const;
+export type NoPicture = keyof typeof NO_PICTURE;
+export const isNoPicture = (end: string): end is NoPicture => Object.hasOwn(NO_PICTURE, end);
+export const SIGHT_ENDS = ["picture", "opened", "declined", "not_shown", ...Object.keys(NO_PICTURE) as NoPicture[]] as const;
 export type SightEnd = (typeof SIGHT_ENDS)[number];
 
 const listSchema = z.array(z.object({ id: z.string().min(1), number: count, attempt: z.string() }));

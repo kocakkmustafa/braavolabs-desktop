@@ -59,18 +59,74 @@ pub enum Sight {
     Declined,
     /// This app may not be seen here now: it does not run as a trial, or that trial has the network on.
     NotShown,
-    /// It was not certain what is in the window.
-    NoPicture,
+    /// There is no picture, and why.
+    NoPicture(Why),
+}
+
+/// Why there is no picture. For this computer only: the server hears that there is none and nothing else.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub enum Why {
+    /// macOS does not let this app read or capture windows.
+    Permission,
+    /// A password field has the keyboard, in whatever app.
+    Password,
+    NoWindow,
+    /// The window in front is not the one the step names.
+    OtherWindow,
+    /// It is not certain what is in the window. What could not be read, for the log: never a text of it.
+    Unread(String),
+    /// The window did not stay the same around the capture.
+    Changed,
+    /// macOS gave no capture, or one that cannot be covered and sent.
+    NotCaptured,
+    /// The yes, the trial or the step ended first, or no question could be asked.
+    Ended,
+    /// Nobody answered the question.
+    NoAnswer,
+}
+
+impl Why {
+    /// For the person at this computer (`SIGHT_ENDS` in computer-look.ts).
+    pub fn word(&self) -> &'static str {
+        match self {
+            Why::Permission => "no_picture_permission",
+            Why::Password => "no_picture_password",
+            Why::NoWindow => "no_picture_window",
+            Why::OtherWindow => "no_picture_other_window",
+            Why::Unread(_) => "no_picture_unread",
+            Why::Changed => "no_picture_changed",
+            Why::NotCaptured => "no_picture_capture",
+            Why::Ended => "no_picture_ended",
+            Why::NoAnswer => "no_picture_no_answer",
+        }
+    }
+    /// For the log of this computer.
+    pub fn note(&self) -> String {
+        let word = &self.word()["no_picture_".len()..];
+        match self {
+            Why::Unread(what) => format!("{word}: {what}"),
+            _ => word.into(),
+        }
+    }
 }
 
 impl Sight {
+    /// What the server hears.
     pub fn word(&self) -> &'static str {
         match self {
             Sight::Picture(_) => "picture",
             Sight::Opened => "opened",
             Sight::Declined => "declined",
             Sight::NotShown => "not_shown",
-            Sight::NoPicture => "no_picture",
+            Sight::NoPicture(_) => "no_picture",
+        }
+    }
+    /// What the page of this app hears.
+    pub fn told(&self) -> &'static str {
+        match self {
+            Sight::NoPicture(why) => why.word(),
+            other => other.word(),
         }
     }
 }
@@ -295,6 +351,8 @@ pub struct Node {
     pub bar: bool,
     /// It is inside something that scrolls, so it can lie outside the window.
     pub scrolls: bool,
+    /// macOS' own zoom button of this window, whose parts the app cannot name. Its place is blacked out.
+    pub shut: bool,
 }
 
 /// What two readings must agree on.
@@ -311,6 +369,8 @@ pub const MAX_NODES: usize = 3000;
 pub const MAX_TEXT: usize = 200_000;
 /// Wider than the element on every side.
 const MARGIN: f64 = 6.0;
+/// No button of a title bar is larger, in points.
+const TITLE_BUTTON: f64 = 40.0;
 
 // Buttons of the title bar, the title itself and empty boxes tell nothing about what is drawn.
 const BARE: &[&str] = &["", "AXWindow", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSplitter", "AXScrollArea", "AXScrollBar", "AXWebArea", "AXToolbar", "AXCanvas"];
@@ -348,29 +408,33 @@ fn unknown(n: &Node, frame: Rect) -> bool {
     area > if surface { 0.0 } else { frame.2 * frame.3 / 20.0 }
 }
 
-/// `None`: it is not certain what is in this window. `nodes`: the window first, then everything in it.
+/// An error: it is not certain what is in this window, and why, without a text of it. `nodes`: the window first, then everything in it.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
+pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Result<Reading, &'static str> {
     if nodes.is_empty() || nodes.len() > MAX_NODES {
-        return None;
+        return Err("too many parts, or none");
     }
     let says = |n: &Node| !n.bar && !BARE.contains(&n.role.as_str()) && !BAR.contains(&n.subrole.as_str()) && !(n.role == "AXStaticText" && n.texts.iter().any(|t| t == title));
     if !nodes[1..].iter().any(says) {
-        return None;
+        return Err("no part says what it is");
     }
     // One button beside a surface the app tells nothing about does not make that surface known.
     if nodes[1..].iter().any(|n| unknown(n, frame)) {
-        return None;
+        return Err("a part draws something without saying what");
     }
+    const NO_PLACE: &str = "a part to hide names no place in the window";
     let mut hidden: Vec<Rect> = vec![];
     for n in nodes {
         let secret = n.role == "AXSecureTextField" || n.subrole == "AXSecureTextField" || n.texts.iter().any(|t| holds_secret(t));
-        if !secret {
+        if !secret && !n.shut {
             continue;
         }
-        let (x, y, w, h) = n.at?;
+        let (x, y, w, h) = n.at.ok_or(NO_PLACE)?;
         if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
-            return None;
+            return Err(NO_PLACE);
+        }
+        if n.shut && (w > TITLE_BUTTON || h > TITLE_BUTTON) {
+            return Err("a button of the title bar is too large for one");
         }
         let (left, top) = ((x - MARGIN - frame.0).max(0.0), (y - MARGIN - frame.1).max(0.0));
         let (right, bottom) = ((x + w + MARGIN - frame.0).min(frame.2), (y + h + MARGIN - frame.1).min(frame.3));
@@ -378,16 +442,16 @@ pub fn reading(title: &str, frame: Rect, nodes: &[Node]) -> Option<Reading> {
             if n.scrolls {
                 continue; // scrolled out of the window
             }
-            return None; // a wrong place: it may be drawn anywhere
+            return Err(NO_PLACE); // a wrong place: it may be drawn anywhere
         }
         if right - left >= frame.2 && bottom - top >= frame.3 {
-            return None; // nothing would be left
+            return Err("nothing would be left"); // all of it is to be hidden
         }
         hidden.push((left, top, right - left, bottom - top));
     }
     hidden.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     hidden.dedup();
-    Some(Reading { title: title.into(), hidden })
+    Ok(Reading { title: title.into(), hidden })
 }
 
 // ── the pixels ──────────────────────────────────────────────────────────────

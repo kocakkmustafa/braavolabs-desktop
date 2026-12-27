@@ -34,6 +34,17 @@ pub const NOT_BEHIND: &str = "this step cannot be done in the background";
 pub const MENU_OPEN: &str = "a menu of the app is open";
 /// Another window is the one at the point of a click or a scroll.
 pub const COVERED: &str = "another window covers that point; the action was cancelled";
+/// The picture the step was chosen on is not what the window shows, or it is too old.
+pub const CHANGED: &str = "preview changed";
+// The same sentence for the person (`why`), but the log says which check it was: only `CHANGED` alone means
+// that the picture itself is another one.
+pub const CHANGED_NONE: &str = "preview changed: there is no preview for this input any more";
+pub const CHANGED_YES: &str = "preview changed: the yes was for another picture";
+pub const CHANGED_SINCE: &str = "preview changed: too old, or something was done since";
+pub const CHANGED_PERMISSION: &str = "preview changed: a permission of the system is gone";
+pub const CHANGED_PLACE: &str = "preview changed: the window moved during the check";
+/// The step is done in front, and another app stayed there.
+pub const NOT_FRONT: &str = "the app did not come to the front; the action was cancelled";
 pub const TOOK_FOCUS: &str = "the app came to the front by itself, so background control stopped for this session";
 /// What the executor says when the step was ended here before its input.
 pub const STOPPED: &str = "stopped";
@@ -129,9 +140,10 @@ impl Place {
 #[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
 pub fn why(native: &str) -> Option<&'static str> {
     let native = native.strip_prefix(PART_SENT).unwrap_or(native);
-    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
+    [NO_WINDOW, NO_FIELD, PASSWORD, TOO_LONG, MOVED, NO_KEY, INPUT_METHOD, NO_LINE, NOT_BEHIND, MENU_OPEN, COVERED, CHANGED, NOT_FRONT, TOOK_FOCUS, STOPPED, SLOW].into_iter().find(|w| *w == native).or(match native {
         "typing into a password field is refused" | "a key in a password field is refused" => Some(PASSWORD),
         "target moved" => Some(MOVED),
+        CHANGED_NONE | CHANGED_YES | CHANGED_SINCE | CHANGED_PERMISSION | CHANGED_PLACE => Some(CHANGED),
         _ if native.starts_with("background control stopped") => Some(TOOK_FOCUS),
         _ if native.contains("in background mode") || native.contains("; background mode ") => Some(NOT_BEHIND),
         _ => native.ends_with(" is no longer in front").then_some(MOVED),
@@ -255,6 +267,11 @@ pub(crate) mod tests {
             ("typing into a password field is refused", Some(PASSWORD)), ("a key in a password field is refused", Some(PASSWORD)), ("key event", None), (NO_LINE, Some(NO_LINE)), (MENU_OPEN, Some(MENU_OPEN)), (COVERED, Some(COVERED)),("stopped", Some(STOPPED)), (SLOW, Some(SLOW)), ("a.b has no visible window; background mode never launches or raises an app", Some(NOT_BEHIND)),
             ("this key combination opens a launcher and is refused in background mode", Some(NOT_BEHIND)), ("background control stopped: the app took focus earlier in this session; start a new session", Some(TOOK_FOCUS)), ("", None)] {
             assert_eq!(why(native), said, "{native}");
+        }
+        assert_eq!((why(CHANGED), why(NOT_FRONT)), (Some(CHANGED), Some(NOT_FRONT)));
+        // The log tells these apart; the person reads one sentence for all of them.
+        for one in [CHANGED_NONE, CHANGED_YES, CHANGED_SINCE, CHANGED_PERMISSION, CHANGED_PLACE] {
+            assert!(one.starts_with(&format!("{CHANGED}: ")) && why(one) == Some(CHANGED), "{one}");
         }
         assert!(include_str!("lib.rs").contains("if s.outcome == \"failed\" { s.why = native.as_deref().and_then(computer_review::why); }"));
     }

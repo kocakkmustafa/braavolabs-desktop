@@ -203,6 +203,27 @@ pub struct Preview {
     pub place: Option<crate::computer_review::Place>,
 }
 
+/// More than two blinks of a caret of macOS, which is there for half a second in about every second.
+#[cfg_attr(not(any(test, native_computer)), allow(dead_code))]
+pub const CARET: std::time::Duration = std::time::Duration::from_millis(2400);
+
+/// A capture that stands still: two in a row are the same. A caret fades in and out, and a picture of the
+/// fading may never come again. What never stands still gives its last capture, and that is most likely
+/// refused later (`verify_again`).
+#[cfg(any(test, native_computer))]
+pub fn steady(capture: impl Fn() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let mut last = capture()?;
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let next = capture()?;
+        if next == last {
+            break;
+        }
+        last = next;
+    }
+    Some(last)
+}
+
 #[cfg(any(test, native_computer))]
 impl Preview {
     // Window Services may report success with transparent black when it
@@ -223,7 +244,23 @@ impl Preview {
         if fresh.is_some_and(|bytes| !bytes.is_empty() && Self::fingerprint(bytes) == self.digest) {
             Ok(())
         } else {
-            Err("preview changed".into())
+            Err(crate::computer_review::CHANGED.into())
+        }
+    }
+
+    /// As `verify`, for at most `wait`: the window must show the very same picture once more, byte for byte.
+    /// A caret that blinks is gone and comes back, so its window passes at the moment it looks as it did.
+    /// Nothing else is let through: what differs in one more point, or never looks the same again, is refused.
+    /// `fresh` is a new capture, `current` the questions that must hold before each further one.
+    pub fn verify_again(&self, wait: std::time::Duration, fresh: impl Fn() -> Option<Vec<u8>>, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        let end = Instant::now() + wait;
+        loop {
+            let same = self.verify(fresh().as_deref());
+            if same.is_ok() || Instant::now() >= end {
+                return same;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            current()?;
         }
     }
 
@@ -231,7 +268,7 @@ impl Preview {
     pub fn is_picture(&self, approved: Option<&str>) -> Result<(), String> {
         match approved {
             Some(hash) if self.picture.as_ref().is_some_and(|p| p.sha256 == hash) => Ok(()),
-            _ => Err("preview changed".into()),
+            _ => Err(crate::computer_review::CHANGED_YES.into()),
         }
     }
 }
@@ -292,7 +329,7 @@ impl Session {
     #[cfg(any(test, native_computer))]
     pub fn take_preview_for(&mut self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<Preview, String> {
         self.preview_for(app, revision, source)?;
-        self.preview.take().ok_or_else(|| "preview changed".into())
+        self.preview.take().ok_or_else(|| crate::computer_review::CHANGED_NONE.into())
     }
     /// The same capture, only looked at: the dialog says where an input from outside goes.
     pub fn preview_for(&self, app: &str, revision: Option<&str>, source: Option<&ExternalSource>) -> Result<&Preview, String> {
@@ -302,7 +339,7 @@ impl Session {
         if frame.captured.elapsed() >= Duration::from_secs(60) || frame.app != app
             || revision != Some(self.revision().to_string().as_str()) || self.shot_window.is_none()
             || self.capture_source.as_ref() != source || (source.is_none() && !self.read_granted) {
-            return Err("preview changed".into());
+            return Err(crate::computer_review::CHANGED_NONE.into());
         }
         Ok(frame)
     }
@@ -1309,10 +1346,14 @@ pub mod host {
         crate::computer_step::within(CAPTURE, move || frame_now(id))?
     }
     fn frame_now(id: u32) -> Option<Vec<u8>> {
+        if screen_granted() { pixels(id) } else { None }
+    }
+    /// macOS gives a process its own windows without a permission: what the live tests look at.
+    pub(crate) fn pixels(id: u32) -> Option<Vec<u8>> {
         use core_foundation::data::{CFData, CFDataCreateMutable};
         use core_graphics::window::{CGWindowListCreateImage, kCGWindowImageBoundsIgnoreFraming, kCGWindowListOptionIncludingWindow};
         use std::ptr::null;
-        if id == kCGNullWindowID || !screen_granted() { return None; }
+        if id == kCGNullWindowID { return None; }
         // Each non-null Create result is owned once under the CF create rule.
         // The data outlives the encoder and is read only after finalization.
         unsafe {
@@ -2043,6 +2084,66 @@ mod tests {
         assert!(s.read_open_for(None));
     }
 
+    /// Pictures one after the other, the last one again and again; and how often one was taken.
+    fn film<'a>(pictures: &'a [&'a str], taken: &'a std::cell::Cell<usize>) -> impl Fn() -> Option<Vec<u8>> + 'a {
+        move || {
+            let at = taken.replace(taken.get() + 1);
+            Some(pictures[at.min(pictures.len() - 1)].as_bytes().to_vec())
+        }
+    }
+
+    #[test]
+    fn a_blinking_caret_is_waited_out_and_every_other_difference_is_refused() {
+        let wait = Duration::from_millis(200);
+        let seen = Preview { digest: Preview::fingerprint(b"pay 100 |"), ..shot().unwrap() };
+        let ask = |pictures: &[&str]| {
+            let taken = std::cell::Cell::new(0);
+            (seen.verify_again(wait, film(pictures, &taken), || Ok(())), taken.get())
+        };
+        assert_eq!(ask(&["pay 100 |"]), (Ok(()), 1));
+        // The caret is gone, or fades, and comes back: only the very same picture passes.
+        assert_eq!(ask(&["pay 100  ", "pay 100 .", "pay 100 |"]), (Ok(()), 3));
+        // Another digit, another word, a moved button, a new dialog of the same size: also while a caret
+        // blinks beside it, the approved picture never comes again.
+        for other in [["pay 900 |", "pay 900  "], ["get 100 |", "get 100  "], [" pay 100|", " pay 100 "], ["sure?   |", "sure?    "], ["pay 100  ", "pay 100  "]] {
+            let film: Vec<&str> = other.iter().cycle().take(200).copied().collect();
+            let (end, taken) = ask(&film);
+            assert_eq!(end.unwrap_err(), "preview changed", "{other:?}");
+            assert!(taken > 2, "{other:?}");
+        }
+        // No capture is no picture, and a Stop ends the waiting at once.
+        assert!(seen.verify_again(wait, || None, || Ok(())).is_err() && seen.verify_again(wait, || Some(vec![]), || Ok(())).is_err());
+        let taken = std::cell::Cell::new(0);
+        assert_eq!(seen.verify_again(Duration::from_secs(60), film(&["other"], &taken), || Err("stopped".into())), Err("stopped".into()));
+        assert_eq!(taken.get(), 1);
+        assert!((2..=3).contains(&CARET.as_secs()), "two blinks, and no longer");
+    }
+
+    #[test]
+    fn the_first_picture_is_not_one_of_a_caret_that_fades() {
+        let taken = std::cell::Cell::new(0);
+        assert_eq!(steady(film(&["|", ".", " ", " ", "|"], &taken)).unwrap(), b" ");
+        assert_eq!(taken.get(), 4);
+        assert_eq!(steady(|| None), None);
+        // What never stands still: the last one, after a fixed number.
+        let (all, taken) = ((0..50).map(|n| n.to_string()).collect::<Vec<_>>(), std::cell::Cell::new(0));
+        assert_eq!(steady(film(&all.iter().map(String::as_str).collect::<Vec<_>>(), &taken)).unwrap(), b"8");
+    }
+
+    /// What lies over the point is asked before the picture is compared, and once more behind that wait:
+    /// a click under a notification hears that something is there, and one that came meanwhile stops it.
+    #[test]
+    fn the_cover_is_asked_before_the_picture_and_after_it() {
+        let lib = include_str!("lib.rs");
+        let click = lib.split_once("\"click\" | \"double_click\" | \"right_click\" => {").unwrap().1.split_once("\"type\" => {").unwrap().0;
+        let at: Vec<usize> = click.match_indices("locate()?").map(|(at, _)| at).collect();
+        let (picture, begin) = (click.find("same_picture()?;").unwrap(), click.find("may_begin()?;").unwrap());
+        assert_eq!(at.len(), 3);
+        assert!(at[1] < picture && picture < at[2] && at[2] < begin);
+        assert!(click.contains("let locate = || deliver.window_point("));
+        assert_eq!(click.matches("same_picture").count(), 1);
+    }
+
     #[test]
     fn a_capture_serves_only_the_source_that_asked_for_it() {
         let (agent, other) = (sdk("Agent SDK"), sdk("Other"));
@@ -2054,7 +2155,7 @@ mod tests {
         s.record_action_for(true, true, Some(2), Some(&agent));
         s.preview = shot();
         for wrong in [None, Some(&other), Some(&relay)] {
-            assert_eq!(s.take_preview_for("notes", Some(rev(2).as_str()), wrong).err().as_deref(), Some("preview changed"));
+            assert_eq!(s.take_preview_for("notes", Some(rev(2).as_str()), wrong).err().as_deref(), Some(crate::computer_review::CHANGED_NONE));
             assert_eq!(s.shot_window_for(wrong), None);
         }
         assert_eq!(s.shot_window_for(Some(&agent)), Some(2));

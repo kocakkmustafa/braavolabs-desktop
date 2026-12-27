@@ -69,7 +69,7 @@ mod mac {
     use super::*;
     use crate::computer_executor::Port;
     use crate::computer_external::while_wanted;
-    use crate::computer_look::{host, on, Sight, Who, MAX, TIME};
+    use crate::computer_look::{host, on, Sight, Who, Why, MAX, TIME};
     use crate::trial::{self, TrialState};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::{Duration, Instant};
@@ -109,6 +109,7 @@ mod mac {
         // How it ended here. A picture that then leaves gets a line of its own, see [`keep`].
         match &sight {
             Sight::Picture(l) => log(&port.app, "taken", &format!("{} · {} x {} · {} hidden", about(ask), l.width, l.height, l.hidden)),
+            Sight::NoPicture(why) => log(&port.app, sight.word(), &format!("{} · {}", about(ask), why.note())),
             other => log(&port.app, other.word(), &about(ask)),
         }
         sight
@@ -122,14 +123,14 @@ mod mac {
         }
         if !state.with(|m| m.open(&who, now(), wall())) {
             if follow {
-                return Sight::NoPicture;
+                return Sight::NoPicture(Why::Ended);
             }
             let session_left = port.app.state::<ComputerState>().0.lock().ok().and_then(|s| s.session.as_ref().map(|s| s.view().remaining_secs)).unwrap_or(0);
             // In whole minutes, and it holds no longer than was said.
             let minutes = TIME.min(trial_left).as_secs().min(session_left) / 60;
             let until = dispatch::Deadline::after(now(), wall(), minutes * 60_000);
-            let Some(window) = port.app.get_webview_window(MAIN_WINDOW_LABEL).filter(|_| minutes > 0) else { return Sight::NoPicture };
-            let Some(question) = question(ask, minutes) else { return Sight::NoPicture };
+            let Some(window) = port.app.get_webview_window(MAIN_WINDOW_LABEL).filter(|_| minutes > 0) else { return Sight::NoPicture(Why::Ended) };
+            let Some(question) = question(ask, minutes) else { return Sight::NoPicture(Why::Ended) };
             let same = || wanted() && looker(port, ask).is_some_and(|(w, _)| w == who);
             let asked = Instant::now();
             match crate::asked_while(&port.app, &window, crate::native_confirm_while(&port.app, &window, &question), same).await {
@@ -138,23 +139,23 @@ mod mac {
                     // A Stop that came between the answer and here has already ended the yes before this one.
                     if !wanted() {
                         state.end();
-                        return Sight::NoPicture;
+                        return Sight::NoPicture(Why::Ended);
                     }
                     log(&port.app, "allowed", &format!("{} · at most {MAX} · {minutes} min", about(ask)));
                 }
                 // Nobody answered. That is no yes, and it is no "no" either.
-                Some(false) if asked.elapsed() >= crate::APPROVAL_DIALOG_TIMEOUT => return Sight::NoPicture,
+                Some(false) if asked.elapsed() >= crate::APPROVAL_DIALOG_TIMEOUT => return Sight::NoPicture(Why::NoAnswer),
                 Some(false) => {
                     state.with(|m| m.refuse(&who));
                     return Sight::Declined;
                 }
-                None => return Sight::NoPicture,
+                None => return Sight::NoPicture(Why::Ended),
             }
         }
-        let Some(used) = state.with(|m| m.take(&who, now(), wall())) else { return Sight::NoPicture };
+        let Some(used) = state.with(|m| m.take(&who, now(), wall())) else { return Sight::NoPicture(Why::Ended) };
         let _ = port.app.emit_to(MAIN_WINDOW_LABEL, "computer-look", serde_json::json!({ "app": ask.app, "used": used, "of": MAX }));
         let may = || wanted() && still(port, ask);
-        tokio::task::block_in_place(|| host::picture(who.pid, ask.window.as_deref(), &may)).map_or(Sight::NoPicture, Sight::Picture)
+        tokio::task::block_in_place(|| host::picture(who.pid, ask.window.as_deref(), &may)).map_or_else(Sight::NoPicture, Sight::Picture)
     }
 
     /// The person chooses the app and starts it, as without an agent. It must be the one that was asked for.

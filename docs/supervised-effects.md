@@ -43,6 +43,9 @@ version 1 of either is refused.
    refuses, and the screen says so. While a notification shows, the Notification Center of macOS has a window as large
    as the screen; it counts only where it would take the click itself. It is known by the program that runs, not by a
    name, and the window server is asked who gets the click: a notification at the point still refuses.
+   That question comes first and once more after the picture is compared. The window must then show the approved picture
+   again, byte for byte. A caret blinks, so the check looks for that same picture for at most 2.4 s
+   (`Preview::verify_again`); no difference of any size is let through.
    The phone sees what it decides about (BIL-05). The title of the window is read right before and right after the
    capture; when it changed, that capture has no picture. The title is in the signed question. Native offers the
    picture every 3 s (`/approval-frames/v1/deposit`, in the name of the signed-in owner session; refused for the

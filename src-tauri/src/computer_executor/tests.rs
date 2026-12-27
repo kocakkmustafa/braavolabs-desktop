@@ -456,7 +456,7 @@ impl Port for Server {
                 (b.question_ms, b.sight.clone())
             };
             tokio::time::sleep(Duration::from_millis(ms)).await;
-            if wanted() { sight } else { Sight::NoPicture }
+            if wanted() { sight } else { Sight::NoPicture(crate::computer_look::Why::NoAnswer) }
         })
     }
     fn may_follow(&self, _ask: &LookAsk) -> bool {

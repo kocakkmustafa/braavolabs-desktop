@@ -6142,11 +6142,11 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 if !computer_allow(worker_app).contains(&target) { return Err("app no longer allowed".into()); }
                 let actions = state.in_session(&session_id, |s| s.actions)?;
                 if preview.is_some() && (!host::accessibility_granted() || !host::screen_granted()) {
-                    return Err("preview changed".into());
+                    return Err(computer_review::CHANGED_PERMISSION.into());
                 }
                 // Off macOS no permission stands behind an input: the screen can be locked, or show another session.
                 if !cfg!(target_os = "macos") && preview.is_none() && !host::accessibility_granted() { return Err("the screen is locked or in use by another session".into()); }
-                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && step.begun()))) { return Err("preview changed".into()); }
+                if preview.as_ref().is_some_and(|(revision, frame)| actions != *revision || (frame.captured.elapsed().as_secs() >= 60 && !(op_owned == "type" && step.begun()))) { return Err(computer_review::CHANGED_SINCE.into()); }
                 // There the questions above can take seconds, so the time is read once more behind them.
                 if !cfg!(target_os = "macos") && op_owned != "type" { computer_dispatch::in_time(until)?; }
                 Ok(())
@@ -6182,7 +6182,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             #[cfg(not(target_os = "macos"))]
             let forward = || { may()?; Ok::<_, String>(host::bring_forward(&target)) };
             if !background && !forward()? {
-                return Err(format!("{target} did not come to the front; the action was cancelled"));
+                return Err(computer_review::NOT_FRONT.into());
             }
             // Keys go to whatever has the focus, so the approved app must still have it: before the first
             // key and before every further piece of a text. A signed effect has nobody watching this
@@ -6228,18 +6228,12 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 Some(p) => Some(p.window_id),
                 None => state.in_session(&session_id, |s| s.shot_window_for(source))?,
             };
-            // The window still shows what the input was chosen on. A caret blinks, so an input from
-            // outside may wait a moment for the very same picture; anything else that differs stays different.
+            // The window still shows what the input was chosen on, or shows it again within two blinks of a
+            // caret: the very same picture, byte for byte. Anything else that differs stays different.
             let same_picture = || -> Result<(), String> {
                 let Some((_, frame)) = &preview else { return Ok(()) };
-                let window = shot_window.ok_or("preview changed")?;
-                let end = std::time::Instant::now() + std::time::Duration::from_millis(if outside.is_some() { 1200 } else { 0 });
-                loop {
-                    let same = frame.verify(host::supervised_frame(window).as_deref());
-                    if same.is_ok() || std::time::Instant::now() >= end { return same; }
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                    current()?;
-                }
+                let window = shot_window.ok_or(computer_review::CHANGED_NONE)?;
+                frame.verify_again(computer::CARET, || host::supervised_frame(window), current)
             };
             // The title a person was shown with the picture is still the title of the window. It need not be
             // in the picture itself.
@@ -6271,7 +6265,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                 "screenshot" => {
                     // Only the target app's window; its size in points keeps the pixel-to-point scale.
                     current()?;
-                    if !host::screen_granted() { return Err("preview changed".into()); }
+                    if !host::screen_granted() { return Err(computer_review::CHANGED_PERMISSION.into()); }
                     let captured = std::time::Instant::now();
                     // For a program outside: where keys would go while this picture is taken.
                     let keyboard = || outside.and_then(|_| computer_review::place(&target, "key").ok());
@@ -6282,7 +6276,9 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                         // The phone shows the title with the picture, so both are of one moment: a window
                         // that changed its title around the capture has no picture.
                         let title = host::window_title(win.id);
-                        let png = host::supervised_frame(win.id).ok_or("preview changed")?;
+                        let png = computer::steady(|| current().ok().and_then(|()| host::supervised_frame(win.id)));
+                        current()?;
+                        let png = png.ok_or(computer_review::CHANGED)?;
                         let title = Some(title).filter(|t| *t == host::window_title(win.id));
                         (png, win, title)
                     } else { let (png, win) = host::screenshot_window(&target)?; (png, win, None) };
@@ -6295,7 +6291,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                     let picture = if title.is_some() && (across - down).abs() < 0.02 { computer_frame::redacted(&png, across) } else { None };
                     let result = ComputerOut { ok: true, png: Some(pty::base64_encode(&png)), width: Some(w), height: Some(h), points_width: Some(pw), points_height: Some(ph), window_id: Some(win.id), frame: supervised.then(|| computer::Preview { app: target.clone(), size: (pw, ph), captured, digest: computer::Preview::fingerprint(&png), title: title.unwrap_or_default(), picture, place: before.filter(|p| p.window_id == win.id && keyboard().as_ref() == Some(p)) }), revision: None };
                     current()?;
-                    if !host::screen_granted() { return Err("preview changed".into()); }
+                    if !host::screen_granted() { return Err(computer_review::CHANGED_PERMISSION.into()); }
                     Ok(result)
                 }
                 "click" | "double_click" | "right_click" => {
@@ -6312,7 +6308,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
                         // of a double click may change the picture itself.
                         looks.set(looks.get() + 1);
                         if preview.is_some() && looks.get() <= 2 {
-                            if locate()? != (px, py) { return Err("preview changed".into()); }
+                            if locate()? != (px, py) { return Err(computer_review::CHANGED_PLACE.into()); }
                             current()?;
                             same_picture()?;
                             same_title()?;

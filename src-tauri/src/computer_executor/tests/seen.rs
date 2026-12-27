@@ -52,7 +52,7 @@ fn a_picture_is_signed_sent_once_and_kept_only_then() {
 #[test]
 fn every_other_end_sends_a_word_and_no_picture() {
     run(|| async {
-        for (sight, word) in [(Sight::Declined, "declined"), (Sight::NotShown, "not_shown"), (Sight::NoPicture, "no_picture")] {
+        for (sight, word) in [(Sight::Declined, "declined"), (Sight::NotShown, "not_shown"), (Sight::NoPicture(crate::computer_look::Why::Password), "no_picture")] {
             let d = Desk::looking(sight);
             assert_eq!(d.see(PICTURE, false).await, Ok(word));
             let sent = d.sent();
@@ -112,7 +112,7 @@ fn a_picture_whose_yes_ended_stays_here() {
     run(|| async {
         let d = Desk::looking(Sight::Picture(picture()));
         lock(&d.server.book).still = false;
-        assert_eq!(d.see(PICTURE, false).await, Ok("no_picture"));
+        assert_eq!(d.see(PICTURE, false).await, Ok("no_picture_ended"));
         assert!(d.sent()[0].get("pngBase64").is_none() && lock(&d.server.book).kept.is_empty());
         // Also between two tries.
         let d = Desk::looking(Sight::Picture(picture()));
@@ -123,7 +123,7 @@ fn a_picture_whose_yes_ended_stays_here() {
             }
             lock(&d.server.book).still = false;
         }).await;
-        assert_eq!(out, Ok("no_picture"));
+        assert_eq!(out, Ok("no_picture_ended"));
         assert!(d.sent()[1].get("pngBase64").is_none());
         // A Stop after an app was opened does not say that nothing happened.
         let d = Desk::looking(Sight::Opened);

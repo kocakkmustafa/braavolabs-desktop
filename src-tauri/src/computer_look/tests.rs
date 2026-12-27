@@ -54,7 +54,7 @@ fn a_password_field_is_covered_with_a_margin_and_inside_the_window() {
     let outside = node(SECURE, "", Some((900.0, 900.0, 30.0, 30.0)));
     let read = |field: Node| reading("Login", FRAME, &[nodes[0].clone(), nodes[1].clone(), field]);
     assert!(read(Node { scrolls: true, ..outside.clone() }).unwrap().hidden.is_empty());
-    assert_eq!(read(outside), None, "nothing scrolls, so the place is wrong");
+    assert!(read(outside).is_err(), "nothing scrolls, so the place is wrong");
     // A field that only its subrole marks, and a text that holds a secret.
     let marked = Node { role: "AXTextField".into(), subrole: SECURE.into(), at: Some((150.0, 100.0, 80.0, 20.0)), ..Default::default() };
     assert_eq!(reading("Login", FRAME, &[nodes[0].clone(), marked]).unwrap().hidden.len(), 1);
@@ -65,7 +65,7 @@ fn a_password_field_is_covered_with_a_margin_and_inside_the_window() {
 fn a_window_nobody_can_be_certain_about_gives_no_reading() {
     let window = node("AXWindow", "Login", Some(FRAME));
     let ok = node("AXButton", "OK", None);
-    let none = |nodes: &[Node]| assert_eq!(reading("Login", FRAME, nodes), None);
+    let none = |nodes: &[Node]| assert!(reading("Login", FRAME, nodes).is_err());
     none(&[]);
     none(std::slice::from_ref(&window));
     none(&[window.clone(), node("AXGroup", "", None), node("AXStaticText", "Login", None)]);
@@ -81,7 +81,7 @@ fn a_window_nobody_can_be_certain_about_gives_no_reading() {
 #[test]
 fn one_button_does_not_make_an_unknown_surface_known() {
     let (window, ok) = (node("AXWindow", "Game", Some(FRAME)), node("AXButton", "OK", None));
-    let with = |n: Node| reading("Game", FRAME, &[window.clone(), ok.clone(), n]).is_some();
+    let with = |n: Node| reading("Game", FRAME, &[window.clone(), ok.clone(), n]).is_ok();
     let empty = |role: &str, text: &str, at| Node { empty: true, ..node(role, text, at) };
     let (all, small, away) = (Some(FRAME), Some((110.0, 60.0, 20.0, 20.0)), Some((900.0, 900.0, 200.0, 200.0)));
     for role in ["AXWebArea", "AXCanvas", "AXUnknown", ""] {
@@ -93,7 +93,7 @@ fn one_button_does_not_make_an_unknown_surface_known() {
         assert!(with(empty(role, "", small)) && with(node(role, "", all)), "{role}: space between two things, or something in it");
     }
     // A button in the toolbar tells nothing about the window below it.
-    assert_eq!(reading("Game", FRAME, &[window.clone(), Node { bar: true, ..ok.clone() }]), None);
+    assert!(reading("Game", FRAME, &[window.clone(), Node { bar: true, ..ok.clone() }]).is_err());
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn bars_and_boxes_do_not_tell_what_is_drawn_between_them() {
     for rows in [vec![window, save, ("AXScrollArea", "", 0, false), ("AXScrollBar", "", 2, false), ("AXValueIndicator", "1", 3, true)], vec![window, save, ("AXWebArea", "", 0, false), ("AXGroup", "", 2, false)]] {
         let nodes = of(&rows);
         assert_eq!(nodes.iter().map(|n| n.empty).collect::<Vec<_>>()[..3], [false, true, true]);
-        assert_eq!(reading("Draw", FRAME, &nodes), None);
+        assert!(reading("Draw", FRAME, &nodes).is_err());
     }
     // The buttons of the title bar tell nothing about the box that holds them.
     let mut nodes = vec![node("AXWindow", "Draw", Some(FRAME)), node("AXGroup", "", Some(FRAME)), node("AXButton", "close", Some(FRAME))];
@@ -118,7 +118,7 @@ fn bars_and_boxes_do_not_tell_what_is_drawn_between_them() {
     assert!(nodes[1].empty);
     // Deep down there is a text: then it is known what is in it.
     let nodes = of(&[window, ("AXScrollArea", "", 0, false), ("AXGroup", "", 1, false), ("AXStaticText", "Milk", 2, false)]);
-    assert!(!nodes[1].empty && !nodes[2].empty && reading("Draw", FRAME, &nodes).is_some());
+    assert!(!nodes[1].empty && !nodes[2].empty && reading("Draw", FRAME, &nodes).is_ok());
 }
 
 #[test]
@@ -386,3 +386,41 @@ mod report {
         assert!(list(dir.path(), &me, "run_1").is_empty());
     }
 }
+
+#[test]
+fn the_zoom_button_nobody_can_look_into_is_black_and_never_large() {
+    let window = node("AXWindow", "Login", Some(FRAME));
+    let ok = node("AXButton", "OK", Some((200.0, 200.0, 60.0, 20.0)));
+    let zoom = |at| Node { subrole: "AXZoomButton".into(), shut: true, ..node("AXButton", "", at) };
+    let read = |n: Node| reading("Login", FRAME, &[window.clone(), ok.clone(), n]);
+    assert_eq!(read(zoom(Some((140.0, 60.0, 14.0, 16.0)))).unwrap().hidden, [(34.0, 4.0, 26.0, 28.0)]);
+    for at in [None, Some((140.0, 60.0, 41.0, 16.0)), Some((140.0, 60.0, 14.0, 41.0)), Some((140.0, 60.0, 0.0, 16.0)), Some((900.0, 900.0, 14.0, 16.0)), Some(FRAME)] {
+        assert!(read(zoom(at)).is_err(), "{at:?}");
+    }
+    // It tells nothing about the window by itself.
+    assert!(reading("Login", FRAME, &[window.clone(), zoom(Some((140.0, 60.0, 14.0, 16.0)))]).is_err());
+}
+
+#[test]
+fn every_reason_has_its_own_word_and_the_server_hears_one() {
+    let all = [Why::Permission, Why::Password, Why::NoWindow, Why::OtherWindow, Why::Unread("AXButton AXChildren -25200".into()), Why::Changed, Why::NotCaptured, Why::Ended, Why::NoAnswer];
+    let words: std::collections::HashSet<_> = all.iter().map(Why::word).collect();
+    assert_eq!(words.len(), all.len());
+    let page = include_str!("../../../src/computer-look.ts");
+    for why in all {
+        assert!(page.contains(why.word()), "{why:?}");
+        let sight = Sight::NoPicture(why);
+        assert_eq!((sight.word(), sight.told().starts_with("no_picture_")), ("no_picture", true));
+    }
+    assert_eq!(Why::Unread("AXButton AXChildren -25200".into()).note(), "unread: AXButton AXChildren -25200");
+    assert_eq!(Why::Password.note(), "password");
+    // A reason is a fixed sentence: none holds a text of the window.
+    let made_up = random();
+    let window = node("AXWindow", &made_up, Some(FRAME));
+    for nodes in [vec![], vec![window.clone()], vec![window.clone(), node("AXCanvas", &made_up, Some(FRAME))], vec![window.clone(), node("AXButton", &made_up, None)]] {
+        assert!(!reading(&made_up, FRAME, &nodes).unwrap_err().contains(&made_up));
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod live;

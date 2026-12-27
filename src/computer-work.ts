@@ -5,7 +5,7 @@
 // here; while native's own yes to it holds, the next ones of that app follow without a click.
 import { refusalOf, type ClickPoint, type Refusal, type StepRef } from "./computer-dispatch";
 import type { ExternalSource, ExternalStep, StepOutcome } from "./computer-external";
-import { LOOK_EVENT, lookNow, SIGHT_ENDS, type SightEnd } from "./computer-look";
+import { isNoPicture, LOOK_EVENT, lookNow, NO_PICTURE, SIGHT_ENDS, type SightEnd } from "./computer-look";
 import { renderStepReview, tauriListen, type Listen, type StepReview } from "./computer-step-review";
 import { isSight, waitingSteps, type WaitingStep } from "./computer-steps";
 import { createEnrollCode } from "./enroll-code";
@@ -258,12 +258,12 @@ export function createWorkScreen(deps: WorkScreenDeps) {
 
   /** "Nothing was done" is said only where that is certain. */
   function ending(end: SightEnd | Refusal, open: boolean, app: string): string {
+    if (isNoPicture(end)) return t(open ? "computer.look.notOpened" : `computer.look.${NO_PICTURE[end]}`, { app });
     switch (end) {
       case "picture": return t("computer.look.sent", { app });
       case "opened": return t("computer.look.opened", { app });
       case "declined": return t(open ? "computer.look.openDeclined" : "computer.look.declined", { app });
       case "not_shown": return t(open ? "computer.look.notOpened" : "computer.look.notShown", { app });
-      case "no_picture": return t(open ? "computer.look.notOpened" : "computer.look.noPicture", { app });
       case "stopped": return t(open ? "computer.look.openStopped" : "computer.look.stopped", { app });
       case "off": case "busy": case "gone": case "code": case "needsYes": case "notTaken": return t(`computer.work.${end}`, { app });
       default: return t(open ? "computer.work.unknown" : "computer.look.unknown", { app });
@@ -317,7 +317,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     if (disposed) return;
     const stopped = mine.signal.aborted;
     if (end === "opened" || (open && stopped)) look.opened(); // after a Stop too: whether an app runs is read from native
-    if (stopped && (end === "no_picture" || end === "not_shown" || end === "declined")) end = "stopped";
+    if (stopped && (isNoPicture(end) || end === "not_shown" || end === "declined")) end = "stopped";
     if (end === "picture" && !stopped) { follow = { control, app: step.app }; later(follow); }
     const holds = document.activeElement === cancel;
     cancel.hidden = !follow;
@@ -364,7 +364,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     looking = undefined;
     if (disposed || mine !== follow) return; // stopped, or another yes
     if (end === "needsYes") steps = [step, ...(steps ?? [])];
-    if (end === "no_picture" || end === "not_shown") { if (!running) say(beside(ending(end, false, app)), true); }
+    if (isNoPicture(end) || end === "not_shown") { if (!running) say(beside(ending(end, false, app)), true); }
     else if (end !== "picture" && end !== "gone" && end !== "busy" && end !== "unreachable" && end !== "notTaken") {
       leave(ending(end, false, app));
       if (end === "code" && !running) code.ask();
