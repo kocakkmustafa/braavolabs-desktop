@@ -1870,10 +1870,10 @@ async fn approve_action(
     // A reject that arrived while the dialog was open (Codex P2): its origin tells the line, not the approve that opened it.
     let origin = gate.take_dialog_origin(&action_id, origin);
     if !approved || !current {
-        if allowed.into_inner() { tell_allowed_late(&app, Some(&window), native_presentation::message(&gate.ui_locale, "allowed_late")); }
         gate.mcp_plans.remove(&rec.action_id);
         // Deny / dismiss / timeout → fail-closed: no token, honest audit.
         audit_append_origin(&app, &mut gate, &rec.kind, "require-approval", "rejected", &rec.summary, ts, origin);
+        if let Some(words) = late_words(gate, allowed.into_inner()) { tell_allowed_late(&app, Some(&window), &words); }
         return Ok(serde_json::json!({ "token": serde_json::Value::Null }));
     }
     let token = mint_id("tok", gate.seq + 1);
@@ -1936,7 +1936,13 @@ fn allowed_too_late(sent: Result<(), bool>) -> bool {
     sent == Err(true)
 }
 
-/// Say that an Allow did not count.
+/// The words for an Allow that did not count. It takes the lock and gives it back: a dialog asks the main
+/// thread for its window and waits, and commands on the main thread take the same lock.
+fn late_words(gate: std::sync::MutexGuard<'_, GateState>, allowed: bool) -> Option<String> {
+    allowed.then(|| native_presentation::message(&gate.ui_locale, "allowed_late").to_string())
+}
+
+/// Say that an Allow did not count. Never while a lock is held, see [`late_words`].
 fn tell_allowed_late(app: &AppHandle, parent: Option<&tauri::WebviewWindow>, words: &str) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     let mut told = app.dialog().message(words).title("Braavolabs").kind(MessageDialogKind::Info);
@@ -4712,8 +4718,21 @@ mod governance_tests {
         assert!(include_str!("computer_look/app.rs").contains("match crate::asked_while(&port.app, &window, crate::native_confirm_while("));
         // An Allow that crossed with the end of its action, or came when it was over, is told too.
         let approve = source.split_once("\nasync fn approve_action(").unwrap().1.split_once("\n}\n").unwrap().0;
-        let order = ["AtomicBool::new(!counts())", "allowed.store(yes,", "while_wanted(answer, counts)", "let current = gate.allow_counts(&rec)", "if allowed.into_inner() { tell_allowed_late(", "gate.tokens.insert("].map(|s| approve.find(s).expect(s));
+        let order = ["AtomicBool::new(!counts())", "allowed.store(yes,", "while_wanted(answer, counts)", "let current = gate.allow_counts(&rec)", "\"rejected\"", "= late_words(gate, allowed.into_inner()) { tell_allowed_late(", "gate.tokens.insert("].map(|s| approve.find(s).expect(s));
         assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
+        assert_eq!(approve.matches("tell_allowed_late(").count(), 1, "only with the lock given back");
+    }
+
+    /// The dialog waits for the main thread, and the main thread may wait for this lock.
+    #[test]
+    fn the_words_for_a_late_allow_come_with_the_lock_given_back() {
+        let gov = Governance(Mutex::new(GateState::default()));
+        gov.0.lock().unwrap().ui_locale = "de".into();
+        let words = late_words(gov.0.lock().unwrap(), true);
+        assert!(gov.0.try_lock().is_ok(), "free when they are told");
+        assert_eq!(words.as_deref(), Some(native_presentation::message("de", "allowed_late")));
+        assert_eq!(late_words(gov.0.lock().unwrap(), false), None);
+        assert!(gov.0.try_lock().is_ok());
     }
 
     /// The end of the question on the screen is the end of the action: a preview that was read for long
