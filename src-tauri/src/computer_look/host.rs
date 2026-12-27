@@ -1,6 +1,6 @@
 //! The one native function that decides what of a trial's window is seen, on macOS.
 
-use super::{cover, mark_empty, may_stay_shut, reading, Look, Node, Reading, Rect, Why, MAX_NODES, MAX_TEXT};
+use super::{cover, mark_empty, may_stay_shut, once_named, reading, Look, Node, Reading, Rect, Why, MAX_NODES, MAX_TEXT, UNNAMED};
 use crate::computer::{self, WindowInfo};
 use core_foundation::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFType, CFTypeRef, TCFType};
@@ -165,7 +165,7 @@ fn read(win: &WindowInfo, title: &str) -> Result<Reading, Why> {
         }
     }
     if ours.len() != 1 {
-        return Err(Why::Unread(if ours.is_empty() { "the app does not name this window" } else { "two windows at one place" }.into()));
+        return Err(Why::Unread(if ours.is_empty() { UNNAMED } else { "two windows at one place" }.into()));
     }
     let much = || Why::Unread("too many parts or too much text".into());
     // For `may_stay_shut`. No answer: no exception.
@@ -223,12 +223,17 @@ pub(super) fn seen(pid: i32, named: Option<&str>, may: &dyn Fn() -> bool, captur
     let wanted = || if may() { Ok(()) } else { Err(Why::Ended) };
     let window = || computer::pick_window(&computer::host::list_windows(), &[pid]).ok_or(Why::NoWindow);
     calm()?;
-    let win = window()?;
-    let title = computer::host::window_title(win.id);
-    if named.is_some_and(|n| n != title) {
-        return Err(Why::OtherWindow);
-    }
-    let before = read(&win, &title)?;
+    let began = Instant::now();
+    let first = || {
+        let win = window()?;
+        let title = computer::host::window_title(win.id);
+        if named.is_some_and(|n| n != title) {
+            return Err(Why::OtherWindow);
+        }
+        let before = read(&win, &title)?;
+        Ok((win, title, before))
+    };
+    let (win, title, before) = once_named(first, || wanted().and_then(|()| calm()), || began.elapsed(), std::thread::sleep)?;
     std::thread::sleep(STILL);
     wanted()?;
     if read(&win, &title)? != before {

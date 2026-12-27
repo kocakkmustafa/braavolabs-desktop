@@ -426,6 +426,49 @@ fn only_the_zoom_button_that_the_window_names_is_not_asked_for_its_parts() {
 }
 
 #[test]
+fn a_look_waits_only_for_an_app_that_does_not_name_its_window_yet() {
+    use std::cell::{Cell, RefCell};
+    let unread = |why: &str| Err(Why::Unread(why.into()));
+    // Every question takes 7 ms here. The answers in their order, the last one again and again.
+    let run = |answers: &[Result<u8, Why>], allowed: usize| {
+        let (time, asked, allows) = (Cell::new(Duration::ZERO), Cell::new(0), Cell::new(0));
+        let order = RefCell::new(String::new());
+        let ask = || {
+            order.borrow_mut().push('a');
+            time.set(time.get() + Duration::from_millis(7));
+            asked.set(asked.get() + 1);
+            answers[(asked.get() - 1).min(answers.len() - 1)].clone()
+        };
+        let may = || {
+            order.borrow_mut().push('m');
+            allows.set(allows.get() + 1);
+            if allows.get() > allowed { Err(Why::Ended) } else { Ok(()) }
+        };
+        let end = once_named(ask, may, || time.get(), |t| { order.borrow_mut().push('r'); time.set(time.get() + t); });
+        (end, order.take(), time.get().as_millis())
+    };
+    assert_eq!(run(&[Ok(1)], 99), (Ok(1), "a".into(), 7), "nothing is waited for");
+    assert_eq!(run(&[unread(UNNAMED), unread(UNNAMED), Ok(1)], 99), (Ok(1), "armarma".into(), 221), "it comes late");
+    let (end, order, time) = run(&[unread(UNNAMED)], 99);
+    assert_eq!((end, order.matches('a').count()), (unread(UNNAMED), 19), "it never comes");
+    assert!((1800..2000).contains(&time), "{time}");
+    // Whatever else is said, at first or later, ends it at once.
+    for other in [unread("two windows at one place"), unread("AXWindow AXTitle -25202"), Err(Why::NoWindow), Err(Why::OtherWindow), Err(Why::Changed)] {
+        assert_eq!(run(&[other.clone(), Ok(1)], 99), (other.clone(), "a".into(), 7));
+        assert_eq!(run(&[unread(UNNAMED), other.clone(), Ok(1)], 99), (other, "arma".into(), 114), "it comes as something else");
+    }
+    // A Stop meanwhile is heard before the next question.
+    assert_eq!(run(&[unread(UNNAMED)], 1), (Err(Why::Ended), "armarm".into(), 214));
+    // The window, its title and its parts are found anew each time; the readings after the first wait for nothing.
+    let host = include_str!("host.rs").replace("\r\n", "\n");
+    let seen = host.split_once("fn seen(").unwrap().1.split_once("\n}\n").unwrap().0;
+    let first = seen.split_once("let first = || {").unwrap().1.split_once("\n    };\n").unwrap().0;
+    assert!(["let win = window()?;", "window_title(win.id)", "n != title", "read(&win, &title)?"].iter().all(|s| first.contains(s)));
+    assert!(seen.contains("once_named(first, || wanted().and_then(|()| calm()),") && host.matches("once_named(").count() == 1);
+    assert_eq!(host.matches("UNNAMED").count(), 1);
+}
+
+#[test]
 fn every_reason_has_its_own_word_and_the_server_hears_one() {
     let all = [Why::Permission, Why::Password, Why::NoWindow, Why::OtherWindow, Why::Unread("AXButton AXChildren -25200".into()), Why::Changed, Why::NotCaptured, Why::Ended, Why::TooLong, Why::NoAnswer];
     let words: std::collections::HashSet<_> = all.iter().map(Why::word).collect();

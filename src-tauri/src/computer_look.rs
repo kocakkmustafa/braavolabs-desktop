@@ -378,6 +378,31 @@ const TITLE_BUTTON: f64 = 40.0;
 /// And none ends lower below the upper edge of its window, also beside a high toolbar.
 const TITLE_BAR: f64 = 80.0;
 
+/// The one thing a look waits for: macOS shows a window of an app that has just started a moment before the app
+/// itself names it.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub const UNNAMED: &str = "the app does not name this window";
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+const NAMED_IN: Duration = Duration::from_secs(2);
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+/// Asks anew while the app names no window that fits, two seconds at most. Every other answer counts at once.
+/// `ask` finds the window and its title anew each time; `may` comes right before it: the yes, the process, no
+/// password being typed. `past`: since the first question.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn once_named<T>(ask: impl Fn() -> Result<T, Why>, may: impl Fn() -> Result<(), Why>, past: impl Fn() -> Duration, rest: impl Fn(Duration)) -> Result<T, Why> {
+    loop {
+        match ask() {
+            Err(Why::Unread(why)) if why == UNNAMED && past() + ASK_AGAIN < NAMED_IN => {
+                rest(ASK_AGAIN);
+                may()?;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// macOS' own zoom button is not asked for its parts. In an app on trial it makes them anew at nearly every
 /// question and they are gone within milliseconds, so they can never be read; in this process the question
 /// itself fails. What it would say about them is not known then,

@@ -162,6 +162,8 @@ picture is taken. macOS only.
 - Blacked out on the pixels, before the picture is made smaller, encoded or sent: marked password fields and texts the
   app reports that have a known form of a key, a card number or an IBAN, in the digits of the common scripts and with spaces, dashes, dots or slashes
   between them, each 6 points wider on every side. A longer number that holds such a run by chance is covered too.
+- An app that has just started may name its window a moment after macOS shows it. For that alone the look asks again, for
+  2 s at most, with the yes, the process, the window and its title checked anew each time.
 - No picture at all when that is not certain: the app does not answer in 2 s, says something else half a second later,
   has more than 200,000 bytes of text, an element cannot be read, has no place or a wrong one, a part of the window
   tells nothing about what is in it (a web page, a drawing surface, a large empty box), two windows could be meant, title, place or content changed

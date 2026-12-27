@@ -231,10 +231,8 @@ mod tests {
         assert!(native.split_once("let current = || -> Result<(), String> {").unwrap().1.trim_start().starts_with("step.may(|_| Ok(()))?;"));
         assert!(native.contains("host::bring_forward_pid(open, started.asked, may)") && native.contains("host::bring_forward(&target, may)"));
         let host = include_str!("computer.rs").replace("\r\n", "\n");
-        for (name, act) in [("pub fn bring_forward(", "if !ran(")] {
-            let body = host.split_once(name).unwrap().1.split_once("\n    }\n").unwrap().0;
-            assert!(body.split_once(act).unwrap().0.trim_end().ends_with("may()?;"), "{name}");
-        }
+        let body = host.split_once("pub fn bring_forward(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(body.split_once("if !ran(").unwrap().0.trim_end().ends_with("may()?;"));
         // One process: the way there asks before each of its steps, see its own test.
         assert!(host.split_once("pub fn bring_forward_pid(").unwrap().1.split_once("\n    }\n").unwrap().0.contains("super::forward_through(asked, &may, || front(pid),"));
         // This app comes forward itself only in a step with a yes of its own: a token, or a signed effect.

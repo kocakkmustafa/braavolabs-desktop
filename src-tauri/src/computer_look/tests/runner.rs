@@ -19,8 +19,9 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const TARGET: Option<&str> = option_env!("BRAAVO_LOOK_TARGET");
-/// Pictures in a row of one start.
+/// Pictures in a row of one start, and the time between two. The first look of a start waits for nothing.
 const ROW: usize = 12;
+const BETWEEN: Duration = Duration::from_millis(200);
 /// Where the target draws what has to be black, in points of its window: password field, card number, zoom button.
 const BLACK: [Rect; 3] = [(19.0, 123.0, 342.0, 28.0), (21.0, 157.0, 338.0, 22.0), (54.0, 8.0, 16.0, 16.0)];
 /// And places of it that must stay: two buttons.
@@ -40,7 +41,18 @@ fn is_target(pid: i32, exe: &Path) -> bool {
 
 fn look(pid: i32, exe: &Path, title: &str) -> Result<Look, Why> {
     assert!(is_target(pid, exe), "process {pid} is not the made-up target: refused");
-    host::picture(pid, Some(title), &|| is_target(pid, exe))
+    // `host::picture` behind its question for the permissions, with the product's own capture. The times are for people.
+    let (began, times) = (Instant::now(), std::cell::RefCell::new(vec![]));
+    let mark = |what: &str| times.borrow_mut().push(format!("{what} {}", began.elapsed().as_millis()));
+    let seen = host::seen(pid, Some(title), &|| { mark("asked"); is_target(pid, exe) }, &|id| {
+        mark("capture");
+        let png = computer::host::supervised_frame(id);
+        mark("captured");
+        png
+    });
+    mark("end");
+    println!("     ms: {}", times.take().join(", "));
+    seen
 }
 
 /// The covered picture as pixels: width, height, three bytes each.
@@ -164,6 +176,9 @@ fn the_window_of_a_trial() {
     for turn in 1..=3 {
         let run = Run::start(&app, &exe, &home);
         for n in 1..=if turn < 3 { 2 } else { ROW } {
+            if n > 1 {
+                std::thread::sleep(BETWEEN);
+            }
             let began = Instant::now();
             let seen = look(run.pid, &exe, app.name());
             let (good, what) = match &seen {
