@@ -37,7 +37,7 @@ import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
-import { compareFailure, readReason, SaidError, saidError, saidText, wholeText, type Said } from "./refusal";
+import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidError, saidText, wholeText, type Said } from "./refusal";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
@@ -3417,7 +3417,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
                 removeThinking(thinking);
                 const why: Said = budgetCompany && e instanceof HoldRefused ? { said: t(`spendHold.${e.code}`) }
                   : e instanceof DirectApiError ? e.retiredModel ? { said: t("direct.modelRetired", { model: e.retiredModel }) } : saidError(e, t)
-                    : { said: String(e instanceof Error ? e.message : e) };
+                    : isNoAnswer(e) ? saidError(e, t) : { said: String(e instanceof Error ? e.message : e) };
                 const msg = wholeText(why);
                 setRunMotion("error", msg);
                 renderErrorCard(scroll, why.said, () => retryLast(wire, runMode), why.detail);
@@ -3744,7 +3744,7 @@ const saidNodes = ({ said, detail }: Said): Node[] => [document.createTextNode(s
 function renderCompareAnswer(scroll: HTMLElement, v: CompareView, t: Translator): void {
   if (!v.hasResult) {
     const card = el("div", "msg-final is-error");
-    card.append(el("div", "msg-label", v.status), ...saidNodes(compareFailure(v, t)));
+    card.append(el("div", "msg-label", compareStatus(v, t)), ...saidNodes(compareFailure(v, t)));
     scroll.append(card);
     return;
   }
@@ -3770,7 +3770,7 @@ function renderCompareAnswer(scroll: HTMLElement, v: CompareView, t: Translator)
 
   if (v.status !== "COMPLETED") {
     const card = el("div", "msg-final is-error");
-    card.append(el("div", "msg-label", v.status), ...saidNodes(compareFailure(v, t)));
+    card.append(el("div", "msg-label", compareStatus(v, t)), ...saidNodes(compareFailure(v, t)));
     scroll.append(card);
     return;
   }
@@ -4782,6 +4782,6 @@ function renderCompareInspector(body: HTMLElement, v: CompareView, t: Translator
     kv(t("chat.failed"), formatNumber(v.failed.length), v.failed.length > 0),
     kv(t("inspector.cost"), formatUsd(v.totalCostUsd)),
     usageLine(),
-    kv(t("chat.synthesis"), v.status !== "COMPLETED" ? v.status : t(v.synthesisParsed ? "chat.parsed" : "chat.raw"), v.status !== "COMPLETED" || !v.synthesisParsed),
+    kv(t("chat.synthesis"), v.status !== "COMPLETED" ? compareStatus(v, t) : t(v.synthesisParsed ? "chat.parsed" : "chat.raw"), v.status !== "COMPLETED" || !v.synthesisParsed),
   );
 }
