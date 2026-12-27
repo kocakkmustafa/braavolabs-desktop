@@ -465,7 +465,7 @@ fn a_look_waits_only_for_an_app_that_does_not_name_its_window_yet() {
     let first = seen.split_once("let first = || {").unwrap().1.split_once("\n    };\n").unwrap().0;
     assert!(["let win = window()?;", "window_title(win.id)", "n != title", "read(&win, &title)?"].iter().all(|s| first.contains(s)));
     assert!(seen.contains("once_named(first, || wanted().and_then(|()| calm()),") && host.matches("once_named(").count() == 1);
-    assert_eq!(host.matches("UNNAMED").count(), 1);
+    assert_eq!(host.matches("{ UNNAMED }").count(), 1, "said at one place");
 }
 
 #[test]
