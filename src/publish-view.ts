@@ -10,7 +10,7 @@ import type { Governance } from "./governance";
 import type { ChangeView } from "./changes";
 import { isolated, ltr } from "./bidi";
 import {
-  draftProblems, errorCode, keyStatus, publishSummary, readOutgoing, readReview, removeKey, reviewCounts, runPublish, suggestBranch,
+  draftProblems, errorCode, isCommitId, keyStatus, publishSummary, readOutgoing, readReview, removeKey, reviewCounts, runPublish, suggestBranch, UNSURE,
   type PublishDraft, type PublishErrorCode, type PublishFailure, type Outgoing, type OutgoingCommit, type PublishInfo, type PublishReview, type PublishStep,
 } from "./publish";
 
@@ -82,6 +82,11 @@ function errorKey(code: PublishErrorCode): string {
     case "approvalExpired": return "publish.err.approvalExpired";
     case "keychainUnreadable": return "publish.err.keychainUnreadable";
     case "gitTooOld": return "publish.err.gitTooOld";
+    case "pushUnsure": return "publish.err.pushUnsure";
+    case "configInPush": return "publish.err.configInPush";
+    case "prUnsure": return "publish.err.prUnsure";
+    case "prNoLink": return "publish.err.prNoLink";
+    case "originChanged": return "publish.err.originChanged";
     case "keychainUnavailable": return "publish.err.keychain";
     case "secretFile": return "publish.secretTitle";
     case "invalidBranch": case "invalidText": return "publish.err.invalid";
@@ -93,6 +98,9 @@ function errorKey(code: PublishErrorCode): string {
 const KEY_CODES: ReadonlySet<PublishErrorCode> = new Set(["unauthorized", "noWriteAccess", "noPat", "notFound"]);
 /** Another branch name does not help with these. */
 const NOT_THE_NAME: ReadonlySet<PublishErrorCode> = new Set(["cancelled", "identity", "changesChanged", "partlyStaged", "commitFailed", "unsafeConfig", "nothingToPublish", "denied", "approvalExpired", "tooManyCommits", "secretOutgoing", "nestedOnly", "gitTooOld"]);
+
+/** What was approved is no longer what is there: the state is read and shown again before anything is asked. */
+const LOOK_AGAIN: ReadonlySet<PublishErrorCode> = new Set(["outgoingChanged", "wrongBranch", "originChanged"]);
 
 /** The first five names and how many more there are. */
 const names = (all: readonly string[]) => all.slice(0, 5).map(n => isolated(visible(n))).join(", ") + (all.length > 5 ? ` +${all.length - 5}` : "");
@@ -119,6 +127,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
 
   // What a closed error card leaves behind, by folder. In memory only: after a restart of the app it is not offered.
   const unfinished = new Map<string, Unfinished>();
+  /** Folder and branch of a try that ended without certainty, each with the repositories it went to, until one succeeds there. */
+  const unsure = new Map<string, Set<string | null>>();
+  const place = () => JSON.stringify([folder, draft.branch.trim()]);
+  const settled = () => { const at = unsure.get(place()); at?.delete(info.repo); if (!at?.size) unsure.delete(place()); };
   const again = make("div", "pb-again");
   again.hidden = true;
 
@@ -140,7 +152,15 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const at = document.activeElement;
     return !at || at === document.body || at === button || panel.contains(at) || again.contains(at);
   };
-  const show = (...nodes: Node[]) => { const ours = focusIsOurs(); panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain(); if (ours) panel.focus(); };
+  /** True when the focus went along. */
+  const show = (...nodes: Node[]): boolean => {
+    const ours = focusIsOurs();
+    panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain();
+    // Also when it stood in the list that is hidden now.
+    const go = ours || !!document.activeElement?.closest?.("[hidden]");
+    if (go) panel.focus();
+    return go;
+  };
   const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); restFocus(); };
   /** What had the focus is gone: it goes to the next step there is. */
   const restFocus = () => (!again.hidden ? (again.lastElementChild as HTMLElement) : button.disabled ? note : button).focus();
@@ -276,8 +296,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
       if (p.length) return;
       void proceed();
     }));
-    show(header(t("publish.title"), true), summary, b.wrap, ti.wrap, bo.wrap, dr, info1, actions);
-    titleIn.focus();
+    if (show(header(t("publish.title"), true), summary, b.wrap, ti.wrap, bo.wrap, dr, info1, actions)) titleIn.focus();
   }
 
   function proceed() {
@@ -314,24 +333,40 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     if (opening || running) return;
     opening = true;
     try {
-      const list = step === "push" ? await readOutgoing(deps.invoke, folder, draft.branch.trim(), sha ?? "") : undefined;
-      confirmDialog(step, list);
+      const branch = draft.branch.trim();
+      const now = (await deps.invoke("git_publish_info", { cwd: folder })) as PublishInfo | null | undefined;
+      if (!now?.repo) return showError("notGithub", step, true);
+      const next: Next = { info, sha, notes: [] };
+      if (now.repo !== info.repo) {
+        step = "push"; // nothing of this try is there yet
+        next.info = { ...info, repo: now.repo, base: now.base };
+        next.notes.push(t("publish.repoMoved"));
+      }
+      if (step === "push" && now.branch === branch && isCommitId(now.commit) && now.commit !== sha) {
+        next.sha = now.commit;
+        next.notes.push(t("publish.branchMoved"));
+      }
+      confirmDialog(step, step === "push" ? await readOutgoing(deps.invoke, folder, branch, next.sha ?? "") : undefined, next);
     } catch (e) { showError(errorCode(e), step, true); } finally { opening = false; }
   }
 
+  /** What a yes in the preview is for. It takes the place of the earlier one only with that yes. */
+  interface Next { info: PublishInfo; sha?: string; notes: string[] }
   /** The preview. `from` commit: everything; later: only what is left, for a push with the `list` the host has just read. */
-  function confirmDialog(from: PublishStep = "commit", list?: Outgoing) {
+  function confirmDialog(from: PublishStep = "commit", list?: Outgoing, next: Next = { info, sha, notes: [] }) {
     const card = make("div", "approve-card pb-modal");
     const title = make("h3", "approve-title", t("publish.confirmTitle"));
     const chip = status("ask", t("publish.pending"));
     const intro = make("div", "approve-body", from === "pr" ? t("publish.stepPr") : t("publish.confirmIntro"));
     const kv = make("div", "approve-detail");
     const row = (k: string, v: string, mono = false) => { const r = make("div", "approve-kv"); r.append(make("span", "approve-k", k), mono ? ltr(make("span", "approve-v mono", v)) : make("span", "approve-v", v)); kv.append(r); };
-    row(t("publish.repo"), info.repo ?? "", true);
-    row(t("publish.branchRow"), `${draft.branch.trim()} → ${info.base}`, true);
+    row(t("publish.repo"), next.info.repo ?? "", true);
+    row(t("publish.branchRow"), `${draft.branch.trim()} → ${next.info.base}`, true);
     row(t("publish.prTitle"), draft.title.trim());
     const more: HTMLElement[] = [];
     const line = (text: string) => more.push(make("div", "pb-line", text));
+    next.notes.forEach(line);
+    if (from !== "commit" && unsure.has(place())) line(t("publish.earlierUnsure"));
     if (from === "commit" && review) {
       const sum = reviewCounts(review), { older, leftOut } = review;
       row(t("publish.filesRow"), `${t("publish.filesChanged", { n: sum.files })} · +${sum.added} −${sum.removed}`);
@@ -340,7 +375,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
       if (leftOut.length) line(t("publish.leftOut", { names: names(leftOut) }));
       outgoing([{ title: draft.title.trim(), files: sum.files }, ...older.commits], older.known, older.commits.length);
     } else if (list) {
-      outgoing(list.commits, list.known, list.commits.filter(c => c.id !== sha).length, list.files);
+      outgoing(list.commits, list.known, list.commits.filter(c => c.id !== next.sha).length, list.files);
     }
     function outgoing(commits: readonly Omit<OutgoingCommit, "id">[], known: boolean, older: number, files?: number) {
       const all = t("publish.outgoing", { n: commits.length });
@@ -359,7 +394,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const ok = btn("approve-approve", from === "commit" ? t("publish.confirm") : t("publish.sendAgain"), () => {
       end();
       going = more;
-      if (from !== "commit") seen = list?.commits.map(c => c.id);
+      if (from !== "commit") { ({ info, sha } = next); seen = list?.commits.map(c => c.id); }
       void start(from);
     });
     btns.append(cancel, ok);
@@ -444,11 +479,14 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     showProgress(state);
     const res = await runPublish({
       invoke: deps.invoke, gov: deps.gov,
-      onStep: (s, st) => { state[s] = st; showProgress(state); },
+      onStep: (s, st) => { state[s] = st; if (s === "push" && st === "done") settled(); showProgress(state); },
     }, { cwd: folder, info, draft, review, from, sha: from === "commit" ? undefined : sha, seen });
     running = false;
     sha = res.sha;
-    if (res.ok) unfinished.delete(folder);
+    const opened = res.ok || res.code === "prNoLink";
+    if (opened) settled();
+    else if (UNSURE.has(res.code)) unsure.set(place(), (unsure.get(place()) ?? new Set()).add(info.repo));
+    if (opened) unfinished.delete(folder);
     else if (res.sha && res.step !== "commit" && res.code !== "denied") unfinished.set(folder, { info, draft, sha: res.sha, step: res.step });
     sync();
     if (res.ok) return showDone(res.number, res.url);
@@ -457,7 +495,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
 
   function showDone(number: number, url: string) {
     const card = make("div", "pb-card");
-    card.append(status("done", t("publish.doneTitle")), make("span", "pb-sub", ` · ${t("publish.doneSub")}`));
+    const said = make("div");
+    said.setAttribute("role", "status");
+    said.append(status("done", t("publish.doneTitle")), make("span", "pb-sub", ` · ${t("publish.doneSub")}`));
+    card.append(said);
     const pr = make("div", "pb-line");
     pr.append(ltr(make("span", "mono", `#${number}`)), document.createTextNode(` · ${draft.title.trim()}`));
     const br = ltr(make("div", "pb-line mono", `${draft.branch.trim()} → ${info.base}`));
@@ -478,16 +519,21 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   function showError(code: PublishErrorCode, step: PublishStep, retry: boolean, fail?: PublishFailure) {
     const card = make("div", "pb-card pb-failed");
     card.setAttribute("role", "alert");
-    card.append(status("err", t("publish.errLabel")), make("p", "pb-text", t(errorKey(code))));
+    card.append(status("err", t("publish.errLabel")), make("p", "pb-text", code === "unknown" && step !== "commit" ? t("publish.err.stepFailed") : t(errorKey(code))));
+    const at = fail?.step ?? step;
+    // "Nothing was sent" is said of this try only.
+    if (at !== "commit" && !UNSURE.has(code) && code !== "prNoLink" && unsure.has(place())) card.append(make("p", "pb-text", t("publish.earlierUnsure")));
     const actions = make("div", "pb-actions");
     actions.append(btn("set-btn", t("publish.close"), () => { close(); refreshList(); }));
     if (KEY_CODES.has(code) && (fail?.step ?? step) === "pr") actions.append(btn("set-btn", t("publish.keyUpdate"), () => connectDialog(() => void start(fail?.step ?? step))));
     if (retry && step === "commit" && !NOT_THE_NAME.has(code)) actions.append(btn("set-btn", t("publish.changeBranch"), () => showPrepare(review!)));
     // A changed file list needs a fresh look at the changes, not a blind retry of the same list.
-    // A rule says the same again, so no second try is offered.
-    const at = fail?.step ?? step;
-    // The branch is another one, or has another commit on top: the same try would only be refused again.
-    if (retry && code !== "denied" && code !== "wrongBranch") actions.append(btn("set-btn primary", code === "outgoingChanged" ? t("publish.sendAgain") : t("publish.retry"), () => void (code === "changesChanged" ? open() : code === "outgoingChanged" || (at === "push" && !seen && !review) ? sendAgain(at) : start(at))));
+    // A rule says the same again, and a PR that is there needs no second one: no other try is offered.
+    if (retry && code !== "denied" && code !== "prNoLink" && !(at === "commit" && code === "wrongBranch")) {
+      // Without `fail` nothing ran: the look itself did not succeed.
+      const look = at !== "commit" && (!fail || LOOK_AGAIN.has(code));
+      actions.append(btn("set-btn primary", LOOK_AGAIN.has(code) ? t("publish.sendAgain") : t("publish.retry"), () => void (code === "changesChanged" ? open() : look ? sendAgain(at) : start(at))));
+    }
     show(header(t("publish.title"), false), card, actions);
   }
 

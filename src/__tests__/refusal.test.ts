@@ -1,14 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApiError, apiFetch } from "../client";
-import { DirectApiError } from "../direct";
+import { ApiError, apiFetch, AuthenticationPersistenceError } from "../client";
+import { DirectApiError, directChat } from "../direct";
 import { applyLocale, formatUsd, LOCALES, makeT, MESSAGES } from "../i18n";
 import * as refusal from "../refusal";
 import { toCompareView } from "../render";
 
-const { compareFailure, SaidError, saidError, saidReason, saidText, wholeText } = refusal;
+const { compareFailure, compareStatus, isNoAnswer, SaidError, saidError, saidReason, saidText, wholeText } = refusal;
 const en = makeT("en");
 afterEach(() => applyLocale("en"));
 
@@ -104,10 +105,30 @@ describe("a refused request", () => {
   it("sentences this app already had stay, and what is no answer of a server stays as it was", async () => {
     expect(saidError(await refused(409, { error: "raw", code: "REQUEST_RESULT_GONE" }), en)).toEqual({ said: en("paid.before") });
     expect(saidError(new SaidError("Ours"), en)).toEqual({ said: "Ours" });
-    expect(saidError(new TypeError("Failed to fetch"), en)).toEqual({ said: "TypeError: Failed to fetch" });
+    expect(saidError(new Error("Something of ours"), en)).toEqual({ said: "Error: Something of ours" });
     expect(saidError(new ApiError(0, "Invalid API URL"), en)).toEqual({ said: "Invalid API URL" });
     expect(saidError(new DirectApiError("openai", 401, "bad key"), en)).toEqual({ said: "The provider’s message:", detail: "401 · bad key" });
-    expect(saidError(new DirectApiError("openai", 502, ""), en)).toEqual({ said: en("refusal.noWords"), detail: "502" });
+    expect(saidError(new DirectApiError("openai", 502, ""), en)).toEqual({ said: "There is no clear answer from the provider.", detail: "502" });
+  });
+  it("a request without a whole answer is neither sent nor unsent: it says that this is not certain", async () => {
+    const cut = (words: string) => directChat("openai", randomUUID(), "m", "q", { fetchImpl: async () => { throw new TypeError(words); } }).then(() => { throw Error("answered"); }, e => e);
+    const ends = [new TypeError("Failed to fetch"), new TypeError("Load failed"), new TypeError("Load failed (api.example.invalid)"), new TypeError("NetworkError when attempting to fetch resource."), "API request failed",
+      new Error("API request timed out"), new Error("API stream failed"), new DOMException("signal timed out", "TimeoutError"), await cut("Load failed")];
+    for (const e of ends) expect(saidError(e, en), String(e)).toEqual({ said: en("refusal.noAnswer") });
+    expect(en("refusal.noAnswer")).toMatch(/not certain whether the request arrived/);
+    // The words this app's host uses, and no others.
+    const host = readFileSync(new URL("../../src-tauri/src/api_proxy.rs", import.meta.url), "utf8");
+    for (const words of ["API request failed", "API request timed out", "API stream failed", "API stream timed out", "API response failed", "API response too large"]) {
+      expect(host).toContain(`"${words}"`);
+      expect(isNoAnswer(new Error(words)), words).toBe(true);
+    }
+    for (const e of [new Error("Couldn't: Failed to fetch"), new ApiError(503, "Failed to fetch"), new DirectApiError("openai", 500, "fetch failed"), undefined, null]) expect(isNoAnswer(e), String(e)).toBe(false);
+  });
+  it("a sign-in that could not be saved here is not called the server's silence", () => {
+    expect(saidError(new AuthenticationPersistenceError(503, "Unable to persist refreshed session"), en)).toEqual({ said: en("refusal.sessionNotSaved") });
+  });
+  it("names the place where the key is kept: the workspace on the web, not this app", () => {
+    for (const key of ["refusal.key", "refusal.memberKey"]) expect(en(key)).toContain("in the settings of your workspace on the web");
   });
   it("says nothing of a body without a known reason", () => {
     for (const body of [null, "x", {}, { errorReason: { code: "NEW_ONE" } }]) expect(saidReason(body, "raw", en)).toBeNull();
@@ -144,6 +165,10 @@ describe("the results of a compare", () => {
     expect(view({ status: "FAILED", error: "All 2 failed", errorReason: { code: "COMPARE_ALL_FAILED", params: { count: 2 } } })).toEqual({ said: en("refusal.general"), detail: "All 2 failed" });
     expect(view({ status: "FAILED", error: "x", errorReason: null, findings: { multiModel: { synthesisStatus: "invalid_structured", synthesizerErrorReason: { code: "SPEND_HALTED" } } } })).toEqual({ said: en("refusal.halted") });
     expect(view({ status: "FAILED" })).toEqual({ said: en("chat.empty") });
+    // A synthesis that could not be read, without a text: ours is not shown as the server's.
+    expect(view({ status: "FAILED", findings: { multiModel: { synthesisStatus: "invalid_structured" } } })).toEqual({ said: en("chat.empty") });
+    const label = (status: string) => compareStatus(toCompareView({ status }), en);
+    expect(["FAILED", "CANCELLED", "TIMED_OUT"].map(label)).toEqual(["No final answer", "Cancelled", "No final answer"]);
     // Cancelled here: our own words, whatever the server had written.
     expect(view({ status: "CANCELLED", error: "Cancelled.", errorReason: { code: "SPEND_HALTED" } })).toEqual({ said: "Cancelled." });
   });

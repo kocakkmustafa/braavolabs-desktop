@@ -851,6 +851,8 @@ fn pat_owner(state: &api_proxy::ApiState, dir: &Path, backend: &dyn SecretBacken
 #[serde(rename_all = "camelCase")]
 struct PublishInfo {
     branch: Option<String>,
+    /// The commit that branch stands on.
+    commit: Option<String>,
     /// "owner/repo" of origin (credentials in the URL are dropped by the parser), None when not a github.com remote.
     repo: Option<String>,
     base: String,
@@ -860,8 +862,10 @@ struct PublishInfo {
 #[tauri::command(async)] // it waits for another program: never on the main thread, which the window and an app trial need
 fn git_publish_info(cwd: String) -> Result<PublishInfo, String> {
     check_git_cwd(&cwd)?;
+    let branch = publish::current_branch(&cwd);
     Ok(PublishInfo {
-        branch: publish::current_branch(&cwd),
+        commit: branch.as_deref().and_then(|b| publish::branch_commit(&cwd, b)),
+        branch,
         repo: publish::origin_remote(&cwd).map(|(o, r, _)| format!("{o}/{r}")),
         base: publish::default_base(&cwd),
     })
@@ -943,7 +947,9 @@ fn publish_state(cwd: &str) -> Result<(String, Vec<String>, publish::Review), pu
     let changes = changed_files_in(&root).map_err(|_| PubErr::Unknown)?;
     if changes.len() >= GIT_MAX_ENTRIES { return Err(PubErr::TooMany); }
     // Every new file is listed by itself. Only a separate git repository that git does not know yet stands there as a folder.
-    let (left_out, files): (Vec<String>, Vec<String>) = changes.into_iter().map(|c| c.path).partition(|p| p.ends_with('/'));
+    let (mut left_out, files): (Vec<String>, Vec<String>) = changes.into_iter().map(|c| c.path).partition(|p| p.ends_with('/'));
+    // One that git knows already and that has moved is not in that list at all.
+    left_out.extend(publish::moved_links(&root)?.into_iter().filter(|p| !files.contains(p)));
     if files.is_empty() && !left_out.is_empty() { return Err(PubErr::NestedOnly); }
     let files = publish::canonical_files(files);
     publish::validate_publish_files(&files)?; // empty / traversal / secret-looking, before a file is read
@@ -1073,17 +1079,23 @@ fn publish_commit_blocking(app: AppHandle, token: String, cwd: String, branch: S
 }
 
 #[tauri::command]
-async fn git_publish_push(app: AppHandle, token: String, cwd: String, branch: String, commit: String, ts: Option<u64>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || publish_push_blocking(app, token, cwd, branch, commit, ts.unwrap_or(0)))
+async fn git_publish_push(app: AppHandle, token: String, cwd: String, branch: String, repo: String, commit: String, ts: Option<u64>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || publish_push_blocking(app, token, cwd, branch, repo, commit, ts.unwrap_or(0)))
         .await
-        .map_err(|_| publish::PubErr::Unknown.msg())?
+        .map_err(|_| publish::PubErr::PushUnsure.msg())? // it ended in the middle
 }
 
-fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: String, commit: String, ts: u64) -> Result<(), String> {
+/// The repository that `origin` names now, and whether over https. `approved` is what the page says the yes was for: it only
+/// chooses the words, the token is bound to what stands here.
+fn publish_target(cwd: &str, approved: &str) -> Result<(String, String, bool), publish::PubErr> {
+    publish::origin_remote(cwd).filter(|(owner, repo, _)| format!("{owner}/{repo}") == approved).ok_or(publish::PubErr::OriginChanged)
+}
+
+fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: String, repo: String, commit: String, ts: u64) -> Result<(), String> {
     use publish::PubErr;
     check_git_cwd(&cwd).map_err(|_| PubErr::Unknown.msg())?;
     if !publish::is_valid_branch(&branch) { return Err(PubErr::InvalidBranch.msg()); }
-    let (owner, repo, https) = publish::origin_remote(&cwd).ok_or_else(|| PubErr::NotGithub.msg())?;
+    let (owner, repo, https) = publish_target(&cwd, &repo).map_err(|e| e.msg())?;
     let slug = format!("{owner}/{repo}");
     // The push goes to an explicit URL built from the approved owner/repo, never to the `origin` name.
     let url = publish::push_url(&owner, &repo, https);
@@ -1098,20 +1110,14 @@ fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: Str
     let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), repo: Some(slug.clone()), commit: Some(commit.clone()), digest: Some(list.digest.clone()), ..Default::default() };
     spend_publish_token(&app, &token, "git.push", &detail, ts, &format!("git push {branch} to {slug}: {} commits", list.commits.len()), PubErr::OutgoingChanged)?;
     // Config re-check, push (fresh empty 0700 hooks dir, deleted after) and a post-push config re-check: ONE call.
-    let tmp_root = config_dir(&app)?.join("tmp");
-    let out = publish::guarded_push(&cwd, &url, &list, &branch, &tmp_root).map_err(|e| {
-        audit_publish(&app, "git.push", "error", e.code(), ts);
-        e.msg()
-    })?;
+    let tmp_root = config_dir(&app).map_err(|_| PubErr::Unknown.msg())?.join("tmp");
+    let sent = publish::guarded_push(&cwd, &url, &list, &branch, &tmp_root);
     publish::sweep_stale(&tmp_root, std::time::Duration::from_secs(120));
-    if out.ok {
-        audit_publish(&app, "git.push", "success", &format!("pushed {branch} to {slug}"), ts);
-        Ok(())
-    } else {
-        let e = publish::classify_push_failure(&out.stderr);
-        audit_publish(&app, "git.push", "error", e.code(), ts);
-        Err(e.msg())
+    match sent {
+        Ok(()) => audit_publish(&app, "git.push", "success", &format!("pushed {branch} to {slug}"), ts),
+        Err(e) => audit_publish(&app, "git.push", "error", e.code(), ts),
     }
+    sent.map_err(|e| e.msg())
 }
 
 #[derive(Serialize)]
@@ -1120,21 +1126,21 @@ struct PrResult { number: u64, url: String }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn github_open_pr(app: AppHandle, token: String, cwd: String, branch: String, base: String, title: String, body: String, draft: bool, ts: Option<u64>) -> Result<PrResult, String> {
-    tauri::async_runtime::spawn_blocking(move || open_pr_blocking(app, token, cwd, branch, base, title, body, draft, ts.unwrap_or(0)))
+async fn github_open_pr(app: AppHandle, token: String, cwd: String, branch: String, base: String, repo: String, title: String, body: String, draft: bool, ts: Option<u64>) -> Result<PrResult, String> {
+    tauri::async_runtime::spawn_blocking(move || open_pr_blocking(app, token, cwd, branch, base, repo, title, body, draft, ts.unwrap_or(0)))
         .await
-        .map_err(|_| publish::PubErr::Unknown.msg())?
+        .map_err(|_| publish::PubErr::PrUnsure.msg())? // it ended in the middle
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_pr_blocking(app: AppHandle, token: String, cwd: String, branch: String, base: String, title: String, body: String, draft: bool, ts: u64) -> Result<PrResult, String> {
+fn open_pr_blocking(app: AppHandle, token: String, cwd: String, branch: String, base: String, repo: String, title: String, body: String, draft: bool, ts: u64) -> Result<PrResult, String> {
     use publish::PubErr;
     check_git_cwd(&cwd).map_err(|_| PubErr::Unknown.msg())?;
     if !publish::is_valid_branch(&branch) || !publish::is_valid_branch(&base) { return Err(PubErr::InvalidBranch.msg()); }
     if !publish::valid_title(&title) || !publish::valid_body(&body) { return Err(PubErr::InvalidText.msg()); }
-    let (owner, repo, _) = publish::origin_remote(&cwd).ok_or_else(|| PubErr::NotGithub.msg())?;
+    let (owner, repo, _) = publish_target(&cwd, &repo).map_err(|e| e.msg())?;
     let slug = format!("{owner}/{repo}");
-    let dir = config_dir(&app)?;
+    let dir = config_dir(&app).map_err(|_| PubErr::Unknown.msg())?;
     let be = make_backend(&dir);
     // Read before the token is spent. Another sign-in ends every open approval, so this key and that yes are one account's.
     let account = pat_owner(&app.state(), &dir, be.as_ref()).map_err(|e| e.msg())?.ok_or_else(|| PubErr::NotSignedIn.msg())?;
@@ -5323,6 +5329,49 @@ mod governance_tests {
         fs::remove_file(dir.path().join("b.ts")).unwrap();
         assert!(publish::run_git(cwd, &["checkout", "-q", "--", "."]).unwrap().ok);
         assert_eq!(publish_state(cwd).err(), Some(publish::PubErr::NestedOnly));
+    }
+
+    #[test]
+    fn a_known_separate_repository_that_moved_is_named_and_nothing_runs_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        edited_repo(dir.path());
+        let (cwd, inner) = (dir.path().to_str().unwrap(), dir.path().join("sub"));
+        let git = |at: &Path, args: &[&str]| { let o = publish::run_git(at.to_str().unwrap(), args).unwrap(); assert!(o.ok, "{args:?} {}", o.stderr); };
+        fs::create_dir(&inner).unwrap();
+        edited_repo(&inner);
+        let marker = dir.path().join("ran");
+        fs::write(inner.join(".gitattributes"), "* filter=x\n").unwrap();
+        git(&inner, &["add", "."]);
+        git(&inner, &["commit", "-q", "-m", "one"]);
+        git(dir.path(), &["add", "sub"]);
+        git(dir.path(), &["commit", "-q", "-m", "with a submodule", "--", "sub"]);
+        git(&inner, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&inner, &["config", "filter.x.clean", &format!("touch '{}'; cat", marker.display())]);
+        fs::write(inner.join("a.ts"), "another\n").unwrap();
+        let (_, files, seen) = publish_state(cwd).unwrap();
+        assert_eq!(seen.left_out, ["sub"]);
+        assert_eq!(files, ["a.ts", "b.ts"], "it stays out");
+        assert!(seen.dialog_lines().contains(&"Left out, a separate repository: sub".to_string()));
+        assert!(!marker.exists(), "a program of the other repository ran");
+        // Once staged it goes along, as the link that it is.
+        git(dir.path(), &["add", "sub"]);
+        let seen = publish_state(cwd).unwrap().2;
+        assert!(seen.left_out.is_empty() && seen.files.iter().any(|f| f.path == "sub" && f.link));
+    }
+
+    #[test]
+    fn another_origin_than_the_approved_one_has_its_own_word() {
+        let dir = tempfile::tempdir().unwrap();
+        edited_repo(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        let changed = Err(publish::PubErr::OriginChanged);
+        assert_eq!(publish_target(cwd, "o/r"), changed, "taken away");
+        assert!(publish::run_git(cwd, &["remote", "add", "origin", "https://github.com/o/r.git"]).unwrap().ok);
+        assert_eq!(publish_target(cwd, "o/r"), Ok(("o".into(), "r".into(), true)));
+        for url in ["https://github.com/o/other.git", "https://example.invalid/o/r.git"] {
+            assert!(publish::run_git(cwd, &["remote", "set-url", "origin", url]).unwrap().ok);
+            assert_eq!(publish_target(cwd, "o/r"), changed, "{url}");
+        }
     }
 
     #[test]
