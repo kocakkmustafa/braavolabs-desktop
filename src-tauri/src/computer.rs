@@ -758,6 +758,48 @@ pub fn authorize_point(
     Ok((sx, sy))
 }
 
+/// Bring an app to the front and wait until it is there, at most 1.5 s. macOS lets only the app in front hand
+/// the front on: while another one is there, `app` answers no at once and nothing ever comes. Then this app
+/// comes forward first and hands it on. `may` is asked last before each of the two.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn forward_through(
+    may: impl Fn() -> Result<(), String>,
+    there: impl Fn() -> bool,
+    app: impl Fn() -> bool,
+    own: impl Fn() -> bool,
+    own_there: impl Fn() -> bool,
+    rest: impl Fn(std::time::Duration),
+) -> Result<bool, String> {
+    let ms = std::time::Duration::from_millis;
+    if there() {
+        return Ok(true);
+    }
+    may()?;
+    if !app() {
+        may()?;
+        if !own() {
+            return Ok(false);
+        }
+        for _ in 0..10 {
+            if own_there() { break; }
+            rest(ms(50));
+        }
+        may()?;
+        if !app() {
+            return Ok(false);
+        }
+    }
+    for _ in 0..15 {
+        rest(ms(100));
+        if there() {
+            // Let the window settle before the event lands.
+            rest(ms(150));
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Where the Notification Center of macOS keeps its window. While a notification shows, that window is on
 /// the screen in full size, also over all the places where nothing is drawn.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -781,7 +823,7 @@ pub fn authorize_beside_notices(
     let all = authorize_point(frame, captured, windows, screens, x, y);
     // The list is not trusted alone: macOS must give the click to this window too.
     if let Ok(point) = &all {
-        return if hit(point.0, point.1) == Some(frame.id) { all } else { Err(crate::computer_review::COVERED.into()) };
+        return if hit(point.0, point.1) == Some(frame.id) { all } else { Err(crate::computer_review::COVERED_HIT.into()) };
     }
     if all.as_ref().err().map(String::as_str) != Some(crate::computer_review::COVERED) {
         return all;
@@ -1131,23 +1173,13 @@ pub mod host {
 
     /// The same for one process: never opens or starts anything.
     pub fn bring_forward_pid(pid: i32, may: impl Fn() -> Result<(), String>) -> Result<bool, String> {
-        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
-        let front = || NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
-        if front() {
-            return Ok(true);
-        }
+        use objc2_app_kit::{NSApplicationActivationOptions as Options, NSRunningApplication, NSWorkspace};
+        let front = |pid: i32| NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|a| a.processIdentifier() == pid);
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return Ok(false) };
-        may()?;
-        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(100));
-            if front() {
-                std::thread::sleep(Duration::from_millis(150));
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        #[allow(deprecated)] // the only way for an app to come forward by itself; without it macOS refuses
+        let own = || NSRunningApplication::currentApplication().activateWithOptions(Options::ActivateIgnoringOtherApps);
+        let me = std::process::id() as i32;
+        super::forward_through(&may, || front(pid), || app.activateWithOptions(Options::ActivateAllWindows), own, || front(me), std::thread::sleep)
     }
 
     fn ax_string(el: CFTypeRef, name: &str) -> Option<String> {
@@ -1918,6 +1950,34 @@ mod tests {
         assert!(check_not_covered(&list2, 2, 5000.0, 5000.0).is_err());
     }
 
+    #[test]
+    fn an_app_comes_to_the_front_also_while_another_one_is_there() {
+        use std::cell::{Cell, RefCell};
+        // macOS in small: only the app in front may hand the front on; anybody may come forward itself.
+        let run = |first: &'static str, stop_after: usize, own_may: bool| {
+            let (front, log, asked) = (Cell::new(first), RefCell::new(vec![]), Cell::new(0));
+            let may = || { asked.set(asked.get() + 1); log.borrow_mut().push("may"); if asked.get() > stop_after { Err("stopped".to_string()) } else { Ok(()) } };
+            let app = || { log.borrow_mut().push("app"); let ok = front.get() == "me"; if ok { front.set("app"); } ok };
+            let own = || { log.borrow_mut().push("own"); if own_may { front.set("me"); } own_may };
+            let end = forward_through(may, || front.get() == "app", app, own, || front.get() == "me", |_| ());
+            (end, log.take(), front.get())
+        };
+        assert_eq!(run("app", 9, true), (Ok(true), vec![], "app"), "it is there already");
+        assert_eq!(run("me", 9, true), (Ok(true), vec!["may", "app"], "app"));
+        assert_eq!(run("other", 9, true), (Ok(true), vec!["may", "app", "may", "own", "may", "app"], "app"), "somebody works in another app");
+        assert_eq!(run("other", 9, false), (Ok(false), vec!["may", "app", "may", "own"], "other"), "macOS does not let this app forward");
+        // A Stop is heard before each of the steps.
+        for (after, last) in [(0, "may"), (1, "may"), (2, "may")] {
+            let (end, log, front) = run("other", after, true);
+            assert_eq!((end, *log.last().unwrap(), log.iter().filter(|l| **l == "may").count()), (Err("stopped".into()), last, after + 1));
+            assert_ne!(front, "app");
+        }
+        // It never gets there: no input, after 1.5 s.
+        let slept = Cell::new(0);
+        assert_eq!(forward_through(|| Ok(()), || false, || true, || true, || true, |t| slept.set(slept.get() + t.as_millis())), Ok(false));
+        assert_eq!(slept.get(), 1500);
+    }
+
     /// While a notification shows, macOS lays a window as large as the screen over everything.
     #[test]
     fn the_empty_part_of_the_notification_center_covers_nothing() {
@@ -1938,7 +1998,12 @@ mod tests {
         assert_eq!(ask(&[real, notice, frame.clone()], Some(2)), covered(), "a real cover above it");
         // Nothing covers it by the list: macOS is asked all the same.
         assert_eq!(ask(std::slice::from_ref(&frame), Some(2)), Ok((110.0, 60.0)));
-        for hit in [Some(47), None] { assert_eq!(ask(std::slice::from_ref(&frame), hit), covered(), "{hit:?}"); }
+        for hit in [Some(47), None] { assert_eq!(ask(std::slice::from_ref(&frame), hit), Err(crate::computer_review::COVERED_HIT.to_string()), "{hit:?}: the log tells it from a window of the list"); }
+        // The search field of macOS lies on the same layer, belongs to another program and is a real cover, although
+        // the app under it stays the one in front.
+        let search = at(40, 640, NOTICE_LAYER, 90.0, 40.0, 844.0, 577.0);
+        for hit in [Some(2), Some(40)] { assert_eq!(ask(&[search.clone(), frame.clone()], hit), covered(), "{hit:?}"); }
+        assert_eq!(ask(&[notice.clone(), search, frame.clone()], Some(2)), covered(), "beside a notification");
         assert!(authorize_beside_notices(&frame, Some(3), &list, &screens, 10.0, 10.0, |_| true, |_, _| Some(2)).unwrap_err().contains("take a new screenshot"));
     }
 

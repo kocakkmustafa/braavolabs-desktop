@@ -38,7 +38,7 @@ impl Place {
 }
 
 /// A main thread that answers at once.
-fn answering() -> Pulse {
+pub(crate) fn answering() -> Pulse {
     let answered = Arc::new(AtomicBool::new(true));
     let own = answered.clone();
     Pulse::new(move || own.store(true, SeqCst), answered)

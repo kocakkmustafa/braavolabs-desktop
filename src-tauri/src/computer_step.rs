@@ -231,10 +231,12 @@ mod tests {
         assert!(native.split_once("let current = || -> Result<(), String> {").unwrap().1.trim_start().starts_with("step.may(|_| Ok(()))?;"));
         assert!(native.contains("host::bring_forward_pid(open, may)") && native.contains("host::bring_forward(&target, may)"));
         let host = include_str!("computer.rs").replace("\r\n", "\n");
-        for (name, act) in [("pub fn bring_forward(", "if !ran("), ("pub fn bring_forward_pid(", "app.activateWithOptions(")] {
+        for (name, act) in [("pub fn bring_forward(", "if !ran(")] {
             let body = host.split_once(name).unwrap().1.split_once("\n    }\n").unwrap().0;
             assert!(body.split_once(act).unwrap().0.trim_end().ends_with("may()?;"), "{name}");
         }
+        // One process: the way there asks before each of its steps, see its own test.
+        assert!(host.split_once("pub fn bring_forward_pid(").unwrap().1.split_once("\n    }\n").unwrap().0.contains("super::forward_through(&may, || front(pid),"));
         for input in ["deliver.click(", "deliver.type_text(", "deliver.key(", "deliver.scroll("] {
             assert_eq!(native.matches(input).count(), 1, "{input}");
             assert!(native.split_once(input).unwrap().1.split_once(")?;\n                    Ok(ComputerOut").unwrap().0.ends_with(", go"), "{input}");

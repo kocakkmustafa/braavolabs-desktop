@@ -403,21 +403,26 @@ fn the_zoom_button_nobody_can_look_into_is_black_and_never_large() {
 }
 
 #[test]
-fn only_the_zoom_button_that_the_window_names_may_keep_its_parts_to_itself() {
+fn only_the_zoom_button_that_the_window_names_is_not_asked_for_its_parts() {
     for kind in ["AXZoomButton", "AXFullScreenButton"] {
-        assert!(may_stay_shut(-25200, true, true, "AXButton", kind));
-        // Another error, another element, one deeper down.
-        for (code, named, direct) in [(-25204, true, true), (-25202, true, true), (0, true, true), (-25200, false, true), (-25200, true, false)] {
-            assert!(!may_stay_shut(code, named, direct, "AXButton", kind), "{code} {named} {direct}");
+        assert!(may_stay_shut(true, true, "AXButton", kind));
+        assert!(!may_stay_shut(false, true, "AXButton", kind), "the window does not name it");
+        assert!(!may_stay_shut(true, false, "AXButton", kind), "it lies deeper down");
+        for role in ["AXGroup", "AXTextField", "AXSecureTextField", "AXWindow", ""] {
+            assert!(!may_stay_shut(true, true, role, kind), "{role} is no button");
         }
     }
-    // Whatever the window names: a field, a group or another button is not one.
-    for (role, subrole) in [("AXGroup", "AXZoomButton"), ("AXTextField", "AXZoomButton"), ("AXTextField", "AXSecureTextField"), ("AXButton", "AXCloseButton"), ("AXButton", "")] {
-        assert!(!may_stay_shut(-25200, true, true, role, subrole), "{role} {subrole}");
+    for subrole in ["AXCloseButton", "AXMinimizeButton", "AXToolbarButton", "AXSecureTextField", "AXUnknown", ""] {
+        assert!(!may_stay_shut(true, true, "AXButton", subrole), "{subrole} is another button");
     }
-    let host = include_str!("host.rs");
-    assert_eq!(host.matches("may_stay_shut(u.code, zoom.as_ref() == Some(&el), !nodes.is_empty() && parent == 0, &role, &subrole)").count(), 1);
-    assert_eq!(host.matches(", true)").count(), 1, "one way to a shut element");
+    // Nothing else is left out, it is decided before the parts are asked for, and no error decides it.
+    let host = include_str!("host.rs").replace("\r\n", "\n");
+    let read = host.split_once("\nfn read(").unwrap().1.split_once("\n}\n").unwrap().0;
+    assert_eq!(read.matches("let shut = may_stay_shut(zoom.as_ref() == Some(&el), depth == 1, &role, &subrole);\n        let inside = if shut { vec![] } else { elements(&el, \"AXChildren\", pid).map_err(at)? };").count(), 1);
+    assert_eq!((host.matches("shut = ").count(), host.matches("shut: ").count(), host.matches("Err(u) if").count(), host.matches("\"AXChildren\", pid").count()), (1, 0, 0, 1));
+    assert!(read.contains("value(&ours[0], \"AXZoomButton\")"), "the window that is captured names it");
+    // What it says itself and where it is are read like everything else.
+    assert!(read.contains("..node(&el, role.clone(), subrole).map_err(at)?"));
 }
 
 #[test]
@@ -443,3 +448,5 @@ fn every_reason_has_its_own_word_and_the_server_hears_one() {
 
 #[cfg(target_os = "macos")]
 mod live;
+#[cfg(target_os = "macos")]
+mod runner;
