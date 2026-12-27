@@ -8,10 +8,10 @@
  */
 import type { Governance } from "./governance";
 import type { ChangeView } from "./changes";
-import { ltr } from "./bidi";
+import { isolated, ltr } from "./bidi";
 import {
-  draftProblems, errorCode, keyStatus, publishSummary, readReview, removeKey, reviewCounts, runPublish, suggestBranch,
-  type PublishDraft, type PublishErrorCode, type PublishFailure, type PublishInfo, type PublishReview, type PublishStep,
+  draftProblems, errorCode, keyStatus, publishSummary, readOutgoing, readReview, removeKey, reviewCounts, runPublish, suggestBranch,
+  type PublishDraft, type PublishErrorCode, type PublishFailure, type Outgoing, type OutgoingCommit, type PublishInfo, type PublishReview, type PublishStep,
 } from "./publish";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
@@ -29,7 +29,7 @@ export interface PublishUiDeps {
   contain: (card: HTMLElement, dismiss: () => void) => () => void;
   copy?: (text: string) => Promise<void>;
 }
-export interface PublishUi { button: HTMLButtonElement; note: HTMLElement; panel: HTMLElement; key: HTMLElement; sync(): void }
+export interface PublishUi { button: HTMLButtonElement; note: HTMLElement; panel: HTMLElement; again: HTMLElement; key: HTMLElement; sync(): void }
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag);
@@ -74,6 +74,14 @@ function errorKey(code: PublishErrorCode): string {
     case "denied": return "publish.err.denied";
     case "notSignedIn": return "publish.err.notSignedIn";
     case "cancelled": return "publish.err.cancelled";
+    case "outgoingChanged": return "publish.err.outgoingChanged";
+    case "remoteMoved": return "publish.err.remoteMoved";
+    case "tooManyCommits": return "publish.err.tooManyCommits";
+    case "secretOutgoing": return "publish.err.secretOutgoing";
+    case "nestedOnly": return "publish.err.nestedOnly";
+    case "approvalExpired": return "publish.err.approvalExpired";
+    case "keychainUnreadable": return "publish.err.keychainUnreadable";
+    case "gitTooOld": return "publish.err.gitTooOld";
     case "keychainUnavailable": return "publish.err.keychain";
     case "secretFile": return "publish.secretTitle";
     case "invalidBranch": case "invalidText": return "publish.err.invalid";
@@ -83,6 +91,16 @@ function errorKey(code: PublishErrorCode): string {
 }
 /** The access key only plays a part in the PR step (the push signs in with the user's own Git identity), so key actions are offered there only. */
 const KEY_CODES: ReadonlySet<PublishErrorCode> = new Set(["unauthorized", "noWriteAccess", "noPat", "notFound"]);
+/** Another branch name does not help with these. */
+const NOT_THE_NAME: ReadonlySet<PublishErrorCode> = new Set(["cancelled", "identity", "denied", "approvalExpired", "tooManyCommits", "secretOutgoing", "nestedOnly", "gitTooOld"]);
+
+/** The first five names and how many more there are. */
+const names = (all: readonly string[]) => all.slice(0, 5).map(isolated).join(", ") + (all.length > 5 ? ` +${all.length - 5}` : "");
+/** A character nobody sees is shown as one that stands there, as in the native dialog. */
+const visible = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Co}\u115f\u1160\u2800\u3164\uffa0]/gu, "\ufffd");
+
+/** A publish whose commit is made and whose push or PR has not gone through. */
+interface Unfinished { info: PublishInfo; draft: PublishDraft; sha: string; step: PublishStep }
 
 export function createPublishUi(deps: PublishUiDeps): PublishUi {
   const { t } = deps;
@@ -97,18 +115,24 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   const keySaid = make("span", "pb-copied"); keySaid.setAttribute("role", "status");
   key.append(keyRemove, keySaid);
 
+  // What a closed error card leaves behind, by folder. In memory only: after a restart of the app it is not offered.
+  const unfinished = new Map<string, Unfinished>();
+  const again = make("div", "pb-again");
+  again.hidden = true;
+
   let draft: PublishDraft = { branch: "", title: "", body: "", draft: false };
   let info: PublishInfo = { branch: null, repo: null, base: "main" };
   let review: PublishReview | undefined;
   let sha: string | undefined;
+  let seen: string[] | undefined;
   let keyAsk = 0;
   let opening = false;
   let folder = "";
   let branchTouched = false;
   let running = false;
 
-  const show = (...nodes: Node[]) => { panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); };
-  const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); };
+  const show = (...nodes: Node[]) => { panel.replaceChildren(...nodes); panel.hidden = false; deps.setListHidden(true); syncAgain(); };
+  const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); };
 
   function sync() {
     const n = deps.views().length;
@@ -116,14 +140,36 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     note.hidden = n !== 0;
     button.hidden = n === 0 && false;
     keyRemove.disabled = running;
+    syncAgain();
     void syncKey();
+  }
+
+  /** One line for a publish that stopped after its commit, also when no change is left. */
+  function syncAgain() {
+    const cwd = deps.cwd(), open = panel.hidden && !running ? unfinished.get(cwd) : undefined;
+    again.hidden = !open;
+    if (!open) return again.replaceChildren();
+    again.replaceChildren(
+      make("span", "pb-line", t("publish.unfinished", { title: isolated(visible(open.draft.title.trim())) })),
+      btn("set-btn", t("publish.dismiss"), () => { unfinished.delete(cwd); syncAgain(); }),
+      btn("set-btn primary", t("publish.sendAgain"), () => {
+        if (running || opening) return;
+        ({ info, draft, sha } = open);
+        folder = cwd; review = undefined; seen = undefined;
+        void sendAgain(open.step);
+      }),
+    );
   }
 
   /** Offers "remove" only when the host says that this account has a key here. A late answer never overwrites a newer one. */
   async function syncKey() {
     const mine = ++keyAsk;
     const st = await keyStatus(deps.invoke);
-    if (mine === keyAsk) keyRemove.hidden = st?.connected !== true;
+    if (mine !== keyAsk) return;
+    keyRemove.hidden = st?.connected !== true;
+    const refused = t("publish.err.keychainUnreadable");
+    if (st?.unreadable) keySaid.textContent = refused;
+    else if (keySaid.textContent === refused) keySaid.textContent = "";
   }
 
   function header(title: string, back: boolean): HTMLElement {
@@ -147,20 +193,21 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const sum = publishSummary(views);
     if (!info?.repo) return showError("notGithub", "commit", false);
     if (sum.secrets.length) return showSecrets(sum.secrets);
-    const names = views.slice(0, 3).map(v => v.file).join(", ");
-    draft = { branch: suggestBranch(names), title: names, body: "", draft: false };
+    const first = views.slice(0, 3).map(v => v.file).join(", ");
+    draft = { branch: suggestBranch(first), title: first, body: "", draft: false };
     branchTouched = false;
     sha = undefined;
+    seen = undefined;
     folder = cwd;
     // From here on everything shown and approved is this one state, read by the host.
     try { review = await readReview(deps.invoke, cwd); } catch (e) { review = undefined; return showError(errorCode(e), "commit", false); }
     showPrepare(review);
   }
 
-  function showSecrets(names: string[]) {
+  function showSecrets(secret: string[]) {
     const card = make("div", "pb-card pb-warn");
     card.setAttribute("role", "alert");
-    card.append(status("err", t("publish.secretTitle")), make("p", "pb-text", t("publish.secretText", { names: names.slice(0, 5).join(", ") + (names.length > 5 ? ` +${names.length - 5}` : "") })));
+    card.append(status("err", t("publish.secretTitle")), make("p", "pb-text", t("publish.secretText", { names: names(secret) })));
     show(header(t("publish.title"), true), card, make("div", "pb-actions", undefined));
     panel.lastElementChild?.append(btn("set-btn", t("publish.cancel"), close));
   }
@@ -236,26 +283,74 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     return end;
   }
 
-  function confirmDialog() {
+  /** Every commit by title and number of files, newest first. Short of a screen it scrolls; it can be reached with the keyboard. */
+  function commitList(commits: readonly Omit<OutgoingCommit, "id">[], label: string): HTMLElement {
+    const list = make("ul", "pb-commits");
+    list.tabIndex = 0;
+    list.setAttribute("aria-label", label);
+    for (const c of commits) {
+      const item = make("li"), title = make("span", "pb-commit", visible(c.title));
+      title.dir = "auto";
+      item.append(title, make("span", "pb-sub", t("publish.filesChanged", { n: c.files })));
+      list.append(item);
+    }
+    return list;
+  }
+
+  /** Takes up a commit that is made already: shows what would go out now, then asks anew. */
+  async function sendAgain(step: PublishStep) {
+    if (opening || running) return;
+    opening = true;
+    try {
+      const list = step === "push" ? await readOutgoing(deps.invoke, folder, sha ?? "") : undefined;
+      confirmDialog(step, list);
+    } catch (e) { showError(errorCode(e), step, true); } finally { opening = false; }
+  }
+
+  /** The preview. `from` commit: everything; later: only what is left, for a push with the `list` the host has just read. */
+  function confirmDialog(from: PublishStep = "commit", list?: Outgoing) {
     const card = make("div", "approve-card pb-modal");
     const title = make("h3", "approve-title", t("publish.confirmTitle"));
     const chip = status("ask", t("publish.pending"));
-    const intro = make("div", "approve-body", t("publish.confirmIntro"));
+    const intro = make("div", "approve-body", from === "pr" ? t("publish.stepPr") : t("publish.confirmIntro"));
     const kv = make("div", "approve-detail");
     const row = (k: string, v: string, mono = false) => { const r = make("div", "approve-kv"); r.append(make("span", "approve-k", k), mono ? ltr(make("span", "approve-v mono", v)) : make("span", "approve-v", v)); kv.append(r); };
     row(t("publish.repo"), info.repo ?? "", true);
     row(t("publish.branchRow"), `${draft.branch.trim()} → ${info.base}`, true);
     row(t("publish.prTitle"), draft.title.trim());
-    const sum = reviewCounts(review!);
-    row(t("publish.filesRow"), `${t("publish.filesChanged", { n: sum.files })} · +${sum.added} −${sum.removed}`);
+    const more: HTMLElement[] = [];
+    const line = (text: string) => more.push(make("div", "pb-line", text));
+    if (from === "commit" && review) {
+      const sum = reviewCounts(review), { older, leftOut } = review;
+      row(t("publish.filesRow"), `${t("publish.filesChanged", { n: sum.files })} · +${sum.added} −${sum.removed}`);
+      const links = review.files.filter(f => f.link).map(f => f.path);
+      if (links.length) line(t("publish.linked", { names: names(links) }));
+      if (leftOut.length) line(t("publish.leftOut", { names: names(leftOut) }));
+      outgoing([{ title: draft.title.trim(), files: sum.files }, ...older.commits], older.known, older.commits.length);
+    } else if (list) {
+      outgoing(list.commits, list.known, list.commits.filter(c => c.id !== sha).length, list.files);
+    }
+    function outgoing(commits: readonly Omit<OutgoingCommit, "id">[], known: boolean, older: number, files?: number) {
+      const all = t("publish.outgoing", { n: commits.length });
+      line(all);
+      if (files !== undefined) line(t("publish.outgoingFiles", { n: files }));
+      // Not known is said in words, never as "none".
+      if (!known) line(t("publish.remoteUnknown"));
+      else if (older) line(t("publish.older", { n: older }));
+      if (commits.length) more.push(commitList(commits, all));
+    }
     const warn = make("div", "pb-info");
     warn.append(make("span", "pb-glyph", "▲"), make("span", undefined, t("publish.warn")));
     const btns = make("div", "approve-btns");
     let end = () => {};
     const cancel = btn("approve-reject", t("publish.cancel"), () => end());
-    const ok = btn("approve-approve", t("publish.confirm"), () => { end(); void start("commit"); });
+    const ok = btn("approve-approve", from === "commit" ? t("publish.confirm") : t("publish.sendAgain"), () => {
+      end();
+      if (from !== "commit") seen = list?.commits.map(c => c.id);
+      void start(from);
+    });
     btns.append(cancel, ok);
-    card.append(title, chip, intro, kv, warn, btns);
+    card.append(title, chip, intro, kv, ...more, warn, btns);
     end = overlay(card, () => {});
     ok.focus();
   }
@@ -283,7 +378,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
         then();
       } catch (e) {
         const c = errorCode(e);
-        err.textContent = c === "keychainUnavailable" ? t("publish.err.keychain") : c === "notSignedIn" ? t("publish.err.notSignedIn") : t("publish.keyBad");
+        err.textContent = c === "keychainUnavailable" || c === "keychainUnreadable" || c === "notSignedIn" ? t(errorKey(c)) : t("publish.keyBad");
       }
     });
     const btns = make("div", "approve-btns");
@@ -301,7 +396,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const yes = btn("approve-approve", t("publish.keyRemove"), async () => {
       yes.disabled = true;
       let said: string;
-      try { await removeKey(deps.invoke); said = t("publish.keyRemoved"); } catch { said = t("publish.keyRemoveFailed"); }
+      try { await removeKey(deps.invoke); said = t("publish.keyRemoved"); } catch (e) { said = errorCode(e) === "keychainUnreadable" ? t("publish.err.keychainUnreadable") : t("publish.keyRemoveFailed"); }
       end();
       await syncKey();
       keySaid.textContent = said;
@@ -337,9 +432,11 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const res = await runPublish({
       invoke: deps.invoke, gov: deps.gov,
       onStep: (s, st) => { state[s] = st; showProgress(state); },
-    }, { cwd: folder, info, draft, review, from, sha: from === "commit" ? undefined : sha });
+    }, { cwd: folder, info, draft, review, from, sha: from === "commit" ? undefined : sha, seen });
     running = false;
     sha = res.sha;
+    if (res.ok) unfinished.delete(folder);
+    else if (res.sha && res.step !== "commit" && res.code !== "denied") unfinished.set(folder, { info, draft, sha: res.sha, step: res.step });
     sync();
     if (res.ok) return showDone(res.number, res.url);
     showError(res.code, res.step, true, res);
@@ -372,14 +469,15 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     const actions = make("div", "pb-actions");
     actions.append(btn("set-btn", t("publish.close"), () => { close(); refreshList(); }));
     if (KEY_CODES.has(code) && (fail?.step ?? step) === "pr") actions.append(btn("set-btn", t("publish.keyUpdate"), () => connectDialog(() => void start(fail?.step ?? step))));
-    if (retry && step === "commit" && code !== "cancelled" && code !== "identity" && code !== "denied") actions.append(btn("set-btn", t("publish.changeBranch"), () => showPrepare(review!)));
+    if (retry && step === "commit" && !NOT_THE_NAME.has(code)) actions.append(btn("set-btn", t("publish.changeBranch"), () => showPrepare(review!)));
     // A changed file list needs a fresh look at the changes, not a blind retry of the same list.
     // A rule says the same again, so no second try is offered.
-    if (retry && code !== "denied") actions.append(btn("set-btn primary", t("publish.retry"), () => void (code === "changesChanged" ? open() : start(fail?.step ?? step))));
+    const at = fail?.step ?? step;
+    if (retry && code !== "denied") actions.append(btn("set-btn primary", code === "outgoingChanged" ? t("publish.sendAgain") : t("publish.retry"), () => void (code === "changesChanged" ? open() : code === "outgoingChanged" || (at === "push" && !seen && !review) ? sendAgain(at) : start(at))));
     show(header(t("publish.title"), false), card, actions);
   }
 
   function refreshList() { /* the host list re-reads on its own refresh button; nothing to do here */ }
 
-  return { button, note, panel, key, sync };
+  return { button, note, panel, again, key, sync };
 }
