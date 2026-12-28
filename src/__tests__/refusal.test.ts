@@ -97,6 +97,8 @@ describe("work before the refusal that may have cost money", () => {
     const answer = async (stoppedAnswer: unknown) => refusal.stoppedAnswer(await refused(409, { error: "x", code: "SCOPE_STOPPED", stoppedAnswer }));
     expect(await answer({ text: "Early", provider: "A", model: "small" })).toEqual({ text: "Early", by: "A · small" });
     expect(await answer({ text: "Early", provider: 5 })).toEqual({ text: "Early", by: "" });
+    expect(await answer({ text: "Early", model: "small", failed: true })).toEqual({ text: "Early", by: "small", failed: true });
+    expect(await answer({ text: "Early", failed: "yes" })).toEqual({ text: "Early", by: "" });
     for (const odd of [undefined, null, "x", {}, { text: 5 }, { text: "  " }]) expect(await answer(odd)).toBeNull();
     for (const e of [null, undefined, new Error("x"), new ApiError(409, "x")]) expect(refusal.stoppedAnswer(e)).toBeNull();
   });
@@ -216,6 +218,13 @@ describe("the results of a compare", () => {
     const scroll = node("section");
     page.renderStoppedAnswer(scroll, { text: "Early", by: "A · small" }, en);
     expect(texts(all(scroll))).toEqual([en("refusal.stoppedAnswer"), en("refusal.stoppedAnswerNote"), "Early", "A · small"]);
+  });
+  it("of a further model that failed it says that, and not that the work was stopped", () => {
+    const scroll = node("section"), answer = { text: "Early", by: "A · small", failed: true as const };
+    page.renderStoppedAnswer(scroll, answer, en);
+    expect(texts(all(scroll))).toEqual([en("refusal.stoppedAnswer"), en("refusal.failedAnswerNote"), "Early", "A · small"]);
+    expect(refusal.stoppedText(answer, en)).toBe(`${en("refusal.stoppedAnswer")} (A · small)\n${en("refusal.failedAnswerNote")}\n\nEarly`);
+    expect(en("refusal.failedAnswerNote")).toMatch(/failed.*may have cost money/);
   });
   it("the error card puts the server's text below the sentence", () => {
     const scroll = node("section");

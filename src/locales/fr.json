@@ -1774,6 +1774,7 @@
   "refusal.paidBefore": "Ce qui a été exécuté avant a pu coûter de l’argent.",
   "refusal.stoppedAnswer": "Réponse d’un modèle précédent",
   "refusal.stoppedAnswerNote": "Le travail a été arrêté avant qu’un autre modèle ait répondu. Ceci est seulement la réponse d’un modèle interrogé avant. Elle peut être incomplète ou fausse, et elle a pu coûter de l’argent.",
+  "refusal.failedAnswerNote": "Un autre modèle n’a pas pu répondre. Ceci est seulement la réponse d’un modèle interrogé avant. Elle peut être incomplète ou fausse, et elle a pu coûter de l’argent.",
   "refusal.limitLost": "La limite de coût que vous avez approuvée ne peut plus être garantie, l’opération ne s’est donc pas poursuivie. Le travail déjà effectué a pu coûter de l’argent. Examinez-le avant de relancer l’exécution ; vous verrez alors la limite actuelle.",
   "refusal.general": "Message du serveur :",
   "refusal.limitReached": "Une limite de dépenses a été atteinte.",

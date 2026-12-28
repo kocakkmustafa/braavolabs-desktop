@@ -37,7 +37,7 @@ import { scopeBudgetsEnabled } from "./scope-budgets";
 import { mountScopeBudgets } from "./scope-budgets-view";
 import { usageReportsEnabled } from "./usage-reports";
 import { mountUsageReports } from "./usage-reports-view";
-import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidError, saidText, stoppedAnswer, stoppedText, wholeText, type Said, type StoppedAnswer } from "./refusal";
+import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidError, saidText, stoppedAnswer, stoppedNote, stoppedText, wholeText, type Said, type StoppedAnswer } from "./refusal";
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
@@ -3745,10 +3745,10 @@ function renderCascadeAnswer(scroll: HTMLElement, v: CascadeView, t: Translator)
   }
 }
 
-/** The answer of an earlier model of a question that was stopped: never under the label of a final answer. */
+/** The answer of an earlier model of a question that was stopped or whose further model failed: never under the label of a final answer. */
 function renderStoppedAnswer(scroll: HTMLElement, answer: StoppedAnswer, t: Translator): void {
   const card = el("div", "msg-final is-error");
-  card.append(el("div", "msg-label", t("refusal.stoppedAnswer")), el("div", "said-detail", t("refusal.stoppedAnswerNote")), document.createTextNode(answer.text));
+  card.append(el("div", "msg-label", t("refusal.stoppedAnswer")), el("div", "said-detail", stoppedNote(answer, t)), document.createTextNode(answer.text));
   scroll.append(card);
   if (answer.by) scroll.append(el("div", "saved-footer", answer.by));
 }

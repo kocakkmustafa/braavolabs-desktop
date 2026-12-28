@@ -1799,6 +1799,7 @@
   "refusal.paidBefore": "Yang berjalan sebelumnya mungkin sudah menimbulkan biaya.",
   "refusal.stoppedAnswer": "Jawaban dari model sebelumnya",
   "refusal.stoppedAnswerNote": "Pekerjaan dihentikan sebelum model berikutnya menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",
+  "refusal.failedAnswerNote": "Model berikutnya gagal menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",
   "refusal.limitLost": "Batas biaya yang Anda setujui tidak dapat dijamin lagi, jadi ini tidak dilanjutkan. Pekerjaan yang sudah berjalan mungkin sudah menimbulkan biaya. Periksa sebelum memulai lagi; saat itu Anda akan melihat batas saat ini.",
   "refusal.general": "Pesan server:",
   "refusal.limitReached": "Batas pengeluaran tercapai.",
