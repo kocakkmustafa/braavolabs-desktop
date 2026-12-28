@@ -1285,9 +1285,9 @@ describe("actual chat total", () => {
 
 describe("a Stop after an earlier model had answered", () => {
   const stop = { error: "Synthetic stop", code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: { mayHaveCost: 1 } } };
-  const ask = async (body: object) => {
+  const ask = async (body: object, status = 409) => {
     const f = fixture();
-    f.fetchImpl.mockImplementation(async () => ({ ok: false, status: 409, json: async () => body }) as never);
+    f.fetchImpl.mockImplementation(async () => ({ ok: false, status, json: async () => body }) as never);
     await f.run();
     return f;
   };
@@ -1301,6 +1301,16 @@ describe("a Stop after an earlier model had answered", () => {
     const kept = f.sessionStore.get(f.sessionStore.list()[0].id)!.entries;
     expect(kept.map(e => e.role)).toEqual(["user", "error", "error"]);
     expect(kept[1].text).toBe("refusal.stoppedAnswer (A · small)\nrefusal.stoppedAnswerNote\n\nEarly");
+  });
+  it("a further model that failed: the same, kept with the word that it failed, and asked once", async () => {
+    const f = await ask({ error: "A further model failed", stoppedAnswer: { text: "Early", provider: "A", model: "small", failed: true } }, 500);
+    expect(f.renderStoppedAnswer).toHaveBeenCalledExactlyOnceWith({ text: "Early", by: "A · small", failed: true });
+    expect(f.renderCascadeAnswer).not.toHaveBeenCalled();
+    expect(f.retries).toEqual([undefined]);
+    expect(f.fetchImpl).toHaveBeenCalledTimes(1);
+    const kept = f.sessionStore.get(f.sessionStore.list()[0].id)!.entries;
+    expect(kept.map(e => e.role)).toEqual(["user", "error", "error"]);
+    expect(kept[1].text).toBe("refusal.stoppedAnswer (A · small)\nrefusal.failedAnswerNote\n\nEarly");
   });
   it("an older server sends none: the reason alone, with its button as before", async () => {
     const f = await ask(stop);

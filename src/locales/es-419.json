@@ -1774,6 +1774,7 @@
   "refusal.paidBefore": "Lo que se ejecutó antes puede haber costado dinero.",
   "refusal.stoppedAnswer": "Respuesta de un modelo anterior",
   "refusal.stoppedAnswerNote": "El trabajo se detuvo antes de que respondiera otro modelo. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",
+  "refusal.failedAnswerNote": "Otro modelo no pudo responder. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",
   "refusal.limitLost": "El límite de costo que aprobaste ya no se puede garantizar, así que no se continuó. El trabajo ya realizado puede haber costado dinero. Revísalo antes de volver a iniciar la ejecución; entonces verás el límite actual.",
   "refusal.general": "Mensaje del servidor:",
   "refusal.limitReached": "Se alcanzó un límite de gasto.",
