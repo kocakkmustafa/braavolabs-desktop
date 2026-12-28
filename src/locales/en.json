@@ -1774,6 +1774,7 @@
   "refusal.paidBefore": "What ran before this may have cost money.",
   "refusal.stoppedAnswer": "Answer of an earlier model",
   "refusal.stoppedAnswerNote": "The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
+  "refusal.failedAnswerNote": "A further model failed to answer. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
   "refusal.limitLost": "The cost limit you approved can no longer be guaranteed, so this did not go on. Work that already ran may have cost money. Look at it before you start the run again; then you see the current limit.",
   "refusal.general": "The server’s message:",
   "refusal.limitReached": "A spending limit was reached.",

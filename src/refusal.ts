@@ -148,16 +148,18 @@ export function saidReason(body: unknown, text: string, t: Translator): Said | n
   return reason && (reason.params.mayHaveCost || sentence(reason, t)) ? saidText(text, reason, t) : null;
 }
 
-/** What an earlier model had answered before a Stop ended the question; null when the server sent none. */
-export interface StoppedAnswer { text: string; by: string }
+/** What an earlier model had answered before a Stop ended the question, or before a further model failed (`failed`); null when the server sent none. */
+export interface StoppedAnswer { text: string; by: string; failed?: true }
 export function stoppedAnswer(e: unknown): StoppedAnswer | null {
-  const raw = e instanceof ApiError ? (e.body as { stoppedAnswer?: { text?: unknown; provider?: unknown; model?: unknown } | null } | undefined)?.stoppedAnswer : null;
+  const raw = e instanceof ApiError ? (e.body as { stoppedAnswer?: { text?: unknown; provider?: unknown; model?: unknown; failed?: unknown } | null } | undefined)?.stoppedAnswer : null;
   if (typeof raw?.text !== "string" || !raw.text.trim()) return null;
-  return { text: raw.text, by: [raw.provider, raw.model].filter(part => typeof part === "string" && part).join(" · ") };
+  return { text: raw.text, by: [raw.provider, raw.model].filter(part => typeof part === "string" && part).join(" · "), ...(raw.failed === true ? { failed: true as const } : {}) };
 }
+/** Why it is only the answer of an earlier model, and that it may have cost money. */
+export const stoppedNote = ({ failed }: StoppedAnswer, t: Translator): string => t(failed ? "refusal.failedAnswerNote" : "refusal.stoppedAnswerNote");
 /** As one text for the kept history, with its mark in front: it must never be read as the final answer. */
-export const stoppedText = ({ text, by }: StoppedAnswer, t: Translator): string =>
-  `${t("refusal.stoppedAnswer")}${by ? ` (${by})` : ""}\n${t("refusal.stoppedAnswerNote")}\n\n${text}`;
+export const stoppedText = (answer: StoppedAnswer, t: Translator): string =>
+  `${t("refusal.stoppedAnswer")}${answer.by ? ` (${answer.by})` : ""}\n${stoppedNote(answer, t)}\n\n${answer.text}`;
 
 /** An error that already speaks the person's language. */
 export class SaidError extends Error {}
