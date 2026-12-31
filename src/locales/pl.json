@@ -1240,6 +1240,7 @@
   "knowledge.remove": "Przestań używać",
   "knowledge.doc": "Dokument {n}",
   "knowledge.line": "Wiersz {n}",
+  "knowledge.uncertain": "Ten wiersz może nie odpowiadać na Twoje pytanie.",
   "knowledge.unavailable": "To okno nie może otworzyć wyboru plików, więc dokumenty są tu niedostępne.",
   "knowledge.companyNeeded": "Najpierw wpisz ID firmy.",
   "knowledge.nonePicked": "Nie wybrano żadnego dokumentu.",

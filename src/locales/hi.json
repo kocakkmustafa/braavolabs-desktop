@@ -1240,6 +1240,7 @@
   "knowledge.remove": "उपयोग बंद करें",
   "knowledge.doc": "दस्तावेज़ {n}",
   "knowledge.line": "पंक्ति {n}",
+  "knowledge.uncertain": "हो सकता है कि यह पंक्ति आपके प्रश्न का उत्तर न हो।",
   "knowledge.unavailable": "यह विंडो फ़ाइल चयनकर्ता नहीं खोल सकती, इसलिए यहाँ दस्तावेज़ उपलब्ध नहीं हैं।",
   "knowledge.companyNeeded": "पहले कंपनी ID दर्ज करें।",
   "knowledge.nonePicked": "कोई दस्तावेज़ नहीं चुना गया।",

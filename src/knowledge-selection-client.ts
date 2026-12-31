@@ -21,15 +21,16 @@ export const knowledgeSelectionEnabled = () =>
   KNOWLEDGE_SELECTION_ENABLED || import.meta.env.VITE_BRAAVO_KNOWLEDGE_SELECTION === '1'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export type CitedAnswer = { text: string; documentId: string; line: number }
+export type CitedAnswer = { text: string; documentId: string; line: number; uncertain?: true }
 
-/** The platform answer is exactly {text, citation:{documentId,line}} for the asked document; anything else is a miss. */
+/** The platform answer is {text, citation:{documentId,line}} for the asked document; anything else is a miss.
+ *  `uncertain: true` beside `text` says that the line may not answer the question; a server that predates it never sends it. */
 export function parseCitedAnswer(raw: unknown, documentId: string): CitedAnswer | null {
-  const r = raw as { text?: unknown; citation?: { documentId?: unknown; line?: unknown } } | null
+  const r = raw as { text?: unknown; uncertain?: unknown; citation?: { documentId?: unknown; line?: unknown } } | null
   if (!r || typeof r.text !== 'string' || !r.text.trim() || r.text.length > 65536) return null
   const c = r.citation
   if (!c || c.documentId !== documentId || typeof c.line !== 'number' || !Number.isInteger(c.line) || c.line < 1) return null
-  return { text: r.text, documentId, line: c.line }
+  return { text: r.text, documentId, line: c.line, ...(r.uncertain === true ? { uncertain: true as const } : {}) }
 }
 
 /** Why the last pick or question did not work for every file; a plain miss is none of these. */

@@ -1215,6 +1215,7 @@
   "knowledge.remove": "Dejar de usar",
   "knowledge.doc": "Documento {n}",
   "knowledge.line": "Línea {n}",
+  "knowledge.uncertain": "Es posible que esta línea no responda tu pregunta.",
   "knowledge.unavailable": "Esta ventana no puede abrir un selector de archivos, por lo que los documentos no están disponibles aquí.",
   "knowledge.companyNeeded": "Primero ingresa un ID de empresa.",
   "knowledge.nonePicked": "No se seleccionó ningún documento.",

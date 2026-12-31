@@ -1215,6 +1215,7 @@
   "knowledge.remove": "التوقف عن الاستخدام",
   "knowledge.doc": "المستند {n}",
   "knowledge.line": "السطر {n}",
+  "knowledge.uncertain": "قد لا يجيب هذا السطر عن سؤالك.",
   "knowledge.unavailable": "لا تستطيع هذه النافذة فتح أداة اختيار الملفات، لذا المستندات غير متاحة هنا.",
   "knowledge.companyNeeded": "أدخل معرّف الشركة أولًا.",
   "knowledge.nonePicked": "لم يُختر أي مستند.",

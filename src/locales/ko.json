@@ -1240,6 +1240,7 @@
   "knowledge.remove": "사용 중지",
   "knowledge.doc": "문서 {n}",
   "knowledge.line": "{n}행",
+  "knowledge.uncertain": "이 행은 질문에 대한 답이 아닐 수 있습니다.",
   "knowledge.unavailable": "이 창에서는 파일 선택기를 열 수 없어 문서를 사용할 수 없습니다.",
   "knowledge.companyNeeded": "먼저 회사 ID를 입력하세요.",
   "knowledge.nonePicked": "선택된 문서가 없습니다.",

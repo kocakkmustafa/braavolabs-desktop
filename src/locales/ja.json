@@ -1215,6 +1215,7 @@
   "knowledge.remove": "使用を停止",
   "knowledge.doc": "ドキュメント {n}",
   "knowledge.line": "{n} 行目",
+  "knowledge.uncertain": "この行は質問の答えではない可能性があります。",
   "knowledge.unavailable": "このウィンドウではファイル選択を開けないため、ここではドキュメントを使えません。",
   "knowledge.companyNeeded": "先に会社IDを入力してください。",
   "knowledge.nonePicked": "ドキュメントが選択されませんでした。",
