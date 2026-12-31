@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decideApproval } from "../client";
@@ -63,6 +63,77 @@ describe("decider", () => {
     expect(await d.decide(A, "APPROVED")).toEqual({ ok: false, reason: "already" });
     expect(posts).toBe(1);
   });
+  // The order of events is fixed: the yes is answered with 401, the renewal waits, the person rejects, the renewal ends.
+  describe.each(["page", "host"])("a yes behind a sign-in that is renewed by the %s", by => {
+    const started = () => {
+      const posts: string[] = [];
+      let renewing = () => {}, renewed = () => {};
+      const reached = new Promise<void>(r => { renewing = r; }), gate = new Promise<void>(r => { renewed = r; });
+      let fresh = false;
+      const answer = async (path: string, method: string, body: any, held: boolean): Promise<[number, unknown, Record<string, string>?]> => {
+        if (path.endsWith("/auth/refresh")) { renewing(); await gate; fresh = true; return [200, { token: "t2", refreshToken: "r2" }]; }
+        if (path.endsWith("/open")) return [404, { error: "Not found" }];
+        if (method !== "POST") return [200, [A]];
+        posts.push(body.decision);
+        if (fresh) return [200, { ok: true }];
+        if (by === "page") return [401, { error: "Unauthorized" }];
+        // What the host does with a 401: it renews, and sends again by itself unless it is told not to.
+        renewing(); await gate; fresh = true;
+        if (held) return [401, { error: "Unauthorized" }, { "x-braavo-send-again": "1" }];
+        posts.push(body.decision);
+        return [200, { ok: true }];
+      };
+      const fetchImpl = vi.fn(async (url: string, init: any) => {
+        const [status, body] = await answer(url, init.method, init.body && JSON.parse(init.body), false);
+        return res(status, body);
+      });
+      const invoke = vi.fn(async (cmd: string, args: any) => {
+        if (cmd !== "api_request") return { signedIn: true };
+        const [status, body, headers] = await answer(args.req.path, args.req.method, args.req.body, args.req.holdReplay === true);
+        return { status, statusText: "", headers: headers ?? {}, body: JSON.stringify(body) };
+      });
+      if (by === "host") vi.stubGlobal("__TAURI__", { core: { invoke } });
+      const config = by === "host" ? { ...cfg(), refreshToken: undefined } : cfg();
+      const d = createDecider({ cfg: config, isOnline: () => true, save: () => {}, ...(by === "page" ? { fetchImpl } : {}) });
+      return { d, posts, reached, renewed: () => renewed() };
+    };
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it("goes out once more when nobody took it back", async () => {
+      const { d, posts, reached, renewed } = started();
+      const yes = d.decide(A, "APPROVED");
+      await reached; renewed();
+      expect(await yes).toEqual({ ok: true, decision: "APPROVED" });
+      expect(posts).toEqual(["APPROVED", "APPROVED"]);
+    });
+    it("does not go out again after a rejection: only the rejection is sent", async () => {
+      const { d, posts, reached, renewed } = started();
+      const yes = d.decide(A, "APPROVED");
+      await reached;
+      const no = d.decide(A, "REJECTED");
+      renewed();
+      expect(await yes).toEqual({ ok: false, reason: "withdrawn" });
+      expect(await no).toEqual({ ok: true, decision: "REJECTED" });
+      expect(posts).toEqual(["APPROVED", "REJECTED"]);
+    });
+  });
+
+  it("a yes whose renewed sign-in is refused again is sent no third time, and is no approval", async () => {
+    let sent = 0;
+    vi.stubGlobal("__TAURI__", { core: { invoke: async (cmd: string, { req }: any = {}) => {
+      if (cmd !== "api_request") return { signedIn: true };
+      if (req.path.endsWith("/open")) return { status: 404, statusText: "", headers: {}, body: "{}" };
+      if (req.method !== "POST") return { status: 200, statusText: "", headers: {}, body: JSON.stringify([A]) };
+      sent++;
+      return { status: 401, statusText: "", headers: { "x-braavo-send-again": "1" }, body: "{}" };
+    } } });
+    try {
+      const d = createDecider({ cfg: { ...cfg(), refreshToken: undefined }, isOnline: () => true });
+      expect(await d.decide(A, "APPROVED")).toMatchObject({ ok: false, reason: "error" });
+      expect(sent).toBe(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("content changed since the user saw it: refused, nothing posted", async () => {
     const { fetchImpl, posts } = platform([{ ...A, description: "Send mail to EVERYONE" }]);
     const d = createDecider({ cfg: cfg(), fetchImpl, isOnline: () => true });

@@ -215,12 +215,12 @@ async function orderedRefusal(a: PlatformApproval, toolName: string, d: DecideDe
  * an approval is still being checked wins: that approval is not sent.
  */
 export function createDecider(d: DecideDeps) {
-  type Running = { decision: "APPROVED" | "REJECTED"; withdrawn: boolean; outcome: Promise<DecideOutcome> };
+  type Running = { decision: "APPROVED" | "REJECTED"; taken: AbortController; outcome: Promise<DecideOutcome> };
   const inflight = new Map<string, Running>();
   const settled = new Map<string, "already" | "gone" | "takenBack">(); // and what a later decision is told
   const onlyNo = new Map<string, string>(); // OTO-02: cards the platform takes no yes for, and why
 
-  async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", withdrawn: () => boolean, note?: string): Promise<DecideOutcome> {
+  async function run(seen: PlatformApproval, decision: "APPROVED" | "REJECTED", taken: AbortSignal, note?: string): Promise<DecideOutcome> {
     if (decision === "APPROVED" && contentCut(seen)) return { ok: false, reason: "cut" }; // nobody approves what is not here as a whole
     const online = d.isOnline ?? defaultOnline;
     if (!online()) return { ok: false, reason: "offline" }; // (c) fail-closed, no request
@@ -247,7 +247,7 @@ export function createDecider(d: DecideDeps) {
             (session && !isCurrentSession(d.cfg, session))) return { ok: false, reason: "changed" };
         const refused = connectorTool ? await orderedRefusal(now, connectorTool, d, signal) : null;
         if (refused) return { ok: false, reason: refused };
-        if (withdrawn()) return { ok: false, reason: "withdrawn" };
+        if (taken.aborted) return { ok: false, reason: "withdrawn" };
         const card = seen.type === "INPUT" ? null : await opened(seen, d, signal);
         if (card) {
           if (card.blocked) {
@@ -259,7 +259,7 @@ export function createDecider(d: DecideDeps) {
           if (!card.window) return { ok: false, reason: "look", say: OPEN_AGAIN };
           window = card.window;
         }
-        if (withdrawn()) return { ok: false, reason: "withdrawn" };
+        if (taken.aborted) return { ok: false, reason: "withdrawn" };
         if (session && !isCurrentSession(d.cfg, session)) return { ok: false, reason: "changed" };
       }
       const answer = await decideApproval(
@@ -267,7 +267,8 @@ export function createDecider(d: DecideDeps) {
         seen.id,
         // The platform takes the words of a control decision as its reason, never as a note.
         { decision, ...(controlReview ? { controlReview, ...(words ? { reason: words } : {}) } : note ? { note } : {}), ...(window ? { window } : {}) },
-        { fetchImpl: d.fetchImpl, save: d.save, signal },
+        // A yes that has to go out once more, behind a renewed sign-in, is asked about again right before that.
+        { fetchImpl: d.fetchImpl, save: d.save, signal, ...(decision === "APPROVED" ? { dispatchSignal: taken } : {}) },
       );
       settled.set(seen.id, "already");
       if (decision === "APPROVED" && answer?.claimFailed === true)
@@ -311,16 +312,16 @@ export function createDecider(d: DecideDeps) {
       const cur = inflight.get(seen.id);
       if (cur) {
         if (decision !== "REJECTED" || cur.decision !== "APPROVED") return cur.outcome;
-        cur.withdrawn = true; // too late when it is already sent: then the rejection answers "already"
+        cur.taken.abort(); // too late when it is already sent: then the rejection answers "already"
         const session = captureSession(d.cfg); // it waits, so it belongs to the sign-in it was given in
         return cur.outcome.then(() => isCurrentSession(d.cfg, session) ? decider.decide(seen, decision, note) : { ok: false, reason: "changed" });
       }
       const ms = deadlineOf(d, seen);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<DecideOutcome>(r => { timer = setTimeout(() => r({ ok: false, reason: "offline" }), ms + 250); });
-      const now: Running = { decision, withdrawn: false, outcome: deadline };
-      now.outcome = Promise.race([run(seen, decision, () => now.withdrawn, note), deadline])
-        .then((o): DecideOutcome => !o.ok && now.withdrawn ? { ok: false, reason: "withdrawn" } : o) // however it failed: the rejection speaks
+      const now: Running = { decision, taken: new AbortController(), outcome: deadline };
+      now.outcome = Promise.race([run(seen, decision, now.taken.signal, note), deadline])
+        .then((o): DecideOutcome => !o.ok && now.taken.signal.aborted ? { ok: false, reason: "withdrawn" } : o) // however it failed: the rejection speaks
         .finally(() => clearTimeout(timer)).finally(() => inflight.delete(seen.id));
       inflight.set(seen.id, now);
       return now.outcome;

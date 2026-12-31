@@ -10,6 +10,9 @@
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<any>;
 type ChannelCtor = new <T>() => { onmessage: (m: T) => void };
 
+/** The host renewed the sign-in and did not replay the request (`holdReplay`). No server can set it. */
+export const SEND_AGAIN = "x-braavo-send-again";
+
 interface Head { status: number; statusText: string; headers: Record<string, string> }
 interface Full extends Head { body: string }
 
@@ -75,6 +78,7 @@ export function createHostFetch(apiUrl: string, core: { invoke: Invoke; Channel?
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
       auth: Boolean(init.headers?.Authorization),
       sse,
+      ...(init.holdReplay ? { holdReplay: true } : {}),
     };
     const response = (head: Head, textBody: () => Promise<string>, stream?: ReadableStream<Uint8Array>) => ({
       ok: head.status >= 200 && head.status < 300,

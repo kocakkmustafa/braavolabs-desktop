@@ -21,7 +21,7 @@ import { withinRequestBudget } from "./request-budget";
  *   GET  /memory?companyId=…  → company-scoped memory rows (right-inspector panel)
  */
 import { type Config, saveConfig } from "./config";
-import { createHostFetch, hostSignedOut } from "./host-api";
+import { createHostFetch, hostSignedOut, SEND_AGAIN } from "./host-api";
 import type { InboxBucket, JobReceipt, JobRunRow } from "./jobTypes";
 import { payOnce } from "./paid-once";
 import { getLocale, makeT } from "./i18n";
@@ -88,7 +88,8 @@ export interface RequestOpts {
   stream?: boolean;
   /** Cancel this request, including its replay after a shared refresh. */
   signal?: AbortSignal;
-  /** Block new sends/replays while retaining an already sent response for cleanup. */
+  /** Block new sends/replays while retaining an already sent response for cleanup. The host then replays
+   * nothing by itself: this is asked right before every send. */
   dispatchSignal?: AbortSignal;
   cfg: Config;
   /** Persist cfg after a refresh; defaults to the registered secure backend. */
@@ -283,6 +284,7 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
       },
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.dispatchSignal ? { holdReplay: true } : {}),
     });
   };
 
@@ -323,6 +325,11 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
       throw error;
     }
     if (token) res = await req(token);
+    assertSession(cfg, owner);
+  }
+  // Under Tauri the host has renewed the sign-in and leaves the second send to this place, once.
+  if (res.status === 401 && renewable && opts.dispatchSignal && res.headers?.get?.(SEND_AGAIN) === "1") {
+    res = await req(owner.token);
     assertSession(cfg, owner);
   }
   // Under Tauri the host renews; it has dropped the pair when the server refused to.
@@ -371,7 +378,7 @@ export async function apiFetchWithHeaders(
 }
 
 // ── Jobs inbox contract (BRA-P0-04g; platform ADR-0003) ─────────────────────
-type JobsOpts = { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void>; signal?: AbortSignal };
+type JobsOpts = { fetchImpl?: FetchLike; save?: (c: Config) => void | Promise<void>; signal?: AbortSignal; dispatchSignal?: AbortSignal };
 
 /**
  * GET /runs?bucket=&cursor=&limit= — platform returns `{ runs, nextCursor }` (no X-Next-Cursor header).
