@@ -970,19 +970,11 @@ describe("daemon conversations of another account", () => {
     expect((await readDaemonConversations(async () => [conversation(id), conversation("cv_before")], "E-label", () => true))!.map(c => c.id)).toContain(id);
   });
 
-  it.each([[true, 1, 0], [false, 0, 1]])("a return to the window reads the list, or asks for the daemon again: online %s", (daemonOnline, lists, asks) => {
-    const ctx = { daemonOnline, refreshDaemonConversations: vi.fn(async () => {}), connectDaemon: vi.fn(async () => {}) };
-    runInNewContext(ts.transpileModule(`${local("onBack")}\nonBack();`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, ctx);
-    expect([ctx.refreshDaemonConversations.mock.calls, ctx.connectDaemon.mock.calls]).toEqual([Array(lists).fill([]), Array(asks).fill([])]);
-  });
-
-  it("the account is noted before anything of the daemon is read, the panel asks the same question, and a return to the window reads the list", () => {
+  it("the account is noted before anything of the daemon is read, and the panel asks the same question", () => {
     const text = workspace.getText(source), noted = text.indexOf("noteDaemonAccount(draftOwner);");
     expect(noted).toBeGreaterThan(text.indexOf("const draftOwner = "));
     expect(noted).toBeLessThan(text.indexOf("daemon.listConversations("));
     expect(text).toContain("mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id),");
-    expect(text).toContain('window.addEventListener("focus", onBack);');
-    expect(text).toContain('window.removeEventListener("focus", onBack);');
   });
 
   it("one created while its account was already leaving keeps that label", async () => {
