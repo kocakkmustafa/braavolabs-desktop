@@ -2853,7 +2853,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         daemonOnline = online;
         historySearch.style.display = daemonOnline ? "" : "none";
         searchBtn.disabled = !daemonOnline;
-        if (daemonOnline && !modeChosenByUser && mode === "cascade" && !dispatching) applyMode("daemon");
+        // Never under an open chat: its next message would go somewhere else than the ones before.
+        if (daemonOnline && !modeChosenByUser && mode === "cascade" && !dispatching && !activeSession && !activeDaemonConv) applyMode("daemon");
         if (mode === "daemon") {
           if (!daemonOnline) showDaemonHint(t("chat.daemonOffline"));
           else if (!daemonModelOptions.length && !daemonModelInput.value.trim()) showDaemonHint(t("chat.daemonNoModels"));

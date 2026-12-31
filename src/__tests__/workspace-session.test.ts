@@ -893,16 +893,17 @@ it("drops delayed composer dictation after a global Stop", () => {
   expect(ctx.idle).not.toHaveBeenCalled();
 });
 
-it.each(["status", "import", "lists", "success"])("guards the daemon probe across %s", async phase => {
+it.each(["status", "import", "lists", "success", "open chat", "open daemon chat"])("guards the daemon probe across %s", async phase => {
   const wait = delayed<void>();
   const entered = delayed<void>();
+  const open = phase.startsWith("open");
   const hold = async (step: string) => {
     if (phase === step) { entered.resolve(); await wait.promise; }
   };
   const ctx = {
     cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0,
     draftOwner: "A-label", daemonConversationsFor, labelDaemonConversations, readDaemonConversations,
-    isCurrentSession: vi.fn(() => true), activeSession: null, sessionStore: {},
+    isCurrentSession: vi.fn(() => true), activeSession: phase === "open chat" ? { id: "s1" } : null, activeDaemonConv: phase === "open daemon chat" ? { id: "cv_1" } : null, sessionStore: {},
     daemonOnline: false, daemonConversations: [], modeChosenByUser: false, dispatching: false, mode: "cascade",
     daemon: {
       status: async () => { await hold("status"); return { running: true }; },
@@ -917,18 +918,19 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
   const probe = runInNewContext(ts.transpileModule(code + "\nconnectDaemon();", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText, ctx);
-  if (phase !== "success") {
+  if (phase !== "success" && !open) {
     await entered.promise;
     if (phase === "import") ctx.isCurrentSession.mockReturnValue(false);
     else ctx.stopEpoch++;
     wait.resolve();
   }
   await probe;
-  const success = phase === "success";
+  const success = phase === "success" || open;
   expect(ctx.daemonOnline).toBe(success);
   expect(ctx.daemonConversations).toEqual(success ? [{ id: "1" }] : []);
   expect(ctx.fillDaemonModels).toHaveBeenCalledTimes(Number(success));
-  expect(ctx.applyMode).toHaveBeenCalledTimes(Number(success));
+  // An open chat goes on where it is: only the person changes its mode.
+  expect(ctx.applyMode).toHaveBeenCalledTimes(Number(phase === "success"));
   expect(ctx.migrateLocalSessions).toHaveBeenCalledTimes(Number(phase !== "status"));
 });
 
@@ -991,7 +993,7 @@ describe("daemon conversations of another account", () => {
       let input!: () => void;
       const ctx = {
         cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0, draftOwner, daemonConversationsFor, labelDaemonConversations, readDaemonConversations,
-        isCurrentSession: () => true, activeSession: null, sessionStore: {}, daemonOnline: true, daemonConversations: [] as any[], modeChosenByUser: true, dispatching: false, mode: "cascade",
+        isCurrentSession: () => true, activeSession: null, activeDaemonConv: null, sessionStore: {}, daemonOnline: true, daemonConversations: [] as any[], modeChosenByUser: true, dispatching: false, mode: "cascade",
         daemon: {
           status: async () => ({ running: true }), models: async () => [], getConversation: vi.fn(),
           importConversations: async () => ({ imported: imported.length, skipped: 0, ids: imported }),
