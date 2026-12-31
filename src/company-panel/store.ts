@@ -127,6 +127,10 @@ export interface PanelStoreOptions {
   initial?: Partial<PanelData>;
   /** Show a daemon conversation in the chat surface (the shell owns it). */
   openConversation?: (conversationId: string) => void;
+  /** The panel made this conversation: the shell writes down whose it is, before anything else is done with it. */
+  made?: (conversationId: string) => void;
+  /** Those of an agent's conversations that the signed-in account may see. */
+  mine?: (chats: ConversationRef[]) => ConversationRef[];
 }
 
 export function toPanelError(error: unknown): PanelError {
@@ -278,7 +282,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       if (!agentId) { set({ agentChats: [], chatError: null }); return; }
       try {
         const chats = toConversationRefs(await api.agentConversations(agentId));
-        if (seq === chatsSeq && get().selectedAgentId === agentId) set({ agentChats: chats });
+        if (seq === chatsSeq && get().selectedAgentId === agentId) set({ agentChats: options.mine?.(chats) ?? chats });
       } catch (error) {
         if (seq === chatsSeq) set({ chatError: toPanelError(error) });
       }
@@ -540,6 +544,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
             const created = (await api.createAgentConversation(agentId)) as { conversation?: { id?: unknown } };
             if (typeof created?.conversation?.id !== "string") throw new DaemonError(0, "unknown", "the daemon did not return a conversation id");
             id = created.conversation.id;
+            options.made?.(id);
           }
           set({ chatBusy: false });
           options.openConversation(id);

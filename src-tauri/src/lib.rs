@@ -2258,8 +2258,11 @@ async fn invalidate_actions(app: AppHandle, gov: State<'_, Governance>) -> Resul
     };
     // Kill also closes an approval that is still on screen; its late answer
     // could not run anything, but it should not stay clickable.
-    if approval_open {
-        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) { dismiss_approval_sheets(&window); }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if approval_open { dismiss_approval_sheets(&window); }
+        // And every other question of this app: one that waited must not come up after the Stop.
+        #[cfg(target_os = "macos")]
+        computer_external::question::end_all(&window);
     }
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(state) = app.try_state::<pty::PtyHostState>() { state.kill_all(); }
@@ -4940,6 +4943,13 @@ mod governance_tests {
         let body = |name: &str| source.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0.to_owned();
         assert!(body("\nfn dismiss_approval_sheets(").contains("ns_window.sheets().to_vec().into_iter().rev()"));
         assert!(body("\nasync fn invalidate_actions(").contains("dismiss_approval_sheets(&window)"));
+        // Any other question goes as well, whether an approval was open or not; and one that waited behind
+        // another sheet never has Allow as its default. Pinned here because only macOS has these sheets.
+        assert!(body("\nasync fn invalidate_actions(").contains("        #[cfg(target_os = \"macos\")]\n        computer_external::question::end_all(&window);\n    }"));
+        let question = include_str!("computer_external/question.rs").replace("\r\n", "\n");
+        let show = question.split_once("\npub fn show(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let order = ["let words = words.behind(!parent.sheets().is_empty());", "words.buttons()", "words.allow_first", "beginSheetModalForWindow_completionHandler("].map(|s| show.find(s).expect(s));
+        assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
         // On macOS every question is a sheet that goes with its future.
         assert!(body("\nasync fn native_answer(").contains("if let Some(window) = parent { return ask_sheet("));
     }
@@ -6687,6 +6697,7 @@ fn native_action(worker_app: &AppHandle, target: String, session_id: String, out
             let in_front = || -> Result<(), String> {
                 if background { return deliver.no_menu(); } // computer_focus guards the focus itself
                 if host::frontmost().map_or(true, |(id, _)| id != target) { return Err(format!("{target} is no longer in front")); }
+                if op_owned == "key" && !value.as_deref().is_some_and(computer::closes_menu) { deliver.no_menu()?; }
                 if op_owned == "type" && host::focused_secure().unwrap_or(signed || !cfg!(target_os = "macos")) { return Err("typing into a password field is refused".into()); }
                 // A single character is text too; off macOS a tree often names no field at all.
                 let writes = !cfg!(target_os = "macos") && value.as_deref().and_then(computer_keys::spelling).is_some_and(|v| v.strip_prefix("shift+").unwrap_or(&v).chars().count() == 1);

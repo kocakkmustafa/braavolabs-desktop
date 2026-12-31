@@ -79,7 +79,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
-import { daemonConversationsFor, labelDaemonConversations } from "./daemon-owners";
+import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "./daemon-owners";
 import { conversationDisplay, type ChatTurn, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
@@ -1379,6 +1379,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         t, locale: getLocale(), transport: panelTransport,
         canReview: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
         // "Chat with this agent" / a task's conversation: the daemon chat surface shows it.
+        made: (id) => labelDaemonConversations([id], draftOwner),
+        mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id),
         openConversation: (id) => { applySurface("chat"); void loadDaemonConversation(id); },
       });
       companyPanel.setActive(companyPanelWanted);
@@ -1543,6 +1545,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // A message on its way to the server is not in the box any more, but it is still the person's text.
   let onItsWay = "";
   const draftOwner = sessionNamespace(cfg.apiUrl, cfg.token);
+  noteDaemonAccount(draftOwner);
   const draft = (): Draft | null => {
     const text = [onItsWay, ta.value].filter((part) => part.trim()).join("\n\n");
     const usage = usageReports?.typed().trim() ?? "", stop = scopeStop?.typed().trim() ?? "", files = attachTray?.items() ?? [];
@@ -2776,9 +2779,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!daemon || !current()) return;
     try {
       // Another account's conversations are taken out here, so ask for more than the sidebar shows.
-      const list = await daemon.listConversations({ limit: 200 });
-      if (!current()) return;
-      daemonConversations = daemonConversationsFor(list, draftOwner, c => c.id).slice(0, 50);
+      const mine = await readDaemonConversations(page => daemon.listConversations(page), draftOwner, current);
+      if (!mine) return;
+      daemonConversations = mine.slice(0, 50);
     } catch { /* keep the last list; the next turn or probe retries */ }
     if (current()) refreshSessionList();
   };
@@ -2850,7 +2853,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         daemonOnline = online;
         historySearch.style.display = daemonOnline ? "" : "none";
         searchBtn.disabled = !daemonOnline;
-        if (daemonOnline && !modeChosenByUser && mode === "cascade" && !dispatching) applyMode("daemon");
+        // Never under an open chat: its next message would go somewhere else than the ones before.
+        if (daemonOnline && !modeChosenByUser && mode === "cascade" && !dispatching && !activeSession && !activeDaemonConv) applyMode("daemon");
         if (mode === "daemon") {
           if (!daemonOnline) showDaemonHint(t("chat.daemonOffline"));
           else if (!daemonModelOptions.length && !daemonModelInput.value.trim()) showDaemonHint(t("chat.daemonNoModels"));
@@ -2882,7 +2886,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   let daemonLoadVersion = 0;
   const loadDaemonConversation = async (id: string) => {
-    if (!daemon || !daemonConversationsFor([id], draftOwner, own => own).length) return;
+    if (!daemon) return;
+    if (!daemonConversationsFor([id], draftOwner, own => own).length) { showDaemonHint(t("panel.err.not-found")); return; }
     const version = ++daemonLoadVersion;
     let loaded: Awaited<ReturnType<DaemonClient["getConversation"]>>;
     try { loaded = await daemon.getConversation(id); }

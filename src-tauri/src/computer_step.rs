@@ -244,10 +244,10 @@ mod tests {
         }
         let focus = include_str!("computer_focus.rs").replace("\r\n", "\n");
         let mac = focus.split_once("\nmod mac {").unwrap().1.split_once("\n#[cfg(test)]\nmod tests {").unwrap().0;
-        assert!(mac.contains("Deliver::Hid => host::click(x, y, kind, || { current()?; go() }),"));
-        assert!(mac.contains("return host::type_text(text, || { current()?; go() })"));
-        assert!(mac.contains("Deliver::Hid => { go()?; host::key(press) }"));
-        assert!(mac.contains("Deliver::Hid => { go()?; host::scroll(x, y, dx, dy) }"));
+        assert!(mac.contains("Deliver::Hid(_) => host::click(x, y, kind, || { current()?; go() }),"));
+        assert!(mac.contains("return host::type_text(text, current, |s| {") && mac.contains(" go() });"));
+        assert!(mac.contains("go()?;\n                    host::key(press)\n"));
+        assert!(mac.contains("Deliver::Hid(_) => { go()?; host::scroll(x, y, dx, dy) }"));
         assert_eq!(mac.matches("post_to_pid(").count(), 1);
         // Both ways to act wait for the answer of the system only under `watched`.
         assert_eq!(lib.matches("computer_step::watched(").count(), 2);

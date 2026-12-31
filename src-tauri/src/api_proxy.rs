@@ -547,6 +547,9 @@ pub struct ApiRequest {
     auth: Option<bool>,
     /// Ask for `text/event-stream`.
     sse: Option<bool>,
+    /// The caller decides whether this request goes out once more: after a renewed sign-in it is
+    /// answered with `SEND_AGAIN` and not replayed here.
+    hold_replay: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -590,6 +593,21 @@ fn stream_allowed(norm: &str) -> Result<(), String> {
         Err("Auth endpoints are not streamable".into())
     } else {
         Ok(())
+    }
+}
+
+/// Header of the answer to a request with `hold_replay` whose sign-in was renewed. It is not in
+/// `exposable`, so no server can set it.
+const SEND_AGAIN: &str = "x-braavo-send-again";
+
+/// Nothing was done with the request; the sign-in is fresh now, and the caller may send it again.
+fn send_again() -> ApiResponse {
+    let st = StatusCode::UNAUTHORIZED;
+    ApiResponse {
+        status: st.as_u16(),
+        status_text: status_text(st),
+        headers: HashMap::from([(SEND_AGAIN.to_owned(), "1".to_owned())]),
+        body: serde_json::json!({ "error": status_text(st) }).to_string(),
     }
 }
 
@@ -1410,20 +1428,14 @@ impl ApiState {
 /// does an unreadable one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
-    native_call_while(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit, wanted).await
+    native_call(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit, wanted).await
 }
 
 /// One request of the native process itself to `route` below the API base, in the name of the
-/// signed-in person. The same rules as [`executor_call`].
+/// signed-in person. The same rules as [`executor_call`]: nothing is sent once `wanted` is false, because
+/// reading the key store and renewing the sign-in take time and a Stop may come meanwhile.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
-    native_call_while(state, dir, backend, gov, session, method, route, body, limit, &|| true).await
-}
-
-/// The same, but nothing is sent once `wanted` is false: reading the key store and renewing the sign-in
-/// take time, and a Stop may come meanwhile.
-#[allow(clippy::too_many_arguments)]
-async fn native_call_while(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
+pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
     let method = Method::from_bytes(method.as_bytes()).ok()?;
     let url = resolve_url(&session.base, route).ok()?;
     let norm = normalized_api_path(&session.base, &url);
@@ -1711,6 +1723,7 @@ async fn send_authed(
     let resp = gate::send(state, &p.dir, out(), bearer.as_ref(), refresh_body.as_ref()).await.map_err(String::from)?;
     if should_refresh(resp.status(), authed, has_refresh, &p.norm) && !reviewed_write(&p.method, &p.norm) {
         match refresh(state, p, backend, bearer.as_ref(), gov).await {
+            Ok(Some(_)) if req.hold_replay == Some(true) => return Ok(Err(send_again())),
             Ok(Some(fresh)) => match gate::send(state, &p.dir, out(), Some(&fresh), None).await {
                 Ok(r) => return Ok(Ok(r)),
                 // The session changed between the refresh and the replay: no
@@ -1790,6 +1803,7 @@ async fn perform_prepared(
             body: Some(body),
             auth: Some(false),
             sse: None,
+            hold_replay: None,
         });
     }
     let req = with_handle.as_ref().unwrap_or(req);
@@ -2327,7 +2341,7 @@ mod tests {
     }
 
     fn request(id: &str, api_url: &str, method: &str, path: &str) -> ApiRequest {
-        ApiRequest { library_epoch: None, id: id.into(), api_url: api_url.into(), method: method.into(), path: path.into(), body: None, auth: None, sse: None }
+        ApiRequest { library_epoch: None, id: id.into(), api_url: api_url.into(), method: method.into(), path: path.into(), body: None, auth: None, sse: None, hold_replay: None }
     }
 
     #[test]
@@ -2618,6 +2632,34 @@ mod tests {
         assert_eq!(be.val(ACCT_REFRESH).as_deref(), Some("newr"));
         assert!(a.hits().iter().any(|h| h.contains("oldr")), "the stored refresh token was presented");
         assert!(!r.body.contains("new"), "rotated pair is never echoed: {}", r.body);
+    }
+
+    /// The caller sends it a second time, or it does not: here it goes out once.
+    #[test]
+    fn a_held_request_renews_the_sign_in_and_is_not_replayed() {
+        let dir = tmpdir();
+        let be = signed_in_backend("old", "oldr");
+        let a = Fake::start(|req| {
+            if req.starts_with("POST /api/v1/auth/refresh") {
+                json(r#"{"token":"new","refreshToken":"newr"}"#)
+            } else if req.to_ascii_lowercase().contains("authorization: bearer new") {
+                (200, format!("{SEND_AGAIN}: 1\r\n"), r#"{"ok":true}"#.into())
+            } else {
+                (401, String::new(), "{}".into())
+            }
+        });
+        lock(&dir, &a.api());
+        let state = ApiState::default();
+        let sent = || a.hits().iter().filter(|h| h.starts_with("POST /api/v1/approvals/ap_1/decide")).count();
+        let mut held = request("1", &a.api(), "POST", "/approvals/ap_1/decide");
+        held.body = Some(serde_json::json!({ "decision": "APPROVED" }));
+        held.hold_replay = Some(true);
+        let r = run(perform_request(&state, &dir, &be, &gov(), &held)).unwrap();
+        assert_eq!((r.status, r.headers.get(SEND_AGAIN).map(String::as_str), sent()), (401, Some("1"), 1));
+        assert_eq!(be.val(ACCT_TOKEN).as_deref(), Some("new"), "renewed all the same");
+        // The second time it is an ordinary request, and the header is this host's alone.
+        let r = run(perform_request(&state, &dir, &be, &gov(), &held)).unwrap();
+        assert_eq!((r.status, r.headers.get(SEND_AGAIN), sent()), (200, None, 2));
     }
 
     #[test]
@@ -4265,7 +4307,7 @@ mod exposure_audit {
         let lines: Vec<&str> = prod.iter().map(String::as_str).collect();
         let (rs, re) = block(&lines, "pub struct ApiRequest {", "}");
         let fields: Vec<&str> = lines[rs + 1..re].iter().map(|l| l.trim()).filter(|l| !l.starts_with("//")).filter_map(|l| l.split(':').next()).collect();
-        assert_eq!(fields, ["library_epoch", "id", "api_url", "method", "path", "body", "auth", "sse"]);
+        assert_eq!(fields, ["library_epoch", "id", "api_url", "method", "path", "body", "auth", "sse", "hold_replay"]);
         assert!(!super::exposable("x-braavo-caller"));
         // What a command may say of it: whether this computer is connected, and as what.
         for (name, ret) in all_commands() {

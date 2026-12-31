@@ -5,9 +5,11 @@ import { formatUsd, makeT, type Locale } from "../i18n";
 import { conversationDisplay, createChatConversation } from "../conversation-usage";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { daemonConversationsFor, labelDaemonConversations } from "../daemon-owners";
+import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "../daemon-owners";
+import { createPanelApi } from "../company-panel/api";
+import { createPanelStore } from "../company-panel/store";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import * as client from "../client";
 import { DirectApiError } from "../direct";
 import * as refusal from "../refusal";
@@ -20,6 +22,8 @@ import { toCascadeView, toCompareView } from "../render";
 import { composeWire, createTray, splitWire, wireExceeds } from "../attachments";
 import { compareMotion } from "../brand-motion";
 import { DaemonError } from "../daemon-client";
+
+noteDaemonAccount("A-label");
 
 // Execute the actual UI closures. Only paint, native confirmation and provider
 // transport are synthetic; owner checks and transcript persistence are real.
@@ -889,20 +893,21 @@ it("drops delayed composer dictation after a global Stop", () => {
   expect(ctx.idle).not.toHaveBeenCalled();
 });
 
-it.each(["status", "import", "lists", "success"])("guards the daemon probe across %s", async phase => {
+it.each(["status", "import", "lists", "success", "open chat", "open daemon chat"])("guards the daemon probe across %s", async phase => {
   const wait = delayed<void>();
   const entered = delayed<void>();
+  const open = phase.startsWith("open");
   const hold = async (step: string) => {
     if (phase === step) { entered.resolve(); await wait.promise; }
   };
   const ctx = {
     cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0,
-    draftOwner: "A-label", daemonConversationsFor, labelDaemonConversations,
-    isCurrentSession: vi.fn(() => true), activeSession: null, sessionStore: {},
+    draftOwner: "A-label", daemonConversationsFor, labelDaemonConversations, readDaemonConversations,
+    isCurrentSession: vi.fn(() => true), activeSession: phase === "open chat" ? { id: "s1" } : null, activeDaemonConv: phase === "open daemon chat" ? { id: "cv_1" } : null, sessionStore: {},
     daemonOnline: false, daemonConversations: [], modeChosenByUser: false, dispatching: false, mode: "cascade",
     daemon: {
       status: async () => { await hold("status"); return { running: true }; },
-      listConversations: async () => { await hold("lists"); return [1]; },
+      listConversations: async () => { await hold("lists"); return [{ id: "1" }]; },
       models: async () => { await hold("lists"); return []; },
     },
     migrateLocalSessions: vi.fn(async () => { await hold("import"); return {}; }),
@@ -913,32 +918,65 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
   const probe = runInNewContext(ts.transpileModule(code + "\nconnectDaemon();", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText, ctx);
-  if (phase !== "success") {
+  if (phase !== "success" && !open) {
     await entered.promise;
     if (phase === "import") ctx.isCurrentSession.mockReturnValue(false);
     else ctx.stopEpoch++;
     wait.resolve();
   }
   await probe;
-  const success = phase === "success";
+  const success = phase === "success" || open;
   expect(ctx.daemonOnline).toBe(success);
-  expect(ctx.daemonConversations).toEqual(success ? [1] : []);
+  expect(ctx.daemonConversations).toEqual(success ? [{ id: "1" }] : []);
   expect(ctx.fillDaemonModels).toHaveBeenCalledTimes(Number(success));
-  expect(ctx.applyMode).toHaveBeenCalledTimes(Number(success));
+  // An open chat goes on where it is: only the person changes its mode.
+  expect(ctx.applyMode).toHaveBeenCalledTimes(Number(phase === "success"));
   expect(ctx.migrateLocalSessions).toHaveBeenCalledTimes(Number(phase !== "status"));
 });
 
 describe("daemon conversations of another account", () => {
-  const conversation = (id: string) => ({ id, title: id, provider: "OLLAMA", model: "synthetic-model" });
+  const conversation = (id: string) => ({ id, title: id, provider: "OLLAMA", model: "synthetic-model", updatedAt: "2026-01-01T00:00:00.000Z" });
+  /** The account signs in, and its app reads the list with these in it. */
+  const comes = async (label: string, ...ids: string[]) => { noteDaemonAccount(label); await readDaemonConversations(async () => ids.map(conversation), label, () => true); };
+  afterAll(() => comes("A-label"));
 
-  it("one made here is not opened by the next account; one from the terminal is", async () => {
+  it("one made here is not opened by the next account; one from the terminal only by the account it was made under", async () => {
     const a = fixture("daemon"); await a.run();
+    await comes("B-label", "cv_A", "cv_earlier");
     const b = fixture("daemon", () => ({ draftOwner: "B-label" }));
     b.daemon.getConversation.mockImplementation(async (id: string) => ({ conversation: conversation(id), messages: [] }));
-    await b.loadDaemon("cv_A"); expect(b.daemon.getConversation).not.toHaveBeenCalled();
     await b.loadDaemon("cv_terminal"); expect(b.daemon.getConversation).toHaveBeenCalledExactlyOnceWith("cv_terminal");
+    expect(b.showDaemonHint).not.toHaveBeenCalled();
+    await b.loadDaemon("cv_A"); expect(b.daemon.getConversation).toHaveBeenCalledOnce();
+    await b.loadDaemon("cv_earlier"); expect(b.daemon.getConversation).toHaveBeenCalledOnce();
+    expect(b.showDaemonHint).toHaveBeenNthCalledWith(2, "panel.err.not-found");
+    await a.loadDaemon("cv_terminal"); expect(a.daemon.getConversation).not.toHaveBeenCalled();
     a.daemon.getConversation.mockResolvedValue({ conversation: conversation("cv_A"), messages: [] });
     await a.loadDaemon("cv_A"); expect(a.daemon.getConversation).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("a new chat with an agent opens for the account that made it, the list read before: %s", async (read) => {
+    noteDaemonAccount("B-label"); noteDaemonAccount("E-label"); if (read) await comes("E-label");
+    const id = `cv_agent_${read}`, f = fixture("daemon", () => ({ draftOwner: "E-label" }));
+    f.daemon.getConversation.mockResolvedValue({ conversation: conversation(id), messages: [] });
+    // The company panel as the shell mounts it.
+    const text = workspace.getText(source), made = text.match(/^\s+made: (\(id\) => .+),\r?$/m)![1]!;
+    const shell = runInNewContext(`(${made})`, { labelDaemonConversations, draftOwner: "E-label" });
+    const transport = { request: async () => ({ status: 201, body: { conversation: { id } } }) };
+    let opened: Promise<void> | undefined;
+    const store = createPanelStore(createPanelApi(transport as never), { made: shell, openConversation: (own) => { opened = f.loadDaemon(own); } });
+    expect(await store.getState().chatWithAgent("ag_1")).toBe(true); await opened;
+    expect(f.daemon.getConversation).toHaveBeenCalledExactlyOnceWith(id);
+    expect(f.showDaemonHint).not.toHaveBeenCalled();
+    // It is in the list too, whenever that is read.
+    expect((await readDaemonConversations(async () => [conversation(id), conversation("cv_before")], "E-label", () => true))!.map(c => c.id)).toContain(id);
+  });
+
+  it("the account is noted before anything of the daemon is read, and the panel asks the same question", () => {
+    const text = workspace.getText(source), noted = text.indexOf("noteDaemonAccount(draftOwner);");
+    expect(noted).toBeGreaterThan(text.indexOf("const draftOwner = "));
+    expect(noted).toBeLessThan(text.indexOf("daemon.listConversations("));
+    expect(text).toContain("mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id),");
   });
 
   it("one created while its account was already leaving keeps that label", async () => {
@@ -954,13 +992,13 @@ describe("daemon conversations of another account", () => {
     const run = async (draftOwner: string, imported: string[]) => {
       let input!: () => void;
       const ctx = {
-        cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0, draftOwner, daemonConversationsFor, labelDaemonConversations,
-        isCurrentSession: () => true, activeSession: null, sessionStore: {}, daemonOnline: true, daemonConversations: [] as any[], modeChosenByUser: true, dispatching: false, mode: "cascade",
+        cfg: {}, workspaceOwner: {}, workspaceDisposed: false, stopsRunning: 0, stopEpoch: 0, draftOwner, daemonConversationsFor, labelDaemonConversations, readDaemonConversations,
+        isCurrentSession: () => true, activeSession: null, activeDaemonConv: null, sessionStore: {}, daemonOnline: true, daemonConversations: [] as any[], modeChosenByUser: true, dispatching: false, mode: "cascade",
         daemon: {
           status: async () => ({ running: true }), models: async () => [], getConversation: vi.fn(),
           importConversations: async () => ({ imported: imported.length, skipped: 0, ids: imported }),
-          listConversations: async () => [conversation("cv_moved"), conversation("cv_shell")],
-          search: async () => [{ conversationId: "cv_moved" }, { conversationId: "cv_shell" }],
+          listConversations: async () => ["cv_moved", "cv_shell", "cv_shell_B"].map(conversation),
+          search: async () => [{ conversationId: "cv_moved" }, { conversationId: "cv_shell" }, { conversationId: "cv_shell_B" }],
         },
         migrateLocalSessions: async (importer: any) => { await importer.importConversations("desktop-localstorage", []); return {}; },
         historySearch: { ...element(), value: "word", addEventListener: (_: string, f: () => void) => { input = f; } },
@@ -973,8 +1011,11 @@ describe("daemon conversations of another account", () => {
       input(); await vi.waitFor(() => expect(ctx.searchResults).not.toBeNull());
       return { listed: ctx.daemonConversations.map(c => c.id), found: ctx.searchResults.map((r: any) => r.conversationId) };
     };
+    await comes("B-label"); expect(daemonConversationsFor(["cv_shell_B"], "B-label", id => id)).toHaveLength(1);
+    await comes("D-label", "cv_shell_B");
     expect(await run("D-label", ["cv_moved"])).toEqual({ listed: ["cv_moved", "cv_shell"], found: ["cv_moved", "cv_shell"] });
-    expect(await run("B-label", [])).toEqual({ listed: ["cv_shell"], found: ["cv_shell"] });
+    noteDaemonAccount("B-label");
+    expect(await run("B-label", [])).toEqual({ listed: ["cv_shell_B"], found: ["cv_shell_B"] });
   });
 });
 

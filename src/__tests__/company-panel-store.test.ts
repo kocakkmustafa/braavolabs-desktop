@@ -480,7 +480,7 @@ describe("tasks, budgets and agent chats", () => {
       "GET /v1/conversations?agentId=ag_1&limit=20": ok({ conversations: [{ id: "cv_1", title: "Plan", updatedAt: "2026-11-02T00:00:00Z", messageCount: 2 }] }),
       "POST /v1/conversations": ok({ conversation: { id: "cv_new" } }, 201),
     });
-    const store = createPanelStore(createPanelApi(fake.transport), { openConversation: id => opened.push(id) });
+    const store = createPanelStore(createPanelApi(fake.transport), { made: id => opened.push(`made ${id}`), openConversation: id => opened.push(id) });
     store.getState().start();
     await vi.waitFor(() => expect(store.getState().phase).toBe("ready"));
     store.getState().selectAgent("ag_1");
@@ -488,7 +488,21 @@ describe("tasks, budgets and agent chats", () => {
     expect(await store.getState().chatWithAgent("ag_1", "cv_1")).toBe(true);
     expect(await store.getState().chatWithAgent("ag_1")).toBe(true);
     expect(fake.calls.find(c => c.method === "POST" && c.path === "/v1/conversations")?.body).toEqual({ agentId: "ag_1" });
-    expect(opened).toEqual(["cv_1", "cv_new"]);
+    expect(opened).toEqual(["cv_1", "made cv_new", "cv_new"]);
+    store.getState().stop();
+  });
+
+  it("lists only the conversations of an agent that the shell lets the account see", async () => {
+    const fake = fakeTransport({
+      ...baseRoutes(),
+      "GET /v1/companies/co_1/tasks": ok({ tasks: [] }),
+      "GET /v1/conversations?agentId=ag_1&limit=20": ok({ conversations: [{ id: "cv_1", title: "One" }, { id: "cv_2", title: "Two" }] }),
+    });
+    const store = createPanelStore(createPanelApi(fake.transport), { mine: chats => chats.filter(c => c.id === "cv_2") });
+    store.getState().start();
+    await vi.waitFor(() => expect(store.getState().phase).toBe("ready"));
+    store.getState().selectAgent("ag_1");
+    await vi.waitFor(() => expect(store.getState().agentChats.map(c => c.id)).toEqual(["cv_2"]));
     store.getState().stop();
   });
 

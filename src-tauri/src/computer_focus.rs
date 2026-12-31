@@ -151,9 +151,9 @@ mod mac {
         fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
     }
 
-    /// How one action is delivered. `Hid` is the foreground path of BIL-02, unchanged.
+    /// How one action is delivered. `Hid` is the foreground path of BIL-02, with the app it goes to.
     pub enum Deliver {
-        Hid,
+        Hid(String),
         Pid(Background),
     }
 
@@ -170,7 +170,7 @@ mod mac {
         /// missing process; record nothing else, touch nothing.
         pub fn begin(target: &str, session: &str, background: bool, op: &str, value: Option<&str>) -> Result<Deliver, String> {
             if !background {
-                return Ok(Deliver::Hid);
+                return Ok(Deliver::Hid(target.to_string()));
             }
             if !works_behind(op, value) {
                 return Err(NOT_BEHIND.into());
@@ -186,7 +186,10 @@ mod mac {
 
         pub fn window_point(&self, target: &str, captured: Option<u32>, size: Option<(f64, f64)>, x: f64, y: f64) -> Result<(f64, f64), String> {
             match self {
-                Deliver::Hid => host::window_point(target, captured, size, x, y),
+                Deliver::Hid(_) => {
+                    self.no_menu()?;
+                    host::window_point(target, captured, size, x, y)
+                }
                 Deliver::Pid(_) => {
                     let windows = host::list_windows();
                     let win = computer::pick_window(&windows, &host::pids_of(target)).ok_or_else(|| format!("no visible window of {target}; background mode does not raise it"))?;
@@ -217,17 +220,17 @@ mod mac {
             Ok(Some(computer_act::ready(op, value, under, || app.focused().filter(inside), &pause)?))
         }
 
-        /// Background: no menu of the app is open now. In front this is not asked.
+        /// No menu of the app is open now.
         pub fn no_menu(&self) -> Result<(), String> {
             match self {
-                Deliver::Hid => Ok(()),
+                Deliver::Hid(target) => Ok(computer::check_no_menu_in_front(&host::list_windows(), &host::pids_of(target))?),
                 Deliver::Pid(bg) => bg.no_menu(),
             }
         }
 
         pub fn click(&self, x: f64, y: f64, kind: &str, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
-                Deliver::Hid => host::click(x, y, kind, || { current()?; go() }),
+                Deliver::Hid(_) => host::click(x, y, kind, || { current()?; go() }),
                 Deliver::Pid(bg) => {
                     // Still the same element under the point, and it says what it said. Also right before the
                     // press: `current` may have waited for a caret, and a list can use one row for another entry.
@@ -244,7 +247,9 @@ mod mac {
         }
 
         pub fn type_text(&self, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
-            let Deliver::Pid(bg) = self else { return host::type_text(text, || { current()?; go() }) };
+            let Deliver::Pid(bg) = self else {
+                return host::type_text(text, current, |s| { if computer::chooses_in_menu(s) { self.no_menu()?; } go() });
+            };
             // Same chunking and Stop checks as the foreground path.
             computer::type_chunks(text, current, |s| {
                 if self.focused_is_secure() {
@@ -265,7 +270,11 @@ mod mac {
 
         pub fn key(&self, press: crate::computer_keys::Press, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
-                Deliver::Hid => { go()?; host::key(press) }
+                Deliver::Hid(_) => {
+                    if (press.flags, press.code) != (0, computer::ESCAPE) { self.no_menu()?; }
+                    go()?;
+                    host::key(press)
+                }
                 Deliver::Pid(bg) => bg.act(act, || Ok(()), current, go),
             }
         }
@@ -273,7 +282,7 @@ mod mac {
         #[allow(clippy::too_many_arguments)]
         pub fn scroll(&self, x: f64, y: f64, dx: i32, dy: i32, act: Option<&Ready>, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
             match self {
-                Deliver::Hid => { go()?; host::scroll(x, y, dx, dy) }
+                Deliver::Hid(_) => { go()?; host::scroll(x, y, dx, dy) }
                 Deliver::Pid(bg) => bg.act(act, || Ok(()), current, go),
             }
         }
@@ -462,6 +471,12 @@ mod tests {
         assert_eq!(source.matches("computer_act::perform(").count(), 1);
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         assert_eq!(lib.matches("if background { return deliver.no_menu(); }").count(), 1, "a text and a shortcut, before they begin");
+        // In front: a click and a scroll with their point, before the pointer moves and before every press; a key
+        // before it begins and right before it; of a text each part that could choose.
+        assert_eq!(lib.matches("if op_owned == \"key\" && !value.as_deref().is_some_and(computer::closes_menu) { deliver.no_menu()?; }").count(), 1);
+        order(&body("window_point"), ["Deliver::Hid(_) => {\n                    self.no_menu()?;", "host::window_point("]);
+        assert!(typed.contains("host::type_text(text, current, |s| { if computer::chooses_in_menu(s) { self.no_menu()?; } go() })"));
+        order(&body("key"), ["!= (0, computer::ESCAPE) { self.no_menu()?; }", "go()?;\n                    host::key(press)"]);
         order(lib.split_once("\"type\" => {\n                    deliver").unwrap().1, [".no_menu()?;", "deliver.focused_is_secure()"]);
     }
 

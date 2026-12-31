@@ -1,6 +1,6 @@
 # Background computer control (BIL-07)
 
-`ComputerInput.background = true` (default false) makes one computer action run without taking the user's focus. Foreground mode (BIL-02) is unchanged.
+`ComputerInput.background = true` (default false) makes one computer action run without taking the user's focus. Foreground mode (BIL-02) brings the app to the front.
 
 The person allows it with the box "Work in the background" in the computer pane. That holds for one control session at most: a Stop, or any other end of the session, takes it back, and the next session starts with the box off. Taking control by hand and giving it back is the same session and keeps it. "Bring the app to the front and start" takes the tick out too.
 
@@ -27,5 +27,7 @@ Limits, enforced in `src-tauri/src/computer_focus.rs`:
 7. No foreground fallback.
 
 macOS may ignore keyboard events sent to a process for apps that need to be key (some Electron and Cocoa apps). Typing is not confirmed by reading the field.
+
+In front the same menu refuses a click, a scroll and a key too, and a text before it begins: the preview shows the window, never a menu, so nothing that was approved is meant for one. Two things go on. Escape, pressed alone, closes a menu and chooses nothing in it. And a text that opens a list of completions while it is typed is not cut off: only a Tab or a line end is refused then, because it would choose in the list. A list of windows that cannot be read refuses the step. On Windows and Linux the drivers do not name menus and this is not asked.
 
 In front, a key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space) or of the backtick (next window). No key for the character: nothing is pressed.
