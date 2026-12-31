@@ -108,7 +108,7 @@ export function jobName(name: string | null | undefined, t: Say): string | undef
 /** What the system notification says: it can be read on a locked screen, so the program's name at most, never its words. */
 export function noticeOf(a: PlatformApproval, t: Say): string {
   const name = outsideAsk(a)?.program;
-  return isOutside(a) ? [t("inbox.outside.title"), name].filter(Boolean).join(": ") : a.siteQuestion ? t("inbox.pending") : unknownKind(a) ? t("inbox.unknownKind") : (a.description ?? a.id).slice(0, 120);
+  return isOutside(a) ? [t("inbox.outside.title"), name].filter(Boolean).join(": ") : a.siteQuestion ? t("inbox.site.title") : unknownKind(a) ? t("inbox.unknownKind") : (a.description ?? a.id).slice(0, 120);
 }
 
 /** Server answers (409) that leave the ask open but take no yes: it can still be rejected. */
