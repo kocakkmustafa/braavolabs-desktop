@@ -199,11 +199,11 @@ impl Inner {
     }
 }
 
-/// A combination that says nothing of a text. A character by itself, or one that `shift` or `alt` make, is text.
+/// A combination that says nothing of a text. A character or the space key by itself, or with `shift` or `alt`, is text.
 fn telling(value: &str) -> Option<String> {
     let keys = crate::computer_keys::spelling(value)?;
     let held = |name: &str| keys.split('+').any(|part| part == name);
-    let named = keys.rsplit('+').next().is_some_and(|key| key.chars().count() > 1);
+    let named = keys.rsplit('+').next().is_some_and(|key| key.chars().count() > 1 && key != "space");
     (named || ((held("cmd") || held("ctrl")) && !held("alt"))).then_some(keys)
 }
 

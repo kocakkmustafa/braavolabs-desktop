@@ -752,6 +752,7 @@
   "computer.trail.lookReport": "エージェントが見た画像はこの一覧には残りません。その実行のレポートで確認してください。",
   "computer.trail.open": "{app}のアプリ試用",
   "computer.trail.stopped": "セッションを停止しました",
+  "computer.trail.ended": "時間または操作回数の上限に達したため、セッションが終了しました",
   "computer.trail.behind": "バックグラウンド",
   "computer.trail.run": "タスクのため",
   "computer.trail.program": "{name}からの依頼",

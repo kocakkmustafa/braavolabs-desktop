@@ -752,6 +752,7 @@
   "computer.trail.lookReport": "Bu liste, ajanın gördüğü resmi hiçbir zaman tutmaz. Onu ajanın çalışma raporunda arayın.",
   "computer.trail.open": "{app} için uygulama denemesi",
   "computer.trail.stopped": "Oturum durduruldu",
+  "computer.trail.ended": "Oturum, süre veya işlem sınırına ulaştığı için bitti",
   "computer.trail.behind": "Arka planda",
   "computer.trail.run": "Bir görev için",
   "computer.trail.program": "İsteyen: {name}",

@@ -777,6 +777,7 @@
   "computer.trail.lookReport": "이 목록에는 에이전트가 본 이미지가 보관되지 않습니다. 해당 실행의 보고서에서 확인하세요.",
   "computer.trail.open": "{app} 앱 시험 실행",
   "computer.trail.stopped": "세션 중지됨",
+  "computer.trail.ended": "시간 또는 작업 수 한도에 도달하여 세션이 종료됨",
   "computer.trail.behind": "백그라운드",
   "computer.trail.run": "작업용",
   "computer.trail.program": "{name}의 요청",

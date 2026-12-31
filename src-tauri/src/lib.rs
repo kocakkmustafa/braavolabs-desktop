@@ -5929,9 +5929,27 @@ impl ComputerState {
     }
     /// The person ends the session. Its steps can still be read.
     fn stop(&self) -> Option<computer::Session> {
+        self.note_limit();
         let ended = self.retire();
-        if ended.is_some() { self.trail().mark("stopped"); }
+        // A session that a limit had already ended was not stopped by the person.
+        if ended.as_ref().is_some_and(|s| !s.limit_listed) { self.trail().mark("stopped"); }
         ended
+    }
+    /// BIL-08: the list says once that the time or the action limit ended the session.
+    fn note_limit(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(s) = slot.session.as_mut().filter(|s| !s.limit_listed && s.exhausted().is_some()) else { return };
+        s.limit_listed = true;
+        drop(slot);
+        self.trail().mark("ended");
+    }
+    /// Nothing else has to happen at the moment the time is over.
+    fn note_limit_after(&self, wait: std::time::Duration) {
+        let state = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(wait).await;
+            state.note_limit();
+        });
     }
     fn retire(&self) -> Option<computer::Session> {
         // Even a poisoned slot must lose the previous account's screen grant.
@@ -6119,6 +6137,7 @@ impl ComputerState {
 #[tauri::command]
 fn computer_session_start(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, generation: String, ts: Option<u64>) -> Result<computer::SessionView, String> {
     let view = state.start(&generation)?;
+    state.note_limit_after(std::time::Duration::from_secs(computer::SESSION_MAX_SECS));
     if let Ok(mut gate) = gov.0.lock() {
         audit_append(&app, &mut gate, "computer.session", "-", "started", &view.id, ts.unwrap_or(0));
     }
@@ -6358,6 +6377,7 @@ impl ComputerState {
                 }
             }
         })?;
+        self.note_limit(); // that may have been the last action
         result
     }
 }
@@ -6976,6 +6996,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
     }
 
     // 1. Session.
+    state.note_limit(); // before the ended session is dropped here
     let read_granted = {
         let mut cur = state.0.lock().map_err(|_| "computer state poisoned")?;
         let s = match cur.session.as_ref() {

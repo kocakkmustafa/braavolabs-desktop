@@ -752,6 +752,7 @@
   "computer.trail.lookReport": "لا تحتفظ هذه القائمة أبدًا بما رآه الوكيل. ابحث عنه في تقرير تشغيله.",
   "computer.trail.open": "تجربة التطبيق {app}",
   "computer.trail.stopped": "أُوقفت الجلسة",
+  "computer.trail.ended": "انتهت الجلسة عند بلوغ حد الوقت أو عدد الإجراءات",
   "computer.trail.behind": "في الخلفية",
   "computer.trail.run": "لأجل مهمة",
   "computer.trail.program": "بطلب من {name}",

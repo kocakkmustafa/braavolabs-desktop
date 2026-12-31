@@ -75,6 +75,7 @@ describe("the steps", () => {
       step(3, "type", { chars: 7, end: "unknown", by: { kind: "program", name: "Tool" }, background: true }),
       step(4, "key", { keys: "cmd+s", end: "notDone" }), step(5, "key"), step(6, "scroll", { end: "running" }),
       step(7, "look", { by: { kind: "run" } }), step(8, "taken", { app: undefined, by: undefined }), step(9, "stopped", { app: undefined, by: undefined }),
+      step(10, "ended", { app: undefined, by: undefined }),
     ]);
     const lines = f.rows().map(r => r.replace(/^.*? · /, ""));
     expect(f.root.all().filter(n => n.className === "cc-missing").map(n => n.textContent)).toEqual([t("computer.trail.unknown")]);
@@ -83,7 +84,7 @@ describe("the steps", () => {
       "Click at 50, 25 in Notes | Sent. Whether it had any effect was not checked. | For a task",
       "Text in Notes (length: 7) | Not known whether it happened | In the background · Asked by Tool",
       "Keys in Notes: cmd+s | Not done", "One key in Notes | Done", "Scroll in Notes | In progress",
-      "An agent’s look at Notes | Done | For a task | This list never holds what an agent saw. Look for it in the report of its run.", "You took control", "Session stopped",
+      "An agent’s look at Notes | Done | For a task | This list never holds what an agent saw. Look for it in the report of its run.", "You took control", "Session stopped", "Session ended at its time or action limit",
     ]);
     const list = f.root.all().find(n => n.tag === "ol")!;
     expect([list.tabIndex, list.attrs["aria-label"]]).toEqual([0, t("computer.trail.title")]); // scrolls by keyboard
@@ -131,7 +132,7 @@ describe("the steps", () => {
   it("has a sentence for every kind of step in every language", () => {
     for (const locale of LOCALES) {
       const words = makeT(locale);
-      for (const op of ["screenshot", "click", "double_click", "right_click", "type", "key", "scroll", "look", "open", "taken", "returned", "stopped"]) {
+      for (const op of ["screenshot", "click", "double_click", "right_click", "type", "key", "scroll", "look", "open", "taken", "returned", "stopped", "ended"]) {
         const text = stepText(words, step(1, op, { point: [3, 4], chars: 5, keys: "cmd+s" }), () => "Notes");
         expect(text, `${locale} ${op}`).not.toMatch(/computer\.|review\.|[{}?]/);
       }

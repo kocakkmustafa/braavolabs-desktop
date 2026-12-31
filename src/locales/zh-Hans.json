@@ -777,6 +777,7 @@
   "computer.trail.lookReport": "此列表从不保留智能体看到的图片。请在该次运行的报告中查找。",
   "computer.trail.open": "{app} 应用试用",
   "computer.trail.stopped": "会话已停止",
+  "computer.trail.ended": "已达到时间或操作次数上限，会话结束",
   "computer.trail.behind": "在后台",
   "computer.trail.run": "用于一项任务",
   "computer.trail.program": "由 {name} 请求",

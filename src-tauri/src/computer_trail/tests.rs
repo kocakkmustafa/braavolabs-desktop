@@ -60,13 +60,13 @@ fn the_trail_holds_the_actions_in_their_order_with_how_each_ended() {
 fn a_typed_text_is_never_in_it() {
     let trail = Trail::default();
     opened(&trail);
-    for (op, value) in [("type", "hunter2"), ("key", "h"), ("key", "shift+h"), ("key", "alt+h"), ("key", "ctrl+alt+h"), ("key", "hunter2")] {
+    for (op, value) in [("type", "hunter2"), ("key", "h"), ("key", "shift+h"), ("key", "alt+h"), ("key", "ctrl+alt+h"), ("key", "space"), ("key", "shift+space"), ("key", "alt+space"), ("key", "ctrl+alt+space"), ("key", "hunter2")] {
         trail.begin(act(op, Some(value))).end(End::Sent);
     }
     assert!(rows(&trail).iter().all(|r| r.keys.is_none()));
     let page = serde_json::to_string(&trail.inner().view()).unwrap();
     assert!(!page.contains("hunter2") && page.contains("\"chars\":7"), "{page}");
-    for (value, shown) in [("cmd+s", "cmd+s"), ("shift+ctrl+z", "ctrl+shift+z"), ("return", "return"), ("shift+tab", "shift+tab")] {
+    for (value, shown) in [("cmd+s", "cmd+s"), ("shift+ctrl+z", "ctrl+shift+z"), ("return", "return"), ("shift+tab", "shift+tab"), ("cmd+space", "cmd+space"), ("ctrl+space", "ctrl+space")] {
         trail.begin(act("key", Some(value))).end(End::Sent);
         assert_eq!(rows(&trail).last().unwrap().keys.as_deref(), Some(shown));
     }
@@ -230,6 +230,58 @@ fn a_session_starts_with_an_empty_trail_and_another_account_finds_none() {
     api.retire_controls();
     assert!(rows(api.computer.trail()).is_empty());
     assert!(told.load(SeqCst) > 0);
+}
+
+fn ops(state: &ComputerState) -> Vec<String> {
+    rows(state.trail()).iter().map(|r| r.op.clone()).collect()
+}
+/// A session with an open trail, and its control id.
+fn running() -> (ComputerState, String) {
+    let state = ComputerState::default();
+    opened(state.trail());
+    let id = state.start("0").unwrap().id;
+    (state, id)
+}
+fn time_is_over(state: &ComputerState) {
+    state.0.lock().unwrap().session.as_mut().unwrap().started -= Duration::from_secs(crate::computer::SESSION_MAX_SECS);
+}
+
+#[test]
+fn a_session_that_a_limit_ends_gets_one_line() {
+    // The last action.
+    let (state, id) = running();
+    for n in 1..=crate::computer::SESSION_MAX_ACTIONS {
+        assert!(ops(&state).is_empty(), "before action {n}");
+        state.finish_action(&id, false, Ok(ComputerOut::default())).unwrap();
+    }
+    assert_eq!(ops(&state), ["ended"]);
+    state.note_limit();
+    assert!(state.stop().is_some());
+    assert_eq!(ops(&state), ["ended"], "said once, and not called a Stop of the person");
+
+    // The time. A Stop that comes before anything noticed it finds the session already over.
+    let (state, _) = running();
+    state.note_limit();
+    assert!(ops(&state).is_empty(), "the session still runs");
+    time_is_over(&state);
+    state.stop();
+    assert_eq!(ops(&state), ["ended"]);
+}
+
+#[test]
+fn the_end_of_the_time_is_said_when_nothing_else_happens() {
+    let (state, _) = running();
+    time_is_over(&state);
+    state.note_limit_after(Duration::from_millis(10));
+    let until = Instant::now() + Duration::from_secs(10);
+    while ops(&state).is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+    assert_eq!(ops(&state), ["ended"]);
+    // Both places that need it call it: a new session sets the time, and a step that comes too late says it first.
+    let code = include_str!("../lib.rs").replace("\r\n", "\n");
+    let start = code.split_once("\nfn computer_session_start(").unwrap().1.split_once("\n}\n").unwrap().0;
+    assert!(start.contains("state.note_limit_after(std::time::Duration::from_secs(computer::SESSION_MAX_SECS));"));
+    let session = code.split_once("    // 1. Session.\n").unwrap().1;
+    assert!(session.find("state.note_limit();").unwrap() < session.find("cur.session = None;").unwrap());
 }
 
 #[test]

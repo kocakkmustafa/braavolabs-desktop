@@ -310,6 +310,8 @@ pub struct Session {
     /// Who asked for the last successful screenshot; None is the user's own pane. Its preview and
     /// window serve that source only.
     capture_source: Option<ExternalSource>,
+    /// BIL-08: the list of steps already says that a limit ended this session.
+    pub limit_listed: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -336,7 +338,7 @@ impl Session {
         id.as_ref().iter().take(6).fold(0, |n, b| (n << 8) | u64::from(*b)) + u64::from(self.actions)
     }
     pub fn new(id: String) -> Self {
-        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, read_behind: false, shot_window: None, preview: None, capture_source: None }
+        Session { control_id: id.clone(), manual: false, id, started: Instant::now(), actions: 0, read_granted: false, read_behind: false, shot_window: None, preview: None, capture_source: None, limit_listed: false }
     }
     // A supervised click consumes exactly one successful capture, including
     // on failure to focus or validate the window. No implicit retry.
