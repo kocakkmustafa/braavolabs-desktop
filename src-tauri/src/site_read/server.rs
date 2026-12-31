@@ -21,12 +21,17 @@ const MAX_ASKS: usize = 32;
 /// How long the page of a used "once" may still be named, so its reader can see that it did not change.
 const AFTER_READ_MS: u64 = 30_000;
 
+pub(crate) type Wanted<'a> = &'a (dyn Fn() -> bool + Send + Sync);
+
 /// The signed-in session. Tests bring their own.
 pub(crate) trait Server {
     fn tenant_id(&self) -> &str;
     fn user_id(&self) -> &str;
-    /// One `POST` below the API base. `None`: no answer.
-    async fn post(&self, route: &str, body: &Value, limit: Duration) -> Option<(u16, Value)>;
+    /// One `POST` below the API base, only as long as it is `wanted`: asked right before every send. `None`: no answer.
+    async fn post_while(&self, route: &str, body: &Value, limit: Duration, wanted: Wanted<'_>) -> Option<(u16, Value)>;
+    async fn post(&self, route: &str, body: &Value, limit: Duration) -> Option<(u16, Value)> {
+        self.post_while(route, body, limit, &|| true).await
+    }
     /// `POST /request` with this session's phone and pairing handle. `Err(true)`: nobody was asked.
     async fn ask_phone(&self, question: Value) -> Result<Value, bool>;
 }
@@ -447,11 +452,12 @@ async fn checked<S: Server>(server: &S, t: &Target, g: &Grant) -> bool {
 }
 
 /// The person's decision (`POST /approvals/:id/decide`). `client` is the signed proof of an approval;
-/// without one it is a refusal, which needs none. True: the server took it.
-pub(crate) async fn decide<S: Server>(server: &S, decision_id: &str, client: Option<Value>) -> bool {
+/// without one it is a refusal, which needs none. True: the server took it. An approval leaves only while it is `wanted`; a refusal always.
+pub(crate) async fn decide<S: Server>(server: &S, decision_id: &str, client: Option<Value>, wanted: Wanted<'_>) -> bool {
+    let refusal = client.is_none();
     let body = match client {
         Some(client) => json!({ "decision": "APPROVED", "client": client }),
         None => json!({ "decision": "REJECTED" }),
     };
-    matches!(server.post(&format!("/approvals/{decision_id}/decide"), &body, LIMIT).await, Some((200, _)))
+    matches!(server.post_while(&format!("/approvals/{decision_id}/decide"), &body, LIMIT, &|| refusal || wanted()).await, Some((200, _)))
 }

@@ -442,10 +442,10 @@ impl Server for Session {
     fn user_id(&self) -> &str {
         &self.owner.user_id
     }
-    async fn post(&self, route: &str, body: &Value, limit: std::time::Duration) -> Option<(u16, Value)> {
+    async fn post_while(&self, route: &str, body: &Value, limit: std::time::Duration, wanted: server::Wanted<'_>) -> Option<(u16, Value)> {
         let dir = crate::config_dir(&self.app).ok()?;
         let backend = crate::make_backend(&dir);
-        api_proxy::native_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, "POST", route, Some(body), limit).await
+        api_proxy::native_call(&self.app.state(), &dir, backend.as_ref(), &self.app.state(), &self.session, "POST", route, Some(body), limit, wanted).await
     }
     async fn ask_phone(&self, question: Value) -> Result<Value, bool> {
         let dir = crate::config_dir(&self.app).map_err(|_| true)?;
@@ -535,11 +535,11 @@ pub async fn site_read_decide(app: AppHandle, window: tauri::WebviewWindow, gov:
     } else {
         None
     };
-    // Signing took time: Stop still wins.
+    // Signing took time: Stop still wins. A sign-in that has to be renewed takes time as well.
     if yes && !still() {
         return stopped();
     }
-    let done = server::decide(&session, &decision_id, client).await;
+    let done = server::decide(&session, &decision_id, client, &still).await;
     let outcome = match (done, yes) {
         (true, true) => "allowed",
         (true, false) => "refused",

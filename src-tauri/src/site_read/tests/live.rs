@@ -28,7 +28,7 @@ impl Server for Script {
     fn user_id(&self) -> &str {
         "u1"
     }
-    async fn post(&self, route: &str, body: &Value, _: Duration) -> Option<(u16, Value)> {
+    async fn post_while(&self, route: &str, body: &Value, _: Duration, _: server::Wanted<'_>) -> Option<(u16, Value)> {
         self.log.lock().unwrap().push((route.into(), body.clone()));
         let mut all = self.answers.lock().unwrap();
         let at = all.iter().position(|(r, ..)| route.ends_with(r))?;
@@ -211,7 +211,7 @@ pub(crate) async fn whole_path<S: Server + Sync>(server: &S, now: u64, proof: Va
     assert!(rig.used(live(), &page, Use::Read).await.is_err() && rig.untouched());
     assert_eq!(asks.claim(server, &id).await.unwrap(), json!({ "status": "pending" }));
     assert!(asks.open(server, &id, now).is_some());
-    assert!(server::decide(server, &id, Some(proof)).await);
+    assert!(server::decide(server, &id, Some(proof), &|| true).await);
     assert_eq!(asks.claim(server, &id).await.unwrap(), json!({ "status": "claimed" }));
     for _ in 0..2 {
         assert_eq!(rig.used(live(), &place, Use::Look).await, Ok(Some("TOP:L1".into())));

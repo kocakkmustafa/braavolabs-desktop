@@ -253,7 +253,7 @@ fn a_native_decision_carries_a_proof_and_an_executor_request_none() {
         app.be.reads.store(0, SeqCst);
         run(async {
             let body = value!({ "n": 1, "a": "x" });
-            assert_eq!(native_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/approvals/ap_1/decide", Some(&body), limit).await.unwrap().0, 200);
+            assert_eq!(native_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/approvals/ap_1/decide", Some(&body), limit, &|| true).await.unwrap().0, 200);
             assert_eq!(executor_call(&app.state, &app.dir, &app.be, &gov(), &session, "POST", "/claim", Some(&body), limit, &|| true).await.unwrap().0, 200);
         });
         let hits = app.server.hits();

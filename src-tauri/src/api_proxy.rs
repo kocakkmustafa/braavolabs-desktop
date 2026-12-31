@@ -1428,20 +1428,14 @@ impl ApiState {
 /// does an unreadable one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn executor_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, path: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
-    native_call_while(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit, wanted).await
+    native_call(state, dir, backend, gov, session, method, &format!("{EXECUTOR}{path}"), body, limit, wanted).await
 }
 
 /// One request of the native process itself to `route` below the API base, in the name of the
-/// signed-in person. The same rules as [`executor_call`].
+/// signed-in person. The same rules as [`executor_call`]: nothing is sent once `wanted` is false, because
+/// reading the key store and renewing the sign-in take time and a Stop may come meanwhile.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration) -> Option<(u16, Value)> {
-    native_call_while(state, dir, backend, gov, session, method, route, body, limit, &|| true).await
-}
-
-/// The same, but nothing is sent once `wanted` is false: reading the key store and renewing the sign-in
-/// take time, and a Stop may come meanwhile.
-#[allow(clippy::too_many_arguments)]
-async fn native_call_while(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
+pub(crate) async fn native_call(state: &ApiState, dir: &Path, backend: &dyn SecretBackend, gov: &Governance, session: &NativeSession, method: &str, route: &str, body: Option<&Value>, limit: Duration, wanted: &(dyn Fn() -> bool + Send + Sync)) -> Option<(u16, Value)> {
     let method = Method::from_bytes(method.as_bytes()).ok()?;
     let url = resolve_url(&session.base, route).ok()?;
     let norm = normalized_api_path(&session.base, &url);
