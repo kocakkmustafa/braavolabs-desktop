@@ -199,7 +199,7 @@ export function toSkills(raw: unknown): SkillView[] {
   return skills;
 }
 
-export interface ConversationRef { id: string; title: string; createdAt?: string; updatedAt: string | null; messageCount: number }
+export interface ConversationRef { id: string; title: string; updatedAt: string | null; messageCount: number }
 
 export interface PanelView {
   company: { id: string; name: string; mission: string | null; monthlyBudgetUsd: number | null };
@@ -361,7 +361,7 @@ export function toTasks(raw: unknown): TaskView[] {
 
 export function toConversationRefs(raw: unknown): ConversationRef[] {
   return list(obj(raw).conversations).map(obj).filter(c => str(c.id)).map(c => ({
-    id: str(c.id), title: str(c.title), ...(str(c.createdAt) ? { createdAt: str(c.createdAt) } : {}), updatedAt: strOrNull(c.updatedAt), messageCount: num(c.messageCount),
+    id: str(c.id), title: str(c.title), updatedAt: strOrNull(c.updatedAt), messageCount: num(c.messageCount),
   }));
 }
 

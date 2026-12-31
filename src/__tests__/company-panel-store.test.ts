@@ -493,19 +493,16 @@ describe("tasks, budgets and agent chats", () => {
   });
 
   it("lists only the conversations of an agent that the shell lets the account see", async () => {
-    const at = "2026-11-02T00:00:00Z";
     const fake = fakeTransport({
       ...baseRoutes(),
       "GET /v1/companies/co_1/tasks": ok({ tasks: [] }),
-      "GET /v1/conversations?agentId=ag_1&limit=20": ok({ conversations: [{ id: "cv_1", title: "One", createdAt: at }, { id: "cv_2", title: "Two" }] }),
+      "GET /v1/conversations?agentId=ag_1&limit=20": ok({ conversations: [{ id: "cv_1", title: "One" }, { id: "cv_2", title: "Two" }] }),
     });
-    const asked: unknown[] = [];
-    const store = createPanelStore(createPanelApi(fake.transport), { mine: chats => { asked.push(...chats.map(c => c.createdAt)); return chats.filter(c => c.id === "cv_2"); } });
+    const store = createPanelStore(createPanelApi(fake.transport), { mine: chats => chats.filter(c => c.id === "cv_2") });
     store.getState().start();
     await vi.waitFor(() => expect(store.getState().phase).toBe("ready"));
     store.getState().selectAgent("ag_1");
     await vi.waitFor(() => expect(store.getState().agentChats.map(c => c.id)).toEqual(["cv_2"]));
-    expect(asked).toEqual([at, undefined]);
     store.getState().stop();
   });
 

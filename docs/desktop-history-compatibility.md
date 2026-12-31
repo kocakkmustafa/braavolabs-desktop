@@ -23,13 +23,14 @@ When a session was ended elsewhere, the transcripts stay on this computer under
 the account's label and open only for that account, and a daemon conversation
 that the app created or moved there carries the same label and is listed and
 opened only for its account. One without a label (made in the terminal, by an
-agent or by an older version) belongs to the account that was signed in here
-last when it was made. The first account has everything made before, unless the
-storage names another account by then. Whose it is cannot always be told: the
-time is unknown, the record is damaged, the account had no name, or the clock
-was set back (a sign-in or a listed conversation shows it) and the time can have
-been an earlier account's. Then the app lists it for no account. Nothing is
-deleted: it stays in the daemon and can be read in the terminal.
+agent or by an older version) gets its owner when the app sees it first. With one
+account on this computer it is that account's. After another account came, the
+app reads the whole list once: what is there without an owner is nobody's, and
+what appears later is the account's that is signed in then. The list is read at
+the start, after a turn and on every return to the window. No clock is asked.
+A conversation that is nobody's is listed for no account; so is one made under
+an account without a name, or where the record is damaged. Nothing is deleted: it
+stays in the daemon and can be read in the terminal.
 
 Recheck workspace, Stop generation, active chat, cached snapshots and stored
 bytes before cleanup. The active desktop workspace requests an exclusive

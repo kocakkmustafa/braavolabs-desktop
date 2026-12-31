@@ -79,7 +79,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
-import { daemonConversationsFor, daemonOwnerUnknown, labelDaemonConversations, noteDaemonAccount } from "./daemon-owners";
+import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "./daemon-owners";
 import { conversationDisplay, type ChatTurn, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
@@ -1379,7 +1379,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         t, locale: getLocale(), transport: panelTransport,
         canReview: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
         // "Chat with this agent" / a task's conversation: the daemon chat surface shows it.
-        mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id, c => c.createdAt),
+        mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id),
         openConversation: (id) => { applySurface("chat"); void loadDaemonConversation(id); },
       });
       companyPanel.setActive(companyPanelWanted);
@@ -2778,9 +2778,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (!daemon || !current()) return;
     try {
       // Another account's conversations are taken out here, so ask for more than the sidebar shows.
-      const list = await daemon.listConversations({ limit: 200 });
-      if (!current()) return;
-      daemonConversations = daemonConversationsFor(list, draftOwner, c => c.id, c => c.createdAt).slice(0, 50);
+      const mine = await readDaemonConversations(page => daemon.listConversations(page), draftOwner, current);
+      if (!mine) return;
+      daemonConversations = mine.slice(0, 50);
     } catch { /* keep the last list; the next turn or probe retries */ }
     if (current()) refreshSessionList();
   };
@@ -2884,7 +2884,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   let daemonLoadVersion = 0;
   const loadDaemonConversation = async (id: string) => {
-    if (!daemon || !(daemonOwnerUnknown(id) || daemonConversationsFor([id], draftOwner, own => own).length)) return;
+    if (!daemon || !daemonConversationsFor([id], draftOwner, own => own).length) return;
     const version = ++daemonLoadVersion;
     let loaded: Awaited<ReturnType<DaemonClient["getConversation"]>>;
     try { loaded = await daemon.getConversation(id); }
@@ -2894,7 +2894,6 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       return;
     }
     if (workspaceDisposed || version !== daemonLoadVersion) return;
-    if (!daemonConversationsFor([loaded.conversation], draftOwner, () => id, c => c.createdAt).length) { showDaemonHint(t("panel.err.not-found")); return; }
     localAwake?.reset();
     chatMotionVersion += 1;
     clearCompareOperation();
@@ -3604,6 +3603,9 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   };
   window.addEventListener("offline", onOffline);
   window.addEventListener("online", onOnline);
+  // Back from the terminal: what was made there is this account's as long as it is signed in, so it is read now.
+  const onBack = () => void refreshDaemonConversations();
+  window.addEventListener("focus", onBack);
 
   // --- komut paleti ⌘K / Ctrl+K (D6): küçük, klavye gezinmeli, role=dialog + odak tuzağı ---
   const paletteCommands = (): PaletteCommand[] => [
@@ -3717,6 +3719,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     window.removeEventListener("keydown", onPaletteKey);
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
+    window.removeEventListener("focus", onBack);
     clearTimeout(backTimer);
     clearLocation();
     for (const event of locationEvents) window.removeEventListener(event, invalidateLocation);
