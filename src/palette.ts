@@ -29,7 +29,12 @@ export function movePaletteIndex(index: number, length: number, key: string): nu
   return null;
 }
 
-/** Paletteyi açmaya engel durumlar: palet zaten açık, ayarlar açık ya da onay/kill modalı (.approve-overlay) açık. */
+/** A window on the screen that holds the keyboard. A closed one can stay in the page, without a box. */
+export function modalShown(root: { querySelectorAll(selector: string): Iterable<{ getClientRects(): { length: number } }> }): boolean {
+  return Array.from(root.querySelectorAll('.approve-overlay, [aria-modal="true"]')).some(node => node.getClientRects().length > 0);
+}
+
+/** Paletteyi açmaya engel durumlar: palet zaten açık, ayarlar açık ya da bir modal pencere (modalShown) açık. */
 export function paletteBlocked(s: { paletteOpen: boolean; settingsOpen: boolean; modalOpen: boolean }): boolean {
   return s.paletteOpen || s.settingsOpen || s.modalOpen;
 }

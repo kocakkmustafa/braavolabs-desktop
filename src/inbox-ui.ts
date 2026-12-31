@@ -71,7 +71,12 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   backdrop.className = "sheet-backdrop";
   backdrop.style.zIndex = "49"; // right under the panel
   let release: (() => void) | undefined;
-  const letGo = () => { backdrop.remove(); document.removeEventListener?.("keydown", onLostKey); release?.(); release = undefined; };
+  const letGo = () => {
+    backdrop.remove();
+    panel.removeEventListener?.("keydown", onEscape, true);
+    document.removeEventListener?.("keydown", onLostKey, true);
+    release?.(); release = undefined;
+  };
   function hide() {
     panel.style.display = "none";
     letGo();
@@ -85,16 +90,28 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
    * with a text open, the dialog only goes out of sight.
    */
   function dismiss() {
-    if (!playbooks?.back()) {
+    const messagesAt = chat.openedAt();
+    // Messages opened after the list or the cost question end before them.
+    if (messagesAt > (playbooks?.openedAt() ?? 0) || !playbooks?.back()) {
       if (chatHost.querySelector?.("textarea")) return hide();
-      if (!chat.isOpen()) return close();
+      if (!messagesAt) return close();
       chat.close();
     }
     if (!panel.contains?.(document.activeElement)) closeBtn.focus(); // what had the keyboard is gone
   }
+  /**
+   * A pressed Escape is decided here, before anything inside can take it (capture): what is on top ends
+   * first, wherever the keyboard is. A key sent by code is meant for its target and passes.
+   */
+  function onEscape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.isComposing || event.isTrusted === false) return;
+    event.preventDefault(); event.stopPropagation();
+    dismiss();
+  }
   /** A redraw can take away the control that has the keyboard: the keys then start at the page. */
   function onLostKey(event: KeyboardEvent) {
-    if ((document.activeElement && document.activeElement !== document.body) || event.isComposing) return;
+    if ((document.activeElement && document.activeElement !== document.body) || event.isComposing || event.isTrusted === false) return;
+    if (document.querySelector?.(".approve-overlay")) return; // a question over the whole page is on top
     if (event.key !== "Escape" && event.key !== "Tab") return;
     event.preventDefault(); event.stopPropagation();
     if (event.key === "Escape") dismiss(); else closeBtn.focus();
@@ -103,7 +120,8 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     if (release || !contain) return;
     host.append(backdrop);
     release = contain(panel, dismiss);
-    document.addEventListener?.("keydown", onLostKey);
+    panel.addEventListener("keydown", onEscape, true);
+    document.addEventListener?.("keydown", onLostKey, true);
     closeBtn.focus();
   }
   closeBtn.addEventListener("click", close);
