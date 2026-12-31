@@ -9,11 +9,11 @@ class NodeStub {
   handlers = new Map<string, () => void>();
   attrs: Record<string, string> = {};
   style: Record<string, string> = {};
-  disabled = false; hidden = false; checked = false; className = ""; textContent = ""; type = ""; value = ""; alt = ""; tabIndex = 0; src?: string;
+  disabled = false; hidden = false; checked = false; className = ""; textContent = ""; type = ""; value = ""; alt = ""; tabIndex = 0; src?: string; scrollTop = 0;
   constructor(readonly tag: string) {}
   append(...nodes: NodeStub[]) { this.children.push(...nodes); }
   after() { /* not needed here */ }
-  replaceChildren(...nodes: NodeStub[]) { this.children = nodes; }
+  replaceChildren(...nodes: NodeStub[]) { this.children = nodes; this.scrollTop = 0; }
   contains(node: NodeStub) { return this.all().includes(node); }
   setAttribute(name: string, value: string) { this.attrs[name] = value; }
   removeAttribute(name: string) { if (name === "src") delete this.src; }
@@ -37,6 +37,7 @@ const deferred = <T>() => { let resolve!: (v: T) => void; const promise = new Pr
 async function trail(steps: TrailStep[] = [], live = true) {
   const native = { pictures: false, steps, png: { 1: "UE5H" } as Record<number, unknown>, fails: "" };
   const calls: Array<[string, unknown?]> = [];
+  let instead: (cmd: string, args?: Record<string, unknown>) => unknown = () => undefined;
   let tell: () => void = () => undefined;
   const quiet = vi.fn();
   const made = createTrail({
@@ -44,6 +45,8 @@ async function trail(steps: TrailStep[] = [], live = true) {
     listen: async (event, on) => { expect(event).toBe(TRAIL_EVENT); tell = () => on({ payload: null }); return quiet; },
     invoke: async (cmd, args) => {
       calls.push([cmd, args]);
+      const other = instead(cmd, args);
+      if (other !== undefined) return other;
       if (native.fails === cmd) throw new Error("no");
       if (cmd === "computer_trail_picture") return native.png[(args as { id: number }).id] ?? null;
       if (cmd === "computer_trail_delete") { native.steps = []; native.pictures = false; return undefined; }
@@ -61,7 +64,7 @@ async function trail(steps: TrailStep[] = [], live = true) {
   const rows = () => root.all().filter(n => n.tag === "li").map(n => n.all().filter(c => c.tag === "div" && c.textContent).map(c => c.textContent).join(" | "));
   const status = () => root.all().find(n => n.attrs.role === "status")!.textContent;
   const image = () => root.all().find(n => n.tag === "img");
-  return { native, calls, made, root, find, press, box, tick, rows, status, image, quiet, tell: async () => { tell(); await settle(); } };
+  return { native, calls, made, root, find, press, box, tick, rows, status, image, quiet, answer: (by: typeof instead) => { instead = by; }, tell: async () => { tell(); await settle(); } };
 }
 
 describe("the steps", () => {
@@ -76,14 +79,16 @@ describe("the steps", () => {
     const lines = f.rows().map(r => r.replace(/^.*? · /, ""));
     expect(lines).toEqual([
       "Picture of Notes | Done",
-      "Click at 50, 25 in Notes | Sent. Whether it had any effect was not checked. · For a task",
-      "Text in Notes (length: 7) | Not known whether it happened · In the background · Asked by Tool",
+      "Click at 50, 25 in Notes | Sent. Whether it had any effect was not checked. | For a task",
+      "Text in Notes (length: 7) | Not known whether it happened | In the background · Asked by Tool",
       "Keys in Notes: cmd+s | Not done", "One key in Notes | Done", "Scroll in Notes | In progress",
-      "An agent’s look at Notes | Done · The picture is in the report of its run. · For a task", "You took control", "Session stopped",
+      "An agent’s look at Notes | Done | For a task | The picture is in the report of its run.", "You took control", "Session stopped",
     ]);
+    const list = f.root.all().find(n => n.tag === "ol")!;
+    list.scrollTop = 40;
     f.native.steps = [...f.native.steps.slice(0, 5), step(6, "scroll", { end: "sent" })];
     await f.tell();
-    expect(f.rows()).toHaveLength(6);
+    expect([f.rows().length, list.scrollTop]).toEqual([6, 40]);
     expect(f.rows()[5]).toContain("Whether it had any effect was not checked");
   });
   it("says so when there is none, and shows nothing old when native cannot be read", async () => {
@@ -147,13 +152,14 @@ describe("the pictures", () => {
   });
   it("shows only the picture that was opened last", async () => {
     const f = await trail([step(1, "screenshot", { picture: 1 }), step(3, "screenshot", { picture: 3 })]);
-    const slow = deferred<string>();
+    const slow = deferred<string | null>();
     f.native.png = { 1: slow.promise, 3: "Uw==" };
     await f.press(f.find(t("computer.trail.show"))[0]);
     await f.press(f.find(t("computer.trail.show"))[0]); // the other one: the first says "Hide" now
-    slow.resolve("UE5H");
+    slow.resolve(null); // the late answer is about a picture nobody looks at any more
     await settle();
     expect(f.root.all().filter(n => n.tag === "img").map(n => n.src)).toEqual(["data:image/png;base64,Uw=="]);
+    expect(f.status()).toBe("");
   });
   it("are kept only when the person ticks the box, and only while a session runs", async () => {
     const f = await trail([], false);
@@ -199,6 +205,46 @@ describe("the pictures", () => {
     f.made.dispose();
     await f.tell();
     expect([image.src, f.rows(), f.calls.length, f.quiet.mock.calls.length]).toEqual([undefined, [], before, 1]);
+  });
+});
+
+describe("while something is on its way", () => {
+  it("reads once more what changed during a reading", async () => {
+    const f = await trail();
+    const held = deferred<void>(), first = [step(1, "click")];
+    const answers: Array<Promise<unknown>> = [held.promise.then(() => ({ pictures: false, steps: first }))];
+    f.answer(() => answers.shift());
+    await f.tell();
+    const during = f.calls.length;
+    await f.tell(); await f.tell();
+    expect(f.calls).toHaveLength(during); // never two at once
+    answers.push(Promise.resolve({ pictures: false, steps: [...first, step(2, "scroll")] }));
+    held.resolve();
+    await settle();
+    expect(f.rows()).toHaveLength(2);
+  });
+  it("a second press on the box changes nothing, and the box shows what holds", async () => {
+    const f = await trail();
+    const held = deferred<void>();
+    f.answer((cmd, args) => (cmd === "computer_trail" && args?.pictures === true ? held.promise.then(() => { f.native.pictures = true; return { pictures: true, steps: [] }; }) : undefined));
+    await f.tick(true);
+    await f.tick(false);
+    expect(f.box.checked).toBe(true);
+    held.resolve();
+    await settle();
+    expect([f.native.pictures, f.box.checked]).toEqual([true, true]);
+    expect(f.calls.filter(c => (c[1] as { pictures?: boolean } | undefined)?.pictures !== undefined)).toHaveLength(1);
+  });
+  it("calls an app by its name as soon as that is known", async () => {
+    const names: Record<string, string> = {};
+    const made = createTrail({ t, appName: id => names[id] ?? id, listen: async () => () => undefined, invoke: async () => ({ pictures: false, steps: [step(1, "screenshot")] }) });
+    made.update(true);
+    await settle();
+    const row = () => (made.element as unknown as NodeStub).all().find(n => n.tag === "li")!.children[0].textContent;
+    expect(row()).toMatch(/Picture of com\.example\.notes$/);
+    names[NOTES] = "Notes";
+    made.update(true);
+    expect(row()).toMatch(/Picture of Notes$/);
   });
 });
 

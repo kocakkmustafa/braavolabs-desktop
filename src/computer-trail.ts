@@ -97,7 +97,8 @@ export function createTrail(deps: TrailDeps) {
   const settle = () => { box.disabled = !live; remove.disabled = busy; };
 
   function draw(): void {
-    // The keyboard stays at the same step.
+    // The keyboard stays at the same step, and the list where it was scrolled to.
+    const top = list.scrollTop;
     const at = [...toggles].find(([, b]) => b === document.activeElement)?.[0];
     toggles = new Map();
     list.replaceChildren(...steps.map(step => {
@@ -105,14 +106,14 @@ export function createTrail(deps: TrailDeps) {
       const text = stepText(t, step, appName);
       row.append(el("div", "", `${formatTime(step.at)} · ${text}`));
       if (!Object.hasOwn(MARKS, step.op)) {
-        const more = [
-          t(`computer.trail.${step.end}`),
-          ...(step.op === "look" && step.end === "done" ? [t("computer.trail.lookReport")] : []),
+        const how = [
           ...(step.background ? [t("computer.trail.behind")] : []),
           ...(step.by?.kind === "run" ? [t("computer.trail.run")] : step.by?.kind === "program" ? [t("computer.trail.program", { name: step.by.name })] : []),
-          ...(step.gone ? [t("computer.look.gone")] : []),
         ];
-        row.append(el("div", step.end === "unknown" ? "cc-missing" : "cp-sub", more.join(" · ")));
+        row.append(el("div", step.end === "unknown" ? "cc-missing" : "cp-sub", t(`computer.trail.${step.end}`)));
+        if (how.length) row.append(el("div", "cp-sub", how.join(" · ")));
+        if (step.op === "look" && step.end === "done") row.append(el("div", "cp-sub", t("computer.trail.lookReport")));
+        if (step.gone) row.append(el("div", "cp-sub", t("computer.look.gone")));
       }
       if (step.picture !== undefined) {
         const shown = opened?.step === step.id;
@@ -124,8 +125,9 @@ export function createTrail(deps: TrailDeps) {
       }
       return row;
     }));
+    list.scrollTop = top;
     remove.hidden = !steps.length;
-    if (at !== undefined) (toggles.get(at) ?? title).focus();
+    if (at !== undefined) (toggles.get(at) ?? title).focus({ preventScroll: true });
   }
 
   /** The picture, and on it the place an input went to. */
@@ -187,7 +189,7 @@ export function createTrail(deps: TrailDeps) {
   function read(): Promise<void> {
     if (disposed) return Promise.resolve();
     again = true;
-    return reading ??= (async () => {
+    reading ??= (async () => {
       try {
         while (again && !disposed) {
           again = false;
@@ -205,6 +207,7 @@ export function createTrail(deps: TrailDeps) {
         say(t("computer.trail.failed"), true);
       } finally { reading = undefined; }
     })();
+    return reading;
   }
 
   box.addEventListener("change", () => void (async () => {

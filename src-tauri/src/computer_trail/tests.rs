@@ -172,6 +172,33 @@ fn done_is_said_only_of_what_was_read_back() {
     }
 }
 
+#[test]
+fn a_request_becomes_the_step_it_asks_for() {
+    use serde_json::{from_value, json};
+    let trail = Trail::default();
+    opened(&trail);
+    trail.begin(act("screenshot", None)).captured(&shot("one", 41));
+    let first = rows(&trail)[0].id;
+    let pane = |more: serde_json::Value| {
+        let mut all = json!({ "app": NOTES, "sessionId": "s" });
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        from_value::<crate::ComputerInput>(all).unwrap()
+    };
+    let program = json!({ "kind": "mcp", "label": "Tool" });
+    trail.begin(pane(json!({ "op": "click", "x": 5, "y": 6, "value": "41", "background": true })).act()).end(End::Done);
+    trail.begin(pane(json!({ "op": "type", "value": "abc", "revision": "41", "externalSource": program })).act()).end(End::Sent);
+    let effect: crate::EffectInput = from_value(json!({ "approvalId": "a", "actionHash": "h", "controlId": "c", "app": NOTES, "op": "click", "x": 7, "y": 8, "value": "41" })).unwrap();
+    trail.begin(effect.act(true)).end(End::Done);
+    let all = rows(&trail);
+    assert_eq!(all[1..].iter().map(|r| (r.op.as_str(), r.by.clone().unwrap(), r.background, r.point, r.chars)).collect::<Vec<_>>(), [
+        ("click", By::Pane, true, Some((5, 6)), None),
+        ("type", By::Program { name: "Tool".into() }, false, None, Some(3)),
+        ("click", By::Run, true, Some((7, 8)), None),
+    ]);
+    let inner = trail.inner();
+    assert!(inner.steps.iter().skip(1).all(|s| s.chosen_on == Some(first)));
+}
+
 /// Who gives an action to native writes it down before, and how it ended after.
 #[test]
 fn every_way_to_native_leaves_a_step() {
@@ -184,5 +211,5 @@ fn every_way_to_native_leaves_a_step() {
         let at = |what: &str| part.find(what).unwrap_or_else(|| panic!("{from}: {what}"));
         assert!(at(".trail().begin(") < at("|| native_action(&") && at("|| native_action(&") < at(end), "{from}");
     }
-    assert!(code.contains("trace.captured(&result)"));
+    assert!(code.contains("if op == \"screenshot\" { trace.captured(&result); } else {"));
 }

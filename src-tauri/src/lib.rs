@@ -6238,6 +6238,15 @@ struct ComputerInput {
 }
 
 impl ComputerInput {
+    /// This action for the trail of the session. A click carries its capture as its value.
+    #[cfg_attr(not(native_computer), allow(dead_code))]
+    fn act(&self) -> computer_trail::Act<'_> {
+        computer_trail::Act {
+            op: &self.op, app: &self.app, background: self.background, at: (self.x, self.y), value: self.value.as_deref(),
+            by: self.external_source.as_ref().map_or(computer_trail::By::Pane, |s| computer_trail::By::Program { name: s.label.clone() }),
+            revision: if self.op == "click" { self.value.as_deref() } else { self.revision.as_deref() },
+        }
+    }
     /// What the token must have been given for: the same fields computerActionToGate and the intake bound.
     fn detail(&self, kind: &str) -> ActionDetail {
         let both = ActionDetail { app: Some(self.app.clone()), selector: Some(self.session_id.clone()), external_source: self.external_source.clone(), revision: self.revision.clone(), background: self.background.then_some(true), ..Default::default() };
@@ -7035,11 +7044,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let (worker_step, call) = (step.clone(), detail.outside_call.clone());
-        let trace = state.trail().begin(computer_trail::Act {
-            op, app: &input.app, background, at: (input.x, input.y), value: input.value.as_deref(),
-            by: source.as_ref().map_or(computer_trail::By::Pane, |s| computer_trail::By::Program { name: s.label.clone() }),
-            revision: if op == "click" { input.value.as_deref() } else { input.revision.as_deref() },
-        });
+        let trace = state.trail().begin(input.act());
         let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, outside.as_ref(), supervised, background, None, started, &worker_step, op_owned, x, y, value));
         let work = async { work.await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))) };
         let wanted = || state.in_control(&input.session_id) && kept() && call.as_ref().map_or(true, |c| app.state::<computer_external::ExternalState>().is_open(c));
@@ -7100,6 +7105,17 @@ struct EffectInput {
     /// BIL-07: what the phone was asked for. Native fills it too.
     #[serde(skip)]
     background: bool,
+}
+
+impl EffectInput {
+    /// This effect for the trail of the session. `background`: as it was approved.
+    #[cfg_attr(not(native_computer), allow(dead_code))]
+    fn act(&self, background: bool) -> computer_trail::Act<'_> {
+        computer_trail::Act {
+            op: &self.op, app: &self.app, by: computer_trail::By::Run, background, at: (self.x, self.y),
+            value: self.value.as_deref(), revision: self.value.as_deref().filter(|_| self.op == "click"),
+        }
+    }
 }
 
 /// The claim's last check before `spend` records the effect id.
@@ -7637,10 +7653,7 @@ async fn computer_effect_apply(
         // What was approved decides, not what the webview or this function would like.
         let background = permit.background;
         behind.store(background, std::sync::atomic::Ordering::SeqCst);
-        let trace = state.trail().begin(computer_trail::Act {
-            op: &input.op, app: &input.app, by: computer_trail::By::Run, background, at: (input.x, input.y),
-            value: input.value.as_deref(), revision: input.value.as_deref().filter(|_| input.op == "click"),
-        });
+        let trace = state.trail().begin(input.act(background));
         let written = if background { background_line(&app, &gov, "computer.effect", &line(true), ts) } else { Ok(()) };
         let started = Started {
             since: None, // the executor itself says whether this step may go on
