@@ -12,6 +12,7 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 ## [Unreleased]
 
 ### Changed
+- **The card for a site question has its own title in every language** instead of the server's English line.
 - **The inbox and "My messages" work with the keyboard.** The dialog takes the keyboard when it opens, keeps Tab inside, closes on Escape and gives the keyboard back. The page behind takes no press while it is open. A message being written is still there when the dialog is opened again after Escape. Escape ends what was opened last inside (a cost question, a list, messages) and only that.
 
 ### Added

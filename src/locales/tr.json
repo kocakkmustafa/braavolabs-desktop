@@ -844,6 +844,7 @@
   "inbox.takenBack": "Program bu isteği geri aldı. Kimse karar vermedi.",
   "inbox.notWaiting": "Koşu şu anda yanıt beklemiyor, örneğin duraklatıldığı için. Karar verilmedi; istek hâlâ bekliyor.",
   "inbox.unknownKind": "Bu uygulama bu tür onayı tanımıyor, bu yüzden buradan onaylanamaz. Yine de reddedebilirsin.",
+  "inbox.site.title": "Bir web sitesi için izin",
   "inbox.answer": "Ajana yanıtınız (zorunlu)",
   "inbox.answerNeeded": "Önce bir yanıt yaz; hiçbir şey gönderilmedi.",
   "inbox.place.label": "Çalıştığı yer",

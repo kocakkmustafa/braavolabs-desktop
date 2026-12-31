@@ -138,9 +138,19 @@ describe("a yes", () => {
       await ui.open(); // asked again only where it can change back
       expect(!!ui.button("inbox.approve")).toBe(!(blocked === "run_over" || blocked.endsWith("_gone")));
     });
+  // The words of the web app's card for the same question.
+  const SITE_TITLES = { en: "Permission for a website", tr: "Bir web sitesi için izin", "es-419": "Permiso para un sitio web", "pt-BR": "Permissão para um site",
+    de: "Erlaubnis für eine Website", fr: "Autorisation pour un site web", ja: "ウェブサイトの許可", ar: "إذن لموقع ويب", it: "Autorizzazione per un sito web",
+    ko: "웹사이트 권한", id: "Izin untuk sebuah situs web", pl: "Zgoda dla strony internetowej", hi: "एक वेबसाइट के लिए अनुमति", "zh-Hans": "网站权限" };
+  it.each(LOCALES)("%s: a site question has a title of its own, not the server's words", async locale => {
+    const t = makeT(locale);
+    const ui = await inbox(platform({ list: [card({ type: "SITE_PERMISSION", description: "Site permission", amountUsd: null, siteQuestion: { surface: "phone", mine: true } })] }), t);
+    expect(ui.texts()).toContain(SITE_TITLES[locale]);
+    expect(ui.texts()).not.toContain("Site permission");
+  });
   it.each([[true, "other_device"], [false, "not_yours"]])("a site question (mine: %s) offers no yes here, says where, and can be refused", async (mine, word) => {
     const p = platform({ list: [card({ type: "SITE_PERMISSION", description: "Site permission", amountUsd: null, siteQuestion: { surface: "phone", mine } })] }), ui = await inbox(p);
-    expect(ui.texts()).toEqual(expect.arrayContaining(["Site permission", en(`inbox.waiting.${word}`)]));
+    expect(ui.texts()).toEqual(expect.arrayContaining([en("inbox.site.title"), en(`inbox.waiting.${word}`)]));
     expect(ui.texts()).not.toContain(en("inbox.unknownKind"));
     expect(ui.button("inbox.approve")).toBeUndefined();
     await ui.press("inbox.reject");
