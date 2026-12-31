@@ -17,6 +17,8 @@ async function enterKey(app: Awaited<ReturnType<typeof startApp>>) {
   app.type(app.all("input").find((i) => i.type === "password")!, KEY);
   app.click(app.t("keys.add"));
   await app.reads("sk-j…0000");
+  // While the list is open, and anywhere in the page, hidden parts too.
+  expect(app.body.textContent).not.toContain(KEY);
   app.click(app.t("settings.close"));
 }
 
@@ -24,7 +26,7 @@ describe("J05: an own model key and a first result", () => {
   it("keeps the key masked, asks before it is used and shows the answer", async () => {
     const app = await startApp({ routes: { [PROVIDER]: () => reply("The first answer.") } });
     await enterKey(app);
-    expect(app.text()).not.toContain(KEY);
+    expect(app.body.textContent).not.toContain(KEY);
 
     app.click(app.t("chat.modeDirect"));
     await app.send("Say hello");
@@ -36,7 +38,7 @@ describe("J05: an own model key and a first result", () => {
     const sent = app.posts().filter((c) => c.url.includes("anthropic"));
     expect(sent).toHaveLength(1);
     expect(sent[0]!.headers["x-api-key"]).toBe(KEY);
-    expect(app.text()).not.toContain(KEY);
+    expect(app.body.textContent).not.toContain(KEY);
   });
 
   it("sends nothing when the person says no", async () => {
