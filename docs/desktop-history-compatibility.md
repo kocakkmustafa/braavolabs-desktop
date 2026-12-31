@@ -22,8 +22,13 @@ reverse migration from the daemon on downgrade.
 When a session was ended elsewhere, the transcripts stay on this computer under
 the account's label and open only for that account, and a daemon conversation
 that the app created or moved there carries the same label and is listed and
-opened only for its account, while one without a label (made in the terminal or
-by an older version) belongs to the computer and is listed for everyone.
+opened only for its account. One without a label (made in the terminal, by an
+agent or by an older version) belongs to the account that was signed in here
+last when it was made. The first account has everything made before, unless the
+storage names another account by then. Whose it is cannot always be told: the
+time is unknown, the clock went back, the record is damaged, or the account had
+no name. Then the app lists it for no account. Nothing is deleted: it stays in
+the daemon and can be read in the terminal.
 
 Recheck workspace, Stop generation, active chat, cached snapshots and stored
 bytes before cleanup. The active desktop workspace requests an exclusive

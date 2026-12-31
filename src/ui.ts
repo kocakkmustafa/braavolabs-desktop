@@ -79,7 +79,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
-import { daemonConversationsFor, labelDaemonConversations } from "./daemon-owners";
+import { daemonConversationsFor, daemonOwnerUnknown, labelDaemonConversations, noteDaemonAccount } from "./daemon-owners";
 import { conversationDisplay, type ChatTurn, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
 import { disposeActiveInbox, mountInbox } from "./inbox-ui";
@@ -1379,6 +1379,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         t, locale: getLocale(), transport: panelTransport,
         canReview: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
         // "Chat with this agent" / a task's conversation: the daemon chat surface shows it.
+        mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id, c => c.createdAt),
         openConversation: (id) => { applySurface("chat"); void loadDaemonConversation(id); },
       });
       companyPanel.setActive(companyPanelWanted);
@@ -1543,6 +1544,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // A message on its way to the server is not in the box any more, but it is still the person's text.
   let onItsWay = "";
   const draftOwner = sessionNamespace(cfg.apiUrl, cfg.token);
+  noteDaemonAccount(draftOwner);
   const draft = (): Draft | null => {
     const text = [onItsWay, ta.value].filter((part) => part.trim()).join("\n\n");
     const usage = usageReports?.typed().trim() ?? "", stop = scopeStop?.typed().trim() ?? "", files = attachTray?.items() ?? [];
@@ -2778,7 +2780,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       // Another account's conversations are taken out here, so ask for more than the sidebar shows.
       const list = await daemon.listConversations({ limit: 200 });
       if (!current()) return;
-      daemonConversations = daemonConversationsFor(list, draftOwner, c => c.id).slice(0, 50);
+      daemonConversations = daemonConversationsFor(list, draftOwner, c => c.id, c => c.createdAt).slice(0, 50);
     } catch { /* keep the last list; the next turn or probe retries */ }
     if (current()) refreshSessionList();
   };
@@ -2882,7 +2884,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   let daemonLoadVersion = 0;
   const loadDaemonConversation = async (id: string) => {
-    if (!daemon || !daemonConversationsFor([id], draftOwner, own => own).length) return;
+    if (!daemon || !(daemonOwnerUnknown(id) || daemonConversationsFor([id], draftOwner, own => own).length)) return;
     const version = ++daemonLoadVersion;
     let loaded: Awaited<ReturnType<DaemonClient["getConversation"]>>;
     try { loaded = await daemon.getConversation(id); }
@@ -2892,6 +2894,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       return;
     }
     if (workspaceDisposed || version !== daemonLoadVersion) return;
+    if (!daemonConversationsFor([loaded.conversation], draftOwner, () => id, c => c.createdAt).length) { showDaemonHint(t("panel.err.not-found")); return; }
     localAwake?.reset();
     chatMotionVersion += 1;
     clearCompareOperation();

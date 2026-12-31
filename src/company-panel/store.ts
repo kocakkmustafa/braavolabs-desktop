@@ -127,6 +127,8 @@ export interface PanelStoreOptions {
   initial?: Partial<PanelData>;
   /** Show a daemon conversation in the chat surface (the shell owns it). */
   openConversation?: (conversationId: string) => void;
+  /** Those of an agent's conversations that the signed-in account may see. */
+  mine?: (chats: ConversationRef[]) => ConversationRef[];
 }
 
 export function toPanelError(error: unknown): PanelError {
@@ -278,7 +280,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       if (!agentId) { set({ agentChats: [], chatError: null }); return; }
       try {
         const chats = toConversationRefs(await api.agentConversations(agentId));
-        if (seq === chatsSeq && get().selectedAgentId === agentId) set({ agentChats: chats });
+        if (seq === chatsSeq && get().selectedAgentId === agentId) set({ agentChats: options.mine?.(chats) ?? chats });
       } catch (error) {
         if (seq === chatsSeq) set({ chatError: toPanelError(error) });
       }

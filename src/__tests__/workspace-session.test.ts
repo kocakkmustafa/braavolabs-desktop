@@ -5,9 +5,9 @@ import { formatUsd, makeT, type Locale } from "../i18n";
 import { conversationDisplay, createChatConversation } from "../conversation-usage";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { daemonConversationsFor, labelDaemonConversations } from "../daemon-owners";
+import { daemonConversationsFor, daemonOwnerUnknown, labelDaemonConversations, noteDaemonAccount } from "../daemon-owners";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as client from "../client";
 import { DirectApiError } from "../direct";
 import * as refusal from "../refusal";
@@ -20,6 +20,10 @@ import { toCascadeView, toCompareView } from "../render";
 import { composeWire, createTray, splitWire, wireExceeds } from "../attachments";
 import { compareMotion } from "../brand-motion";
 import { DaemonError } from "../daemon-client";
+
+// Who was signed in on this computer, and since when.
+const day = (n: number) => `2026-01-0${n}T12:00:00.000Z`;
+noteDaemonAccount("A-label", Date.parse(day(1)));
 
 // Execute the actual UI closures. Only paint, native confirmation and provider
 // transport are synthetic; owner checks and transcript persistence are real.
@@ -103,7 +107,7 @@ function fixture(mode = "cascade", extra: (cfg: Config, fetchImpl: any) => Recor
   const awakeEnd = vi.fn(), keepAwake = { begin: vi.fn((_signal: AbortSignal) => awakeEnd) };
   const ui = runInNewContext(compiled, {
     relayReceipts: false, setCompTurn() {},
-    draftOwner: "A-label", usageReports: undefined, scopeStop: undefined, daemonConversationsFor, labelDaemonConversations,
+    draftOwner: "A-label", usageReports: undefined, scopeStop: undefined, daemonConversationsFor, daemonOwnerUnknown, labelDaemonConversations,
     localAwake, keepAwake,
     computerPane, showDaemonModel: vi.fn(), applyMode: vi.fn(),
     micBtn: null, voice, settleWithin, STOP_STEP_TIMEOUT_MS: 100,
@@ -929,16 +933,30 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
 });
 
 describe("daemon conversations of another account", () => {
-  const conversation = (id: string) => ({ id, title: id, provider: "OLLAMA", model: "synthetic-model" });
+  const conversation = (id: string, createdAt?: string) => ({ id, title: id, provider: "OLLAMA", model: "synthetic-model", createdAt });
+  beforeAll(() => { for (const [n, label] of [[3, "B-label"], [5, "D-label"]] as const) noteDaemonAccount(label, Date.parse(day(n))); });
 
-  it("one made here is not opened by the next account; one from the terminal is", async () => {
+  it("one made here is not opened by the next account; one from the terminal only by the account of its time", async () => {
     const a = fixture("daemon"); await a.run();
     const b = fixture("daemon", () => ({ draftOwner: "B-label" }));
-    b.daemon.getConversation.mockImplementation(async (id: string) => ({ conversation: conversation(id), messages: [] }));
+    b.daemon.getConversation.mockImplementation(async (id: string) => ({ conversation: conversation(id, day(id === "cv_terminal" ? 4 : 2)), messages: [{ role: "assistant", content: id }] }));
     await b.loadDaemon("cv_A"); expect(b.daemon.getConversation).not.toHaveBeenCalled();
     await b.loadDaemon("cv_terminal"); expect(b.daemon.getConversation).toHaveBeenCalledExactlyOnceWith("cv_terminal");
+    expect(b.renderPlainAnswer).toHaveBeenCalledOnce();
+    // Not in the list yet: the daemon says when it was made, and then it is not shown. The next time it is not even asked for.
+    await b.loadDaemon("cv_earlier"); await b.loadDaemon("cv_earlier");
+    expect(b.daemon.getConversation).toHaveBeenCalledTimes(2);
+    expect(b.renderPlainAnswer).toHaveBeenCalledOnce();
+    expect(b.showDaemonHint).toHaveBeenCalledExactlyOnceWith("panel.err.not-found");
     a.daemon.getConversation.mockResolvedValue({ conversation: conversation("cv_A"), messages: [] });
     await a.loadDaemon("cv_A"); expect(a.daemon.getConversation).toHaveBeenCalledOnce();
+  });
+
+  it("the account is noted before anything of the daemon is read, and the company panel asks the same question", () => {
+    const text = workspace.getText(source), noted = text.indexOf("noteDaemonAccount(draftOwner);");
+    expect(noted).toBeGreaterThan(text.indexOf("const draftOwner = "));
+    expect(noted).toBeLessThan(text.indexOf("daemon.listConversations("));
+    expect(text).toContain("mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id, c => c.createdAt),");
   });
 
   it("one created while its account was already leaving keeps that label", async () => {
@@ -959,8 +977,8 @@ describe("daemon conversations of another account", () => {
         daemon: {
           status: async () => ({ running: true }), models: async () => [], getConversation: vi.fn(),
           importConversations: async () => ({ imported: imported.length, skipped: 0, ids: imported }),
-          listConversations: async () => [conversation("cv_moved"), conversation("cv_shell")],
-          search: async () => [{ conversationId: "cv_moved" }, { conversationId: "cv_shell" }],
+          listConversations: async () => [conversation("cv_moved", day(6)), conversation("cv_shell", day(6)), conversation("cv_shell_B", day(4))],
+          search: async () => [{ conversationId: "cv_moved" }, { conversationId: "cv_shell" }, { conversationId: "cv_shell_B" }, { conversationId: "cv_not_listed" }],
         },
         migrateLocalSessions: async (importer: any) => { await importer.importConversations("desktop-localstorage", []); return {}; },
         historySearch: { ...element(), value: "word", addEventListener: (_: string, f: () => void) => { input = f; } },
@@ -974,7 +992,7 @@ describe("daemon conversations of another account", () => {
       return { listed: ctx.daemonConversations.map(c => c.id), found: ctx.searchResults.map((r: any) => r.conversationId) };
     };
     expect(await run("D-label", ["cv_moved"])).toEqual({ listed: ["cv_moved", "cv_shell"], found: ["cv_moved", "cv_shell"] });
-    expect(await run("B-label", [])).toEqual({ listed: ["cv_shell"], found: ["cv_shell"] });
+    expect(await run("B-label", [])).toEqual({ listed: ["cv_shell_B"], found: ["cv_shell_B"] });
   });
 });
 
@@ -995,7 +1013,7 @@ it.each(["new", "local", "daemon"])("only the current %s chat can retire the pre
   if (choice === "new") f.newChat();
   if (choice === "local") f.load(f.sessionStore.create().id);
   expect(f.computerPane.discardPreview).toHaveBeenCalledTimes(choice === "daemon" ? 0 : 1);
-  reply.resolve({ conversation: { id: "old" }, messages: [] });
+  reply.resolve({ conversation: { id: "old", createdAt: day(2) }, messages: [] });
   await pending;
   expect(f.computerPane.discardPreview).toHaveBeenCalledOnce();
 });
