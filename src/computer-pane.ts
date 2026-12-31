@@ -18,6 +18,7 @@ import { createComputerReview } from "./computer-review";
 import { externalComputerDriver } from "./computer-external";
 import { createExternalBridge } from "./computer-external-bridge";
 import { createSourcesPanel } from "./computer-sources";
+import { createTrail, trailOn } from "./computer-trail";
 import { createTrialScreen } from "./computer-trial";
 import { createStallScreen, type StallDeps } from "./computer-stalls";
 import type { Translator } from "./i18n";
@@ -106,10 +107,13 @@ export function createComputerPane(deps: ComputerPaneDeps) {
 
   const review = (() => {
     try {
-      if (globalThis.localStorage?.getItem("bv.flags.computerReview") === "1") return createComputerReview(t);
+      // The trail (BIL-08) shows the same and more.
+      if (globalThis.localStorage?.getItem("bv.flags.computerReview") === "1" && !trailOn()) return createComputerReview(t);
     } catch { /* disabled */ }
   })();
   if (review) root.append(review.element);
+  const trail = trailOn() ? createTrail({ t, invoke, appName: id => state?.apps.find(a => a.bundleId === id)?.name || id }) : undefined;
+  if (trail) root.append(trail.element);
 
   const session: { id: string; readGranted: boolean; readBehind?: boolean } = { id: "", readGranted: false };
   const say = (text: string, error = false) => { status.textContent = text; status.className = error ? "cp-error" : "cp-sub"; };
@@ -122,7 +126,10 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     && !state.session?.manual && active(state.session) && now() < sessionUntil;
   let trial: ReturnType<typeof createTrialScreen> | undefined;
   /** The session, the apps or the permissions may have changed. */
-  const changed = () => { trial?.update(); work?.update(); stuck?.update(); void outside?.bridge.update(live()); };
+  const changed = () => {
+    trail?.update(!!state && !disposed && !stopping && !stopFailed && active(state.session) && now() < sessionUntil);
+    trial?.update(); work?.update(); stuck?.update(); void outside?.bridge.update(live());
+  };
   let disposed = false;
   let stopping = false;
   let stopPending: Promise<boolean> | undefined;
@@ -723,6 +730,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
     awake?.();
     work?.dispose();
     trial?.dispose();
+    trail?.dispose();
     stuck?.dispose();
     void outside?.bridge.dispose();
     outside?.panel.dispose();

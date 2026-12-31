@@ -70,6 +70,7 @@ mod mac {
     use crate::computer_executor::Port;
     use crate::computer_external::while_wanted;
     use crate::computer_look::{host, on, Sight, Who, Why, MAX, TIME};
+    use crate::computer_trail;
     use crate::trial::{self, TrialState};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::{Duration, Instant};
@@ -99,6 +100,10 @@ mod mac {
     }
 
     pub async fn sight(port: &ExecutorPort, ask: &LookAsk, follow: bool, wanted: Wanted<'_>) -> Sight {
+        let trail = port.app.state::<ComputerState>().trail().begin(computer_trail::Act {
+            op: if ask.picture.is_none() { "open" } else { "look" }, app: &ask.app, by: computer_trail::By::Run,
+            background: false, at: (None, None), value: None, revision: None,
+        });
         let sight = if !on() {
             Sight::NotShown
         } else if ask.picture.is_none() {
@@ -106,6 +111,8 @@ mod mac {
         } else {
             look(port, ask, follow, wanted).await
         };
+        // The trail does not get the picture: it lies with the report of its run, see [`keep`].
+        trail.end(if matches!(sight, Sight::Picture(_) | Sight::Opened) { computer_trail::End::Done } else { computer_trail::End::NotDone });
         // How it ended here. A picture that then leaves gets a line of its own, see [`keep`].
         match &sight {
             Sight::Picture(l) => log(&port.app, "taken", &format!("{} · {} x {} · {} hidden", about(ask), l.width, l.height, l.hidden)),

@@ -2549,6 +2549,13 @@ pre, code, .changes-path, .mcp-args, .key-input { direction: ltr; unicode-bidi: 
 .cc-banner::before { content: "● "; }
 .cc-shot { border: 0; border-radius: var(--r-card); box-shadow: var(--shadow-pop); }
 .cc-app { color: var(--text-2); }
+/* BIL-08: the steps of a session */
+.cc-trail-list { display: grid; gap: var(--space-2); margin: var(--space-3) 0; padding: 0; list-style: none; max-height: 480px; overflow: auto; }
+.cc-trail-step { background: var(--surface-card); border-radius: var(--r-card); padding: var(--space-3) var(--space-4); font-size: 0.75rem; overflow-wrap: anywhere; }
+.cc-trail-step .set-btn { margin-top: var(--space-2); }
+.cc-trail-frame { position: relative; display: block; width: fit-content; max-width: 100%; margin-top: var(--space-2); }
+.cc-trail-frame .cc-shot { display: block; margin: 0; }
+.cc-trail-point { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 3px solid #fff; border-radius: 50%; background: rgb(214 40 40 / .35); box-shadow: 0 0 0 3px #c81e1e; pointer-events: none; }
 .cc-root .set-btn { border: 0; }
 
 /* ── UI-03c toast (D7), komut paleti (D6), çevrimdışı bandı (D30) ── */
