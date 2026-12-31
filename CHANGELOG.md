@@ -14,6 +14,7 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 ### Changed
 - **The card for a site question has its own title in every language** instead of the server's English line.
 - **The inbox and "My messages" work with the keyboard.** The dialog takes the keyboard when it opens, keeps Tab inside, closes on Escape and gives the keyboard back. The page behind takes no press while it is open. A message being written is still there when the dialog is opened again after Escape. Escape ends what was opened last inside (a cost question, a list, messages) and only that. This holds in whichever order they were opened. The command palette does not open while this or another dialog is open.
+- **The system notification for a site question shows the card's title** in the chosen language.
 
 ### Added
 - **The steps of a computer-control session (BIL-08; OFF).** Behind `bv.flags.computerTrail` the computer pane lists what was done on the screen: when, what, in which app, who asked and how it ended. Native records it (`src-tauri/src/computer_trail.rs`), in memory only and never with a typed text. The person can keep the pictures a session takes anyway with their steps; a click then shows its point on the picture it was chosen on. Everything can be deleted at once, and goes by itself with the next session and at the latest one hour after the last step. In all 14 languages. See `docs/computer-trail.md`.

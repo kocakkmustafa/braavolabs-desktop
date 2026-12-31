@@ -65,6 +65,18 @@ describe("the card of an outside ask", () => {
     const t = makeT(locale), ui = await inbox([ask()], { t });
     expect(ui.notices).toEqual([`${t("inbox.pending")}\n${t("inbox.outside.title")}: ⁨Orders (n8n)⁩`]);
   });
+  it.each(LOCALES)("%s: the system notification of a site question has the card's title", async locale => {
+    const t = makeT(locale), ui = await inbox([ask({ type: "SITE_PERMISSION", description: "Site permission", outsideAsk: undefined, siteQuestion: { surface: "phone", mine: true } })], { t });
+    expect(ui.notices).toEqual([`${t("inbox.pending")}\n${t("inbox.site.title")}`]);
+    expect(t("inbox.site.title")).not.toBe(t("inbox.pending"));
+  });
+  it("the system notification of another approval stays as it was", async () => {
+    for (const [over, line] of [[{ type: "SPEND", description: "Send mail" }, "Send mail"], [{ type: "NEW_KIND", description: "Approve me" }, en("inbox.unknownKind")]] as const) {
+      const ui = await inbox([ask({ ...over, outsideAsk: undefined })]);
+      expect(ui.notices).toEqual([`${en("inbox.pending")}\n${line}`]);
+      disposeActiveInbox();
+    }
+  });
   it("its job in the list is named by us, another job by its own name", async () => {
     const ui = await inbox([ask()], { runs: [{ id: "r1", status: "WAITING_APPROVAL", pipeline: { name: "Outside asks: Orders" } }, { id: "r2", status: "WAITING_APPROVAL", pipeline: { name: "Weekly report" } }] });
     expect(ui.texts().join("\n")).not.toContain("Outside asks:");
