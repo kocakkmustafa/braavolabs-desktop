@@ -63,7 +63,7 @@ export function outsideAsk(a: PlatformApproval): { program: string; words: strin
 type Say = (key: string, values?: Record<string, string | number>) => string;
 /** The first line of a card. The words of an outside program, or of a kind that is not known here, are never a line of ours. */
 export const questionOf = (a: PlatformApproval, t: Say): string =>
-  isOutside(a) ? t("inbox.outside.title") : unknownKind(a) && !a.siteQuestion ? t("inbox.pending") : a.description ?? a.id;
+  isOutside(a) ? t("inbox.outside.title") : a.siteQuestion ? t("inbox.site.title") : unknownKind(a) ? t("inbox.pending") : a.description ?? a.id;
 
 const CONTROLS = new Set(["PAUSE", "RESUME", "RETRY", "STOP", "TRIGGER"]);
 /**

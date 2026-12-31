@@ -869,6 +869,7 @@
   "inbox.takenBack": "Program wycofał tę prośbę. Nikt o niej nie zdecydował.",
   "inbox.notWaiting": "Uruchomienie nie czeka teraz na odpowiedź, na przykład dlatego, że jest wstrzymane. Nic nie zostało rozstrzygnięte; prośba nadal czeka.",
   "inbox.unknownKind": "Ta aplikacja nie zna tego rodzaju zatwierdzenia, więc nie można go tu zatwierdzić. Nadal możesz je odrzucić.",
+  "inbox.site.title": "Zgoda dla strony internetowej",
   "inbox.answer": "Twoja odpowiedź dla agenta (wymagana)",
   "inbox.answerNeeded": "Najpierw napisz odpowiedź; nic nie wysłano.",
   "inbox.place.label": "Działa na",

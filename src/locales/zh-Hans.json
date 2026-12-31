@@ -869,6 +869,7 @@
   "inbox.takenBack": "程序已撤回此请求。没有人对它作出决定。",
   "inbox.notWaiting": "运行目前没有在等待答复，例如因为它已暂停。尚未作出任何决定；请求仍在等待。",
   "inbox.unknownKind": "此应用不认识这类批准，因此无法在此处批准。你仍然可以拒绝。",
+  "inbox.site.title": "网站权限",
   "inbox.answer": "你对智能体的回答（必填）",
   "inbox.answerNeeded": "请先填写回答；没有发送任何内容。",
   "inbox.place.label": "运行位置",
