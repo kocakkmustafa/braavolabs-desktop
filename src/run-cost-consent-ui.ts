@@ -107,7 +107,7 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
     // The question takes its Escape alone: a dialog that it stands in stays open.
     const onKey = (e: Event) => {
       const key = e as KeyboardEvent;
-      if (key.key !== "Escape" || key.isComposing) return;
+      if (key.key !== "Escape" || key.isComposing || key.defaultPrevented) return; // one press ends one thing
       key.preventDefault?.(); key.stopPropagation?.();
       finish(null);
     };

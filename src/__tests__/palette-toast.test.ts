@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { createPaletteController, filterCommands, isPaletteShortcut, movePaletteIndex, paletteBlocked } from "../palette";
+import { createPaletteController, filterCommands, isPaletteShortcut, movePaletteIndex, paletteBlocked, modalShown } from "../palette";
 import { createToaster, TOAST_MAX, TOAST_TTL_MS } from "../toast";
 import { createTheme, THEME_KEY } from "../theme";
 
@@ -120,6 +120,16 @@ it("toast: hata toast'ı sınır yüzünden ASLA atılmaz; aynı hata ×n sayac�
 
 it("ui.ts: palet denetleyicisi, modal engeli, tek kanallı çevrimdışı bandı ve tema aboneliği bağlı", () => {
   const src = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
-  for (const n of ["createPaletteController(", 'document.querySelector(".approve-overlay")', "containDialog(paletteCard", 'addEventListener("offline"', "theme.subscribe"]) expect(src).toContain(n);
+  for (const n of ["createPaletteController(", "modalOpen: modalShown(document)", "containDialog(paletteCard", 'addEventListener("offline"', "theme.subscribe"]) expect(src).toContain(n);
   expect(src).not.toMatch(/onOffline = \(\) => \{[^}]*notify\(/);
+});
+
+it("a window that is on the screen keeps the palette shut; a closed one that stays in the page does not", () => {
+  const asked: string[] = [];
+  const page = (...boxes: number[]) => ({ querySelectorAll: (selector: string) => { asked.push(selector); return boxes.map(length => ({ getClientRects: () => ({ length }) })); } });
+  expect(modalShown(page(1))).toBe(true);
+  expect(modalShown(page(0, 1))).toBe(true);
+  expect(modalShown(page(0))).toBe(false);
+  expect(modalShown(page())).toBe(false);
+  expect(asked[0]).toBe('.approve-overlay, [aria-modal="true"]');
 });

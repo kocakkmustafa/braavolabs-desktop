@@ -4,6 +4,8 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { disposeActiveInbox, mountInbox } from "../inbox-ui";
 import { makeT } from "../i18n";
+import { modalShown } from "../palette";
+import { chatLabels } from "../run-chat";
 import type { Config } from "../config";
 
 // The real focus helper of ui.ts on small nodes: focus, containment and order in the tree.
@@ -11,7 +13,7 @@ const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", imp
 const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "containDialog")!;
 const code = ts.transpileModule(fn.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-type Key = { key: string; shiftKey: boolean; isComposing: boolean; prevented: boolean; stopped: boolean; preventDefault(): void; stopPropagation(): void };
+type Key = { key: string; shiftKey: boolean; isComposing: boolean; prevented: boolean; stopped: boolean; preventDefault(): void; stopPropagation(): void; readonly defaultPrevented: boolean };
 let doc: any;
 
 class El {
@@ -43,6 +45,7 @@ class El {
 /** A key goes from the focused node up to the document, as in a browser. */
 function press(key: string, more: Partial<Key> = {}): Key {
   const event: Key = { key, shiftKey: false, isComposing: false, prevented: false, stopped: false,
+    get defaultPrevented() { return event.prevented; },
     preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; }, ...more };
   // The way of the event is fixed when it starts, also when a handler takes a node away.
   const way: El[] = [];
@@ -256,6 +259,121 @@ describe.each([["inbox", false], ["my messages", true]])("what is opened inside 
     press("Escape");
     expect(s.panel.style.display).toBe("none");
   });
+});
+
+describe.each([["inbox", false], ["my messages", true]])("the order of Escape in %s", (_name, chatOnly) => {
+  async function start() {
+    vi.stubEnv("VITE_BRAAVO_EK108_PLAYBOOKS", "1");
+    vi.stubGlobal("KeyboardEvent", class { key: string; constructor(readonly type: string, o: { key: string }) { this.key = o.key; } preventDefault() {} stopPropagation() {} });
+    const s = setup(chatOnly);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => res(url.includes("/cost-quote") ? quote
+      : url.includes("/playbooks") ? { items: [playbook], nextCursor: null }
+      : url.includes("/chat") ? { messages: [{ id: "m", mine: true, role: "USER", content: "before", revision: 1 }] }
+      : url.includes("/runs") ? { runs: url.includes("bucket=") && !url.includes("bucket=working") ? [] : [{ id: "job" }], nextCursor: null } : [])));
+    await s.open();
+    const click = async (label: string) => { s.panel.button(label).press(); await flush(); };
+    const list = () => s.panel.button(t("playbook.start"));
+    const messages = () => s.panel.button("v1 · before") ?? s.panel.querySelector("textarea");
+    const shown = () => s.panel.style.display === "block";
+    return { s, click, list, messages, shown, openList: () => click(t("playbook.title")), openMessages: () => click(t("chat.myMessages")) };
+  }
+
+  it("messages opened after the list end first", async () => {
+    const d = await start();
+    await d.openList(); await d.openMessages();
+    press("Escape");
+    expect(d.messages()).toBeFalsy();
+    expect(d.list()).toBeDefined();
+    press("Escape");
+    expect(d.list()).toBeUndefined();
+    expect(d.shown()).toBe(true);
+    press("Escape");
+    expect(d.shown()).toBe(false);
+  });
+
+  it("a list opened after the messages ends first", async () => {
+    const d = await start();
+    await d.openMessages(); await d.openList();
+    press("Escape");
+    expect(d.list()).toBeUndefined();
+    expect(d.messages()).toBeTruthy();
+    press("Escape");
+    expect(d.messages()).toBeFalsy();
+    expect(d.shown()).toBe(true);
+  });
+
+  it("a list asked for again after the messages ends first", async () => {
+    const d = await start();
+    await d.openList(); await d.openMessages(); await d.openList();
+    press("Escape");
+    expect(d.list()).toBeUndefined();
+    expect(d.messages()).toBeTruthy();
+  });
+
+  it.each(["on the Close button", "nowhere in the dialog"])("messages opened after a cost question end before it, pressed %s", async (place) => {
+    const d = await start();
+    await d.openList();
+    await d.click(t("playbook.start"));
+    await d.openMessages();
+    if (place === "on the Close button") d.s.close().focus(); else doc.activeElement = d.s.body;
+    press("Escape"); await flush();
+    expect(d.messages()).toBeFalsy();
+    expect(d.s.panel.querySelector("[role=dialog]")).not.toBeNull();
+    press("Escape"); await flush();
+    expect(d.s.panel.querySelector("[role=dialog]")).toBeNull();
+    expect(d.list()).toBeDefined();
+  });
+
+  it("a cost question asked for after the messages ends first", async () => {
+    const d = await start();
+    await d.openList(); await d.openMessages();
+    await d.click(t("playbook.start"));
+    d.s.close().focus();
+    press("Escape"); await flush();
+    expect(d.s.panel.querySelector("[role=dialog]")).toBeNull();
+    expect(d.messages()).toBeTruthy();
+  });
+
+  it("opened again over a cost question, one press ends the question and not the list too", async () => {
+    const d = await start();
+    await d.openList();
+    doc.activeElement = d.s.body; // a press gives no focus in every web view
+    await d.click(t("playbook.start"));
+    await d.openMessages(); await d.click("v1 · before");
+    d.s.close().focus(); // off the question, which takes its own Escape
+    press("Escape"); // the messages are newer: the dialog goes out of sight, the question stays
+    expect(d.shown()).toBe(false);
+    expect(d.s.panel.querySelector("[role=dialog]")).not.toBeNull();
+    await d.s.open();
+    // The question has a Cancel of its own; the one of the text comes after it.
+    d.s.panel.all().filter(e => e.tag === "button" && e.textContent === chatLabels("en").cancel).at(-1)?.press();
+    press("Escape"); // now the messages close
+    expect(d.messages()).toBeFalsy();
+    doc.activeElement = d.s.body;
+    press("Escape"); await flush();
+    expect(d.s.panel.querySelector("[role=dialog]")).toBeNull();
+    expect(d.list()).toBeDefined();
+  });
+
+  it("with a message being written on top, the dialog only goes out of sight and the list stays", async () => {
+    const d = await start();
+    await d.openList(); await d.openMessages(); await d.click("v1 · before");
+    press("Escape");
+    expect(d.shown()).toBe(false);
+    await d.s.open();
+    expect(d.messages()).toBeTruthy();
+    expect(d.list()).toBeDefined();
+  });
+});
+
+it("an open inbox keeps the palette shut, a closed one does not", async () => {
+  const s = setup();
+  const page = { querySelectorAll: () => s.host.all().filter(e => e.attrs["aria-modal"] === "true")
+    .map(e => ({ getClientRects: () => ({ length: e.style.display === "none" ? 0 : 1 }) })) };
+  await s.open();
+  expect(modalShown(page)).toBe(true);
+  press("Escape");
+  expect(modalShown(page)).toBe(false);
 });
 
 it("the workspace gives the inbox the shared focus helper", () => {

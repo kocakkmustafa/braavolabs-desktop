@@ -85,16 +85,18 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
    * with a text open, the dialog only goes out of sight.
    */
   function dismiss() {
-    if (!playbooks?.back()) {
+    const messagesAt = chat.openedAt();
+    // Messages opened after the list or the cost question end before them.
+    if (messagesAt > (playbooks?.openedAt() ?? 0) || !playbooks?.back()) {
       if (chatHost.querySelector?.("textarea")) return hide();
-      if (!chat.isOpen()) return close();
+      if (!messagesAt) return close();
       chat.close();
     }
     if (!panel.contains?.(document.activeElement)) closeBtn.focus(); // what had the keyboard is gone
   }
   /** A redraw can take away the control that has the keyboard: the keys then start at the page. */
   function onLostKey(event: KeyboardEvent) {
-    if ((document.activeElement && document.activeElement !== document.body) || event.isComposing) return;
+    if ((document.activeElement && document.activeElement !== document.body) || event.isComposing || event.defaultPrevented) return;
     if (event.key !== "Escape" && event.key !== "Tab") return;
     event.preventDefault(); event.stopPropagation();
     if (event.key === "Escape") dismiss(); else closeBtn.focus();

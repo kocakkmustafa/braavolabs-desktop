@@ -4,11 +4,15 @@ import { createLookReport, looksOn, type LookInvoke } from "./computer-look";
 import { getLocale, makeT } from "./i18n";
 import { ChatEditor, chatLabels, runChat } from "./run-chat";
 
+/** Counts what is opened inside a dialog, so that Escape can end the newest first. */
+export const nextOpening = (() => { let count = 0; return () => ++count; })();
+
 export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => void | Promise<void>) {
   const labels = chatLabels(getLocale());
   const owner = captureSession(cfg);
   let active: AbortController | undefined;
   let pictures: ReturnType<typeof createLookReport> | undefined;
+  let openedAt = 0;
   function close() {
     active?.abort();
     pictures?.dispose();
@@ -28,6 +32,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
   function open(id: string) {
     if (active || !cfg.token || !isCurrentSession(cfg, owner)) return;
     host.nextElementSibling?.setAttribute("hidden", "");
+    openedAt = nextOpening();
     const controller = active = new AbortController();
     const editor = new ChatEditor(desktopRunChat(id, cfg, controller, owner, save), labels);
     // BIL-02: what an agent saw in this run. The pictures are on this computer only.
@@ -79,7 +84,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
     }
     void act("page");
   }
-  return { close, isOpen: () => !!active, trigger: (id: string) => button(makeT(getLocale())("chat.myMessages"), () => { open(id); host.scrollIntoView?.(); }) };
+  return { close, openedAt: () => active ? openedAt : 0, trigger: (id: string) => button(makeT(getLocale())("chat.myMessages"), () => { open(id); host.scrollIntoView?.(); }) };
 }
 
 export function desktopRunChat(id: string, cfg: Config, controller: AbortController,

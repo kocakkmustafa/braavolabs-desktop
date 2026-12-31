@@ -26,7 +26,7 @@ import { mountLocalModels } from "./local-models";
  * native validity bubbles and keyboard behavior still need native UI checks.
  */
 import { createToaster, type ToastKind } from "./toast";
-import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand } from "./palette";
+import { createPaletteController, isPaletteShortcut, paletteBlocked, type PaletteCommand, modalShown } from "./palette";
 import { memberProviderKeysEnabled } from "./member-provider-keys";
 import { mountMemberProviderKeys } from "./member-provider-keys-view";
 import { createLocalAccess, endAccessOnSignOut } from "./local-access";
@@ -3624,11 +3624,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     } },
   ];
   let paintPalette: () => void = () => {};
-  // Açık onay/kill modalı (.approve-overlay), ayarlar ya da palet varken palet açılmaz:
-  // bekleyen onay varken arkadaki "Yeni sohbet" çalıştırılamaz.
+  // Açık bir modal pencere, ayarlar ya da palet varken palet açılmaz: klavye pencerenin
+  // arkasındaki ayarlara ve "Yeni sohbet"e ulaşmaz.
   const palette = createPaletteController({
     commands: paletteCommands,
-    blocked: () => paletteBlocked({ paletteOpen: false, settingsOpen, modalOpen: !!document.querySelector(".approve-overlay") }),
+    blocked: () => paletteBlocked({ paletteOpen: false, settingsOpen, modalOpen: modalShown(document) }),
     onChange: () => paintPalette(),
   });
   const openPalette = () => {
