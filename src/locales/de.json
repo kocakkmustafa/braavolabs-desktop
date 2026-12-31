@@ -752,6 +752,7 @@
   "computer.trail.lookReport": "Diese Liste enthält nie, was ein Agent gesehen hat. Suchen Sie es im Bericht seines Laufs.",
   "computer.trail.open": "App-Test von {app}",
   "computer.trail.stopped": "Sitzung gestoppt",
+  "computer.trail.ended": "Sitzung wegen Zeit- oder Aktionslimit beendet",
   "computer.trail.behind": "Im Hintergrund",
   "computer.trail.run": "Für eine Aufgabe",
   "computer.trail.program": "Angefragt von {name}",

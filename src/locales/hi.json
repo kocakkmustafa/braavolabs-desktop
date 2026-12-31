@@ -777,6 +777,7 @@
   "computer.trail.lookReport": "यह सूची कभी वह तस्वीर नहीं रखती जो एजेंट ने देखी। उसे उसके रन की रिपोर्ट में देखें।",
   "computer.trail.open": "{app} का ऐप ट्रायल",
   "computer.trail.stopped": "सत्र रोका गया",
+  "computer.trail.ended": "समय या कार्रवाई की सीमा पूरी होने पर सत्र समाप्त हुआ",
   "computer.trail.behind": "बैकग्राउंड में",
   "computer.trail.run": "एक कार्य के लिए",
   "computer.trail.program": "{name} के अनुरोध पर",

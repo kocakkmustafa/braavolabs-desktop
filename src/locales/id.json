@@ -777,6 +777,7 @@
   "computer.trail.lookReport": "Daftar ini tidak pernah menyimpan apa yang dilihat agen. Carilah di laporan proses agen itu.",
   "computer.trail.open": "Uji coba aplikasi {app}",
   "computer.trail.stopped": "Sesi dihentikan",
+  "computer.trail.ended": "Sesi berakhir karena mencapai batas waktu atau tindakan",
   "computer.trail.behind": "Di latar belakang",
   "computer.trail.run": "Untuk sebuah tugas",
   "computer.trail.program": "Diminta oleh {name}",

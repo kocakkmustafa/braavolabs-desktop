@@ -199,11 +199,11 @@ impl Inner {
     }
 }
 
-/// A combination that says nothing of a text. A character by itself, or one that `shift` or `alt` make, is text.
+/// A combination that says nothing of a text. A character or the space key by itself, or with `shift` or `alt`, is text.
 fn telling(value: &str) -> Option<String> {
     let keys = crate::computer_keys::spelling(value)?;
     let held = |name: &str| keys.split('+').any(|part| part == name);
-    let named = keys.rsplit('+').next().is_some_and(|key| key.chars().count() > 1);
+    let named = keys.rsplit('+').next().is_some_and(|key| key.chars().count() > 1 && key != "space");
     (named || ((held("cmd") || held("ctrl")) && !held("alt"))).then_some(keys)
 }
 
@@ -274,10 +274,15 @@ impl Trail {
 
     /// Something about the session itself, such as that the person took over.
     pub fn mark(&self, what: &str) {
-        self.change(|t| t.push(|id| Step {
-            id, wall_ms: wall_ms(), op: what.into(), app: None, by: None, background: false, at: None, chars: None, keys: None, end: End::Done,
-            revision: None, size: None, chosen_on: None, png: None, had: false,
-        }));
+        self.change(|t| {
+            // A limit is nothing anybody did: its line gives the steps and pictures no further time.
+            let ends = t.ends.filter(|_| what == "ended");
+            t.push(|id| Step {
+                id, wall_ms: wall_ms(), op: what.into(), app: None, by: None, background: false, at: None, chars: None, keys: None, end: End::Done,
+                revision: None, size: None, chosen_on: None, png: None, had: false,
+            });
+            t.ends = ends.or(t.ends);
+        });
     }
 
     /// An action goes to native now.

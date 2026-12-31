@@ -777,6 +777,7 @@
   "computer.trail.lookReport": "Questo elenco non contiene mai ciò che un agente ha visto. Cercalo nel report della sua esecuzione.",
   "computer.trail.open": "Prova dell’app {app}",
   "computer.trail.stopped": "Sessione interrotta",
+  "computer.trail.ended": "Sessione terminata per il limite di tempo o di azioni",
   "computer.trail.behind": "In background",
   "computer.trail.run": "Per un’attività",
   "computer.trail.program": "Richiesto da {name}",

@@ -39,7 +39,7 @@ export interface TrailDeps {
   listen?: Listen;
 }
 
-const MARKS: Readonly<Record<string, string>> = { taken: "review.taken", returned: "review.returned", stopped: "computer.trail.stopped" };
+const MARKS: Readonly<Record<string, string>> = { taken: "review.taken", returned: "review.returned", stopped: "computer.trail.stopped", ended: "computer.trail.ended" };
 const ACTS: Readonly<Record<string, string>> = { screenshot: "picture", click: "click", double_click: "double", right_click: "right", type: "type", scroll: "scroll", look: "look", open: "open" };
 
 /** What was done, in one line. */

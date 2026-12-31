@@ -752,6 +752,7 @@
   "computer.trail.lookReport": "This list never holds what an agent saw. Look for it in the report of its run.",
   "computer.trail.open": "App trial of {app}",
   "computer.trail.stopped": "Session stopped",
+  "computer.trail.ended": "Session ended at its time or action limit",
   "computer.trail.behind": "In the background",
   "computer.trail.run": "For a task",
   "computer.trail.program": "Asked by {name}",
