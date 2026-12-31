@@ -72,6 +72,28 @@ fn a_typed_text_is_never_in_it() {
     }
 }
 
+/// The words the page's schema knows (src/computer-trail.ts).
+#[test]
+fn a_step_reaches_the_page_in_the_words_it_knows() {
+    use serde_json::json;
+    let words = [End::Running, End::Done, End::Sent, End::NotDone, End::Unknown].map(|end| json!(end));
+    assert_eq!(words, ["running", "done", "sent", "notDone", "unknown"]);
+    assert_eq!([json!(By::Pane), json!(By::Run), json!(By::Program { name: "Tool".into() })], [json!({ "kind": "pane" }), json!({ "kind": "run" }), json!({ "kind": "program", "name": "Tool" })]);
+    let trail = Trail::default();
+    opened(&trail);
+    trail.keep_pictures(true);
+    trail.begin(act("screenshot", None)).captured(&shot("one", 41));
+    trail.begin(Act { at: (Some(5), Some(6)), revision: Some("41"), ..act("click", None) }).end(End::Sent);
+    trail.mark("stopped");
+    let mut page = json!(trail.inner().view());
+    for step in page["steps"].as_array_mut().unwrap() { assert!(step.as_object_mut().unwrap().remove("at").unwrap().is_u64()); }
+    assert_eq!(page, json!({ "pictures": true, "steps": [
+        { "id": 1, "op": "screenshot", "app": NOTES, "by": { "kind": "pane" }, "background": false, "end": "done", "picture": 1, "size": [200.0, 100.0], "gone": false },
+        { "id": 2, "op": "click", "app": NOTES, "by": { "kind": "pane" }, "background": false, "point": [5, 6], "end": "sent", "picture": 1, "size": [200.0, 100.0], "gone": false },
+        { "id": 3, "op": "stopped", "background": false, "end": "done", "gone": false },
+    ] }));
+}
+
 #[test]
 fn pictures_stay_only_when_the_person_asks_and_deleting_removes_them() {
     let trail = Trail::default();
@@ -102,6 +124,12 @@ fn pictures_stay_only_when_the_person_asks_and_deleting_removes_them() {
     trail.clear();
     late.captured(&shot("late", 4));
     assert_eq!((trail.picture(id), rows(&trail).len(), trail.inner().pictures), (None, 0, false), "a capture that was under way does not bring anything back");
+    let late = trail.begin(act("click", None));
+    trail.clear();
+    trail.begin(act("scroll", None)).end(End::Sent);
+    late.end(End::NotDone);
+    assert_eq!(rows(&trail).iter().map(|r| (r.op.as_str(), r.end)).collect::<Vec<_>>(), [("scroll", End::Sent)], "nor does it end a step that came after");
+    trail.clear();
     trail.begin(act("screenshot", None)).captured(&shot("next", 5));
     assert_eq!(rows(&trail)[0].picture, None, "after deleting, pictures are asked for anew");
 }
@@ -124,9 +152,43 @@ fn everything_goes_an_hour_after_the_last_step_on_either_clock() {
     trail.keep_pictures(true);
     trail.begin(act("screenshot", None)).captured(&shot("two", 2));
     let id = rows(&trail)[0].id;
-    trail.inner().ends = Some(Deadline { at: Instant::now(), wall_ms: u64::MAX });
+    let over = || trail.inner().ends = Some(Deadline { at: Instant::now(), wall_ms: u64::MAX });
+    over();
+    let before = told.load(SeqCst);
     assert_eq!(trail.picture(id), None);
     assert!(rows(&trail).is_empty());
+    assert_eq!(told.load(SeqCst), before + 1, "the page still lists what is gone");
+    trail.begin(act("screenshot", None)).captured(&shot("two and a half", 2));
+    over();
+    assert!(trail.open(Arc::new(|| ())).steps.is_empty(), "nor when the page asks for the list");
+    opened(&trail);
+    // A step after the hour does not give the old ones another one.
+    trail.keep_pictures(true);
+    trail.begin(act("screenshot", None)).captured(&shot("three", 3));
+    let late = trail.begin(act("click", None));
+    over();
+    trail.mark("stopped");
+    assert_eq!(rows(&trail).iter().map(|r| r.op.clone()).collect::<Vec<_>>(), ["stopped"]);
+    assert!(!trail.inner().pictures);
+    late.end(End::Done);
+    assert_eq!(rows(&trail).len(), 1);
+}
+
+#[test]
+fn it_goes_by_itself_when_the_time_is_over() {
+    assert!(KEEP + LOOK < Duration::from_secs(3600), "at the latest one hour");
+    let trail = Trail::default();
+    let told = opened(&trail);
+    trail.inner().every = Some(Duration::from_millis(10));
+    trail.keep_pictures(true);
+    trail.begin(act("screenshot", None)).captured(&shot("one", 1));
+    let held = Arc::downgrade(trail.inner().steps[0].png.as_ref().unwrap());
+    let before = told.load(SeqCst);
+    trail.inner().ends = Some(Deadline { at: Instant::now(), wall_ms: u64::MAX });
+    let until = Instant::now() + Duration::from_secs(10);
+    while told.load(SeqCst) == before && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+    assert!(held.upgrade().is_none(), "nobody asked, and the picture is gone");
+    assert_eq!(told.load(SeqCst), before + 1);
 }
 
 #[test]
@@ -137,6 +199,10 @@ fn the_oldest_pictures_and_steps_make_room() {
     let large = "x".repeat(MAX_BYTES / 2);
     for n in 0..3 { trail.begin(act("screenshot", None)).captured(&shot(&large, n)); }
     assert_eq!(rows(&trail).iter().map(|r| (r.picture.is_some(), r.gone)).collect::<Vec<_>>(), [(false, true), (true, false), (true, false)]);
+    // A click says so too when the picture it was chosen on made room.
+    trail.begin(Act { revision: Some("0"), ..act("click", None) }).end(End::Sent);
+    trail.begin(Act { revision: Some("2"), ..act("click", None) }).end(End::Sent);
+    assert_eq!(rows(&trail)[3..].iter().map(|r| (r.picture.is_some(), r.gone)).collect::<Vec<_>>(), [(false, true), (true, false)]);
     for _ in 0..MAX_STEPS { trail.mark("taken"); }
     assert_eq!(rows(&trail).len(), MAX_STEPS);
 }
@@ -152,9 +218,10 @@ fn a_session_starts_with_an_empty_trail_and_another_account_finds_none() {
     let control = state.0.lock().unwrap().session.as_ref().unwrap().control_id.clone();
     state.handoff(&control, false, true).unwrap();
     assert_eq!(rows(state.trail()).iter().map(|r| r.op.clone()).collect::<Vec<_>>(), ["click", "taken", "returned"]);
-    state.retire();
-    assert_eq!(rows(state.trail()).len(), 3, "after a Stop it can still be read");
-    state.start("1").unwrap();
+    state.stop();
+    state.stop(); // no session is left to stop
+    assert_eq!(rows(state.trail()).iter().map(|r| r.op.clone()).collect::<Vec<_>>(), ["click", "taken", "returned", "stopped"], "after a Stop it can still be read");
+    state.start("2").unwrap();
     assert!(rows(state.trail()).is_empty() && !state.trail().inner().pictures);
 
     let api = crate::api_proxy::ApiState::default();
@@ -211,5 +278,19 @@ fn every_way_to_native_leaves_a_step() {
         let at = |what: &str| part.find(what).unwrap_or_else(|| panic!("{from}: {what}"));
         assert!(at(".trail().begin(") < at("|| native_action(&") && at("|| native_action(&") < at(end), "{from}");
     }
+    // Only the main window gets any of it.
+    let own = include_str!("../computer_trail.rs").replace("\r\n", "\n");
+    let commands: Vec<&str> = own.split("#[tauri::command]\n").skip(1).collect();
+    assert_eq!(commands.len(), 3);
+    assert!(commands.iter().all(|c| c.split_once("{\n").unwrap().1.starts_with("    main_only(&window)?;\n")));
+    assert!(own.contains("    if window.label() == MAIN_WINDOW_LABEL { Ok(()) } else { Err("));
+    let stop = code.split_once("\nfn computer_session_stop(").unwrap().1.split_once("\n}\n").unwrap().0;
+    assert!(stop.contains("state.stop()"));
+    // Only a Mac has the look itself, so here its text is read.
+    let look = include_str!("../computer_look/app.rs").replace("\r\n", "\n");
+    let sight = look.split_once("pub async fn sight(").unwrap().1.split_once("\n    }\n").unwrap().0;
+    let at = |what: &str| sight.find(what).unwrap_or_else(|| panic!("sight: {what}"));
+    assert!(at(".trail().begin(") < at("look(port, ask, follow, wanted)") && at("look(port, ask, follow, wanted)") < at("trail.end("));
+    assert!(sight.contains("trail.end(if matches!(sight, Sight::Picture(_) | Sight::Opened) { computer_trail::End::Done } else { computer_trail::End::NotDone });"));
     assert!(code.contains("if op == \"screenshot\" { trace.captured(&result); } else {"));
 }

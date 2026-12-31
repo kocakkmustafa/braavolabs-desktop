@@ -774,7 +774,7 @@
   "computer.trail.keyHidden": "在 {app} 中按下一个键",
   "computer.trail.scroll": "在 {app} 中滚动",
   "computer.trail.look": "智能体查看了 {app}",
-  "computer.trail.lookReport": "图片在该次运行的报告中。",
+  "computer.trail.lookReport": "此列表从不保留智能体看到的图片。请在该次运行的报告中查找。",
   "computer.trail.open": "{app} 应用试用",
   "computer.trail.stopped": "会话已停止",
   "computer.trail.behind": "在后台",

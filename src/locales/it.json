@@ -774,7 +774,7 @@
   "computer.trail.keyHidden": "Un tasto in {app}",
   "computer.trail.scroll": "Scorrimento in {app}",
   "computer.trail.look": "Un agente ha guardato {app}",
-  "computer.trail.lookReport": "L’immagine è nel report della sua esecuzione.",
+  "computer.trail.lookReport": "Questo elenco non contiene mai ciò che un agente ha visto. Cercalo nel report della sua esecuzione.",
   "computer.trail.open": "Prova dell’app {app}",
   "computer.trail.stopped": "Sessione interrotta",
   "computer.trail.behind": "In background",

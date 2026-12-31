@@ -5927,6 +5927,12 @@ impl ComputerState {
     fn trail(&self) -> &computer_trail::Trail {
         &self.1
     }
+    /// The person ends the session. Its steps can still be read.
+    fn stop(&self) -> Option<computer::Session> {
+        let ended = self.retire();
+        if ended.is_some() { self.trail().mark("stopped"); }
+        ended
+    }
     fn retire(&self) -> Option<computer::Session> {
         // Even a poisoned slot must lose the previous account's screen grant.
         let mut slot = self.0.lock().unwrap_or_else(|err| err.into_inner());
@@ -6201,8 +6207,7 @@ fn computer_handoff_fences_workers_and_preserves_limits() {
 
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
-    let ended = state.retire();
-    if ended.is_some() { state.trail().mark("stopped"); }
+    let ended = state.stop();
     // The pane's Stop and "Stop everything" come here, also when no step runs: a waiting step and the question of a give-up end with it.
     app.state::<computer_executor::ExecutorState>().stop();
     app.state::<computer_look::app::LookState>().end();

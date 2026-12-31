@@ -1,7 +1,8 @@
 # Steps of a computer-control session (BIL-08, OFF)
 
 With `bv.flags.computerTrail` = `1` the computer pane lists what was done on the screen, step by step. Without
-the flag the page never asks for it, and native records nothing. With it the older list behind
+the flag the page never asks for it, and native records nothing. A flag taken away while the app runs ends the
+list on the page; native stops recording with the next start of the app. With it the older list behind
 `bv.flags.computerReview` is not shown.
 
 What a step says: when, what (picture, click with its point, text with its length, keys, scroll, an agent's look
@@ -17,11 +18,11 @@ input, *not done* when nothing was sent, *not known* when something may have bee
   a combination with cmd or ctrl. A character by itself, with shift or with alt is "one key".
 - **No extra pictures.** The box "Also keep the pictures of this session" keeps the captures that the session
   takes anyway. It is off, and off again with every session. A click shows the capture it was chosen on, with
-  its point. An agent's look has its (redacted) picture in the report of its run, not here.
+  its point. What an agent saw at its look is never here: it is kept, where it was sent, in the report of its run.
 - **Where and how long.** In memory only: no file, no log, no server. Everything goes when the person deletes
   it, with the next session, with a change of the account and with the app, and at the latest one hour after the
   last step, on the monotonic or the wall clock, whichever is first. Taking the tick away deletes the pictures and leaves the steps.
-  All pictures together take at most 64 MB; the oldest go first, and the step says so.
+  All pictures together take at most 64 MB; the oldest go first, and the steps they belong to say so.
 - **After a Stop** or the end of the session the list can still be read.
 
 The page gets a picture only when its step is opened, and drops it when native no longer has it.

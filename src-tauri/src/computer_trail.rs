@@ -17,9 +17,10 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use crate::computer_dispatch::{wall_ms, Deadline};
 use crate::{ComputerOut, ComputerState, MAIN_WINDOW_LABEL};
 
-pub const KEEP: Duration = Duration::from_secs(60 * 60);
-/// A session has at most 50 actions; handing over has no limit of its own.
-const MAX_STEPS: usize = 200;
+/// The person is told "at the latest one hour": the time until somebody looks is in it, see [`LOOK`].
+pub const KEEP: Duration = Duration::from_secs(59 * 60);
+/// More than a session of 15 minutes and 50 actions can have, handing over by hand among them.
+const MAX_STEPS: usize = 2000;
 /// Of all pictures together, as text. The oldest ones go first.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// How often it is looked whether the time is over.
@@ -96,6 +97,12 @@ struct Step {
     had: bool,
 }
 
+impl Step {
+    fn lost(&self) -> bool {
+        self.had && self.png.is_none()
+    }
+}
+
 /// One step for the page. Never a picture.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -122,7 +129,7 @@ pub struct Row {
     /// The size in points of what that picture shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<(f64, f64)>,
-    /// Its picture was here and is not kept any more.
+    /// That picture was here and is not kept any more.
     pub gone: bool,
 }
 
@@ -142,6 +149,8 @@ struct Inner {
     ends: Option<Deadline>,
     /// Somebody looks at the time.
     watched: bool,
+    /// Another time than [`LOOK`], for a test.
+    every: Option<Duration>,
     /// Never set back: a step that was deleted is not found again by its number.
     last: u64,
     steps: VecDeque<Step>,
@@ -180,9 +189,10 @@ impl Inner {
         let has = |id: u64| self.steps.iter().find(|s| s.id == id && s.png.is_some());
         let steps = self.steps.iter().map(|s| {
             let shown = has(s.id).or_else(|| s.chosen_on.and_then(has));
+            let lost = s.lost() || s.chosen_on.is_some_and(|on| self.steps.iter().any(|c| c.id == on && c.lost()));
             Row {
                 id: s.id, at: s.wall_ms, op: s.op.clone(), app: s.app.clone(), by: s.by.clone(), background: s.background, point: s.at,
-                chars: s.chars, keys: s.keys.clone(), end: s.end, picture: shown.map(|p| p.id), size: shown.and_then(|p| p.size), gone: s.had && s.png.is_none(),
+                chars: s.chars, keys: s.keys.clone(), end: s.end, picture: shown.map(|p| p.id), size: shown.and_then(|p| p.size), gone: lost,
             }
         }).collect();
         View { pictures: self.pictures, steps }
@@ -208,17 +218,21 @@ impl Trail {
     fn change<T>(&self, work: impl FnOnce(&mut Inner) -> T) -> Option<T> {
         let mut inner = self.inner();
         let tell = inner.tell.clone()?;
+        // Nobody may have looked at the time yet, for example right after the computer slept. A new step gives the
+        // old ones no further hour.
+        inner.expire(Instant::now(), wall_ms());
         let out = work(&mut inner);
         let watch = !inner.steps.is_empty() && !std::mem::replace(&mut inner.watched, true);
+        let every = inner.every.unwrap_or(LOOK);
         drop(inner);
-        if watch { self.watch(); }
+        if watch { self.watch(every); }
         tell(); // never under the lock
         Some(out)
     }
-    fn watch(&self) {
+    fn watch(&self, every: Duration) {
         let trail = self.clone();
         std::thread::spawn(move || loop {
-            std::thread::sleep(LOOK);
+            std::thread::sleep(every);
             if !trail.look(Instant::now(), wall_ms()) { return; }
         });
     }
@@ -248,8 +262,8 @@ impl Trail {
         });
     }
     fn picture(&self, id: u64) -> Option<String> {
-        let mut inner = self.inner();
-        inner.expire(Instant::now(), wall_ms());
+        self.look(Instant::now(), wall_ms()); // says so when the time is over: the page still lists the steps
+        let inner = self.inner();
         inner.steps.iter().find(|s| s.id == id)?.png.as_deref().map(String::from)
     }
 

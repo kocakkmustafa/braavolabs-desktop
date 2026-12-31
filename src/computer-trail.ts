@@ -75,6 +75,8 @@ export function createTrail(deps: TrailDeps) {
   box.disabled = true;
   label.append(box, el("span", "", t("computer.trail.pictures")));
   const list = el("ol", "cc-trail-list");
+  list.tabIndex = 0; // it scrolls, also when no step has a button
+  list.setAttribute("aria-label", t("computer.trail.title"));
   const status = el("p", "cp-sub"); status.setAttribute("role", "status");
   const remove = button(t("computer.trail.delete"), () => void forget(), "set-btn cc-delete");
   remove.hidden = true;
@@ -156,7 +158,7 @@ export function createTrail(deps: TrailDeps) {
     opened = mine;
     draw();
     const png = await invoke("computer_trail_picture", { id: step.picture }).catch(() => null);
-    if (disposed || opened !== mine) return;
+    if (opened !== mine) return; // another one, or none: closed, deleted, or the pane is gone
     if (typeof png !== "string" || !png) {
       close();
       draw();
@@ -187,7 +189,6 @@ export function createTrail(deps: TrailDeps) {
   let again = false;
   /** One reading at a time; what changes meanwhile is read once more. */
   function read(): Promise<void> {
-    if (disposed) return Promise.resolve();
     again = true;
     reading ??= (async () => {
       try {

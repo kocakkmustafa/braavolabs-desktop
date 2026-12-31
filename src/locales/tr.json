@@ -749,7 +749,7 @@
   "computer.trail.keyHidden": "{app} içinde bir tuş",
   "computer.trail.scroll": "{app} içinde kaydırma",
   "computer.trail.look": "Ajanın {app} uygulamasına bakışı",
-  "computer.trail.lookReport": "Resim, ajanın çalışma raporundadır.",
+  "computer.trail.lookReport": "Bu liste, ajanın gördüğü resmi hiçbir zaman tutmaz. Onu ajanın çalışma raporunda arayın.",
   "computer.trail.open": "{app} için uygulama denemesi",
   "computer.trail.stopped": "Oturum durduruldu",
   "computer.trail.behind": "Arka planda",

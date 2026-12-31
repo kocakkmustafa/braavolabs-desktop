@@ -749,7 +749,7 @@
   "computer.trail.keyHidden": "Uma tecla em {app}",
   "computer.trail.scroll": "Rolagem em {app}",
   "computer.trail.look": "Um agente olhou {app}",
-  "computer.trail.lookReport": "A imagem está no relatório da execução.",
+  "computer.trail.lookReport": "Esta lista nunca guarda o que um agente viu. Procure no relatório da execução dele.",
   "computer.trail.open": "Teste do app {app}",
   "computer.trail.stopped": "Sessão interrompida",
   "computer.trail.behind": "Em segundo plano",

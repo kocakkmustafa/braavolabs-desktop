@@ -9,7 +9,7 @@ class NodeStub {
   handlers = new Map<string, () => void>();
   attrs: Record<string, string> = {};
   style: Record<string, string> = {};
-  disabled = false; hidden = false; checked = false; className = ""; textContent = ""; type = ""; value = ""; alt = ""; tabIndex = 0; src?: string; scrollTop = 0;
+  disabled = false; hidden = false; checked = false; className = ""; textContent = ""; type = ""; value = ""; alt = ""; tabIndex = -1; src?: string; scrollTop = 0;
   constructor(readonly tag: string) {}
   append(...nodes: NodeStub[]) { this.children.push(...nodes); }
   after() { /* not needed here */ }
@@ -77,14 +77,16 @@ describe("the steps", () => {
       step(7, "look", { by: { kind: "run" } }), step(8, "taken", { app: undefined, by: undefined }), step(9, "stopped", { app: undefined, by: undefined }),
     ]);
     const lines = f.rows().map(r => r.replace(/^.*? · /, ""));
+    expect(f.root.all().filter(n => n.className === "cc-missing").map(n => n.textContent)).toEqual([t("computer.trail.unknown")]);
     expect(lines).toEqual([
       "Picture of Notes | Done",
       "Click at 50, 25 in Notes | Sent. Whether it had any effect was not checked. | For a task",
       "Text in Notes (length: 7) | Not known whether it happened | In the background · Asked by Tool",
       "Keys in Notes: cmd+s | Not done", "One key in Notes | Done", "Scroll in Notes | In progress",
-      "An agent’s look at Notes | Done | For a task | The picture is in the report of its run.", "You took control", "Session stopped",
+      "An agent’s look at Notes | Done | For a task | This list never holds what an agent saw. Look for it in the report of its run.", "You took control", "Session stopped",
     ]);
     const list = f.root.all().find(n => n.tag === "ol")!;
+    expect([list.tabIndex, list.attrs["aria-label"]]).toEqual([0, t("computer.trail.title")]); // scrolls by keyboard
     list.scrollTop = 40;
     f.native.steps = [...f.native.steps.slice(0, 5), step(6, "scroll", { end: "sent" })];
     await f.tell();
@@ -106,6 +108,25 @@ describe("the steps", () => {
     f.native.fails = "";
     await f.tell();
     expect(f.rows()).toHaveLength(1);
+    const row = () => f.root.all().find(n => n.tag === "li");
+    const drawn = row();
+    await f.tell();
+    expect(row()).toBe(drawn); // nothing changed, so nothing is drawn anew under a screen reader
+  });
+  it("listens before it reads, and until then offers nothing", async () => {
+    const listening = deferred<() => void>(), calls: string[] = [];
+    const made = createTrail({ t, appName: id => id, listen: () => listening.promise, invoke: async cmd => { calls.push(cmd); return { pictures: false, steps: [step(1, "scroll")] }; } });
+    const all = () => (made.element as unknown as NodeStub).all();
+    const remove = all().find(n => n.textContent === t("computer.trail.delete"))!;
+    expect([all().find(n => n.type === "checkbox")!.disabled, remove.hidden]).toEqual([true, true]);
+    await settle();
+    expect(calls).toEqual([]);
+    listening.resolve(() => undefined);
+    await settle();
+    expect([calls, remove.hidden]).toEqual([["computer_trail"], false]);
+  });
+  it("names a step this page does not know as native names it", () => {
+    expect(stepText(t, step(1, "drag"), () => "Notes")).toBe("drag · Notes");
   });
   it("has a sentence for every kind of step in every language", () => {
     for (const locale of LOCALES) {
@@ -127,7 +148,7 @@ describe("the pictures", () => {
     await f.press(f.find(t("computer.trail.show"))[1]);
     expect(f.calls.filter(c => c[0] === "computer_trail_picture")).toEqual([["computer_trail_picture", { id: 1 }]]);
     expect(f.image()).toMatchObject({ src: "data:image/png;base64,UE5H", alt: "Picture for this step: Click at 50, 25 in Notes" });
-    expect(f.root.all().find(n => n.className === "cc-trail-point")!.style).toEqual({ left: "25%", top: "25%" });
+    expect(f.root.all().find(n => n.className === "cc-trail-point")).toMatchObject({ style: { left: "25%", top: "25%" }, attrs: { "aria-hidden": "true" } });
     const image = f.image()!;
     expect(focused!.textContent).toBe(t("computer.trail.hide"));
     expect(focused!.attrs["aria-expanded"]).toBe("true");
@@ -136,6 +157,13 @@ describe("the pictures", () => {
     expect([f.image(), image.src]).toEqual([undefined, undefined]);
     await f.press(f.find(t("computer.trail.show"))[0]);
     expect(f.root.all().some(n => n.className === "cc-trail-point")).toBe(false);
+  });
+  it("have no mark for a place that is not on them", async () => {
+    for (const point of [[-1, 5], [5, -1], [201, 5], [5, 101]] as Array<[number, number]>) {
+      const f = await trail([step(2, "click", { point, picture: 1, size: [200, 100] })]);
+      await f.press(f.find(t("computer.trail.show"))[0]);
+      expect([!!f.image(), f.root.all().some(n => n.className === "cc-trail-point")], String(point)).toEqual([true, false]);
+    }
   });
   it("go from the page when native no longer has them", async () => {
     const f = await trail(seen());
@@ -164,6 +192,8 @@ describe("the pictures", () => {
   it("are kept only when the person ticks the box, and only while a session runs", async () => {
     const f = await trail([], false);
     expect([f.box.disabled, f.box.checked]).toEqual([true, false]);
+    await f.tick(true);
+    expect([f.native.pictures, f.box.checked]).toEqual([false, false]);
     f.made.update(true);
     await settle();
     expect(f.box.disabled).toBe(false);
@@ -206,6 +236,31 @@ describe("the pictures", () => {
     await f.tell();
     expect([image.src, f.rows(), f.calls.length, f.quiet.mock.calls.length]).toEqual([undefined, [], before, 1]);
   });
+  it("nothing comes after the pane went", async () => {
+    const f = await trail(seen());
+    const slow = deferred<unknown>(), late = deferred<unknown>();
+    f.answer(cmd => (cmd === "computer_trail_picture" ? slow.promise : cmd === "computer_trail" ? late.promise : undefined));
+    await f.press(f.find(t("computer.trail.show"))[0]);
+    await f.tell();
+    f.made.dispose();
+    slow.resolve("UE5H");
+    late.resolve({ pictures: true, steps: [step(9, "scroll")] });
+    await settle();
+    expect([f.image(), f.rows(), f.box.checked]).toEqual([undefined, [], false]);
+  });
+  it("a second press on Delete while the first is under way does nothing", async () => {
+    const f = await trail(seen());
+    const slow = deferred<unknown>();
+    f.answer(cmd => (cmd === "computer_trail_delete" ? slow.promise : undefined));
+    const remove = f.find(t("computer.trail.delete"))[0];
+    await f.press(remove);
+    expect(remove.disabled).toBe(true);
+    await f.press(remove);
+    expect(f.calls.filter(c => c[0] === "computer_trail_delete")).toHaveLength(1);
+    slow.resolve(null);
+    await settle();
+    expect(remove.disabled).toBe(false);
+  });
 });
 
 describe("while something is on its way", () => {
@@ -229,7 +284,7 @@ describe("while something is on its way", () => {
     f.answer((cmd, args) => (cmd === "computer_trail" && args?.pictures === true ? held.promise.then(() => { f.native.pictures = true; return { pictures: true, steps: [] }; }) : undefined));
     await f.tick(true);
     await f.tick(false);
-    expect(f.box.checked).toBe(true);
+    expect([f.box.checked, f.box.disabled]).toEqual([true, false]); // switched off it would lose the keyboard
     held.resolve();
     await settle();
     expect([f.native.pictures, f.box.checked]).toEqual([true, true]);
@@ -260,7 +315,7 @@ describe("in the computer pane", () => {
       t, gate: vi.fn(),
       invoke: async cmd => {
         calls.push(cmd);
-        return cmd === "computer_status" ? status() : cmd === "computer_trail" ? { pictures: false, steps: [step(1, "screenshot")] } : undefined;
+        return cmd === "computer_status" ? { ...status(), ...(calls.includes("computer_session_stop") ? { session: null } : {}) } : cmd === "computer_trail" ? { pictures: false, steps: [step(1, "screenshot")] } : undefined;
       },
     });
     await made.refresh();
@@ -282,6 +337,7 @@ describe("in the computer pane", () => {
     const box = own.all().find(n => n.type === "checkbox")!;
     expect(box.disabled).toBe(false);
     await f.made.stop();
+    expect(box.disabled).toBe(true); // no session, no new pictures
     f.made.dispose();
     expect(own.all().filter(n => n.tag === "li")).toEqual([]);
   });

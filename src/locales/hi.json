@@ -774,7 +774,7 @@
   "computer.trail.keyHidden": "{app} में एक कुंजी",
   "computer.trail.scroll": "{app} में स्क्रॉल",
   "computer.trail.look": "एजेंट ने {app} को देखा",
-  "computer.trail.lookReport": "तस्वीर उसके रन की रिपोर्ट में है।",
+  "computer.trail.lookReport": "यह सूची कभी वह तस्वीर नहीं रखती जो एजेंट ने देखी। उसे उसके रन की रिपोर्ट में देखें।",
   "computer.trail.open": "{app} का ऐप ट्रायल",
   "computer.trail.stopped": "सत्र रोका गया",
   "computer.trail.behind": "बैकग्राउंड में",

@@ -749,7 +749,7 @@
   "computer.trail.keyHidden": "مفتاح واحد في {app}",
   "computer.trail.scroll": "تمرير في {app}",
   "computer.trail.look": "نظرة وكيل إلى {app}",
-  "computer.trail.lookReport": "الصورة موجودة في تقرير تشغيله.",
+  "computer.trail.lookReport": "لا تحتفظ هذه القائمة أبدًا بما رآه الوكيل. ابحث عنه في تقرير تشغيله.",
   "computer.trail.open": "تجربة التطبيق {app}",
   "computer.trail.stopped": "أُوقفت الجلسة",
   "computer.trail.behind": "في الخلفية",

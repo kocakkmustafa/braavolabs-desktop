@@ -774,7 +774,7 @@
   "computer.trail.keyHidden": "Jeden klawisz w {app}",
   "computer.trail.scroll": "Przewijanie w {app}",
   "computer.trail.look": "Agent obejrzał {app}",
-  "computer.trail.lookReport": "Obraz jest w raporcie z jego przebiegu.",
+  "computer.trail.lookReport": "Ta lista nigdy nie zawiera tego, co widział agent. Poszukaj tego w raporcie z jego przebiegu.",
   "computer.trail.open": "Próba aplikacji {app}",
   "computer.trail.stopped": "Sesja zatrzymana",
   "computer.trail.behind": "W tle",

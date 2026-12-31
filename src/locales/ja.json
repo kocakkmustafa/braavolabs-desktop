@@ -749,7 +749,7 @@
   "computer.trail.keyHidden": "{app}での1つのキー",
   "computer.trail.scroll": "{app}でのスクロール",
   "computer.trail.look": "エージェントによる{app}の確認",
-  "computer.trail.lookReport": "画像はその実行のレポートにあります。",
+  "computer.trail.lookReport": "エージェントが見た画像はこの一覧には残りません。その実行のレポートで確認してください。",
   "computer.trail.open": "{app}のアプリ試用",
   "computer.trail.stopped": "セッションを停止しました",
   "computer.trail.behind": "バックグラウンド",

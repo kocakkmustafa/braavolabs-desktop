@@ -749,7 +749,7 @@
   "computer.trail.keyHidden": "One key in {app}",
   "computer.trail.scroll": "Scroll in {app}",
   "computer.trail.look": "An agent’s look at {app}",
-  "computer.trail.lookReport": "The picture is in the report of its run.",
+  "computer.trail.lookReport": "This list never holds what an agent saw. Look for it in the report of its run.",
   "computer.trail.open": "App trial of {app}",
   "computer.trail.stopped": "Session stopped",
   "computer.trail.behind": "In the background",
