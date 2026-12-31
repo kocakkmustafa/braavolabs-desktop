@@ -33,6 +33,7 @@ class El {
   querySelectorAll() { return this.all().slice(1).filter(n => ["button", "input", "textarea", "select"].includes(n.tag) && !n.disabled); }
   closest() { return null; }
   getClientRects() { return [1]; }
+  querySelector(tag: string) { return this.all().slice(1).find(n => n.tag === tag) ?? null; }
   focus() { doc.activeElement = this; }
   press() { for (const h of this.handlers.get("click") ?? []) h(); }
   button(text: string) { return this.all().find(e => e.tag === "button" && e.textContent === text)!; }
@@ -167,17 +168,30 @@ it("Tab goes on from a line that is read, not back to the top", async () => {
   expect(press("Tab", { shiftKey: true }).prevented).toBe(false);
 });
 
-it("Escape in a message being written leaves the text first and closes on the second press", async () => {
-  const s = setup();
+it.each(["in the text", "on the Close button", "nowhere in the dialog"])("a message being written is there again after Escape, pressed %s", async (place) => {
+  const s = setup(true);
+  const replies = [{ runs: [{ id: "job" }] }, { messages: [{ id: "m", mine: true, role: "USER", content: "before", revision: 1 }] }];
+  vi.stubGlobal("fetch", vi.fn(async () => res(replies.length > 1 ? replies.shift() : replies[0])));
+  const click = async (label: string) => { s.panel.button(label).press(); await flush(); };
   await s.open();
-  const draft = new El("textarea");
-  s.panel.append(draft);
-  draft.focus();
-  press("Escape");
-  expect(s.panel.style.display).toBe("block");
-  expect(doc.activeElement).toBe(s.close());
+  await click(t("chat.myMessages"));
+  await click("v1 · before");
+  const written = () => s.panel.querySelector("textarea") as (El & { value: string }) | null;
+  const draft = written()!;
+  draft.value = "half written";
+  for (const h of draft.handlers.get("input")!) h();
+  if (place === "in the text") draft.focus();
+  else if (place === "on the Close button") s.close().focus();
+  else doc.activeElement = s.body;
   press("Escape");
   expect(s.panel.style.display).toBe("none");
+  expect(s.backdrop()).toBeUndefined();
+  expect(doc.keys.size).toBe(0);
+  await s.open();
+  expect(written()?.value).toBe("half written");
+  // Close stays the way to drop it, as before.
+  s.close().press();
+  expect(written()).toBeNull();
 });
 
 it("the workspace gives the inbox the shared focus helper", () => {

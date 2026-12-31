@@ -72,21 +72,24 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   backdrop.style.zIndex = "49"; // right under the panel
   let release: (() => void) | undefined;
   const letGo = () => { backdrop.remove(); document.removeEventListener?.("keydown", onLostKey); release?.(); release = undefined; };
-  function close() {
-    picker?.abort(); chat.close(); playbooks?.close();
+  function hide() {
     panel.style.display = "none";
     letGo();
   }
-  /** Escape in a long text leaves the text first: closing drops what was written there. */
+  function close() {
+    picker?.abort(); chat.close(); playbooks?.close();
+    hide();
+  }
+  /** Escape drops nothing that was written: with a text open, the dialog only goes out of sight. */
   function dismiss() {
-    if (document.activeElement?.tagName === "TEXTAREA") closeBtn.focus(); else close();
+    if (chatHost.querySelector?.("textarea")) hide(); else close();
   }
   /** A redraw can take away the control that has the keyboard: the keys then start at the page. */
   function onLostKey(event: KeyboardEvent) {
     if ((document.activeElement && document.activeElement !== document.body) || event.isComposing) return;
     if (event.key !== "Escape" && event.key !== "Tab") return;
     event.preventDefault(); event.stopPropagation();
-    if (event.key === "Escape") close(); else closeBtn.focus();
+    if (event.key === "Escape") dismiss(); else closeBtn.focus();
   }
   function hold() {
     if (release || !contain) return;
