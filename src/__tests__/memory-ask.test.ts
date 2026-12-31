@@ -14,6 +14,7 @@ import { mountSetup } from "../setup-view";
 import { Element, installScreen, type Screen } from "./fixtures/journey-screen";
 
 const t = makeT("en");
+const QUIET = 1_000;
 const NOW = 1_800_000_000_000;
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const FACT = { origin: "store_memory", type: "SEMANTIC" }, PROFILE = { origin: "generate_icp", type: "SEMANTIC" };
@@ -85,7 +86,8 @@ async function asked(s = memoryServer(), over: Partial<MemoryAskDeps> = {}) {
   const ask = openMemoryAsk({ t, cfg, fetchImpl: s.fetchImpl, runId: "r1", leave, ...over })!;
   screen.root.append(ask.element as never);
   await flush();
-  const press = async (name: string) => { screen.click(name); await flush(); };
+  /** A person who has read the button. */
+  const press = async (name: string) => { await vi.advanceTimersByTimeAsync(QUIET); screen.click(name); await flush(); };
   const alerts = () => screen.all("[role=alert]").map(n => n.textContent).filter(Boolean);
   return { s, cfg, ask, leave, press, alerts, shown: () => screen.all(".memory-ask").length > 0 };
 }
@@ -311,9 +313,53 @@ it("a press of the pointer right after the buttons moved is no answer; the keybo
   await vi.advanceTimersByTimeAsync(1);
   await pointer();
   expect(s.writes()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(QUIET);
   changed.at(-1)!();
   button.run({ type: "click", isTrusted: true, detail: 0 });
   await flush();
+  expect(s.writes()).toHaveLength(2);
+});
+
+it("a double press is one answer; a later one on the same button takes it back", async () => {
+  const { s } = await asked();
+  await vi.advanceTimersByTimeAsync(QUIET);
+  const button = screen.button(ALLOW);
+  for (const detail of [1, 0]) { // the pointer, then the keyboard
+    s.calls.length = 0;
+    const start = button.getAttribute("aria-label") === ALLOW ? "ACCEPT" : "REVOKE";
+    for (const wait of [180, 180, 639, 0]) {
+      button.run({ type: "click", isTrusted: true, detail });
+      await vi.advanceTimersByTimeAsync(wait);
+    }
+    expect(s.writes().map(w => w.action)).toEqual([start]);
+    await vi.advanceTimersByTimeAsync(1);
+    button.run({ type: "click", isTrusted: true, detail });
+    await flush();
+    expect(s.writes()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(QUIET);
+  }
+});
+
+it("a held key is one press, however long it is held", async () => {
+  await asked();
+  for (const repeat of [false, true]) {
+    const preventDefault = vi.fn();
+    screen.button(ALLOW).run({ type: "keydown", key: "Enter", repeat, preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(repeat ? 1 : 0);
+  }
+});
+
+it("a press just after a look turned the button is no new yes", async () => {
+  const { s, press } = await asked();
+  await press(ALLOW);
+  s.set(FACT, "USED");
+  s.run.steps = [{ toolCalls: [{ id: "t1", toolName: "store_memory", status: "COMPLETED", error: null }] }];
+  await vi.advanceTimersByTimeAsync(14_000); // the look at the run comes 15 s after the one before
+  const button = screen.button(ALLOW);
+  for (const detail of [1, 0]) button.run({ type: "click", isTrusted: true, detail });
+  await flush();
+  expect(s.writes()).toHaveLength(1);
+  await press(ALLOW);
   expect(s.writes()).toHaveLength(2);
 });
 
@@ -370,6 +416,20 @@ for (const on of [true, false]) {
     await flush();
     expect(s.writes()).toMatchObject([{ action: "ACCEPT", runId: "r1", companyId: "c1" }]);
     // A second start asks for its own run; the question of the first one goes.
+    await vi.advanceTimersByTimeAsync(1_000);
+    screen.click("Run Report");
+    await flush();
+    expect(screen.all(".memory-ask")).toHaveLength(1);
+    // A run that comes back with another company than the chosen one is not asked about, whatever the server offers for it.
+    s.run.companyId = s.options.companyId = "c2";
+    s.calls.length = 0;
+    await vi.advanceTimersByTimeAsync(1_000);
+    screen.click("Run Report");
+    await flush();
+    expect(screen.text()).toContain("r1");
+    expect(screen.all(".memory-ask")).toHaveLength(0);
+    expect(s.memory()).toEqual([]);
+    s.run.companyId = s.options.companyId = "c1";
     await vi.advanceTimersByTimeAsync(1_000);
     screen.click("Run Report");
     await flush();

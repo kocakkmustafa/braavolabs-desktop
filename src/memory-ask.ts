@@ -12,6 +12,8 @@ const POLL_MS = 15_000;
 const SLOW_POLL_MS = 60_000;
 /** After the buttons have moved, a press of the pointer was perhaps meant for another one. */
 const SETTLE_MS = 800;
+/** After the button means the other answer, a press was perhaps still meant for the one before: a double click, a yes used just now. */
+const QUIET_MS = 1_000;
 
 export interface MemoryAskDeps {
   t: Translator;
@@ -98,6 +100,8 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     // "look": the last look had no answer. Else the state in which an answer was refused; in another state that is over.
     let failed: string | null = null;
     let busy = false;
+    let label = "";
+    let turnedAt = -Infinity; // when the button last came to mean something else, by an answer or by a look
     let turn = 0; // only the newest look or answer may be shown
     let again: ReturnType<typeof setTimeout> | undefined;
 
@@ -112,7 +116,9 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
 
     const isOpen = () => seen?.state === "ACCEPT";
     function draw() {
-      const label = t(isOpen() ? "memoryAsk.revoke" : seen ? "memoryAsk.allow" : "memoryAsk.retry");
+      const before = label;
+      label = t(isOpen() ? "memoryAsk.revoke" : seen ? "memoryAsk.allow" : "memoryAsk.retry");
+      if (before && label !== before) turnedAt = performance.now();
       button.textContent = label;
       button.setAttribute("aria-label", `${label} ${what}`);
       button.setAttribute("aria-disabled", String(busy)); // not switched off: the keyboard would lose it
@@ -165,9 +171,10 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     }
     // Only a press of a person is an answer, and only on the button they saw there.
     button.addEventListener("click", e => {
-      if (!e.isTrusted || (e.detail && performance.now() - movedAt < SETTLE_MS)) return;
+      if (!e.isTrusted || performance.now() - turnedAt < QUIET_MS || (e.detail && performance.now() - movedAt < SETTLE_MS)) return;
       void answer();
     });
+    button.addEventListener("keydown", e => { if (e.repeat) e.preventDefault(); }); // a held key is one press
     void read();
     return { row, stop: () => clearTimeout(again), moved: () => { if (isOpen()) void read(); } };
   }
