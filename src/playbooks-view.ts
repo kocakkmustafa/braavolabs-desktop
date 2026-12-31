@@ -50,6 +50,14 @@ export function mountPlaybooks(d: {
     root.replaceChildren();
   }
 
+  /** Escape: ends what was opened last here, the question before the list. False: nothing is open. */
+  function back() {
+    if (root.querySelector("[role=dialog]")) endQuestion();
+    else if (opened) close();
+    else return false;
+    return true;
+  }
+
   async function show(note = missed) {
     if (!live()) return;
     const mine = ++view;
@@ -119,7 +127,7 @@ export function mountPlaybooks(d: {
   }
 
   return {
-    root, control, close,
+    root, control, close, back,
     /** Asks whether the server offers playbooks, then shows the entry points. */
     async probe() {
       if (asked || !live()) return;

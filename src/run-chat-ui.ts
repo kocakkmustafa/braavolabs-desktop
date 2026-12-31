@@ -79,7 +79,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
     }
     void act("page");
   }
-  return { close, trigger: (id: string) => button(makeT(getLocale())("chat.myMessages"), () => { open(id); host.scrollIntoView?.(); }) };
+  return { close, isOpen: () => !!active, trigger: (id: string) => button(makeT(getLocale())("chat.myMessages"), () => { open(id); host.scrollIntoView?.(); }) };
 }
 
 export function desktopRunChat(id: string, cfg: Config, controller: AbortController,

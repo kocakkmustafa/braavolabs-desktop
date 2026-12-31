@@ -572,7 +572,11 @@ function containDialog(card: HTMLElement, dismiss: () => void): () => void {
     const focusable = [...card.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]')].filter(node => !node.hidden && node.tabIndex >= 0 && !node.closest('[hidden],[inert],[aria-hidden="true"]') && node.getClientRects().length > 0);
     if (!focusable.length) { event.preventDefault(); card.focus(); return; }
     const first = focusable[0], last = focusable[focusable.length - 1];
-    const outside = !focusable.includes(document.activeElement as HTMLElement);
+    const at = document.activeElement as HTMLElement;
+    let outside = !focusable.includes(at);
+    // A line inside that is read (tabindex -1): the browser goes on from there while a control follows.
+    if (outside && at !== card && card.contains?.(at))
+      outside = !focusable.some(node => at.compareDocumentPosition(node) & (event.shiftKey ? 2 : 4));
     if (event.shiftKey && (document.activeElement === first || outside)) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && (document.activeElement === last || outside)) { event.preventDefault(); first.focus(); }
   };
@@ -2318,7 +2322,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   // authenticated on-demand run picker, without polling or notifications.
   const chatOnly = !isInboxEnabled();
   if (!chatOnly || cfg.token) {
-    const inbox = mountInbox(root, cfg, t, deps.persist, chatOnly);
+    const inbox = mountInbox(root, cfg, t, deps.persist, chatOnly, containDialog);
     const inboxBtn = el("button", "tb-settings", chatOnly ? t("chat.myMessages") : t("inbox.title"));
     inboxBtn.addEventListener("click", () => inbox.open());
     titlebar.insertBefore(inboxBtn, nowWrap);

@@ -36,7 +36,9 @@ export function disposeActiveInbox(): void {
   a?.dispose();
 }
 
-export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?: (c: Config) => void | Promise<void>, chatOnly = false): InboxHandle {
+/** `contain` is the dialog helper of ui.ts: Tab stays inside, Escape closes, the keyboard goes back. */
+export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?: (c: Config) => void | Promise<void>, chatOnly = false,
+  contain?: (card: HTMLElement, dismiss: () => void) => () => void): InboxHandle {
   disposeActiveInbox(); // single instance: a re-render must not leave the old poller running
   const owner = captureSession(cfg);
   const labels = chatLabels(getLocale());
@@ -64,7 +66,47 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
   const playbooks = cfg.token && playbooksEnabled() ? mountPlaybooks({ t, cfg, save }) : undefined;
   const closeBtn = document.createElement("button");
   closeBtn.textContent = t("inbox.close");
-  closeBtn.addEventListener("click", () => { picker?.abort(); chat.close(); playbooks?.close(); panel.style.display = "none"; });
+  // The page behind takes no press while the dialog is open, and a stray one there loses no typed words.
+  const backdrop = document.createElement("div");
+  backdrop.className = "sheet-backdrop";
+  backdrop.style.zIndex = "49"; // right under the panel
+  let release: (() => void) | undefined;
+  const letGo = () => { backdrop.remove(); document.removeEventListener?.("keydown", onLostKey); release?.(); release = undefined; };
+  function hide() {
+    panel.style.display = "none";
+    letGo();
+  }
+  function close() {
+    picker?.abort(); chat.close(); playbooks?.close();
+    hide();
+  }
+  /**
+   * Escape ends what was opened last inside, and only that. It drops nothing that was written:
+   * with a text open, the dialog only goes out of sight.
+   */
+  function dismiss() {
+    if (!playbooks?.back()) {
+      if (chatHost.querySelector?.("textarea")) return hide();
+      if (!chat.isOpen()) return close();
+      chat.close();
+    }
+    if (!panel.contains?.(document.activeElement)) closeBtn.focus(); // what had the keyboard is gone
+  }
+  /** A redraw can take away the control that has the keyboard: the keys then start at the page. */
+  function onLostKey(event: KeyboardEvent) {
+    if ((document.activeElement && document.activeElement !== document.body) || event.isComposing) return;
+    if (event.key !== "Escape" && event.key !== "Tab") return;
+    event.preventDefault(); event.stopPropagation();
+    if (event.key === "Escape") dismiss(); else closeBtn.focus();
+  }
+  function hold() {
+    if (release || !contain) return;
+    host.append(backdrop);
+    release = contain(panel, dismiss);
+    document.addEventListener?.("keydown", onLostKey);
+    closeBtn.focus();
+  }
+  closeBtn.addEventListener("click", close);
   head.append(title, ...(playbooks ? [playbooks.control] : []), closeBtn);
   const msg = document.createElement("div");
   msg.setAttribute("role", "status");
@@ -413,6 +455,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       if (disposed) return;
       if (chatOnly && panel.style.display === "block") return;
       panel.style.display = "block";
+      hold();
       void playbooks?.probe();
       if (chatOnly) return void pickRun();
       msg.textContent = "";
@@ -435,6 +478,7 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
       sizes?.disconnect();
       if (timer) clearInterval(timer);
       timer = undefined;
+      letGo();
       panel.remove();
       if (active === handle) active = null;
     },

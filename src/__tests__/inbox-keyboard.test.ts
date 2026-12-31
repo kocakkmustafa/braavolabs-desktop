@@ -1,0 +1,263 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { disposeActiveInbox, mountInbox } from "../inbox-ui";
+import { makeT } from "../i18n";
+import type { Config } from "../config";
+
+// The real focus helper of ui.ts on small nodes: focus, containment and order in the tree.
+const source = ts.createSourceFile("ui.ts", readFileSync(new URL("../ui.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "containDialog")!;
+const code = ts.transpileModule(fn.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+type Key = { key: string; shiftKey: boolean; isComposing: boolean; prevented: boolean; stopped: boolean; preventDefault(): void; stopPropagation(): void };
+let doc: any;
+
+class El {
+  textContent = ""; className = ""; disabled = false; hidden = false; tabIndex = 0;
+  style: Record<string, string> = {}; attrs: Record<string, string> = {}; children: El[] = []; parent: El | null = null;
+  handlers = new Map<string, Set<(event?: any) => unknown>>();
+  constructor(readonly tag: string) { if (tag === "div" || tag === "h2" || tag === "span") this.tabIndex = -1; }
+  get tagName() { return this.tag.toUpperCase(); }
+  get isConnected(): boolean { return this === doc.body || !!this.parent?.isConnected; }
+  append(...c: El[]) { for (const x of c) { x.parent = this; this.children.push(x); } }
+  replaceChildren(...c: El[]) { for (const x of this.children) x.parent = null; this.children = []; this.append(...c); if (!doc.activeElement.isConnected) doc.activeElement = doc.body; }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  addEventListener(n: string, h: (event?: any) => unknown) { (this.handlers.get(n) ?? this.handlers.set(n, new Set()).get(n)!).add(h); }
+  removeEventListener(n: string, h: (event?: any) => unknown) { this.handlers.get(n)?.delete(h); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; }
+  all(): El[] { return [this, ...this.children.flatMap(c => c.all())]; }
+  contains(other: El) { return this.all().includes(other); }
+  compareDocumentPosition(other: El) { const order = doc.body.all(); return order.indexOf(other) > order.indexOf(this) ? 4 : 2; }
+  querySelectorAll() { return this.all().slice(1).filter(n => ["button", "input", "textarea", "select"].includes(n.tag) && !n.disabled); }
+  closest() { return null; }
+  getClientRects() { return [1]; }
+  querySelector(what: string) { return this.all().slice(1).find(n => what === "[role=dialog]" ? n.attrs.role === "dialog" : n.tag === what) ?? null; }
+  dispatchEvent(event: { type: string }) { for (const h of this.handlers.get(event.type) ?? []) h(event); }
+  focus() { doc.activeElement = this; }
+  press() { for (const h of this.handlers.get("click") ?? []) h(); }
+  button(text: string) { return this.all().find(e => e.tag === "button" && e.textContent === text)!; }
+}
+
+/** A key goes from the focused node up to the document, as in a browser. */
+function press(key: string, more: Partial<Key> = {}): Key {
+  const event: Key = { key, shiftKey: false, isComposing: false, prevented: false, stopped: false,
+    preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; }, ...more };
+  // The way of the event is fixed when it starts, also when a handler takes a node away.
+  const way: El[] = [];
+  for (let node: El | null = doc.activeElement; node; node = node.parent) way.push(node);
+  for (const node of way) {
+    if (event.stopped) break;
+    for (const h of node.handlers.get("keydown") ?? []) h(event);
+  }
+  if (!event.stopped) for (const h of doc.keys) h(event);
+  return event;
+}
+
+const cfg = (): Config => ({ apiUrl: "http://127.0.0.1:18183/api/v1", token: "t", refreshToken: "r" });
+const t = makeT("en");
+const res = (body: unknown) => ({ status: 200, ok: true, statusText: "200", headers: { get: () => null }, json: async () => body });
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)); };
+
+function setup(chatOnly = false, approvals: unknown[] = []) {
+  const body = new El("body");
+  doc = {
+    body, activeElement: body, keys: new Set<(event: Key) => void>(),
+    createElement: (tag: string) => new El(tag),
+    addEventListener(name: string, h: (event: Key) => void) { if (name === "keydown") doc.keys.add(h); },
+    removeEventListener(name: string, h: (event: Key) => void) { if (name === "keydown") doc.keys.delete(h); },
+  };
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => res(url.includes("/runs") ? { runs: [], nextCursor: null } : approvals)));
+  const host = new El("div"), opener = new El("button");
+  body.append(opener, host);
+  const contain = runInNewContext(`${code};containDialog`, { document: doc });
+  const handle = mountInbox(host as any, cfg(), t, undefined, chatOnly, contain as never);
+  const panel = host.all().find(e => e.className === "inbox-panel")!;
+  const backdrop = () => host.all().find(e => e.className === "sheet-backdrop")!;
+  const close = () => panel.button(t("inbox.close"));
+  const open = async () => { opener.focus(); handle.open(); await flush(); };
+  return { body, host, opener, handle, panel, backdrop, close, open };
+}
+
+afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+describe.each([["inbox", false], ["my messages", true]])("%s dialog and the keyboard", (_name, chatOnly) => {
+  it("takes the keyboard when it opens and is named as a modal dialog", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    expect(doc.activeElement).toBe(s.close());
+    expect(s.panel.attrs["aria-modal"]).toBe("true");
+    expect(s.backdrop()).toBeDefined();
+  });
+
+  it("closes on Escape and gives the keyboard back", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    expect(press("Escape", { isComposing: true }).prevented).toBe(false);
+    expect(s.panel.style.display).toBe("block");
+    press("Escape");
+    expect(s.panel.style.display).toBe("none");
+    expect(s.backdrop()).toBeUndefined();
+    expect(doc.activeElement).toBe(s.opener);
+  });
+
+  it("holds Tab inside", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    const event = press("Tab", { shiftKey: true });
+    expect(event.prevented).toBe(true);
+    expect(s.panel.contains(doc.activeElement)).toBe(true);
+  });
+
+  it("the Close button gives the keyboard back too, and a second opening takes it again", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    s.close().press();
+    expect(doc.activeElement).toBe(s.opener);
+    expect(s.panel.handlers.get("keydown")?.size).toBe(0);
+    await s.open();
+    expect(doc.activeElement).toBe(s.close());
+    expect(s.panel.handlers.get("keydown")?.size).toBe(1);
+  });
+
+  it("still answers Escape and Tab when the control with the keyboard was drawn away", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    doc.activeElement = s.body;
+    expect(press("Tab").prevented).toBe(true);
+    expect(doc.activeElement).toBe(s.close());
+    doc.activeElement = s.body;
+    const event = press("Escape");
+    expect(event.stopped).toBe(true);
+    expect(s.panel.style.display).toBe("none");
+  });
+
+  it("leaves a key of an input method alone, also when no control has the keyboard", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    doc.activeElement = s.body;
+    expect(press("Escape", { isComposing: true }).prevented).toBe(false);
+    expect(s.panel.style.display).toBe("block");
+  });
+
+  it("opened again while it is open, it holds the keyboard once", async () => {
+    const s = setup(chatOnly);
+    await s.open();
+    s.handle.open(); await flush();
+    expect(s.panel.handlers.get("keydown")?.size).toBe(1);
+    expect(s.host.all().filter(e => e.className === "sheet-backdrop")).toHaveLength(1);
+    press("Escape");
+    expect(doc.activeElement).toBe(s.opener);
+  });
+
+  it("leaves the keys alone while it is closed and after it is gone", async () => {
+    const s = setup(chatOnly);
+    expect(press("Tab").prevented).toBe(false);
+    await s.open();
+    s.handle.dispose();
+    expect(doc.keys.size).toBe(0);
+    expect(s.host.children).toHaveLength(0);
+    expect(press("Escape").prevented).toBe(false);
+  });
+});
+
+it("Tab goes on from a line that is read, not back to the top", async () => {
+  const s = setup(false, [{ id: "a1", runId: "r1", type: "SPEND", status: "PENDING", description: "Send mail", amountUsd: 1 }]);
+  await s.open();
+  const question = s.panel.all().find(e => e.tag === "span")!;
+  question.focus();
+  // The browser itself goes to the next control below the line.
+  expect(press("Tab").prevented).toBe(false);
+  expect(doc.activeElement).toBe(question);
+  expect(press("Tab", { shiftKey: true }).prevented).toBe(false);
+});
+
+it.each(["in the text", "on the Close button", "nowhere in the dialog"])("a message being written is there again after Escape, pressed %s", async (place) => {
+  const s = setup(true);
+  const replies = [{ runs: [{ id: "job" }] }, { messages: [{ id: "m", mine: true, role: "USER", content: "before", revision: 1 }] }];
+  vi.stubGlobal("fetch", vi.fn(async () => res(replies.length > 1 ? replies.shift() : replies[0])));
+  const click = async (label: string) => { s.panel.button(label).press(); await flush(); };
+  await s.open();
+  await click(t("chat.myMessages"));
+  await click("v1 · before");
+  const written = () => s.panel.querySelector("textarea") as (El & { value: string }) | null;
+  const draft = written()!;
+  draft.value = "half written";
+  for (const h of draft.handlers.get("input")!) h();
+  if (place === "in the text") draft.focus();
+  else if (place === "on the Close button") s.close().focus();
+  else doc.activeElement = s.body;
+  press("Escape");
+  expect(s.panel.style.display).toBe("none");
+  expect(s.backdrop()).toBeUndefined();
+  expect(doc.keys.size).toBe(0);
+  await s.open();
+  expect(written()?.value).toBe("half written");
+  // Close stays the way to drop it, as before.
+  s.close().press();
+  expect(written()).toBeNull();
+});
+
+const quote = { quote: { version: "run-cost-quote.v1", pipelineId: "p1", status: "verified", upperBoundUsd: "5.000000",
+  taskBudgetUsd: "5.000000", enforcedBy: "provider-spend-cap", unverifiedReasons: [], quoteId: "a".repeat(64) }, consentRequired: true };
+const playbook = { id: "p1", name: "Weekly", stepCount: 1, imported: false, cap: null, refusal: null };
+
+describe.each([["inbox", false], ["my messages", true]])("what is opened inside %s takes Escape alone", (_name, chatOnly) => {
+  it.each(["in the question", "on the Close button", "nowhere in the dialog"])("a cost question, pressed %s, then the list, then the dialog", async (place) => {
+    vi.stubEnv("VITE_BRAAVO_EK108_PLAYBOOKS", "1");
+    vi.stubGlobal("KeyboardEvent", class { key: string; constructor(readonly type: string, o: { key: string }) { this.key = o.key; } preventDefault() {} stopPropagation() {} });
+    const s = setup(chatOnly);
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      sent.push(`${init.method} ${new URL(url).pathname}`);
+      return res(url.includes("/cost-quote") ? quote : url.includes("/playbooks") ? { items: [playbook], nextCursor: null }
+        : url.includes("/runs") ? { runs: [], nextCursor: null } : []);
+    }));
+    await s.open();
+    const click = async (label: string) => { s.panel.button(label).press(); await flush(); };
+    await click(t("playbook.title"));
+    await click(t("playbook.start"));
+    const question = () => s.panel.querySelector("[role=dialog]");
+    expect(question()).not.toBeNull();
+    if (place === "in the question") question()!.focus();
+    else if (place === "on the Close button") s.close().focus();
+    else doc.activeElement = s.body;
+
+    press("Escape"); await flush();
+    expect(question()).toBeNull();
+    expect(s.panel.style.display).toBe("block");
+    expect(s.panel.button(t("playbook.start"))).toBeDefined();
+    expect(sent.some(line => line.endsWith("/pipelines/p1/run"))).toBe(false);
+
+    press("Escape");
+    expect(s.panel.button(t("playbook.start"))).toBeUndefined();
+    expect(s.panel.style.display).toBe("block");
+    expect(s.panel.contains(doc.activeElement)).toBe(true);
+
+    press("Escape");
+    expect(s.panel.style.display).toBe("none");
+  });
+
+  it("messages with nothing written close first, the dialog second", async () => {
+    const s = setup(chatOnly);
+    const run = { id: "job" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => res(url.includes("/chat") ? { messages: [] }
+      : url.includes("/runs") ? { runs: url.includes("bucket=") && !url.includes("bucket=working") ? [] : [run], nextCursor: null } : [])));
+    await s.open();
+    s.panel.button(t("chat.myMessages")).press(); await flush();
+    const messages = () => s.panel.all().filter(e => e.tag === "p");
+    expect(messages().length).toBeGreaterThan(0);
+    press("Escape");
+    expect(messages()).toHaveLength(0);
+    expect(s.panel.style.display).toBe("block");
+    expect(s.panel.contains(doc.activeElement)).toBe(true);
+    press("Escape");
+    expect(s.panel.style.display).toBe("none");
+  });
+});
+
+it("the workspace gives the inbox the shared focus helper", () => {
+  expect(source.text).toContain("mountInbox(root, cfg, t, deps.persist, chatOnly, containDialog)");
+});

@@ -229,7 +229,7 @@ describe("flag + local governance scope", () => {
     const ui = readFileSync(join(process.cwd(), "src", "ui.ts"), "utf8");
     expect(ui).toContain("const chatOnly = !isInboxEnabled();");
     expect(ui).toContain("if (!chatOnly || cfg.token)");
-    expect(ui).toContain("mountInbox(root, cfg, t, deps.persist, chatOnly)");
+    expect(ui).toContain("mountInbox(root, cfg, t, deps.persist, chatOnly, containDialog)");
     const panel = readFileSync(join(process.cwd(), "src", "inbox-ui.ts"), "utf8");
     expect(panel).toContain("if (chatOnly) return void pickRun();");
     expect(panel.indexOf("return void pickRun()")).toBeLessThan(panel.indexOf("void refresh();"));
