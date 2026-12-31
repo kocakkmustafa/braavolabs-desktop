@@ -26,9 +26,10 @@ opened only for its account. One without a label (made in the terminal, by an
 agent or by an older version) belongs to the account that was signed in here
 last when it was made. The first account has everything made before, unless the
 storage names another account by then. Whose it is cannot always be told: the
-time is unknown, the clock went back, the record is damaged, or the account had
-no name. Then the app lists it for no account. Nothing is deleted: it stays in
-the daemon and can be read in the terminal.
+time is unknown, the record is damaged, the account had no name, or the clock
+was set back (a sign-in or a listed conversation shows it) and the time can have
+been an earlier account's. Then the app lists it for no account. Nothing is
+deleted: it stays in the daemon and can be read in the terminal.
 
 Recheck workspace, Stop generation, active chat, cached snapshots and stored
 bytes before cleanup. The active desktop workspace requests an exclusive

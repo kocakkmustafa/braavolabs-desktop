@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { daemonConversationsFor, daemonOwnerUnknown, labelDaemonConversations, noteDaemonAccount } from "../daemon-owners";
 import ts from "typescript";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as client from "../client";
 import { DirectApiError } from "../direct";
 import * as refusal from "../refusal";
@@ -22,8 +22,9 @@ import { compareMotion } from "../brand-motion";
 import { DaemonError } from "../daemon-client";
 
 // Who was signed in on this computer, and since when.
-const day = (n: number) => `2026-01-0${n}T12:00:00.000Z`;
-noteDaemonAccount("A-label", Date.parse(day(1)));
+// Later than the clock of the tests before them; the tests that need the days set the clock to the last one.
+const day = (n: number) => `2100-01-0${n}T12:00:00.000Z`;
+noteDaemonAccount("A-label", 1);
 
 // Execute the actual UI closures. Only paint, native confirmation and provider
 // transport are synthetic; owner checks and transcript persistence are real.
@@ -935,6 +936,8 @@ it.each(["status", "import", "lists", "success"])("guards the daemon probe acros
 describe("daemon conversations of another account", () => {
   const conversation = (id: string, createdAt?: string) => ({ id, title: id, provider: "OLLAMA", model: "synthetic-model", createdAt });
   beforeAll(() => { for (const [n, label] of [[3, "B-label"], [5, "D-label"]] as const) noteDaemonAccount(label, Date.parse(day(n))); });
+  beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(Date.parse(day(7))); });
+  afterEach(() => { vi.mocked(Date.now).mockRestore(); });
 
   it("one made here is not opened by the next account; one from the terminal only by the account of its time", async () => {
     const a = fixture("daemon"); await a.run();

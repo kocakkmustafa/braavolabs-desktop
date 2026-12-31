@@ -6,14 +6,16 @@
  * Both lists outlive a sign-out: that is what keeps these conversations from the next account.
  */
 const KEY = "bv.daemon.owners.v1";
-/** `[from, label]`, oldest first: whose the time from there on is. "" is an account that could not be named. */
+/** `[from, label, seen]`, oldest first: whose the time from `from` on is, and the latest time that can have been its
+ * own so far. "" is nobody that can be named. */
+type Period = [from: number, label: string, seen: number];
 const TIMES_KEY = "bv.daemon.accounts.v1";
 const HISTORY = "bv.sessions.v2:";
 /** So many changes of the account are kept; what is older than the first one kept belongs to nobody. */
 const MAX_TIMES = 200;
 /** What this page labelled: counts also when the storage refuses. */
 const here = new Map<string, string>();
-let times: [number, string][] | null = null;
+let times: Period[] | null = null;
 /** When the conversations this page has seen were made, for a place that is not told it (search, a link). */
 const made = new Map<string, number>();
 
@@ -45,27 +47,53 @@ function othersKnown(label: string): boolean {
   } catch { return true; }
 }
 
-function accountTimes(): [number, string][] {
+function accountTimes(): Period[] {
   if (times) return times;
   try {
     const raw = read(TIMES_KEY);
     if (raw === null) return [];
-    if (Array.isArray(raw) && raw.every((row) => Array.isArray(row) && Number.isFinite(row[0]) && typeof row[1] === "string")) return raw as [number, string][];
+    if (Array.isArray(raw) && raw.every((row) => Array.isArray(row) && Number.isFinite(row[0]) && typeof row[1] === "string" && Number.isFinite(row[2]))) return raw as Period[];
   } catch { /* as damaged */ }
-  return [[0, ""]]; // damaged: nobody can say whose the time before was
+  return [[0, "", 0]]; // damaged: nobody can say whose the time before was
+}
+
+function keep(next: Period[]): void {
+  const kept = next.slice(-MAX_TIMES);
+  if (JSON.stringify(kept) === JSON.stringify(times)) return;
+  times = kept;
+  try { globalThis.localStorage?.setItem(TIMES_KEY, JSON.stringify(kept)); } catch { /* this page still knows */ }
+}
+
+/** From `from` on nobody can say whose it is. */
+function nobodyFrom(all: Period[], from: number): Period[] {
+  const kept = all.filter(([start]) => start < from);
+  return kept.at(-1)?.[1] === "" ? kept : [...kept, [from, "", from]];
+}
+
+/**
+ * The account of the last period is here at `now`, and a conversation says that it was made at `latest`. A clock that
+ * was set back shows in both: `now` lies before the account came, or `latest` lies where its clock has not been yet.
+ * Then an account before it can have made what lies between, and that belongs to nobody.
+ */
+function keepSeen(now: number, latest = 0): void {
+  const all = accountTimes(), last = all.at(-1);
+  if (!last) return;
+  const [from, label, seen] = last;
+  if (all.length === 1) { keep([[from, label, Math.max(seen, now, latest)]]); return; }
+  const before = now < from ? nobodyFrom(all.slice(0, -1), now) : all.slice(0, -1);
+  if (latest > Math.max(seen, now)) keep([...before, [from, "", latest], [latest + 1, label, latest + 1]]);
+  else keep([...before, [from, label, Math.max(seen, now)]]);
 }
 
 /** The account behind `label` is signed in from now on. The first one ever seen here also has what was made before. */
 export function noteDaemonAccount(label: string | null, now = Date.now()): void {
   const all = accountTimes(), last = all.at(-1), mine = label ?? "";
-  if (last?.[1] === mine) { times = all; return; }
-  let next: [number, string][];
-  if (!last) next = othersKnown(mine) ? [[0, ""], [now, mine]] : [[0, mine]];
+  if (last?.[1] === mine) { times = all; keepSeen(now); return; }
+  if (!last) { keep(othersKnown(mine) ? [[0, "", now], [now, mine, now]] : [[0, mine, now]]); return; }
+  const end = Math.max(last[0], last[2]);
   // The clock went back: what is made until it has caught up could be either account's.
-  else if (now <= last[0]) next = [...all.filter(([from]) => from < now), [now, ""], [last[0] + 1, mine]];
-  else next = [...all, [now, mine]];
-  times = next.slice(-MAX_TIMES);
-  try { globalThis.localStorage?.setItem(TIMES_KEY, JSON.stringify(times)); } catch { /* this page still knows */ }
+  if (now <= end) keep([...nobodyFrom(all, now), [end + 1, mine, end + 1]]);
+  else keep([...all, [now, mine, now]]);
 }
 
 /** The first label stays: a conversation never changes hands. */
@@ -81,12 +109,17 @@ export function labelDaemonConversations(ids: unknown, label: string | null): vo
 }
 
 /** Those of `items` that the account behind `label` may see. `madeOf`: when it was made, where the item says it. */
-export function daemonConversationsFor<T>(items: T[], label: string | null, idOf: (item: T) => string, madeOf?: (item: T) => string | null | undefined): T[] {
+export function daemonConversationsFor<T>(items: T[], label: string | null, idOf: (item: T) => string, madeOf?: (item: T) => string | null | undefined, now = Date.now()): T[] {
+  let latest = 0;
+  for (const item of items) {
+    const at = Date.parse(madeOf?.(item) ?? "");
+    if (Number.isFinite(at)) { made.set(idOf(item), at); latest = Math.max(latest, at); }
+  }
+  if (accountTimes().at(-1)?.[1] === (label ?? "")) keepSeen(now, latest);
   const all = owners(), periods = accountTimes();
   const only = periods.length <= 1 ? periods[0]?.[1] : undefined;
   return items.filter((item) => {
-    const id = idOf(item), at = Date.parse(madeOf?.(item) ?? "");
-    if (Number.isFinite(at)) made.set(id, at);
+    const id = idOf(item);
     const owner = all.get(id) ?? only ?? periods.filter(([from]) => from <= (made.get(id) ?? Number.NaN)).at(-1)?.[1];
     // An account without a name sees only what this page itself made for it.
     return label ? owner === label : here.get(id) === "";

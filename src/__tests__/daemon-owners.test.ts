@@ -14,11 +14,13 @@ afterEach(() => { vi.unstubAllGlobals(); });
 async function app() {
   vi.resetModules();
   const m = await import("../daemon-owners");
+  let clock = 1;
   return {
     label: m.labelDaemonConversations, unknown: m.daemonOwnerUnknown,
-    signIn: (label: string | null, at: number) => m.noteDaemonAccount(label, at),
-    seen: (made: Record<string, number | null>, label: string | null) =>
-      m.daemonConversationsFor(Object.entries(made), label, ([id]) => id, ([, at]) => at === null ? null : new Date(at).toISOString()).map(([id]) => id),
+    signIn: (label: string | null, at: number) => { clock = at; m.noteDaemonAccount(label, at); },
+    /** `now`: what the clock says when the list is read; without it a clock that nobody touched. */
+    seen: (made: Record<string, number | null>, label: string | null, now = Math.max(clock, ...Object.values(made).map((at) => at ?? 0))) =>
+      m.daemonConversationsFor(Object.entries(made), label, ([id]) => id, ([, at]) => at === null ? null : new Date(at).toISOString(), now).map(([id]) => id),
   };
 }
 
@@ -70,6 +72,40 @@ it("while the clock is behind the last change, what is made belongs to nobody", 
   const m = await app(); m.signIn("A", 100); m.signIn("B", 500); m.signIn("A", 300);
   const made = { a: 200, unclear: 350, later: 600 };
   expect(m.seen(made, "A")).toEqual(["a", "later"]); expect(m.seen(made, "B")).toEqual([]);
+});
+
+it.each([
+  ["before the other account came", 300, 550, 800],
+  ["after it came", 600, 900, 1200],
+])("what was made while the clock ran ahead is nobody's after it was set back to a time %s", async (_name, back, chat, later) => {
+  // The other account's list was read after it was made, or never.
+  for (const listed of [true, false]) {
+    values.clear();
+    const first = await app(); first.signIn("A", 100); first.signIn("B", 500);
+    if (listed) expect(first.seen({ chat }, "B")).toEqual(["chat"]);
+    const m = await app(); m.signIn("A", back);
+    expect(m.seen({ chat }, "A", back + 1)).toEqual([]);
+    expect(m.seen({ chat }, "B", back + 1)).toEqual([]);
+    // It stays so when the clock has passed it, and what is made then is this account's again.
+    const again = await app(); again.signIn("A", later);
+    expect(again.seen({ a: 90, chat, now: later }, "A")).toEqual(["a", "now"]);
+  }
+});
+
+it("a clock that is set back while an account stays signed in gives it nothing of the account before, and the next one nothing of it", async () => {
+  const m = await app(); m.signIn("A", 100); m.signIn("B", 500);
+  m.signIn("B", 250);
+  expect(m.seen({ either: 260, b: 510 }, "B", 270)).toEqual([]);
+  expect(m.seen({ either: 260 }, "A", 270)).toEqual([]);
+  m.signIn("B", 700); m.signIn("A", 800);
+  expect(m.seen({ a: 200, either: 260, b: 650, now: 850 }, "A")).toEqual(["a", "now"]);
+});
+
+it("with one account a clock that is set back hides nothing", async () => {
+  const m = await app(); m.signIn("A", 100);
+  expect(m.seen({ ahead: 900 }, "A", 200)).toEqual(["ahead"]);
+  m.signIn("B", 300);
+  expect(m.seen({ ahead: 900, b: 950 }, "B")).toEqual(["b"]);
 });
 
 it("keeps a bounded number of changes, and what is older than those belongs to nobody", async () => {
