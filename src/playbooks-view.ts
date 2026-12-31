@@ -4,6 +4,7 @@ import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { blockedKey, capLines, listPlaybooks, savePlaybook, type Playbook } from "./playbooks";
 import { startRunWithConsent } from "./run-cost-consent";
+import { nextOpening } from "./run-chat-ui";
 import { askRunCostConsent, refusalText } from "./run-cost-consent-ui";
 
 const TIMEOUT_MS = 15_000;
@@ -23,6 +24,9 @@ export function mountPlaybooks(d: {
   /** Only the list opened last may draw. */
   let view = 0;
   let opened = false;
+  /** When the list and the cost question were opened (nextOpening). */
+  let listAt = 0;
+  let askedAt = 0;
   /** The result of a start that came while the list was closed: shown at the next opening. */
   let missed = "";
   const savers = new Map<string, HTMLElement>();
@@ -48,6 +52,11 @@ export function mountPlaybooks(d: {
     opened = false;
     endQuestion();
     root.replaceChildren();
+  }
+
+  /** When the newest thing open here was opened; 0: nothing is open. */
+  function openedAt() {
+    return root.querySelector("[role=dialog]") ? askedAt : opened ? listAt : 0;
   }
 
   /** Escape: ends what was opened last here, the question before the list. False: nothing is open. */
@@ -105,7 +114,7 @@ export function mountPlaybooks(d: {
       status.textContent = "…";
       const out = await startRunWithConsent({
         cfg, save: d.save, fetchImpl: d.fetchImpl, signal: stop.signal, pipelineId: p.id,
-        ask: (_view, offer) => askRunCostConsent(root, offer, t),
+        ask: (_view, offer) => { askedAt = nextOpening(); return askRunCostConsent(root, offer, t); },
       });
       starting = start.disabled = false;
       if (!live()) return;
@@ -127,14 +136,14 @@ export function mountPlaybooks(d: {
   }
 
   return {
-    root, control, close, back,
+    root, control, close, back, openedAt,
     /** Asks whether the server offers playbooks, then shows the entry points. */
     async probe() {
       if (asked || !live()) return;
       asked = true;
       try { offered = (await listPlaybooks(net())) !== null; } catch { asked = false; } // no answer: asked again at the next opening
       if (!offered || !live()) return;
-      control.append(button(t("playbook.title"), () => void show()));
+      control.append(button(t("playbook.title"), () => { listAt = nextOpening(); void show(); }));
       for (const s of savers.values()) s.hidden = false;
     },
     /** "Save as playbook" of a finished run; the same control across redraws, hidden until the server offers it. */
