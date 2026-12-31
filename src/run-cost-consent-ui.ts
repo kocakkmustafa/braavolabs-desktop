@@ -104,7 +104,13 @@ export function askRunCostConsent(host: HTMLElement, offer: CostOffer, t: Transl
     cancel.textContent = t("runCost.cancel");
     let done = false;
     const previous = (globalThis as { document?: { activeElement?: { focus?: () => void } | null } }).document?.activeElement ?? null;
-    const onKey = (e: Event) => { if ((e as KeyboardEvent).key === "Escape") finish(null); };
+    // The question takes its Escape alone: a dialog that it stands in stays open.
+    const onKey = (e: Event) => {
+      const key = e as KeyboardEvent;
+      if (key.key !== "Escape" || key.isComposing) return;
+      key.preventDefault?.(); key.stopPropagation?.();
+      finish(null);
+    };
     const finish = (value: Approval | null) => {
       if (done) return;
       done = true;

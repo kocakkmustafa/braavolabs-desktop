@@ -80,9 +80,17 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
     picker?.abort(); chat.close(); playbooks?.close();
     hide();
   }
-  /** Escape drops nothing that was written: with a text open, the dialog only goes out of sight. */
+  /**
+   * Escape ends what was opened last inside, and only that. It drops nothing that was written:
+   * with a text open, the dialog only goes out of sight.
+   */
   function dismiss() {
-    if (chatHost.querySelector?.("textarea")) hide(); else close();
+    if (!playbooks?.back()) {
+      if (chatHost.querySelector?.("textarea")) return hide();
+      if (!chat.isOpen()) return close();
+      chat.close();
+    }
+    if (!panel.contains?.(document.activeElement)) closeBtn.focus(); // what had the keyboard is gone
   }
   /** A redraw can take away the control that has the keyboard: the keys then start at the page. */
   function onLostKey(event: KeyboardEvent) {

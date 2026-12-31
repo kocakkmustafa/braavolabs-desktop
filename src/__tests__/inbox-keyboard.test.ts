@@ -33,7 +33,8 @@ class El {
   querySelectorAll() { return this.all().slice(1).filter(n => ["button", "input", "textarea", "select"].includes(n.tag) && !n.disabled); }
   closest() { return null; }
   getClientRects() { return [1]; }
-  querySelector(tag: string) { return this.all().slice(1).find(n => n.tag === tag) ?? null; }
+  querySelector(what: string) { return this.all().slice(1).find(n => what === "[role=dialog]" ? n.attrs.role === "dialog" : n.tag === what) ?? null; }
+  dispatchEvent(event: { type: string }) { for (const h of this.handlers.get(event.type) ?? []) h(event); }
   focus() { doc.activeElement = this; }
   press() { for (const h of this.handlers.get("click") ?? []) h(); }
   button(text: string) { return this.all().find(e => e.tag === "button" && e.textContent === text)!; }
@@ -43,8 +44,13 @@ class El {
 function press(key: string, more: Partial<Key> = {}): Key {
   const event: Key = { key, shiftKey: false, isComposing: false, prevented: false, stopped: false,
     preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; }, ...more };
-  for (let node: El | null = doc.activeElement; node && !event.stopped; node = node.parent)
+  // The way of the event is fixed when it starts, also when a handler takes a node away.
+  const way: El[] = [];
+  for (let node: El | null = doc.activeElement; node; node = node.parent) way.push(node);
+  for (const node of way) {
+    if (event.stopped) break;
     for (const h of node.handlers.get("keydown") ?? []) h(event);
+  }
   if (!event.stopped) for (const h of doc.keys) h(event);
   return event;
 }
@@ -75,7 +81,7 @@ function setup(chatOnly = false, approvals: unknown[] = []) {
   return { body, host, opener, handle, panel, backdrop, close, open };
 }
 
-afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); });
+afterEach(() => { disposeActiveInbox(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe.each([["inbox", false], ["my messages", true]])("%s dialog and the keyboard", (_name, chatOnly) => {
   it("takes the keyboard when it opens and is named as a modal dialog", async () => {
@@ -192,6 +198,64 @@ it.each(["in the text", "on the Close button", "nowhere in the dialog"])("a mess
   // Close stays the way to drop it, as before.
   s.close().press();
   expect(written()).toBeNull();
+});
+
+const quote = { quote: { version: "run-cost-quote.v1", pipelineId: "p1", status: "verified", upperBoundUsd: "5.000000",
+  taskBudgetUsd: "5.000000", enforcedBy: "provider-spend-cap", unverifiedReasons: [], quoteId: "a".repeat(64) }, consentRequired: true };
+const playbook = { id: "p1", name: "Weekly", stepCount: 1, imported: false, cap: null, refusal: null };
+
+describe.each([["inbox", false], ["my messages", true]])("what is opened inside %s takes Escape alone", (_name, chatOnly) => {
+  it.each(["in the question", "on the Close button", "nowhere in the dialog"])("a cost question, pressed %s, then the list, then the dialog", async (place) => {
+    vi.stubEnv("VITE_BRAAVO_EK108_PLAYBOOKS", "1");
+    vi.stubGlobal("KeyboardEvent", class { key: string; constructor(readonly type: string, o: { key: string }) { this.key = o.key; } preventDefault() {} stopPropagation() {} });
+    const s = setup(chatOnly);
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+      sent.push(`${init.method} ${new URL(url).pathname}`);
+      return res(url.includes("/cost-quote") ? quote : url.includes("/playbooks") ? { items: [playbook], nextCursor: null }
+        : url.includes("/runs") ? { runs: [], nextCursor: null } : []);
+    }));
+    await s.open();
+    const click = async (label: string) => { s.panel.button(label).press(); await flush(); };
+    await click(t("playbook.title"));
+    await click(t("playbook.start"));
+    const question = () => s.panel.querySelector("[role=dialog]");
+    expect(question()).not.toBeNull();
+    if (place === "in the question") question()!.focus();
+    else if (place === "on the Close button") s.close().focus();
+    else doc.activeElement = s.body;
+
+    press("Escape"); await flush();
+    expect(question()).toBeNull();
+    expect(s.panel.style.display).toBe("block");
+    expect(s.panel.button(t("playbook.start"))).toBeDefined();
+    expect(sent.some(line => line.endsWith("/pipelines/p1/run"))).toBe(false);
+
+    press("Escape");
+    expect(s.panel.button(t("playbook.start"))).toBeUndefined();
+    expect(s.panel.style.display).toBe("block");
+    expect(s.panel.contains(doc.activeElement)).toBe(true);
+
+    press("Escape");
+    expect(s.panel.style.display).toBe("none");
+  });
+
+  it("messages with nothing written close first, the dialog second", async () => {
+    const s = setup(chatOnly);
+    const run = { id: "job" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => res(url.includes("/chat") ? { messages: [] }
+      : url.includes("/runs") ? { runs: url.includes("bucket=") && !url.includes("bucket=working") ? [] : [run], nextCursor: null } : [])));
+    await s.open();
+    s.panel.button(t("chat.myMessages")).press(); await flush();
+    const messages = () => s.panel.all().filter(e => e.tag === "p");
+    expect(messages().length).toBeGreaterThan(0);
+    press("Escape");
+    expect(messages()).toHaveLength(0);
+    expect(s.panel.style.display).toBe("block");
+    expect(s.panel.contains(doc.activeElement)).toBe(true);
+    press("Escape");
+    expect(s.panel.style.display).toBe("none");
+  });
 });
 
 it("the workspace gives the inbox the shared focus helper", () => {
