@@ -23,6 +23,7 @@ input, *not done* when nothing was sent, *not known* when something may have bee
 - **Where and how long.** In memory only: no file, no log, no server. Everything goes when the person deletes
   it, with the next session, with a change of the account and with the app, and at the latest one hour after the
   last step, on the monotonic or the wall clock, whichever is first. Taking the tick away deletes the pictures and leaves the steps.
+  The line that says a limit ended the session does not start the hour anew.
   All pictures together take at most 64 MB; the oldest go first, and the steps they belong to say so.
 - **After a Stop** or the end of the session the list can still be read.
 

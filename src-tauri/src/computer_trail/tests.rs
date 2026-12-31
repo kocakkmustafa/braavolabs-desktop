@@ -269,6 +269,23 @@ fn a_session_that_a_limit_ends_gets_one_line() {
 }
 
 #[test]
+fn the_line_of_a_limit_gives_no_further_time() {
+    let ends = |state: &ComputerState| state.trail().inner().ends.map(|e| (e.at, e.wall_ms));
+    let (state, _) = running();
+    state.trail().begin(act("click", None)).end(End::Sent);
+    state.trail().inner().ends = Some(Deadline::after(Instant::now(), wall_ms(), 60_000));
+    let before = ends(&state);
+    time_is_over(&state);
+    state.note_limit();
+    assert_eq!((ops(&state), ends(&state)), (vec!["click".to_string(), "ended".into()], before));
+    // Where that line is the only one, it goes by itself as well.
+    let (state, _) = running();
+    time_is_over(&state);
+    state.note_limit();
+    assert!(ends(&state).is_some());
+}
+
+#[test]
 fn the_end_of_the_time_is_said_when_nothing_else_happens() {
     let (state, _) = running();
     time_is_over(&state);
