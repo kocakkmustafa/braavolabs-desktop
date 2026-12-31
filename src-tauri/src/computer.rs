@@ -715,7 +715,7 @@ pub fn check_not_covered(windows: &[WindowInfo], bound_id: u32, sx: f64, sy: f64
 /// stands there without the menu it belongs to. Everything else has a level of its own and is no menu:
 /// palettes and torn-off menus (3), panels (8, 19), the menu bar and an icon in it (24, 25), overlays
 /// (102), tooltips (AppKit gives them 103), help (200).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS says which window is a menu
 pub const MENU_LAYER: i32 = 101;
 
 /// BIL-07: while the process `pid` has a menu open, nothing is done in its windows from behind. The menu
@@ -723,12 +723,41 @@ pub const MENU_LAYER: i32 = 101;
 /// is one that could not be read (something is always on the screen), and then nobody knows.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS acts in the background
 pub fn check_no_menu(windows: &[WindowInfo], pid: i32) -> Result<(), &'static str> {
+    no_menu_of(windows, &[pid], crate::computer_review::NOT_BEHIND)
+}
+
+/// The same for a step in front: the preview shows the window and no menu, so what was approved is not
+/// meant for one. `pids`: every process of the app.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the drivers of Windows and Linux do not name menus
+pub fn check_no_menu_in_front(windows: &[WindowInfo], pids: &[i32]) -> Result<(), &'static str> {
+    no_menu_of(windows, pids, crate::computer_review::NO_WINDOW)
+}
+
+fn no_menu_of(windows: &[WindowInfo], pids: &[i32], unread: &'static str) -> Result<(), &'static str> {
     if windows.is_empty() {
-        return Err(crate::computer_review::NOT_BEHIND);
+        return Err(unread);
     }
-    let open = |w: &WindowInfo| w.owner_pid == pid && w.layer == MENU_LAYER && w.on_screen && w.alpha > 0.0;
+    let open = |w: &WindowInfo| pids.contains(&w.owner_pid) && w.layer == MENU_LAYER && w.on_screen && w.alpha > 0.0;
     if windows.iter().any(open) { Err(crate::computer_review::MENU_OPEN) } else { Ok(()) }
 }
+
+/// Whether a part of a text would choose in a menu instead of being written: a Tab or a line end, each a
+/// part of its own (`type_chunks`). In front the letters before it may open a list of completions, and
+/// those go on.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn chooses_in_menu(part: &str) -> bool {
+    part.chars().any(char::is_control)
+}
+
+/// Escape alone closes a menu and chooses nothing in it: the one key that is pressed in front while one is open.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn closes_menu(combo: &str) -> bool {
+    parse_combo(&combo.to_ascii_lowercase()) == Some((0, ESCAPE))
+}
+
+/// The place of Escape on every Mac keyboard.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const ESCAPE: u16 = 53;
 
 /// The screen point must lie on one of the displays.
 #[cfg_attr(not(native_computer), allow(dead_code))] // YENI-18: used only by the macOS path
@@ -1535,8 +1564,10 @@ pub mod host {
         Ok(())
     }
 
-    pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    /// `before` is asked with each part, right before it is sent.
+    pub fn type_text(text: &str, current: impl Fn() -> Result<(), String>, before: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
         super::type_chunks(text, current, |s| {
+            before(s)?;
             for down in [true, false] {
                 let e = CGEvent::new_keyboard_event(source()?, 0, down).map_err(|_| "key event")?;
                 // A modifier the person holds now would turn the letters into shortcuts.
@@ -2052,6 +2083,28 @@ mod tests {
             assert_eq!(with(&[w]), Ok(()), "a menu {what}");
         }
         assert_eq!(check_no_menu(&[], 10), Err(NOT_BEHIND), "a list that could not be read");
+    }
+
+    #[test]
+    fn an_open_menu_of_the_app_ends_a_step_in_front() {
+        use crate::computer_review::{MENU_OPEN, NO_WINDOW};
+        let window = at(1, 10, 0, 100.0, 50.0, 400.0, 300.0);
+        let menu = at(2, 10, 101, 366.0, 180.0, 134.0, 80.0);
+        let list = [menu, window.clone()];
+        assert!(check_not_covered(&list, 1, 110.0, 60.0).is_ok(), "the look for covers lets this point pass");
+        assert_eq!(check_no_menu_in_front(&list, &[10]), Err(MENU_OPEN));
+        assert_eq!(check_no_menu_in_front(&list, &[7, 10]), Err(MENU_OPEN), "any process of the app");
+        assert_eq!(check_no_menu_in_front(&list, &[7]), Ok(()), "of another app");
+        assert_eq!(check_no_menu_in_front(&[window], &[10]), Ok(()));
+        assert_eq!(check_no_menu_in_front(&[], &[10]), Err(NO_WINDOW), "a list that could not be read");
+    }
+
+    #[test]
+    fn a_tab_a_line_end_and_every_key_but_escape_could_choose_in_a_menu() {
+        for part in ["\t", "\n", "\r\n"] { assert!(chooses_in_menu(part), "{part:?}"); }
+        for part in ["name", "a b", "é"] { assert!(!chooses_in_menu(part), "{part}"); }
+        for combo in ["escape", "ESCAPE"] { assert!(closes_menu(combo), "{combo}"); }
+        for combo in ["return", "down", "space", "tab", "cmd+escape", "shift+escape", "e", ""] { assert!(!closes_menu(combo), "{combo}"); }
     }
 
     /// The header allows Apple to move the levels, so the number is compared with what this macOS says.

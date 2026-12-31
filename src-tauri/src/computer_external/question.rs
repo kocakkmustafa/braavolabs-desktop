@@ -14,13 +14,20 @@ pub struct Words {
     pub text: String,
     pub allow: String,
     pub deny: String,
-    /// Allow is the first button, as in the dialogs of the plugin.
+    /// Allow is the first button, as in the dialogs of the plugin. Not for a question that waits behind
+    /// another sheet, see `behind`.
     pub allow_first: bool,
     /// What is said when an Allow crossed with the end of the question.
     pub late: String,
 }
 
 impl Words {
+    /// A question that `waits` behind another sheet comes up when that one goes, and the Return meant for
+    /// the first can reach it. So its default is Deny.
+    fn behind(self, waits: bool) -> Self {
+        Self { allow_first: self.allow_first && !waits, ..self }
+    }
+
     /// The first button is the default.
     fn buttons(&self) -> [&str; 2] {
         if self.allow_first { [&self.allow, &self.deny] } else { [&self.deny, &self.allow] }
@@ -58,6 +65,20 @@ impl Drop for Question {
     }
 }
 
+/// Take every question off the screen, also those that wait behind another one, and no other sheet of the
+/// window: a file dialog stays. None of them is answered by it.
+pub fn end_all(window: &tauri::WebviewWindow) {
+    let _ = window.run_on_main_thread(|| {
+        // Out of OPEN first: the end of a sheet comes back to it.
+        let mut all: Vec<(u64, End)> = OPEN.with_borrow_mut(|open| open.drain().collect());
+        // The newest waits at the back. From there, so that none comes up in between.
+        all.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
+        for (_, end) in all {
+            end();
+        }
+    });
+}
+
 /// When the question cannot be shown, or its sheet was ended without a press, `answer` is dropped.
 pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender<bool>) -> Question {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -67,6 +88,7 @@ pub fn show(window: &tauri::WebviewWindow, words: Words, answer: oneshot::Sender
         let (Some(mtm), Ok(ptr)) = (MainThreadMarker::new(), owned.ns_window()) else { return };
         // SAFETY: Tauri returns this window's live NSWindow; it is only touched here, on the main thread.
         let parent: &NSWindow = unsafe { &*ptr.cast() };
+        let words = words.behind(!parent.sheets().is_empty());
         let alert = NSAlert::new(mtm);
         alert.setAlertStyle(NSAlertStyle::Warning);
         alert.setMessageText(&NSString::from_str(&words.title));
@@ -113,6 +135,16 @@ mod tests {
         assert_eq!(words(true).buttons(), ["Allow", "Deny"]);
         assert_eq!(pressed(NSAlertFirstButtonReturn, true), Some(true));
         assert_eq!(pressed(NSAlertSecondButtonReturn, true), Some(false));
+    }
+
+    #[test]
+    fn a_question_that_waits_behind_another_sheet_has_deny_as_its_default() {
+        let words = |allow_first| Words { title: String::new(), text: String::new(), allow: "Allow".into(), deny: "Deny".into(), allow_first, late: String::new() };
+        assert_eq!(words(true).behind(false).buttons(), ["Allow", "Deny"]);
+        let waits = words(true).behind(true);
+        assert_eq!(waits.buttons(), ["Deny", "Allow"]);
+        assert_eq!(pressed(NSAlertFirstButtonReturn, waits.allow_first), Some(false), "the button and its meaning go together");
+        for waits in [true, false] { assert_eq!(words(false).behind(waits).buttons(), ["Deny", "Allow"]); }
     }
 
     #[test]
