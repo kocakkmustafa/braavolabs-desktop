@@ -468,6 +468,7 @@ impl ApiState {
     pub(super) fn retire_controls(&self) {
         self.relay.reset(self);
         self.computer.retire();
+        self.computer.trail().clear();
         self.browser.retire_owner();
         self.caller.clear();
         self.second_step.forget();

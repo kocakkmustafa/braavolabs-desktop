@@ -96,6 +96,7 @@ mod computer_keys; // BIL-02 f: the key that gives the approved character on thi
 mod computer_step; // a stop does not wait for a call that macOS has not answered
 mod computer_review; // BIL-02 e: what is read before a text, keys or a scroll
 mod computer_frame;
+mod computer_trail; // BIL-08: the steps of a session, in memory only; nothing is recorded before the page asks
 mod computer_look; // BIL-02 with BIL-04: the agent's own look at a trial app; only the switch of the build opens it
 #[cfg(target_os = "linux")]
 mod computer_atspi; // BIL-10: the focused field of an app on a Linux desktop
@@ -5913,7 +5914,7 @@ mod governance_tests {
 // refused. Everything lands in the audit ledger; typed text never does (length only).
 
 #[derive(Clone, Default)]
-struct ComputerState(std::sync::Arc<Mutex<ComputerSlot>>);
+struct ComputerState(std::sync::Arc<Mutex<ComputerSlot>>, computer_trail::Trail);
 
 #[derive(Default)]
 struct ComputerSlot {
@@ -5923,6 +5924,15 @@ struct ComputerSlot {
 }
 
 impl ComputerState {
+    fn trail(&self) -> &computer_trail::Trail {
+        &self.1
+    }
+    /// The person ends the session. Its steps can still be read.
+    fn stop(&self) -> Option<computer::Session> {
+        let ended = self.retire();
+        if ended.is_some() { self.trail().mark("stopped"); }
+        ended
+    }
     fn retire(&self) -> Option<computer::Session> {
         // Even a poisoned slot must lose the previous account's screen grant.
         let mut slot = self.0.lock().unwrap_or_else(|err| err.into_inner());
@@ -6100,6 +6110,8 @@ impl ComputerState {
         slot.effects.retire();
         let view = session.view();
         slot.session = Some(session);
+        drop(slot);
+        self.trail().clear(); // the steps of an earlier session, and its yes to pictures
         Ok(view)
     }
 }
@@ -6134,7 +6146,10 @@ impl ComputerState {
         session.read_granted = false;
         session.shot_window = None;
         session.preview = None;
-        Ok(session.id.clone())
+        let id = session.id.clone();
+        drop(slot);
+        self.trail().mark(if manual { "taken" } else { "returned" });
+        Ok(id)
     }
 }
 
@@ -6192,7 +6207,7 @@ fn computer_handoff_fences_workers_and_preserves_limits() {
 
 #[tauri::command]
 fn computer_session_stop(app: AppHandle, gov: State<'_, Governance>, state: State<'_, ComputerState>, ts: Option<u64>) -> Result<(), String> {
-    let ended = state.retire();
+    let ended = state.stop();
     // The pane's Stop and "Stop everything" come here, also when no step runs: a waiting step and the question of a give-up end with it.
     app.state::<computer_executor::ExecutorState>().stop();
     app.state::<computer_look::app::LookState>().end();
@@ -6228,6 +6243,15 @@ struct ComputerInput {
 }
 
 impl ComputerInput {
+    /// This action for the trail of the session. A click carries its capture as its value.
+    #[cfg_attr(not(native_computer), allow(dead_code))]
+    fn act(&self) -> computer_trail::Act<'_> {
+        computer_trail::Act {
+            op: &self.op, app: &self.app, background: self.background, at: (self.x, self.y), value: self.value.as_deref(),
+            by: self.external_source.as_ref().map_or(computer_trail::By::Pane, |s| computer_trail::By::Program { name: s.label.clone() }),
+            revision: if self.op == "click" { self.value.as_deref() } else { self.revision.as_deref() },
+        }
+    }
     /// What the token must have been given for: the same fields computerActionToGate and the intake bound.
     fn detail(&self, kind: &str) -> ActionDetail {
         let both = ActionDetail { app: Some(self.app.clone()), selector: Some(self.session_id.clone()), external_source: self.external_source.clone(), revision: self.revision.clone(), background: self.background.then_some(true), ..Default::default() };
@@ -7025,6 +7049,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         let session_id = input.session_id.clone();
         let (op_owned, x, y, value) = (op.to_string(), input.x, input.y, input.value.clone());
         let (worker_step, call) = (step.clone(), detail.outside_call.clone());
+        let trace = state.trail().begin(input.act());
         let work = tauri::async_runtime::spawn_blocking(move || native_action(&worker_app, target, session_id, outside.as_ref(), supervised, background, None, started, &worker_step, op_owned, x, y, value));
         let work = async { work.await.unwrap_or_else(|e| Err(format!("native worker ended: {e}"))) };
         let wanted = || state.in_control(&input.session_id) && kept() && call.as_ref().map_or(true, |c| app.state::<computer_external::ExternalState>().is_open(c));
@@ -7033,7 +7058,10 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
         let result = result.map_err(|e| if [computer_review::SLOW, computer_review::STOPPED].contains(&e.as_str()) && step.begun() { computer_act::UNSEEN.into() } else { e });
         // The session of a stopped step is gone. How the step itself ended is what the pane has to know.
         let own = result.as_ref().err().cloned();
-        let result = state.finish_action_for(&input.session_id, kind == "computer.read", source.as_ref(), result).map_err(|e| own.unwrap_or(e));
+        let result = state.finish_action_for(&input.session_id, kind == "computer.read", source.as_ref(), result).map_err(|e| own.clone().unwrap_or(e));
+        if op == "screenshot" { trace.captured(&result); } else {
+            trace.end(computer_trail::End::of(computer_dispatch::outcome(step.begun(), own.as_deref(), result.is_ok()), computer_focus::reads_back(op, background)));
+        }
         // A question asked while the capture was made is about none that is left. After a stop the question
         // that is open now belongs to a later step.
         if kept() { new_capture(); }
@@ -7082,6 +7110,17 @@ struct EffectInput {
     /// BIL-07: what the phone was asked for. Native fills it too.
     #[serde(skip)]
     background: bool,
+}
+
+impl EffectInput {
+    /// This effect for the trail of the session. `background`: as it was approved.
+    #[cfg_attr(not(native_computer), allow(dead_code))]
+    fn act(&self, background: bool) -> computer_trail::Act<'_> {
+        computer_trail::Act {
+            op: &self.op, app: &self.app, by: computer_trail::By::Run, background, at: (self.x, self.y),
+            value: self.value.as_deref(), revision: self.value.as_deref().filter(|_| self.op == "click"),
+        }
+    }
 }
 
 /// The claim's last check before `spend` records the effect id.
@@ -7619,6 +7658,7 @@ async fn computer_effect_apply(
         // What was approved decides, not what the webview or this function would like.
         let background = permit.background;
         behind.store(background, std::sync::atomic::Ordering::SeqCst);
+        let trace = state.trail().begin(input.act(background));
         let written = if background { background_line(&app, &gov, "computer.effect", &line(true), ts) } else { Ok(()) };
         let started = Started {
             since: None, // the executor itself says whether this step may go on
@@ -7647,6 +7687,7 @@ async fn computer_effect_apply(
         if s.outcome == "failed" { s.why = native.as_deref().and_then(computer_review::why); }
         let only_sent = if s.applied && !computer_focus::reads_back(&input.op, background) { computer_focus::ONLY_SENT } else { "" };
         audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(only_sent));
+        trace.end(computer_trail::End::of(s.outcome, computer_focus::reads_back(&input.op, background)));
         // Native signs what native saw. The webview never reports an outcome.
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
         return Ok(s);
@@ -7755,6 +7796,9 @@ pub fn run() {
             computer_session_stop,
             computer_handoff,
             computer_dispatch,
+            computer_trail::computer_trail,
+            computer_trail::computer_trail_picture,
+            computer_trail::computer_trail_delete,
             computer_effect_arm,
             computer_effect_disarm,
             computer_effect_apply,
