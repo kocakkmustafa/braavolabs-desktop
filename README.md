@@ -251,9 +251,11 @@ in-window terminal is not user-reachable in this version.
 ## Governance & sandbox — governed by default (the moat)
 
 Where "allow-all" agent hosts (Hermes, OpenClaw, …) run whatever an action asks,
-Braavolabs Desktop is **governed by default**: every side-effecting action passes a
-**fail-closed** policy gate *before* it can run, each grant is a **one-time
-token**, and every decision lands in an **append-only audit log**. The security
+Braavolabs Desktop is **governed by default**: actions the app itself runs pass a
+**fail-closed** policy gate *before* they can run, each grant is a **one-time
+token**, and the gate's decisions are written to a **local log**. What a vendor
+tool does inside its own session follows that tool's rules. The log is a file on
+this computer that the app appends to; it is not tamper-proof. The security
 enforcement lives in the **Rust host** — legitimately, because a compromised
 webview must not be able to forge a grant. (AI/orchestration still never touches
 the host; permission/sandbox logic is a different concern and belongs there.)

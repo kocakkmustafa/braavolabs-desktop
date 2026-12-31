@@ -963,7 +963,7 @@
   "voiceChat.backToChat": "Back to chat",
   "voiceChat.level": "Sound level",
   "voiceChat.caption": "Caption",
-  "voiceChat.intro": "Valar is an AI; your speech is transcribed on this device.",
+  "voiceChat.intro": "Valar is an AI. Your computer's speech service turns your speech into text and may send the audio to its maker.",
   "voiceChat.introOk": "Got it",
   "voiceChat.busyHint": "Valar is busy with another reply; I will send this when it finishes.",
   "attach.button": "Add",
@@ -1789,5 +1789,6 @@
   "refusal.provider": "The provider’s message:",
   "refusal.noAnswer": "No complete answer came back, so it is not certain whether the request arrived and was carried out. If it was to start something or costs money, check that before you try again.",
   "refusal.sessionNotSaved": "Your renewed sign-in could not be saved on this computer. Try again. If this happens again, sign in anew.",
-  "refusal.providerNoWords": "There is no clear answer from the provider."
+  "refusal.providerNoWords": "There is no clear answer from the provider.",
+  "connectors.outsideBill": "An outside service does this and bills for it itself. It can charge more than the amount you approve, and then your spending limit can be exceeded too."
 }

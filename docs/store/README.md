@@ -1,4 +1,4 @@
-# Distribution and privacy disclosure draft — 2026-10-27
+# Distribution and privacy disclosure draft — 2026-12-31
 
 Braavolabs Desktop is **not** distributed through the Mac App Store or the
 Microsoft Store. The release path is a Developer ID–signed, notarized macOS DMG
@@ -11,10 +11,12 @@ page and the website privacy policy.
 | | |
 |---|---|
 | Bundle ID | `com.braavolabs.desktop` |
-| Version | `0.1.1` (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`) |
+| Version | `1.1.0` (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`) |
 | macOS | universal DMG, hardened runtime; signing identity supplied by `APPLE_SIGNING_IDENTITY` at build time, never stored in the repo |
 | Windows | NSIS, current-user install; WebView2 via the Microsoft download bootstrapper when missing (`webviewInstallMode`); no code-signing certificate configured — SmartScreen will warn until one exists |
-| Auto-update | none (no updater plugin in `src-tauri/Cargo.toml`, no `updater` block in `tauri.conf.json`) |
+| Updates | off in normal builds. Signed release builds can check GitHub Releases from Settings → About (also at start if `bv.flags.updateBanner` is `1`); downloading and restarting are separate clicks (`docs/release-updater.md`) |
+
+A public Windows installer is not part of 2.0.
 
 ## What leaves the machine
 | Data | Destination | When | Evidence |
@@ -24,6 +26,10 @@ page and the website privacy policy.
 | Ask/cascade prompts | Braavolabs API | user action | `src/client.ts` |
 | Companion relay events: approval requests, agent turns, output, audit, status | Braavolabs API (relay) | while a relay session is paired | `src/relay-transport.ts`, `src/relay-protocol.ts` |
 | Prompts in direct (BYOK) mode | the provider the user picked: `api.anthropic.com`, `api.openai.com`, `api.groq.com`, with the user's own key | user action | `src/direct.ts` |
+| Full text of picked knowledge files | Braavolabs API | when the files are picked and again with each question about them | `docs/knowledge-files.md` |
+| Pictures of the allowed app's window during computer control | Braavolabs API, and from there the company that runs the model | while the agent looks, within the agreed limit | `computer.look.*` texts in `src/locales/en.json` |
+| Voice input | the computer's speech service, which may send the audio to its maker | while dictating or in voice chat | `src/voice.ts` |
+| Update check | GitHub Releases | signed release builds only, see above | `src-tauri/tauri.conf.json` |
 | Prompts in local mode | Ollama on `localhost:11434` (does not leave the machine) | user action | `src/local.ts` |
 
 **Not collected:** no analytics, telemetry, crash reporter or tracking code
@@ -40,7 +46,11 @@ page and the website privacy policy.
 > Braavolabs Desktop sends your sign-in details and the requests you make to the
 > Braavolabs service. If you add your own Anthropic, OpenAI or Groq key, prompts
 > in direct mode go straight to that provider under your account; local mode
-> talks only to Ollama on your computer. Keys and tokens stay in your system
+> talks only to Ollama on your computer. The full text of files you pick is sent
+> to Braavolabs when you pick them and again with each question. During computer
+> control, pictures of the allowed app's window can go through our server to the
+> company that runs the model. Voice input uses your computer's speech service,
+> which may send the audio to its maker. Keys and tokens stay in your system
 > keychain. The app contains no analytics or tracking code. Privacy policy:
 > https://braavolabs.com/privacy · Delete your account:
 > https://braavolabs.com/legal/account-deletion · Support: support@yulalab.com

@@ -54,8 +54,8 @@ describe("voice chat i18n", () => {
   it("exists in all desktop languages, none empty, and the notice carries the AI wording", () => {
     expect(keys.length).toBeGreaterThanOrEqual(30);
     for (const l of LOCALES) for (const k of keys) expect(MESSAGES[l][k]?.trim(), `${l}:${k}`).toBeTruthy();
-    expect(MESSAGES.en["voiceChat.intro"]).toBe("Valar is an AI; your speech is transcribed on this device.");
-    expect(MESSAGES.tr["voiceChat.intro"]).toBe("Valar bir yapay zekâdır; konuşmanız bu cihazda yazıya çevrilir.");
+    expect(MESSAGES.en["voiceChat.intro"]).toBe("Valar is an AI. Your computer's speech service turns your speech into text and may send the audio to its maker.");
+    expect(MESSAGES.tr["voiceChat.intro"]).toBe("Valar bir yapay zekâdır. Konuşmanızı bilgisayarınızın konuşma hizmeti yazıya çevirir ve sesi üreticisine gönderebilir.");
     expect(MESSAGES.en["voiceChat.button"]).toBe("Voice chat");
   });
   it("has no unused voiceChat key (every key is referenced in the source)", () => {

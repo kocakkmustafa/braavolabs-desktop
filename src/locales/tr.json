@@ -963,7 +963,7 @@
   "voiceChat.backToChat": "Sohbete dön",
   "voiceChat.level": "Ses seviyesi",
   "voiceChat.caption": "Altyazı",
-  "voiceChat.intro": "Valar bir yapay zekâdır; konuşmanız bu cihazda yazıya çevrilir.",
+  "voiceChat.intro": "Valar bir yapay zekâdır. Konuşmanızı bilgisayarınızın konuşma hizmeti yazıya çevirir ve sesi üreticisine gönderebilir.",
   "voiceChat.introOk": "Anladım",
   "voiceChat.busyHint": "Valar başka bir yanıtla meşgul; bitince bunu göndereceğim.",
   "attach.button": "Ekle",
@@ -1789,5 +1789,6 @@
   "refusal.provider": "Sağlayıcının iletisi:",
   "refusal.noAnswer": "Tam bir yanıt gelmedi; bu yüzden isteğin ulaşıp yerine getirildiği kesin değil. Bir işi başlatacaktıysa ya da ücretliyse, yeniden denemeden önce bunu kontrol edin.",
   "refusal.sessionNotSaved": "Yenilenen oturumunuz bu bilgisayara kaydedilemedi. Tekrar deneyin. Yine olursa yeniden oturum açın.",
-  "refusal.providerNoWords": "Sağlayıcıdan net bir yanıt alınamadı."
+  "refusal.providerNoWords": "Sağlayıcıdan net bir yanıt alınamadı.",
+  "connectors.outsideBill": "Bu işi dış bir hizmet yapıyor ve ücretini kendisi alıyor. Onayladığından daha fazla ücret alabilir; o zaman harcama sınırın da aşılabilir."
 }
