@@ -137,7 +137,14 @@ export class Element extends Target {
     this.childNodes.splice(at < 0 ? this.childNodes.length : at, 0, added!);
     return node;
   }
-  removeChild(node: Child) { this.childNodes.splice(this.childNodes.indexOf(node), 1); node.parentNode = null; return node; }
+  removeChild(node: Child) {
+    // What leaves the page takes the keyboard with it.
+    const d = (globalThis as any).document;
+    if (d && node instanceof Element && node.contains(d.activeElement)) d.activeElement = d.body;
+    this.childNodes.splice(this.childNodes.indexOf(node), 1);
+    node.parentNode = null;
+    return node;
+  }
   replaceChildren(...nodes: (Child | string)[]) { for (const n of [...this.childNodes]) this.removeChild(n); this.append(...nodes); }
   remove() { this.parentNode?.removeChild(this); }
   replaceWith(...nodes: (Child | string)[]) {
@@ -316,7 +323,15 @@ export function installScreen() {
     emit(field, "change");
   };
   const press = (field: Element, key: string) => emit(field, "keydown", { key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false });
-  return { root, body, all, text, button, click, type, press, localStorage };
+  /** A pointer goes down on the element; the returned release gives the click where the element still is. */
+  const pointer = (node: Element) => {
+    emit(node, "pointerdown");
+    node.focus();
+    return () => { emit(win, "pointerup"); if (shown(node)) node.click(); };
+  };
+  /** The window comes to the front. */
+  const comeBack = () => { emit(win, "focus"); };
+  return { root, body, all, text, button, click, type, press, pointer, comeBack, localStorage };
 }
 
 export type Screen = ReturnType<typeof installScreen>;

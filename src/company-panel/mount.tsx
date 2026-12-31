@@ -21,13 +21,13 @@ export interface CompanyPanelHandle {
 
 export function mountCompanyPanel(
   container: HTMLElement,
-  deps: { t: Translator; locale: string; transport: PanelTransport; canReview: () => boolean; openConversation?: (conversationId: string) => void; mine?: PanelStoreOptions["mine"] },
+  deps: { t: Translator; locale: string; transport: PanelTransport; canReview: () => boolean; openConversation?: (conversationId: string) => void; made?: PanelStoreOptions["made"]; mine?: PanelStoreOptions["mine"] },
 ): CompanyPanelHandle {
   let guideTasks = false;
   try { guideTasks = localStorage.getItem("bv.flags.firstTask") === "1"; } catch { /* default off */ }
   let workerControls = false;
   try { workerControls = localStorage.getItem("bv.flags.workerControls") === "1"; } catch { /* default off */ }
-  const store = createPanelStore(createPanelApi(deps.transport), { initial: { guideTasks, workerControls }, canReview: deps.canReview, openConversation: deps.openConversation, mine: deps.mine });
+  const store = createPanelStore(createPanelApi(deps.transport), { initial: { guideTasks, workerControls }, canReview: deps.canReview, openConversation: deps.openConversation, made: deps.made, mine: deps.mine });
   const root = createRoot(container);
   root.render(<CompanyPanel t={deps.t} locale={deps.locale} store={store} />);
   return {

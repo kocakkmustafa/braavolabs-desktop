@@ -6,6 +6,8 @@ import { conversationDisplay, createChatConversation } from "../conversation-usa
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "../daemon-owners";
+import { createPanelApi } from "../company-panel/api";
+import { createPanelStore } from "../company-panel/store";
 import ts from "typescript";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import * as client from "../client";
@@ -941,12 +943,37 @@ describe("daemon conversations of another account", () => {
     await comes("B-label", "cv_A", "cv_earlier");
     const b = fixture("daemon", () => ({ draftOwner: "B-label" }));
     b.daemon.getConversation.mockImplementation(async (id: string) => ({ conversation: conversation(id), messages: [] }));
-    await b.loadDaemon("cv_A"); expect(b.daemon.getConversation).not.toHaveBeenCalled();
     await b.loadDaemon("cv_terminal"); expect(b.daemon.getConversation).toHaveBeenCalledExactlyOnceWith("cv_terminal");
+    expect(b.showDaemonHint).not.toHaveBeenCalled();
+    await b.loadDaemon("cv_A"); expect(b.daemon.getConversation).toHaveBeenCalledOnce();
     await b.loadDaemon("cv_earlier"); expect(b.daemon.getConversation).toHaveBeenCalledOnce();
+    expect(b.showDaemonHint).toHaveBeenNthCalledWith(2, "panel.err.not-found");
     await a.loadDaemon("cv_terminal"); expect(a.daemon.getConversation).not.toHaveBeenCalled();
     a.daemon.getConversation.mockResolvedValue({ conversation: conversation("cv_A"), messages: [] });
     await a.loadDaemon("cv_A"); expect(a.daemon.getConversation).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("a new chat with an agent opens for the account that made it, the list read before: %s", async (read) => {
+    noteDaemonAccount("B-label"); noteDaemonAccount("E-label"); if (read) await comes("E-label");
+    const id = `cv_agent_${read}`, f = fixture("daemon", () => ({ draftOwner: "E-label" }));
+    f.daemon.getConversation.mockResolvedValue({ conversation: conversation(id), messages: [] });
+    // The company panel as the shell mounts it.
+    const text = workspace.getText(source), made = text.match(/\n\s+made: (\(id\) => .+),\n/)![1]!;
+    const shell = runInNewContext(`(${made})`, { labelDaemonConversations, draftOwner: "E-label" });
+    const transport = { request: async () => ({ status: 201, body: { conversation: { id } } }) };
+    let opened: Promise<void> | undefined;
+    const store = createPanelStore(createPanelApi(transport as never), { made: shell, openConversation: (own) => { opened = f.loadDaemon(own); } });
+    expect(await store.getState().chatWithAgent("ag_1")).toBe(true); await opened;
+    expect(f.daemon.getConversation).toHaveBeenCalledExactlyOnceWith(id);
+    expect(f.showDaemonHint).not.toHaveBeenCalled();
+    // It is in the list too, whenever that is read.
+    expect((await readDaemonConversations(async () => [conversation(id), conversation("cv_before")], "E-label", () => true))!.map(c => c.id)).toContain(id);
+  });
+
+  it.each([[true, 1, 0], [false, 0, 1]])("a return to the window reads the list, or asks for the daemon again: online %s", (daemonOnline, lists, asks) => {
+    const ctx = { daemonOnline, refreshDaemonConversations: vi.fn(async () => {}), connectDaemon: vi.fn(async () => {}) };
+    runInNewContext(ts.transpileModule(`${local("onBack")}\nonBack();`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, ctx);
+    expect([ctx.refreshDaemonConversations.mock.calls, ctx.connectDaemon.mock.calls]).toEqual([Array(lists).fill([]), Array(asks).fill([])]);
   });
 
   it("the account is noted before anything of the daemon is read, the panel asks the same question, and a return to the window reads the list", () => {
@@ -954,7 +981,7 @@ describe("daemon conversations of another account", () => {
     expect(noted).toBeGreaterThan(text.indexOf("const draftOwner = "));
     expect(noted).toBeLessThan(text.indexOf("daemon.listConversations("));
     expect(text).toContain("mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id),");
-    expect(text).toContain('const onBack = () => void refreshDaemonConversations();\n  window.addEventListener("focus", onBack);');
+    expect(text).toContain('window.addEventListener("focus", onBack);');
     expect(text).toContain('window.removeEventListener("focus", onBack);');
   });
 

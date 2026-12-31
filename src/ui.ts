@@ -77,6 +77,7 @@ import {
   resumeCompany,
 } from "./client";
 import { beginSignIn, performSignOut } from "./session";
+import { type Row, rowList } from "./session-rows";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
 import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "./daemon-owners";
@@ -1379,6 +1380,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         t, locale: getLocale(), transport: panelTransport,
         canReview: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
         // "Chat with this agent" / a task's conversation: the daemon chat surface shows it.
+        made: (id) => labelDaemonConversations([id], draftOwner),
         mine: (chats) => daemonConversationsFor(chats, draftOwner, c => c.id),
         openConversation: (id) => { applySurface("chat"); void loadDaemonConversation(id); },
       });
@@ -2720,53 +2722,57 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const scrollToEnd = () => (scroll.scrollTop = scroll.scrollHeight);
 
   // --- chat sessions: list, switch, record ---
-  const sessionItem = (s: ChatSession): HTMLElement => {
+  const sessionItem = (s: ChatSession): Row => {
     const item = el("button", "session-item");
     if (activeSession?.id === s.id) item.classList.add("active");
     item.append(el("span", "session-title", s.title || t("sessions.untitled")));
     item.addEventListener("click", () => loadSession(s.id));
-    return item;
+    return { key: `local ${s.id}`, el: item };
   };
 
-  const historyItem = (h: HistoryItem): HTMLElement => {
+  const daemonItem = (id: string, title: string | undefined): Row => {
+    const item = el("button", "session-item");
+    if (activeDaemonConv?.id === id) item.classList.add("active");
+    item.append(el("span", "session-title", title || t("sessions.untitled")));
+    item.addEventListener("click", () => void loadDaemonConversation(id));
+    return { key: `daemon ${id}`, el: item };
+  };
+
+  const historyItem = (h: HistoryItem): Row => {
     if (h.kind === "local") {
       const s = sessionStore.get(h.id);
       if (s) return sessionItem(s);
     }
-    const item = el("button", "session-item");
-    if (activeDaemonConv?.id === h.id) item.classList.add("active");
-    item.append(el("span", "session-title", h.title || t("sessions.untitled")));
-    item.addEventListener("click", () => void loadDaemonConversation(h.id));
-    return item;
+    return daemonItem(h.id, h.title);
   };
 
   let searchResults: SearchResult[] | null = null;
-  const refreshSessionList = () => {
-    sessionsSec.replaceChildren();
+  const sessionRows = rowList(sessionsSec);
+  const refreshSessionList = () => sessionRows.draw(() => {
+    const rows: Row[] = [];
+    const label = (text: string) => rows.push({ key: `label ${text}`, el: el("div", "rail-section-label", text) });
     if (daemonOnline && searchResults) {
-      if (!searchResults.length) sessionsSec.append(el("div", "rail-section-label", t("sessions.noResults")));
+      if (!searchResults.length) label(t("sessions.noResults"));
       for (const r of searchResults) {
-        const item = el("button", "session-item");
-        if (activeDaemonConv?.id === r.conversationId) item.classList.add("active");
         const title = daemonConversations.find(c => c.id === r.conversationId)?.title;
-        item.append(el("span", "session-title", title || t("sessions.untitled")));
-        item.title = r.snippet;
-        item.addEventListener("click", () => void loadDaemonConversation(r.conversationId));
-        sessionsSec.append(item);
+        const row = daemonItem(r.conversationId, title);
+        row.el.title = r.snippet;
+        rows.push(row);
       }
-      return;
+      return rows;
     }
-    const appendBuckets = <T extends { updatedAt: number }>(items: T[], make: (item: T) => HTMLElement) => {
+    const appendBuckets = <T extends { updatedAt: number }>(items: T[], make: (item: T) => Row) => {
       const g = groupSessions(items, Date.now());
-      for (const [label, rows] of [["sessions.today", g.today], ["sessions.yesterday", g.yesterday], ["sessions.last7", g.last7], ["sessions.older", g.older]] as const) {
-        if (!rows.length) continue;
-        sessionsSec.append(el("div", "rail-section-label", t(label)));
-        for (const row of rows) sessionsSec.append(make(row));
+      for (const [name, group] of [["sessions.today", g.today], ["sessions.yesterday", g.yesterday], ["sessions.last7", g.last7], ["sessions.older", g.older]] as const) {
+        if (!group.length) continue;
+        label(t(name));
+        for (const item of group) rows.push(make(item));
       }
     };
     if (daemonOnline) appendBuckets(mergeHistory(daemonConversations, sessionStore.list()), historyItem);
     else appendBuckets(sessionStore.list(), sessionItem);
-  };
+    return rows;
+  });
 
   const syncCrumb = () => {
     if (surface !== "chat") return;
@@ -2884,7 +2890,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   let daemonLoadVersion = 0;
   const loadDaemonConversation = async (id: string) => {
-    if (!daemon || !daemonConversationsFor([id], draftOwner, own => own).length) return;
+    if (!daemon) return;
+    if (!daemonConversationsFor([id], draftOwner, own => own).length) { showDaemonHint(t("panel.err.not-found")); return; }
     const version = ++daemonLoadVersion;
     let loaded: Awaited<ReturnType<DaemonClient["getConversation"]>>;
     try { loaded = await daemon.getConversation(id); }
@@ -3604,7 +3611,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   window.addEventListener("offline", onOffline);
   window.addEventListener("online", onOnline);
   // Back from the terminal: what was made there is this account's as long as it is signed in, so it is read now.
-  const onBack = () => void refreshDaemonConversations();
+  const onBack = () => void (daemonOnline ? refreshDaemonConversations() : connectDaemon());
   window.addEventListener("focus", onBack);
 
   // --- komut paleti ⌘K / Ctrl+K (D6): küçük, klavye gezinmeli, role=dialog + odak tuzağı ---
@@ -3720,6 +3727,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("focus", onBack);
+    sessionRows.dispose();
     clearTimeout(backTimer);
     clearLocation();
     for (const event of locationEvents) window.removeEventListener(event, invalidateLocation);

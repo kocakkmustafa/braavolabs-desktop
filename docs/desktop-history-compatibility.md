@@ -27,7 +27,8 @@ agent or by an older version) gets its owner when the app sees it first. With on
 account on this computer it is that account's. After another account came, the
 app reads the whole list once: what is there without an owner is nobody's, and
 what appears later is the account's that is signed in then. The list is read at
-the start, after a turn and on every return to the window. No clock is asked.
+the start, after a turn and on every return to the window, also when the daemon
+was started after the app. No clock is asked.
 A conversation that is nobody's is listed for no account; so is one made under
 an account without a name, or where the record is damaged. Nothing is deleted: it
 stays in the daemon and can be read in the terminal.
