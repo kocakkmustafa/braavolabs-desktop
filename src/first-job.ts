@@ -128,7 +128,10 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
     }
   }
 
-  return { view, advance, cancel() {
+  return { view, advance,
+    /** The run this setup started, once the server has named it. */
+    started: () => receipt && preview ? { runId: receipt.runId, companyId: preview.workspaceId } : undefined,
+    cancel() {
     pending?.abort();
     pending = undefined;
     labels = [];

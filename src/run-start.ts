@@ -6,6 +6,7 @@ import { toCompanyViews, type CompanyView } from "./company";
 import type { Config } from "./config";
 import type { ActionDetail } from "./governance";
 import type { Translator } from "./i18n";
+import { openMemoryAsk, type MemoryAsk } from "./memory-ask";
 import { isOfferExpired, parseRunBudget, startRunWithConsent, type Approval, type CostOffer, type StartOutcome } from "./run-cost-consent";
 import { refusalText, type OfferNote } from "./run-cost-consent-ui";
 
@@ -90,6 +91,8 @@ export function mountRunStart(d: RunStartDeps): HTMLElement {
   let companiesCut = false;
   /** The audit record of the last start failed; shown beside its result, whichever arrives first. */
   let auditFailed = false;
+  /** SOH-06: whether the run started last may remember something. */
+  let memory: MemoryAsk | null = null;
   let buttons: HTMLButtonElement[] = [];
 
   function say(text: string, id?: string) {
@@ -109,7 +112,7 @@ export function mountRunStart(d: RunStartDeps): HTMLElement {
     let result: { text: string; id?: string };
     try { result = await task(live); } catch { result = { text: failed }; }
     busy = false; quietUntil = Date.now() + QUIET_MS; sync();
-    if (!d.alive()) { form.hidden = true; list.replaceChildren(); say(""); return; }
+    if (!d.alive()) { memory?.dispose(); form.hidden = true; list.replaceChildren(); say(""); return; }
     say(result.text, result.id);
     if (auditFailed) status.append(" ", t("setup.jobAudit"));
     // Disabling a control drops the keyboard focus; give it back unless the user moved on.
@@ -144,11 +147,23 @@ export function mountRunStart(d: RunStartDeps): HTMLElement {
     const typed = budget.value.trim();
     const limit = typed ? parseRunBudget(typed) : undefined;
     if (limit === null) { say(t("runStart.budgetInvalid")); budget.focus(); return; }
-    void act(button, live => attempt(row, limit, live), t("runStart.declined"));
+    const companyId = company.value;
+    void act(button, async live => {
+      const result = await attempt(row, limit, live);
+      if (result.id && d.alive()) askMemory(result.id, companyId);
+      return result;
+    }, t("runStart.declined"));
+  }
+
+  /** Asked at once, before an agent of the run wants to keep something. Null without its flag. */
+  function askMemory(runId: string, companyId: string) {
+    memory?.dispose();
+    memory = openMemoryAsk({ t, cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, runId, companyId, alive: d.alive, leave: () => load.focus() });
+    if (memory) root.append(memory.element);
   }
 
   /** Each start request has its own gate and its own approval; only a changed offer leads to another round. */
-  async function attempt(row: Workflow, limit: { maxUsd: number } | undefined, live: () => boolean) {
+  async function attempt(row: Workflow, limit: { maxUsd: number } | undefined, live: () => boolean): Promise<{ text: string; id?: string }> {
     let offer: CostOffer | undefined;
     for (;;) {
       const detail: ActionDetail = { summary: t("gov.kindServerDispatch", { mode: "pipelines/run", origin: "local" }) };

@@ -2670,6 +2670,15 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .inbox-panel button { margin-block: 3px; margin-inline-end: 8px; }
 .inbox-panel input[type="text"] { display: block; width: 100%; box-sizing: border-box; margin-block: 6px; }
 
+/* SOH-06: may this run remember something? The line under a button has its place before it says something. */
+.memory-ask { margin-block: var(--space-2); }
+.memory-ask[hidden], .memory-ask li[hidden] { display: none; }
+.memory-ask ul { list-style: none; margin: 0; padding: 0; }
+.memory-ask li > .company-name { flex: 1 1 120px; white-space: normal; }
+.memory-ask-said { flex: 1 0 100%; min-height: 1.5em; }
+.memory-ask-said p { margin: 0; }
+.memory-ask-said p:empty { display: none; }
+
 /* ── BRA-UI-09: "+" ekleme menüsü ve metin dosyası ekleri (bayrak kapalıyken hiçbiri oluşturulmaz) ─────────── */
 /* Durum rengi yalnız simgede; sözcükler metin renginde (>= 4.5:1). Çerçevesiz. */
 .att-anchor { position: relative; flex: none; align-self: flex-end; }

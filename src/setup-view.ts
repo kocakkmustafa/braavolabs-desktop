@@ -6,6 +6,7 @@
 import { firstJob, type JobCostAsker, type JobRequest } from "./first-job";
 import { resolveOllamaHost } from "./local";
 import { localModels, supportsLocalInventory } from "./local-models";
+import type { MemoryAsk } from "./memory-ask";
 import { runSourceEnabled } from "./run-attribution";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { checkModels } from "./model-fit";
@@ -42,6 +43,8 @@ export interface SetupDeps {
   jobRequest?: JobRequest;
   /** MAL-02: asks for the exact cost limit before /jobs/start. Used only with the run-cost-consent flag on. */
   jobCost?: JobCostAsker;
+  /** SOH-06: asks whether the started run may remember something. Null without its flag. */
+  memoryAsk?: (run: { runId: string; companyId: string; leave: () => void }) => MemoryAsk | null;
   onPairPhone?: () => void;
   onLocalChat?: (model?: string) => void;
   current?: () => boolean;
@@ -86,6 +89,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   let scan: { task: AbortController; result?: Report | null } | undefined;
   const cancelModels = () => {
     job?.cancel();
+    endMemory();
     if (showJob) {
       showJob = false;
       if (!disposed) draw(true);
@@ -382,8 +386,13 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   const job = deps.jobRequest && firstJob(deps.jobRequest, () => showJob && jobEnabled(), t,
     isRunCostConsentEnabled(deps.storage) ? deps.jobCost : undefined);
 
+  let memory: MemoryAsk | null | undefined; // undefined: not asked for yet
+  function endMemory() { memory?.dispose(); memory = undefined; }
+
   function jobScreen() {
     if (!job) return;
+    const started = job.started();
+    if (started && memory === undefined) memory = deps.memoryAsk?.({ ...started, leave: () => card.querySelector<HTMLElement>("h1")?.focus() }) ?? null;
     const title = make("h1", "setup-title", t("setup.jobTitle"));
     const list = make("div", "setup-list setup-models");
     const { lines, action, budget, failed, notice, auditFailed } = job.view();
@@ -407,7 +416,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       }, true);
       foot.append(submit);
     }
-    card.replaceChildren(title, list, foot);
+    card.replaceChildren(title, list, ...(memory ? [memory.element] : []), foot);
     title.tabIndex = -1;
     title.focus?.();
   }
@@ -482,7 +491,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     if (disposed) return;
     screen++;
     if (showJob && jobEnabled()) return jobScreen();
-    if (showJob) { showJob = false; job?.cancel(); }
+    if (showJob) { showJob = false; job?.cancel(); endMemory(); }
     if (scan) return modelScreen(scan.result);
     if (demo && demoStep !== null) {
       if (demoStep === -1) {
