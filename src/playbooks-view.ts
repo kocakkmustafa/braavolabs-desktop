@@ -33,7 +33,7 @@ export function mountPlaybooks(d: {
   let missed = "";
   /** SOH-06: whether the run started last may remember something; kept across a new reading of the list. */
   let memory: MemoryAsk | null = null;
-  /** In a long list the question stands below the screen: a sign beside the Start button that was pressed says so.
+  /** In a long list the question stands below the screen: a sign beside the Start button of the run it asks about says so.
    *  It shares the button's line and never wraps, so it moves nothing when it comes or goes. */
   const sign = document.createElement("small");
   sign.className = "playbook-asks";
@@ -120,12 +120,15 @@ export function mountPlaybooks(d: {
   }
 
   /** Null without its flag. It stands under the list, so that no start button moves. The closed list asks nothing: the run stands under "My messages". */
-  function askMemory(runId: unknown) {
+  function askMemory(runId: unknown, playbook: string, start: HTMLElement) {
     if (typeof runId !== "string" || !runId) return;
     memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live, instead: memory,
       asking: open => { asking = open; drawSign(); } });
     if (!memory) return;
     root.append(memory.element);
+    // Only now: a start that was refused or cancelled leaves the sign with the run that is asked about.
+    signFor = playbook;
+    start.after(sign);
     watching?.disconnect();
     if (typeof IntersectionObserver === "undefined") return;
     watching = new IntersectionObserver(seen => { inView = seen[seen.length - 1]!.isIntersecting; drawSign(); });
@@ -143,7 +146,6 @@ export function mountPlaybooks(d: {
     const start = button(t("playbook.start"), async () => {
       if (starting || !shown()) return;
       starting = start.disabled = true;
-      if (memoryAskOn()) { signFor = p.id; start.after(sign); }
       status.textContent = "…";
       const out = await startRunWithConsent({
         cfg, save: d.save, fetchImpl: d.fetchImpl, signal: stop.signal, pipelineId: p.id,
@@ -151,7 +153,7 @@ export function mountPlaybooks(d: {
       });
       starting = start.disabled = false;
       if (!live()) return;
-      if (out.status === "started" && opened) askMemory((out.run as { id?: unknown } | null)?.id);
+      if (out.status === "started" && opened) askMemory((out.run as { id?: unknown } | null)?.id, p.id, start);
       const refusedByServer = out.status === "failed" && out.httpStatus >= 400 && out.httpStatus < 500;
       const message = out.status === "started" ? t("playbook.started")
         : out.status === "declined" ? ""

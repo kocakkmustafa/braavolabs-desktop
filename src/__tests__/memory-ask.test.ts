@@ -785,6 +785,23 @@ it("a playbook's question below the screen has a sign beside its Start button, o
   screen.click(t("playbook.title")); // the list is read again
   await flush();
   expect(signs()[0]!.parentNode).toBe(starts()[1]);
+  const beside = () => { seen(false); expect(signs().map(n => n.parentNode)).toEqual([starts()[1]]); };
+  const startFirst = async () => { await vi.advanceTimersByTimeAsync(1_000); starts()[0]!.children[0]!.click(); await flush(); };
+  // A start of the other one that the server refuses asks about nothing new: the sign stays.
+  s.once("/pipelines/p1/cost-quote", () => ({ status: 200, body: quote("p1") }));
+  s.once("/pipelines/p1/run", () => ({ status: 402, body: {} }));
+  await startFirst();
+  expect(s.calls.filter(c => c.path.startsWith("/pipelines/p1/run?"))).toHaveLength(1);
+  beside();
+  // Nor one that is cancelled at its cost question.
+  s.once("/pipelines/p1/cost-quote", () => ({ status: 200, body: { ...quote("p1"), consentRequired: true } }));
+  await startFirst();
+  beside();
+  screen.all("[role=dialog]")[0]!.run({ type: "keydown", key: "Escape", preventDefault() {}, stopPropagation() {} });
+  await flush();
+  expect(screen.all("[role=dialog]")).toHaveLength(0);
+  expect(s.calls.filter(c => c.path.startsWith("/pipelines/p1/run?"))).toHaveLength(1);
+  beside();
   s.run.status = "COMPLETED";
   await vi.advanceTimersByTimeAsync(15_000);
   expect(screen.text()).toContain(OVER);
