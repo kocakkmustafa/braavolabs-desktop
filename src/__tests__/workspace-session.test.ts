@@ -960,7 +960,7 @@ describe("daemon conversations of another account", () => {
     const id = `cv_agent_${read}`, f = fixture("daemon", () => ({ draftOwner: "E-label" }));
     f.daemon.getConversation.mockResolvedValue({ conversation: conversation(id), messages: [] });
     // The company panel as the shell mounts it.
-    const text = workspace.getText(source), made = text.match(/\n\s+made: (\(id\) => .+),\n/)![1]!;
+    const text = workspace.getText(source), made = text.match(/^\s+made: (\(id\) => .+),\r?$/m)![1]!;
     const shell = runInNewContext(`(${made})`, { labelDaemonConversations, draftOwner: "E-label" });
     const transport = { request: async () => ({ status: 201, body: { conversation: { id } } }) };
     let opened: Promise<void> | undefined;
