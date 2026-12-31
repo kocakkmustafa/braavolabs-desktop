@@ -9,7 +9,7 @@ import { untilStopped } from "./until-stopped";
 import { settleWithin, STOP_STEP_TIMEOUT_MS } from "./hard-stop";
 import type { GateFn } from "./browser";
 import { ltr } from "./bidi";
-import { computerActionToGate, governedComputer, isChanged, isCovered, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, type TargetApp, UNSEEN, worksBehind } from "./computer";
+import { computerActionToGate, governedComputer, isChanged, isCovered, type ComputerAction, type ComputerDriver, type ComputerResult, MENU_OPEN, NOT_BEHIND, readsBack, type TargetApp, UNSEEN, worksBehind } from "./computer";
 import { createDispatchTurn, nativeDispatchPort, refusalOf, type DispatchPort, type ReadRun, type Refusal, type StepRef } from "./computer-dispatch";
 import { createWorkScreen, type StepProgress } from "./computer-work";
 import { looksOn } from "./computer-look";
@@ -846,7 +846,8 @@ export function createComputerPane(deps: ComputerPaneDeps) {
         if (state.session) state.session.remainingSecs = Math.max(0, Math.floor((sessionUntil - now()) / 1000));
         renderSession(state);
       }
-      return step.op === "look" ? applyClick(bundle, step, signal, progress) : applyDispatch(bundle, step, signal, progress);
+      const result = await (step.op === "look" ? applyClick(bundle, step, signal, progress) : applyDispatch(bundle, step, signal, progress));
+      return result === "applied" && !readsBack(step.op, !!step.background) ? "sent" : result;
     },
   }) : undefined;
   // MOB-05: what was started before the computer slept is not done after it.

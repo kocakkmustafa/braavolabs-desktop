@@ -31,6 +31,8 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 - A phone reject (or approve) that arrives AFTER the desk already approved and got its grant is now refused with a visible line on the phone ("unknown or old request"), instead of being answered as a fresh "rejected" while the action had already run (review D1 of #54).
 
 ### Changed
+- **A computer step says "Done" only where the change was read back.** That is a click, a scroll and "select all" in the background. A text, and every input in front, now reads "Sent to the app once. Whether it had any effect was not checked", in all 14 languages; the audit line says the same, and a program outside the app gets `"reaction":"not-checked"` with its answer. An app trial an agent asked for is called "running", no longer "open".
+- **The default model of a direct Groq question is `openai/gpt-oss-20b`,** which Groq names in place of `llama-3.1-8b-instant` (ended on 2026-08-16). A model typed by hand is sent as before.
 - **Phone approvals are bound to the request they answer (BRA-228, partial MOB-01).**
   A companion approve/reject only touches an approval this window showed to the
   phone, once; an unknown, replayed or already-settled one is refused and the

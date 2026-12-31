@@ -153,7 +153,7 @@ describe("J14: a computer step, signed on the phone", () => {
     const { app, applied, phone } = await start();
     expect(applied).toHaveLength(0);
     phone.yes();
-    await app.reads(app.t("computer.work.done"));
+    await app.reads(app.t("computer.work.sent", { app: app14.name }));
     expect(applied).toHaveLength(1);
     expect(applied[0]).toMatchObject({ app: app14.bundleId, op: "type", value: signed.step.input.value });
   });

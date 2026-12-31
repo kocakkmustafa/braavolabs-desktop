@@ -12,7 +12,8 @@ version 1 of either is refused.
    (`computer_executor_offers`: task, step, app and kind of action; never the text or the point), and
    starts one when the user presses the button in an app they allowed. `applyDispatch` then runs one turn:
    it asks native for the work and waits, because the phone may take minutes. While it waits the user can
-   stop it. The screen says how it ended: done, refused, declined or out of time, stopped, no longer
+   stop it. The screen says how it ended: done (only when the change was read back, `docs/background-control.md`), sent
+   without a look at what the app made of it (everything in front, and every text), refused, declined or out of time, stopped, no longer
    waiting, no phone connected, no answer, or not known. "Nothing was done" is shown only when native
    said so. An effect that was attempted here before is "not known", never "refused".
 2. `computer_executor.rs` is the executor client of the contract. The webview names the step as it was

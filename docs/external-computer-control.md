@@ -61,7 +61,9 @@ is good for 60 seconds, and the user's decision is part of them.
 `text` is one line of up to 3,000 characters with single spaces and nothing invisible, because the dialog
 must show it whole. A line end is the key `enter`.
 
-Answers: `{"ok":true,"requestId":"r1","result":{…}}` (pixels and sizes only for a screenshot) or
+Answers: `{"ok":true,"requestId":"r1","result":{…}}` (pixels and sizes only for a screenshot; every input, and a
+`step`, has `"reaction":"not-checked"`: it was sent, and whether the app did anything with it is for the program to
+see in its next screenshot) or
 `{"ok":false,"requestId":"r1","code":"…","reason":"…"}`. What native
 refuses itself (`unauthorized`, `off`, some `malformed` and `busy`) has `requestId: null`. Codes: `unauthorized`, `malformed`, `off`,
 `host-unready`, `stale`, `replayed`, `busy`, `no-session`, `wrong-session`, `app-not-allowed`, `blocked`,

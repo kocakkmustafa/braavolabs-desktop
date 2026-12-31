@@ -150,7 +150,7 @@ function toGate(a: ComputerAction, app: TargetApp, sessionId: string): { kind: A
 
 // ── driver + governed chokepoint ────────────────────────────────────────────
 
-export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; width?: number; height?: number; scale?: number; error?: string }
+export interface ComputerResult { ok: boolean; pointsWidth?: number; pointsHeight?: number; revision?: number; png?: string; width?: number; height?: number; scale?: number; error?: string; /** Only for a program outside: the input was sent, no more is known. */ reaction?: "not-checked" }
 
 export interface ComputerDriver {
   /** Run an already-gated action; the host spends the token (screenshots after the first use the session grant). */
@@ -161,6 +161,9 @@ export interface ComputerDriver {
  * Everything else is refused there, so nobody is asked for it here. */
 export const worksBehind = (op: string, keys?: string): boolean =>
   op === "key" ? keys === "cmd+a" : ["type", "screenshot", "look", "click", "scroll"].includes(op);
+/** Native calls an input done when it was sent. Only in the background, and there not for a text, does it also read
+ * the change back from the app (computer_act.rs, `reads_back` in computer_focus.rs). `look` is a click whose point is asked about first. */
+export const readsBack = (op: string, background: boolean): boolean => background && ["click", "scroll", "key", "look"].includes(op);
 export const NOT_BEHIND = "this step cannot be done in the background";
 export const MENU_OPEN = "a menu of the app is open";
 export const CHANGED = "preview changed";

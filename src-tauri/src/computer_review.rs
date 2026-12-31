@@ -354,6 +354,9 @@ pub(crate) mod tests {
         assert!(apply.contains("native_action(&worker_app, target, control, None, true, background, Some(permit),"));
         assert!(apply.find("background_line(&app").unwrap() < apply.find("Ok(()) => {\n                let work = tauri::async_runtime::spawn_blocking").unwrap());
         assert_eq!(apply.matches("native_action(").count(), 1);
+        // The line of an input nobody read back says so.
+        assert!(apply.contains("if s.applied && !computer_focus::reads_back(&input.op, background) { computer_focus::ONLY_SENT }"));
+        assert!(lib.contains("if kind == \"computer.read\" || computer_focus::reads_back(op, input.background) { \"\" } else { computer_focus::ONLY_SENT }"));
         let token = part("\nasync fn computer_dispatch(", "\n#[derive(Deserialize, Clone)]");
         // What does not work there is refused before the yes is spent, and no yes is asked for.
         let refused = "if input.background && !computer_focus::works_behind(op, input.value.as_deref()) {";
