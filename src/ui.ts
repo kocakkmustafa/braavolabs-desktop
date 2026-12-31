@@ -41,6 +41,7 @@ import { compareFailure, compareStatus, isNoAnswer, readReason, SaidError, saidE
 import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./direct-holds";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
+import { openMemoryAsk } from "./memory-ask";
 import { mountRunStart } from "./run-start";
 import { scopeStopEnabled } from "./scope-stop";
 import { mountScopeStop } from "./scope-stop-view";
@@ -1819,6 +1820,8 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
         const epoch = stopEpoch;
         return askRunCostConsentModal({ host: document.body, contain: containDialog, live: () => live() && epoch === stopEpoch }, offer, t);
       },
+      memoryAsk: (run) => openMemoryAsk({ ...run, t, cfg, save: deps.persist,
+        alive: () => isSetupEnabled() && !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) }),
       onPairPhone: ownerPairingEnabled ? () => {
         if (workspaceDisposed || stopsRunning || !isCurrentSession(cfg, workspaceOwner)) return;
         showPage("companion");

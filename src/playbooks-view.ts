@@ -2,6 +2,7 @@
 import { captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import type { Translator } from "./i18n";
+import { openMemoryAsk, type MemoryAsk } from "./memory-ask";
 import { blockedKey, capLines, listPlaybooks, savePlaybook, type Playbook } from "./playbooks";
 import { startRunWithConsent } from "./run-cost-consent";
 import { nextOpening } from "./run-chat-ui";
@@ -29,6 +30,8 @@ export function mountPlaybooks(d: {
   let askedAt = 0;
   /** The result of a start that came while the list was closed: shown at the next opening. */
   let missed = "";
+  /** SOH-06: whether the run started last may remember something; kept across a new reading of the list. */
+  let memory: MemoryAsk | null = null;
   const savers = new Map<string, HTMLElement>();
   const live = () => !stop.signal.aborted && isCurrentSession(cfg, owner);
   const net = () => ({ cfg, save: d.save, fetchImpl: d.fetchImpl, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
@@ -51,6 +54,8 @@ export function mountPlaybooks(d: {
     view++;
     opened = false;
     endQuestion();
+    memory?.dispose();
+    memory = null;
     root.replaceChildren();
   }
 
@@ -77,7 +82,7 @@ export function mountPlaybooks(d: {
     const status = text("p", "…");
     status.setAttribute("role", "status");
     const rows = document.createElement("div");
-    root.replaceChildren(text("h3", t("playbook.title")), text("p", t("playbook.note")), button(t("inbox.close"), close), status, rows);
+    root.replaceChildren(text("h3", t("playbook.title")), text("p", t("playbook.note")), button(t("inbox.close"), close), status, rows, ...(memory ? [memory.element] : []));
     const load = async (cursor?: string) => {
       status.textContent = "…";
       try {
@@ -100,6 +105,13 @@ export function mountPlaybooks(d: {
     await load();
   }
 
+  /** Null without its flag. It stands under the list, so that no start button moves. The closed list asks nothing: the run stands under "My messages". */
+  function askMemory(runId: unknown) {
+    if (typeof runId !== "string" || !runId) return;
+    memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live, instead: memory });
+    if (memory) root.append(memory.element);
+  }
+
   function row(p: Playbook, status: HTMLElement, shown: () => boolean) {
     const box = document.createElement("div");
     box.append(text("p", p.name), text("small", [t("playbook.steps", { value: p.stepCount }), ...capLines(p.cap, t)].join(" · ")));
@@ -118,6 +130,7 @@ export function mountPlaybooks(d: {
       });
       starting = start.disabled = false;
       if (!live()) return;
+      if (out.status === "started" && opened) askMemory((out.run as { id?: unknown } | null)?.id);
       const refusedByServer = out.status === "failed" && out.httpStatus >= 400 && out.httpStatus < 500;
       const message = out.status === "started" ? t("playbook.started")
         : out.status === "declined" ? ""

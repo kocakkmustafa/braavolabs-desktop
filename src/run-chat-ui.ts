@@ -2,6 +2,7 @@ import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import { createLookReport, looksOn, type LookInvoke } from "./computer-look";
 import { getLocale, makeT } from "./i18n";
+import { openMemoryAsk, type MemoryAsk } from "./memory-ask";
 import { ChatEditor, chatLabels, runChat } from "./run-chat";
 
 /** Counts what is opened inside a dialog, so that Escape can end the newest first. */
@@ -12,11 +13,14 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
   const owner = captureSession(cfg);
   let active: AbortController | undefined;
   let pictures: ReturnType<typeof createLookReport> | undefined;
+  let memory: MemoryAsk | null = null;
   let openedAt = 0;
   function close() {
     active?.abort();
     pictures?.dispose();
     pictures = undefined;
+    memory?.dispose();
+    memory = null;
     host.nextElementSibling?.removeAttribute("hidden");
     active = undefined;
     host.replaceChildren();
@@ -41,6 +45,8 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
       pictures = createLookReport({ t: makeT(getLocale()), invoke, runId: id });
       void pictures.refresh();
     }
+    // SOH-06: whether this run may remember something. Null without its flag.
+    memory = openMemoryAsk({ t: makeT(getLocale()), cfg, save, runId: id });
     async function act(action: Parameters<ChatEditor["act"]>[0], shown?: ChatEditor["conflict"]) {
       const pending = editor.act(action, shown);
       render();
@@ -50,6 +56,8 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
     function render() {
       if (controller.signal.aborted) return;
       if (!isCurrentSession(cfg, owner)) return close();
+      // Drawing takes the question out and puts it back: the keyboard stays where it was in it.
+      const held = memory?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
       host.replaceChildren(button(labels.close, close));
       function line(text: string) {
         const p = document.createElement("p");
@@ -81,6 +89,8 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
         if (editor.next || editor.status === labels.failed) host.append(button(labels.next, () => act("page")));
       }
       if (pictures) host.append(pictures.element);
+      if (memory) host.append(memory.element); // last: it moves no button of a message
+      held?.focus({ preventScroll: true });
     }
     void act("page");
   }
