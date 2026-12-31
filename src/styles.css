@@ -2681,6 +2681,10 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .memory-ask-said { flex: 1 0 100%; min-height: 1.5em; }
 .memory-ask-said p { margin: 0; }
 .memory-ask-said p:empty { display: none; }
+/* The sign that the question stands further down: beside the Start button, on its line, cut short rather than wrapped. */
+.playbook-line { display: flex; align-items: center; gap: var(--space-2); }
+.playbook-line > button { flex: none; }
+.playbook-asks { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* ── BRA-UI-09: "+" ekleme menüsü ve metin dosyası ekleri (bayrak kapalıyken hiçbiri oluşturulmaz) ─────────── */
 /* Durum rengi yalnız simgede; sözcükler metin renginde (>= 4.5:1). Çerçevesiz. */
