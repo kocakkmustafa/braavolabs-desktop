@@ -59,7 +59,8 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
       if (!isCurrentSession(cfg, owner)) return close();
       // Drawing takes the question out and puts it back: the keyboard stays where it was in it.
       const held = memory?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
-      host.replaceChildren(closer = button(labels.close, close));
+      closer = button(labels.close, close);
+      host.replaceChildren(closer);
       function line(text: string) {
         const p = document.createElement("p");
         p.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";

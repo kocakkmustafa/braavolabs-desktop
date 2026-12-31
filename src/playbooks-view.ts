@@ -82,7 +82,8 @@ export function mountPlaybooks(d: {
     const shown = () => live() && mine === view;
     const status = text("p", "…");
     status.setAttribute("role", "status");
-    const rows = rowsOf = document.createElement("div");
+    const rows = document.createElement("div");
+    rowsOf = rows;
     root.replaceChildren(text("h3", t("playbook.title")), text("p", t("playbook.note")), button(t("inbox.close"), close), status, ...(memory ? [memory.element] : []), rows);
     const load = async (cursor?: string) => {
       status.textContent = "…";
