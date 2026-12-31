@@ -118,7 +118,8 @@ describe("the list of waiting steps", () => {
 
 describe("how a step ends", () => {
   it.each<[string, Start, string]>([
-    ["applied", () => "applied", "done"],
+    ["applied and seen", () => "applied", "done"],
+    ["applied, and nobody looked what the app made of it", () => "sent", "sent"],
     ["not approved in time", () => "stalled", "expired"],
     ["an answer nobody can read", () => "unconfirmed", "unknown"],
     ["an error", () => { throw Error("x"); }, "unknown"],

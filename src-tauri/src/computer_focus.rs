@@ -40,6 +40,14 @@ pub fn works_behind(op: &str, value: Option<&str>) -> bool {
     }
 }
 
+/// Whether an input counts as done only when the app showed the change (`computer_act`). Everything in front, and a
+/// text everywhere, is done when it was sent. Mirrored as `readsBack` in src/computer.ts.
+pub fn reads_back(op: &str, background: bool) -> bool {
+    background && matches!(op, "click" | "scroll" | "key" | "look")
+}
+/// What the audit line of an input says that nobody read back.
+pub const ONLY_SENT: &str = "sent; the reaction of the app was not checked";
+
 /// Sessions whose background control was stopped because the target took focus.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static TRIPPED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -429,6 +437,9 @@ mod tests {
         }
         let works = [("type", None), ("screenshot", None), ("look", None), ("click", None), ("scroll", None), ("key", Some("cmd+a"))];
         assert!(works.iter().all(|(op, value)| works_behind(op, *value)));
+        // Done is said of a change that was seen. A text shows none, and in front nobody looks.
+        assert_eq!(works.iter().map(|(op, _)| *op).filter(|op| reads_back(op, true)).collect::<Vec<_>>(), ["look", "click", "scroll", "key"]);
+        assert!(works.iter().all(|(op, _)| !reads_back(op, false)));
         #[cfg(target_os = "macos")]
         {
             for (op, value) in works {

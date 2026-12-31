@@ -93,7 +93,7 @@ describe("external computer intake", () => {
   it("returns pixels only for a screenshot", async () => {
     const s = setup();
     const out = await s.handle(base());
-    expect(out).toEqual({ ok: true, requestId: "r1", result: { ok: true } });
+    expect(out).toEqual({ ok: true, requestId: "r1", result: { ok: true, reaction: "not-checked" } });
   });
 
   it("serializes: a second request while the user decides is refused", async () => {
@@ -230,9 +230,11 @@ describe("external computer intake", () => {
   it("audit lines name the source and the action, and nothing the request typed or saw", async () => {
     const s = setup();
     await s.handle(base({ action: { op: "screenshot" } }));
+    await s.handle(base({ requestId: "r3" }));
     await s.handle(base({ requestId: "r2", sessionId: "cs_other" }));
     expect(s.audit.mock.calls).toEqual([
       ["external computer request ran: screenshot in com.apple.Notes (sdk:Agent SDK)"],
+      ["external computer request sent: click in com.apple.Notes (sdk:Agent SDK)"],
       ["external computer request refused: wrong-session (sdk:Agent SDK)"],
     ]);
   });
@@ -340,7 +342,7 @@ describe("external computer intake", () => {
     it("names the step, the app and the source, and is not asked for here", async () => {
       const signedStep = vi.fn(async () => ({ ok: true as const }));
       const s = setup({ signedStep });
-      expect(await s.handle(step)).toEqual({ ok: true, requestId: "r1", result: { ok: true } });
+      expect(await s.handle(step)).toEqual({ ok: true, requestId: "r1", result: { ok: true, reaction: "not-checked" } });
       expect(signedStep).toHaveBeenCalledWith({ runId: "run1", stepId: "s1", app: "com.apple.Notes" }, { kind: "sdk", label: "Agent SDK" }, expect.any(AbortSignal));
       expect(s.gate).not.toHaveBeenCalled();
     });

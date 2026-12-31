@@ -28,6 +28,11 @@ Limits, enforced in `src-tauri/src/computer_focus.rs`:
 
 macOS may ignore keyboard events sent to a process for apps that need to be key (some Electron and Cocoa apps). Typing is not confirmed by reading the field.
 
+The start screen says "Done" only for the steps of the table above. A text, and everything that is done in front, was
+sent: the screen says that, the audit line adds "sent; the reaction of the app was not checked", and the person looks at
+the app (`reads_back`, `src-tauri/src/computer_focus.rs`; `readsBack`, `src/computer.ts`). The signed outcome for the
+server is the same `succeeded` for both; the server knows from the step whether it ran in the background.
+
 In front the same menu refuses a click, a scroll and a key too, and a text before it begins: the preview shows the window, never a menu, so nothing that was approved is meant for one. Two things go on. Escape, pressed alone, closes a menu and chooses nothing in it. And a text that opens a list of completions while it is typed is not cut off: only a Tab or a line end is refused then, because it would choose in the list. A list of windows that cannot be read refuses the step. On Windows and Linux the drivers do not name menus and this is not asked.
 
 In front, a key is looked up in the keyboard layout that is active on the Mac at that moment, which is the one of the app in front. What moves the focus stays refused after the look-up, also when another character has the place of a digit (ctrl+' on a French keyboard is where macOS looks for the fourth space) or of the backtick (next window). No key for the character: nothing is pressed.

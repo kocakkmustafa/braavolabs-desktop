@@ -140,6 +140,10 @@ export type StepOutcome = { ok: true } | { ok: false; sent: boolean; reason: str
 /** The host puts this before its reason when it is certain that no input began. */
 export const NOTHING_SENT = "nothing was sent: ";
 
+/** Every input from outside is done in front, where nothing reads back what the app made of it. The program is told
+ * so, or it would take "ok" for "it worked". */
+const SENT: ComputerResult = { ok: true, reaction: "not-checked" };
+
 /** The picture an input was chosen on. A plain click carries it in its value, as in the pane. */
 const pictureOf = (a: ExternalComputerRequest["action"]): string | undefined =>
   "revision" in a && a.op !== "click" ? String(a.revision) : undefined;
@@ -207,8 +211,8 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
           pause(who, out.sent ? "unknown" : "notDone", gone); // the phone too is not asked again and again
           return refuse(req.requestId, out.sent ? "unconfirmed" : "denied", out.reason, who);
         }
-        deps.audit(`external computer request ran: signed step in ${app.bundleId} (${who})`);
-        return { ok: true, requestId: req.requestId, result: { ok: true } };
+        deps.audit(`external computer request sent: signed step in ${app.bundleId} (${who})`);
+        return { ok: true, requestId: req.requestId, result: SENT };
       } catch {
         pause(who, "unknown", gone);
         return refuse(req.requestId, "unconfirmed", "it is not known whether the step ran", who);
@@ -254,11 +258,11 @@ export function createExternalComputerIntake(deps: ExternalDeps) {
         return refuse(req.requestId, blocked ? "blocked" : "denied", out.reason, who);
       }
       if (!out.result.ok) return refuse(req.requestId, "denied", "the action did not complete", who);
-      deps.audit(`external computer request ran: ${act.op} in ${app.bundleId} (${who})`);
+      deps.audit(`external computer request ${act.op === "screenshot" ? "ran" : "sent"}: ${act.op} in ${app.bundleId} (${who})`);
       const r = out.result;
       const result: ComputerResult = act.op === "screenshot"
         ? { ok: true, png: r.png, width: r.width, height: r.height, pointsWidth: r.pointsWidth, pointsHeight: r.pointsHeight, revision: r.revision }
-        : { ok: true };
+        : SENT;
       return { ok: true, requestId: req.requestId, result };
     } catch (e) {
       // The host's own sentence tells the program what to do next, mostly to take a new screenshot.

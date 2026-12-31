@@ -1220,7 +1220,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.press("Check for tasks");
     await w.shows("Type a text in Mail.");
     w.press("Start on this Mac");
-    await w.shows("Done. The step was carried out once.");
+    await w.shows("Sent to Mail once. Whether it had any effect was not checked: look there.");
     expect(w.calls).toEqual(["computer_executor_offers", "computer_executor_next", "computer_effect_arm", "computer_effect_apply"]);
     w.end();
   });
@@ -1282,7 +1282,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   // BIL-07: front or background is said to the gate, to native with the picture, and to the phone with each step.
   it.each([true, false])("says in every request whether the click runs in the background: %s", async (on) => {
     const w = await clickPane(undefined, w => { expect(w.box()!.checked).toBe(false); if (on) w.behind(true); });
-    await w.shows("Done. The step was carried out once.");
+    await w.shows(on ? "Done. The step was carried out once." : "Sent to Mail once."); // done only where native read the change back
     expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual(
       ["computer_dispatch", "computer_executor_look", "computer_executor_next"].map(cmd => [cmd, on || undefined]));
     expect(w.gate.mock.calls.map(c => (c[1] as { background?: boolean }).background)).toEqual([on || undefined]);
@@ -1294,7 +1294,7 @@ describe("one supervised computer turn (synthetic only)", () => {
     w.press("Check for tasks");
     await w.shows("Type a text in Mail.");
     w.press("Start on this Mac");
-    await w.shows("Done. The step was carried out once.");
+    await w.shows("Sent to Mail once."); // a text is read back nowhere
     expect(w.sent.map(([cmd, part]) => [cmd, part.background])).toEqual([["computer_executor_next", on || undefined]]);
     w.end();
   });
@@ -1333,7 +1333,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   });
   it("without its flag there is no choice and nothing says background", async () => {
     const w = await clickPane(undefined, w => expect(w.box()).toBeUndefined(), ["bv.flags.computerBackground"]);
-    await w.shows("Done. The step was carried out once.");
+    await w.shows("Sent to Mail once.");
     expect(JSON.stringify([w.sent, w.gate.mock.calls])).not.toContain("background");
     w.end();
   });
@@ -1382,7 +1382,7 @@ describe("one supervised computer turn (synthetic only)", () => {
   });
   it("takes its picture first for a click an agent asked for, then runs the click like any other", async () => {
     const w = await clickPane();
-    await w.shows("Done. The step was carried out once.");
+    await w.shows("Sent to Mail once.");
     expect(w.calls).toEqual(["computer_executor_offers", "computer_dispatch", "computer_executor_look", "computer_executor_offers", "computer_executor_next", "computer_effect_arm", "computer_effect_apply"]);
     w.end();
   });

@@ -7045,7 +7045,7 @@ async fn dispatch_checked(app: AppHandle, gov: &Governance, state: &ComputerStat
             });
         }
         match &result {
-            Ok(_) => audit("success", ""),
+            Ok(_) => audit("success", if kind == "computer.read" || computer_focus::reads_back(op, input.background) { "" } else { computer_focus::ONLY_SENT }),
             Err(e) => audit("error", e),
         }
         return result;
@@ -7645,7 +7645,8 @@ async fn computer_effect_apply(
         let mut s = settle(computer_dispatch::outcome(step.begun(), native.as_deref(), finished.is_ok()));
         // Only for the person at the computer: why nothing was sent.
         if s.outcome == "failed" { s.why = native.as_deref().and_then(computer_review::why); }
-        audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(""));
+        let only_sent = if s.applied && !computer_focus::reads_back(&input.op, background) { computer_focus::ONLY_SENT } else { "" };
+        audit(&s, native.as_deref().or(finished.as_ref().err().map(String::as_str)).unwrap_or(only_sent));
         // Native signs what native saw. The webview never reports an outcome.
         if let Some(report) = executor.finish(&folder, &effect_id, s.outcome) { tauri::async_runtime::spawn(report); }
         return Ok(s);

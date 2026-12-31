@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { DIRECT_DEFAULT_MODEL, DIRECT_PROVIDERS, directChat } from "../direct";
 import { LOCALES, MESSAGES } from "../i18n";
-import { RETIRED_MODELS } from "../retired-models";
+import { isRetiredModel } from "../retired-models";
 import { observedSources } from "../run-attribution";
 
 const refusal = (status: number, message: string) => async () =>
@@ -42,8 +42,13 @@ it("shows the sentence with the model's name in every language", () => {
   expect(readFileSync(new URL("../ui.ts", import.meta.url), "utf8")).toContain('t("direct.modelRetired", { model: e.retiredModel })');
 });
 
-it("the defaults of the current OpenAI and Anthropic models are not on the list of ended names", () => {
-  for (const provider of ["anthropic", "openai"] as const) expect(RETIRED_MODELS[provider]).not.toContain(DIRECT_DEFAULT_MODEL[provider]);
+it("no default is a model that its provider has ended", () => {
+  for (const provider of DIRECT_PROVIDERS) expect(isRetiredModel(provider, DIRECT_DEFAULT_MODEL[provider]), provider).toBe(false);
+});
+
+it("the README names the defaults that are sent", () => {
+  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  for (const provider of DIRECT_PROVIDERS) expect(readme.split(/\r?\n/).find((line) => line.startsWith(`| \`${provider}\` |`)), provider).toContain(`| \`${DIRECT_DEFAULT_MODEL[provider]}\` |`);
 });
 
 it("names the current models and the ended ones of old runs on the cost lines, and no other text", () => {

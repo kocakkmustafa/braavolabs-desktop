@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys, COVERED, isCovered, MENU_OPEN, NOT_BEHIND, UNSEEN, worksBehind,
+  BLOCKED_APPS, BLOCKED_FAMILIES, BLOCKED_KEYS, BLOCKED_PROGRAMS, BROWSER_PREFIXES, BROWSER_PROGRAMS, blockedReason, computerActionToGate, governedComputer, normalizeKeys, COVERED, isCovered, MENU_OPEN, NOT_BEHIND, UNSEEN, readsBack, worksBehind,
   type ComputerAction, type ComputerDriver,
 } from "../computer";
 import { classifyAction, createMemoryGovernance } from "../governance";
@@ -157,6 +157,9 @@ describe("governedComputer", () => {
     expect(rust("computer_focus")).toContain('matches!(op, "type" | "screenshot" | "look" | "click" | "scroll")');
     expect(["type", "screenshot", "click", "double_click", "right_click", "scroll", "key", "look"].filter(op => worksBehind(op))).toEqual(["type", "screenshot", "click", "scroll", "look"]);
     expect([worksBehind("key", "cmd+a"), worksBehind("key", "cmd+s")]).toEqual([true, false]);
+    const ops = ["type", "click", "double_click", "right_click", "scroll", "key", "look"];
+    expect(ops.filter(op => readsBack(op, true))).toEqual(["click", "scroll", "key", "look"]);
+    expect(ops.filter(op => readsBack(op, false))).toEqual([]);
   });
 
   it("never reaches the driver on a deny, a reject or a launcher key", async () => {

@@ -12,7 +12,8 @@ import { createEnrollCode } from "./enroll-code";
 import type { Translator } from "./i18n";
 import { untilStopped } from "./until-stopped";
 
-export type StepResult = "applied" | "denied" | "unconfirmed" | "stalled" | "failed";
+/** `sent`: the input went out once, and nobody read back what the app made of it. */
+export type StepResult = "applied" | "sent" | "denied" | "unconfirmed" | "stalled" | "failed";
 export interface StepProgress {
   /** The phone approved: from here on Stop may come too late. */
   released?: () => void;
@@ -216,13 +217,15 @@ export function createWorkScreen(deps: WorkScreenDeps) {
     outside.textContent = "";
     reading.replaceChildren(); // it may be private
     const none = result === "stalled" || (result === "denied" && why !== "unknown") || (result === "unconfirmed" && untouched);
-    const ended: StepOutcome = result === "applied" ? { ok: true } : { ok: false, sent: !none, reason: none ? `the step was not done: ${result === "stalled" ? "expired" : result === "denied" && mine.signal.aborted ? "stopped" : why}` : "it is not known whether the step ran" };
+    const went = result === "applied" || result === "sent";
+    const ended: StepOutcome = went ? { ok: true } : { ok: false, sent: !none, reason: none ? `the step was not done: ${result === "stalled" ? "expired" : result === "denied" && mine.signal.aborted ? "stopped" : why}` : "it is not known whether the step ran" };
     steps = steps?.filter(s => s !== step); // never start the same offer twice from one list
     if (disposed) return ended;
     cancel.hidden = !follow;
     render();
     // Only an answer that says so is a success or a refusal. Everything else is unknown.
     if (result === "applied") say(t("computer.work.done"));
+    else if (result === "sent") say(t("computer.work.sent", { app }));
     else if (result === "denied") say(t(`computer.work.${mine.signal.aborted && why !== "unknown" ? "stopped" : why}`, { app }), true);
     else if (result === "stalled") say(t("computer.work.expired"), true); // never handed to native
     else if (result === "unconfirmed" && untouched) say(t(`computer.work.${why}`, { app }), true);
@@ -230,7 +233,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
       say(t("computer.work.unknown", { app }), true);
       guessed = status.textContent ?? "";
     }
-    if (result !== "applied") unsure = status.textContent ?? "";
+    if (!went) unsure = status.textContent ?? "";
     if (none && why === "code") code.ask();
     if (result === "denied" && why === "notBehind" && !mine.signal.aborted && deps.inFront) offerFront(step);
     return ended;

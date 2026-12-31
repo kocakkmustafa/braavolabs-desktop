@@ -166,7 +166,7 @@ claim of "latest" — override per-call in the composer):
 |---|---|---|---|
 | `anthropic` | `api.anthropic.com/v1/messages` | `x-api-key` (+ `anthropic-version`) | `claude-sonnet-5-5` |
 | `openai` | `api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-6-luna` |
-| `groq` | `api.groq.com/openai/v1/chat/completions` | `Authorization: Bearer` | `llama-3.1-8b-instant` |
+| `groq` | `api.groq.com/openai/v1/chat/completions` | `Authorization: Bearer` | `openai/gpt-oss-20b` |
 
 Pick a current model from each provider's own docs and paste it into the
 composer's optional model field — the defaults above are pinned so a build never
