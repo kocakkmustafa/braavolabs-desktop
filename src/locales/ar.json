@@ -1376,6 +1376,7 @@
   "memoryAsk.used": "استُخدمت الموافقة. تم الاحتفاظ بإدخال واحد.",
   "memoryAsk.expired": "انتهى الوقت. لم يُحتفظ بأي شيء.",
   "memoryAsk.failed": "لم تكتمل العملية. انظر إلى الحالة ثم اختر مرة أخرى.",
+  "memoryAsk.over": "لم يعد هناك ما يُسأل عنه بشأن عملية التشغيل هذه.",
   "memoryAsk.what.store_memory_SEMANTIC": "معلومة",
   "memoryAsk.what.store_memory_EPISODIC": "حدث",
   "memoryAsk.what.store_memory_PROCEDURAL": "طريقة عمل",

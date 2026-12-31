@@ -1401,6 +1401,7 @@
   "memoryAsk.used": "Usato. Una voce è stata conservata.",
   "memoryAsk.expired": "Il tempo è scaduto. Nulla è stato conservato.",
   "memoryAsk.failed": "L’operazione non è riuscita. Guarda lo stato, poi scegli di nuovo.",
+  "memoryAsk.over": "Non c’è più nulla da chiedere per questa esecuzione.",
   "memoryAsk.what.store_memory_SEMANTIC": "Un fatto",
   "memoryAsk.what.store_memory_EPISODIC": "Un evento",
   "memoryAsk.what.store_memory_PROCEDURAL": "Un modo di lavorare",

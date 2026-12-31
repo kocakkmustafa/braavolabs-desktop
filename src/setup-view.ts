@@ -44,7 +44,7 @@ export interface SetupDeps {
   /** MAL-02: asks for the exact cost limit before /jobs/start. Used only with the run-cost-consent flag on. */
   jobCost?: JobCostAsker;
   /** SOH-06: asks whether the started run may remember something. Null without its flag. */
-  memoryAsk?: (run: { runId: string; companyId: string; leave: () => void }) => MemoryAsk | null;
+  memoryAsk?: (run: { runId: string; companyId: string }) => MemoryAsk | null;
   onPairPhone?: () => void;
   onLocalChat?: (model?: string) => void;
   current?: () => boolean;
@@ -395,7 +395,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
   function jobScreen() {
     if (!job) return;
     const started = job.started();
-    if (started && memory === undefined) memory = deps.memoryAsk?.({ ...started, leave: () => card.querySelector<HTMLElement>("h1")?.focus() }) ?? null;
+    if (started && memory === undefined) memory = deps.memoryAsk?.(started) ?? null;
     const title = make("h1", "setup-title", t("setup.jobTitle"));
     const list = make("div", "setup-list setup-models");
     const { lines, action, budget, failed, notice, auditFailed } = job.view();

@@ -1376,6 +1376,7 @@
   "memoryAsk.used": "利用済みです。1件残しました。",
   "memoryAsk.expired": "時間切れです。何も残していません。",
   "memoryAsk.failed": "完了しませんでした。状態を確認してから、もう一度選んでください。",
+  "memoryAsk.over": "この実行について確認することはもうありません。",
   "memoryAsk.what.store_memory_SEMANTIC": "事実",
   "memoryAsk.what.store_memory_EPISODIC": "出来事",
   "memoryAsk.what.store_memory_PROCEDURAL": "仕事の進め方",

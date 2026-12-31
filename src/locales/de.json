@@ -1376,6 +1376,7 @@
   "memoryAsk.used": "Verwendet. Ein Eintrag wurde behalten.",
   "memoryAsk.expired": "Die Zeit ist abgelaufen. Nichts wurde behalten.",
   "memoryAsk.failed": "Das hat nicht geklappt. Prüfe den Stand und wähle erneut.",
+  "memoryAsk.over": "Zu diesem Lauf gibt es nichts mehr zu fragen.",
   "memoryAsk.what.store_memory_SEMANTIC": "Eine Tatsache",
   "memoryAsk.what.store_memory_EPISODIC": "Ein Ereignis",
   "memoryAsk.what.store_memory_PROCEDURAL": "Eine Arbeitsweise",

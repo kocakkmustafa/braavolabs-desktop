@@ -14,7 +14,6 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
   let active: AbortController | undefined;
   let pictures: ReturnType<typeof createLookReport> | undefined;
   let memory: MemoryAsk | null = null;
-  let closer: HTMLButtonElement | undefined;
   let openedAt = 0;
   function close() {
     active?.abort();
@@ -47,7 +46,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
       void pictures.refresh();
     }
     // SOH-06: whether this run may remember something. Null without its flag.
-    memory = openMemoryAsk({ t: makeT(getLocale()), cfg, save, runId: id, leave: () => closer?.focus() });
+    memory = openMemoryAsk({ t: makeT(getLocale()), cfg, save, runId: id });
     async function act(action: Parameters<ChatEditor["act"]>[0], shown?: ChatEditor["conflict"]) {
       const pending = editor.act(action, shown);
       render();
@@ -59,8 +58,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
       if (!isCurrentSession(cfg, owner)) return close();
       // Drawing takes the question out and puts it back: the keyboard stays where it was in it.
       const held = memory?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
-      closer = button(labels.close, close);
-      host.replaceChildren(closer);
+      host.replaceChildren(button(labels.close, close));
       function line(text: string) {
         const p = document.createElement("p");
         p.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
@@ -92,7 +90,7 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
       }
       if (pictures) host.append(pictures.element);
       if (memory) host.append(memory.element); // last: it moves no button of a message
-      held?.focus();
+      held?.focus({ preventScroll: true });
     }
     void act("page");
   }

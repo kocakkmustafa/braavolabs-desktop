@@ -108,8 +108,7 @@ export function mountPlaybooks(d: {
   /** Null without its flag. It stands under the list, so that no start button moves. The closed list asks nothing: the run stands under "My messages". */
   function askMemory(runId: unknown) {
     if (typeof runId !== "string" || !runId) return;
-    memory?.dispose();
-    memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live });
+    memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live, instead: memory });
     if (memory) root.append(memory.element);
   }
 

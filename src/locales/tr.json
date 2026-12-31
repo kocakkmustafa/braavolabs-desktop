@@ -1376,6 +1376,7 @@
   "memoryAsk.used": "Kullanıldı. Bir kayıt saklandı.",
   "memoryAsk.expired": "Süre doldu. Hiçbir şey saklanmadı.",
   "memoryAsk.failed": "İşlem tamamlanmadı. Duruma bakıp yeniden seçin.",
+  "memoryAsk.over": "Bu çalıştırma için sorulacak bir şey kalmadı.",
   "memoryAsk.what.store_memory_SEMANTIC": "Bir bilgi",
   "memoryAsk.what.store_memory_EPISODIC": "Bir olay",
   "memoryAsk.what.store_memory_PROCEDURAL": "Bir çalışma yöntemi",

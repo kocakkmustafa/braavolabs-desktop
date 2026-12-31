@@ -157,8 +157,7 @@ export function mountRunStart(d: RunStartDeps): HTMLElement {
 
   /** Asked at once, before an agent of the run wants to keep something. Null without its flag. */
   function askMemory(runId: string, companyId: string) {
-    memory?.dispose();
-    memory = openMemoryAsk({ t, cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, runId, companyId, alive: d.alive, leave: () => load.focus() });
+    memory = openMemoryAsk({ t, cfg: d.cfg, save: d.save, fetchImpl: d.fetchImpl, runId, companyId, alive: d.alive, instead: memory });
     if (memory) root.append(memory.element);
   }
 

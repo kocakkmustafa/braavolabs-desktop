@@ -27,9 +27,10 @@ export interface MemoryAskDeps {
   companyId?: string;
   /** Still the screen the question belongs to. */
   alive?: () => boolean;
-  /** The question goes away while it has the keyboard. */
-  leave?: () => void;
+  /** The question this one takes the place of: a new run was started. It is ended here, also without the flag. */
+  instead?: MemoryAsk | null;
 }
+/** Only the caller takes a shown question away (dispose); by itself it never makes the page shorter. */
 export interface MemoryAsk { element: HTMLElement; dispose(): void }
 
 let made = 0;
@@ -43,8 +44,13 @@ const stateOf = (consent: Consent) => `${consent.state} ${consent.revision}`;
 /** An answer that will not be another one the next time; silence or a fault of the server is none. */
 const final = (error: unknown) => error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
 
+/** To the fraction of a pixel, and as it was laid out: a rounded one would still move the page. */
+const heightOf = (n: HTMLElement) => Number.parseFloat(getComputedStyle(n).height) || 0;
+
 /** Null without the flag: the caller then shows what it always did. */
 export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
+  const height = d.instead ? heightOf(d.instead.element) : 0; // 0: it was never shown
+  d.instead?.dispose();
   if (!memoryAskOn()) return null;
   const { t, cfg, runId } = d;
   const owner = captureSession(cfg);
@@ -54,8 +60,11 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
   let companyId = "";
   let asked: string | undefined; // the status of the run the shown questions belong to
   let mark: string | undefined;
-  let movedAt = -Infinity; // when this section came, changed its size or went: what stands under it moved as well
+  let movedAt = -Infinity; // when this section came, changed or went: what stands beside it may have moved as well
   let shiftedAt = -Infinity; // when something beside it did, and moved this section
+  let settled: ReturnType<typeof setTimeout> | undefined;
+  let known = false; // whether anything is asked about this run
+  let heldBack = false; // an agent of it wanted to keep something without a yes
   let questions = new Map<string, ReturnType<typeof question>>();
 
   const root = make("section", "memory-ask");
@@ -67,49 +76,56 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
   const refused = make("p", "", t("memoryAsk.refused"));
   refused.hidden = true;
   const list = make("ul");
-  root.append(title, make("p", "company-sub", t("memoryAsk.help")), refused, list);
-  const moved = () => { movedAt = performance.now(); };
+  const help = make("p", "company-sub", t("memoryAsk.help"));
+  const over = make("p", "company-sub"); over.setAttribute("role", "status");
+  root.append(title, over, help, refused, list);
   const watch = (run: () => void) => typeof ResizeObserver === "undefined" ? null : new ResizeObserver(run);
-  const own = watch(moved), around = watch(() => { shiftedAt = performance.now(); });
+  let tall = 0;
+  /** What was shown once keeps its height, or a page scrolled to its end would slide down under the pointer. */
+  const keep = (px: number) => { if (px > tall) root.style.minHeight = `${tall = px}px`; };
+  const own = watch(() => { keep(heightOf(root)); moved(); }), around = watch(() => { shiftedAt = performance.now(); });
   own?.observe(root);
-  const gone = make("span"); // keeps the place of the section for as long as presses under it are held back
+  around?.observe(list); // in a box that keeps its height a question can still move the next one
+  const gone = make("span"); // keeps the place of the section for as long as presses beside it are held back
   gone.hidden = true;
-  /** The section stands last where it can; for what still stands under it a press of the pointer waits until it has settled. */
+  /** The second guard: what stands above or under the section takes no press of the pointer until it has settled. */
+  function moved() {
+    movedAt = performance.now();
+    document.addEventListener("click", shield, true);
+    clearTimeout(settled);
+    settled = setTimeout(() => { gone.remove(); document.removeEventListener("click", shield, true); }, SETTLE_MS);
+  }
   function shield(e: MouseEvent) {
-    if (!e.isTrusted || !e.detail || performance.now() - movedAt >= SETTLE_MS) return;
+    if (!e.isTrusted || !e.detail) return;
     const target = e.target as Element, place = root.isConnected ? root : gone;
     if (!place.parentElement?.parentElement?.contains(target) || place.contains(target) || target.closest(STOPS)) return;
-    if (!(place.compareDocumentPosition(target) & 4)) return; // 4: Node.DOCUMENT_POSITION_FOLLOWING
     e.preventDefault();
     e.stopImmediatePropagation();
   }
-  document.addEventListener("click", shield, true);
 
   const holds = () => !!document.activeElement && root.contains(document.activeElement);
   const current = () => !life.signal.aborted && isCurrentSession(cfg, owner) && (d.alive?.() ?? true);
-  function dispose() {
+  /** Nothing is asked any more. A box that was shown stays and says so, until its caller takes it away. */
+  function end() {
     if (life.signal.aborted) return;
-    const held = holds();
     life.abort();
     clearTimeout(timer);
+    known = true;
+    show([]);
     own?.disconnect();
     around?.disconnect();
-    for (const q of questions.values()) q.stop();
-    questions.clear();
-    if (root.isConnected && !root.hidden) {
-      root.replaceWith(gone);
-      moved();
-    } else root.remove();
-    root.hidden = true;
-    setTimeout(() => { gone.remove(); document.removeEventListener("click", shield, true); }, SETTLE_MS);
-    if (held) d.leave?.();
+    if (root.hidden) root.remove();
+  }
+  function dispose() {
+    end();
+    if (root.isConnected) { root.replaceWith(gone); moved(); }
   }
   /** Every request belongs to the sign-in and the screen the question was made for. */
   async function request(path: string, body?: object): Promise<unknown> {
-    if (!current()) { dispose(); throw new Error("Inactive question"); }
+    if (!current()) { end(); throw new Error("Inactive question"); }
     const answer = await apiFetch(path, { cfg, save: d.save, fetchImpl: d.fetchImpl, body, method: body ? "POST" : "GET",
       signal: AbortSignal.any([life.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
-    if (!current()) { dispose(); throw new Error("Inactive question"); }
+    if (!current()) { end(); throw new Error("Inactive question"); }
     return answer;
   }
   const consent = (body: object) => request("/memory/capture-consent", body);
@@ -213,9 +229,18 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
       moved();
       if (root.parentElement) around?.observe(root.parentElement);
     }
-    root.hidden = !next.size;
-    if (held && root.hidden) d.leave?.();
-    else if (held && !holds()) root.focus();
+    draw();
+    if (held && !holds()) root.focus({ preventScroll: true });
+  }
+  function draw() {
+    const open = questions.size > 0;
+    if (open) root.hidden = false; // and never back: from here on only the words change
+    help.hidden = list.hidden = !open;
+    const said = open || !known ? "" : t("memoryAsk.over");
+    if (over.textContent !== said) over.textContent = said; // read aloud once
+    const told = open && heldBack;
+    if (refused.hidden === told) moved(); // the questions under it move
+    refused.hidden = !told;
   }
 
   async function look(): Promise<void> {
@@ -223,26 +248,29 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     try {
       if (!document.hidden) {
         const run = runMemoryState(await request(`/runs/${encodeURIComponent(runId)}`));
-        if (run.runId !== runId || !run.companyId || run.companyId !== (d.companyId ?? run.companyId) || (companyId && run.companyId !== companyId)) return dispose();
+        if (run.runId !== runId || !run.companyId || run.companyId !== (d.companyId ?? run.companyId) || (companyId && run.companyId !== companyId)) return end();
         // Nothing is kept for a run that is over.
-        if (run.status === "COMPLETED" || run.status === "CANCELLED") return dispose();
+        if (run.status === "COMPLETED" || run.status === "CANCELLED") return end();
         companyId = run.companyId;
+        heldBack = run.refused;
         if (run.status !== asked) {
           const asks = parseMemoryAsks(await request(`/memory/options?companyId=${encodeURIComponent(companyId)}&runId=${encodeURIComponent(runId)}`), companyId);
-          if (!asks) return dispose();
+          if (!asks) return end();
           asked = run.status;
+          known = true;
           show(asks);
         }
         if (run.status === "FAILED" || !questions.size) wait = SLOW_POLL_MS;
-        refused.hidden = !run.refused;
+        draw();
         if (mark !== undefined && mark !== run.mark) for (const q of questions.values()) q.moved();
         mark = run.mark;
       }
     } catch (error) {
-      if (final(error)) return dispose();
+      if (final(error)) return end();
     }
     if (!life.signal.aborted) timer = setTimeout(() => void look(), wait);
   }
+  if (height) { keep(height); root.hidden = false; draw(); } // the page stays as it is while the new run is looked at
   void look();
   return { element: root, dispose };
 }
