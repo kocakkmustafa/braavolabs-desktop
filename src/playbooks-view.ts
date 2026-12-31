@@ -3,6 +3,7 @@ import { captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import type { Translator } from "./i18n";
 import { openMemoryAsk, type MemoryAsk } from "./memory-ask";
+import { memoryAskOn } from "./memory-consent";
 import { blockedKey, capLines, listPlaybooks, savePlaybook, type Playbook } from "./playbooks";
 import { startRunWithConsent } from "./run-cost-consent";
 import { nextOpening } from "./run-chat-ui";
@@ -32,6 +33,18 @@ export function mountPlaybooks(d: {
   let missed = "";
   /** SOH-06: whether the run started last may remember something; kept across a new reading of the list. */
   let memory: MemoryAsk | null = null;
+  /** In a long list the question stands below the screen: a sign beside the Start button of the run it asks about says so.
+   *  It shares the button's line and never wraps, so it moves nothing when it comes or goes. */
+  const sign = document.createElement("small");
+  sign.className = "playbook-asks";
+  sign.textContent = `\u2193 ${t("memoryAsk.title")}`;
+  sign.title = t("memoryAsk.title");
+  sign.hidden = true;
+  let signFor = "";
+  let asking = false;
+  let inView = false;
+  let watching: IntersectionObserver | undefined;
+  const drawSign = () => { sign.hidden = !asking || inView; };
   const savers = new Map<string, HTMLElement>();
   const live = () => !stop.signal.aborted && isCurrentSession(cfg, owner);
   const net = () => ({ cfg, save: d.save, fetchImpl: d.fetchImpl, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
@@ -56,6 +69,7 @@ export function mountPlaybooks(d: {
     endQuestion();
     memory?.dispose();
     memory = null;
+    watching?.disconnect();
     root.replaceChildren();
   }
 
@@ -106,10 +120,19 @@ export function mountPlaybooks(d: {
   }
 
   /** Null without its flag. It stands under the list, so that no start button moves. The closed list asks nothing: the run stands under "My messages". */
-  function askMemory(runId: unknown) {
+  function askMemory(runId: unknown, playbook: string, start: HTMLElement) {
     if (typeof runId !== "string" || !runId) return;
-    memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live, instead: memory });
-    if (memory) root.append(memory.element);
+    memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live, instead: memory,
+      asking: open => { asking = open; drawSign(); } });
+    if (!memory) return;
+    root.append(memory.element);
+    // Only now: a start that was refused or cancelled leaves the sign with the run that is asked about.
+    signFor = playbook;
+    start.after(sign);
+    watching?.disconnect();
+    if (typeof IntersectionObserver === "undefined") return;
+    watching = new IntersectionObserver(seen => { inView = seen[seen.length - 1]!.isIntersecting; drawSign(); });
+    watching.observe(memory.element);
   }
 
   function row(p: Playbook, status: HTMLElement, shown: () => boolean) {
@@ -130,7 +153,7 @@ export function mountPlaybooks(d: {
       });
       starting = start.disabled = false;
       if (!live()) return;
-      if (out.status === "started" && opened) askMemory((out.run as { id?: unknown } | null)?.id);
+      if (out.status === "started" && opened) askMemory((out.run as { id?: unknown } | null)?.id, p.id, start);
       const refusedByServer = out.status === "failed" && out.httpStatus >= 400 && out.httpStatus < 500;
       const message = out.status === "started" ? t("playbook.started")
         : out.status === "declined" ? ""
@@ -144,7 +167,13 @@ export function mountPlaybooks(d: {
       else status.textContent = message;
     });
     start.disabled = starting;
-    box.append(start);
+    if (!memoryAskOn()) box.append(start);
+    else {
+      const line = document.createElement("div");
+      line.className = "playbook-line";
+      line.append(start, ...(signFor === p.id ? [sign] : []));
+      box.append(line);
+    }
     return box;
   }
 

@@ -667,7 +667,7 @@ for (const on of [true, false]) {
     await flush();
     expect(screen.text()).toContain(t("playbook.started"));
     expect(screen.all(".memory-ask")).toHaveLength(on ? 1 : 0);
-    if (!on) return expect(s.memory()).toEqual([]);
+    if (!on) return expect([s.memory(), screen.all(".playbook-line")]).toEqual([[], []]);
     const last = () => (books.root as unknown as Element).lastElementChild!.className;
     expect(last()).toBe("memory-ask"); // under the start buttons
     screen.click(t("playbook.title"));
@@ -721,6 +721,101 @@ for (const on of [true, false]) {
     expect(s.calls).toHaveLength(calls);
   });
 }
+
+it("a sign-out while the list of workflows is read again takes the question away", async () => {
+  const s = memoryServer();
+  s.other = (_m, path) => path === "/companies" ? { status: 200, body: [{ id: "c1", name: "One", status: "ACTIVE" }] }
+    : path.startsWith("/pipelines?") ? { status: 200, body: [{ id: "p1", name: "Report", companyId: "c1", steps: [{}] }] }
+    : path.endsWith("/cost-quote") ? { status: 200, body: quote("p1") } : { status: 201, body: { id: "r1" } };
+  let alive = true;
+  screen.root.append(mountRunStart({ t, cfg: config(), fetchImpl: s.fetchImpl, alive: () => alive, lease: () => () => alive,
+    gate: async () => ({ ok: true }), settle: async () => {}, ask: async () => null }) as never);
+  screen.click(t("runStart.load"));
+  await vi.advanceTimersByTimeAsync(1_000);
+  screen.click("Run Report");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(screen.all(".memory-ask")).toHaveLength(1);
+  let answered = (_: Reply) => {};
+  s.once("/companies", () => new Promise<Reply>(done => { answered = done; }));
+  screen.click(t("scopeBudget.reload"));
+  await flush();
+  alive = false;
+  answered({ status: 200, body: [] });
+  await flush();
+  expect(screen.all(".memory-ask")).toHaveLength(0);
+});
+
+it("a playbook's question below the screen has a sign beside its Start button, only while it asks and is not seen", async () => {
+  let seen = (_: boolean) => {};
+  const disconnect = vi.fn();
+  const observe = vi.fn();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(run: (entries: { isIntersecting: boolean }[]) => void) { seen = now => run([{ isIntersecting: now }]); }
+    observe = observe;
+    disconnect = disconnect;
+  });
+  const s = memoryServer();
+  const item = (id: string) => ({ id, name: id, stepCount: 1, imported: false, cap: null, refusal: null });
+  s.other = (_m, path) => path.startsWith("/marketplace") ? { status: 200, body: { items: [item("p1"), item("p2")], nextCursor: null } }
+    : path.endsWith("/cost-quote") ? { status: 200, body: quote("p2") } : { status: 201, body: { id: "r1" } };
+  const books = mountPlaybooks({ t, cfg: config(), fetchImpl: s.fetchImpl });
+  screen.root.append(books.control as never, books.root as never);
+  await books.probe();
+  screen.click(t("playbook.title"));
+  await flush();
+  const signs = () => screen.all(".playbook-asks").filter(n => visible(n));
+  const starts = () => screen.all(".playbook-line");
+  starts()[1]!.children[0]!.click();
+  expect(signs()).toHaveLength(0); // nothing is asked yet
+  await flush();
+  expect(signs()).toHaveLength(1);
+  expect(observe.mock.lastCall![0]).toBe(screen.all(".memory-ask")[0]);
+  expect(signs()[0]!.textContent).toBe(`\u2193 ${t("memoryAsk.title")}`);
+  expect(signs()[0]!.parentNode).toBe(starts()[1]);
+  seen(true);
+  expect(signs()).toHaveLength(0);
+  seen(false);
+  expect(signs()).toHaveLength(1);
+  disconnect.mockClear();
+  await vi.advanceTimersByTimeAsync(1_000);
+  starts()[1]!.children[0]!.click(); // a second start: the question before is watched no more
+  await flush();
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(signs()).toHaveLength(1);
+  screen.click(t("playbook.title")); // the list is read again
+  await flush();
+  expect(signs()[0]!.parentNode).toBe(starts()[1]);
+  const beside = () => { seen(false); expect(signs().map(n => n.parentNode)).toEqual([starts()[1]]); };
+  const startFirst = async () => { await vi.advanceTimersByTimeAsync(1_000); starts()[0]!.children[0]!.click(); await flush(); };
+  // A start of the other one that the server refuses asks about nothing new: the sign stays.
+  s.once("/pipelines/p1/cost-quote", () => ({ status: 200, body: quote("p1") }));
+  s.once("/pipelines/p1/run", () => ({ status: 402, body: {} }));
+  await startFirst();
+  expect(s.calls.filter(c => c.path.startsWith("/pipelines/p1/run?"))).toHaveLength(1);
+  beside();
+  // Nor one that is cancelled at its cost question.
+  s.once("/pipelines/p1/cost-quote", () => ({ status: 200, body: { ...quote("p1"), consentRequired: true } }));
+  await startFirst();
+  beside();
+  screen.all("[role=dialog]")[0]!.run({ type: "keydown", key: "Escape", preventDefault() {}, stopPropagation() {} });
+  await flush();
+  expect(screen.all("[role=dialog]")).toHaveLength(0);
+  expect(s.calls.filter(c => c.path.startsWith("/pipelines/p1/run?"))).toHaveLength(1);
+  beside();
+  s.run.status = "COMPLETED";
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(screen.text()).toContain(OVER);
+  expect(signs()).toHaveLength(0);
+  disconnect.mockClear();
+  books.close();
+  expect(disconnect).toHaveBeenCalled();
+});
+
+it("the sign shares the line of its button and never wraps", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.playbook-line \{ display: flex;/);
+  expect(css).toMatch(/\.playbook-asks \{ flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap;/);
+});
 
 it("the first job of the setup names its run once the server has, and the setup asks about it until it is left", async () => {
   const id = (c: string) => "c" + c.repeat(24), planHash = "v1:" + "a".repeat(64);

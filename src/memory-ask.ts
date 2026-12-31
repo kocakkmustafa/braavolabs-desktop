@@ -29,6 +29,8 @@ export interface MemoryAskDeps {
   alive?: () => boolean;
   /** The question this one takes the place of: a new run was started. It is ended here, also without the flag. */
   instead?: MemoryAsk | null;
+  /** Told whenever the box is drawn: whether it asks something now. */
+  asking?: (open: boolean) => void;
 }
 /** Only the caller takes a shown question away (dispose); by itself it never makes the page shorter. */
 export interface MemoryAsk { element: HTMLElement; dispose(): void }
@@ -241,6 +243,7 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     const told = open && heldBack;
     if (refused.hidden === told) moved(); // the questions under it move
     refused.hidden = !told;
+    d.asking?.(open);
   }
 
   async function look(): Promise<void> {
