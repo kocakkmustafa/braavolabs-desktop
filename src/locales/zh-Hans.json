@@ -1240,6 +1240,7 @@
   "knowledge.remove": "停止使用",
   "knowledge.doc": "文档 {n}",
   "knowledge.line": "第 {n} 行",
+  "knowledge.uncertain": "这一行可能并不能回答你的问题。",
   "knowledge.unavailable": "此窗口无法打开文件选择器，因此这里无法使用文档。",
   "knowledge.companyNeeded": "请先输入公司 ID。",
   "knowledge.nonePicked": "未选择任何文档。",

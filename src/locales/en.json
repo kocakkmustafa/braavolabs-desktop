@@ -1215,6 +1215,7 @@
   "knowledge.remove": "Stop using",
   "knowledge.doc": "Document {n}",
   "knowledge.line": "Line {n}",
+  "knowledge.uncertain": "This line may not answer your question.",
   "knowledge.unavailable": "This window cannot open a file picker, so documents are unavailable here.",
   "knowledge.companyNeeded": "Enter a company ID first.",
   "knowledge.nonePicked": "No document was selected.",

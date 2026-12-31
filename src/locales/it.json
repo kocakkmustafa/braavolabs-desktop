@@ -1240,6 +1240,7 @@
   "knowledge.remove": "Smetti di usare",
   "knowledge.doc": "Documento {n}",
   "knowledge.line": "Riga {n}",
+  "knowledge.uncertain": "Questa riga potrebbe non rispondere alla tua domanda.",
   "knowledge.unavailable": "Questa finestra non può aprire un selettore di file, quindi i documenti non sono disponibili qui.",
   "knowledge.companyNeeded": "Inserisci prima un ID azienda.",
   "knowledge.nonePicked": "Nessun documento selezionato.",

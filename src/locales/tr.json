@@ -1215,6 +1215,7 @@
   "knowledge.remove": "Kullanmayı bırak",
   "knowledge.doc": "Belge {n}",
   "knowledge.line": "Satır {n}",
+  "knowledge.uncertain": "Bu satır sorunuzu yanıtlamıyor olabilir.",
   "knowledge.unavailable": "Bu pencere dosya seçici açamıyor; belgeler burada kullanılamaz.",
   "knowledge.companyNeeded": "Önce şirket ID'si gir.",
   "knowledge.nonePicked": "Hiçbir belge seçilmedi.",

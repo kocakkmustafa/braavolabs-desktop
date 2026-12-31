@@ -1240,6 +1240,7 @@
   "knowledge.remove": "Berhenti memakai",
   "knowledge.doc": "Dokumen {n}",
   "knowledge.line": "Baris {n}",
+  "knowledge.uncertain": "Baris ini mungkin tidak menjawab pertanyaan Anda.",
   "knowledge.unavailable": "Jendela ini tidak dapat membuka pemilih berkas, jadi dokumen tidak tersedia di sini.",
   "knowledge.companyNeeded": "Masukkan ID perusahaan terlebih dahulu.",
   "knowledge.nonePicked": "Tidak ada dokumen yang dipilih.",

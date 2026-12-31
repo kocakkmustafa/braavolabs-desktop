@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createKnowledgeControls } from '../knowledge-controls'
 import { parseCitedAnswer } from '../knowledge-selection-client'
-import { makeT } from '../i18n'
+import { LOCALES, makeT } from '../i18n'
 
 // Minimal DOM double (the suite runs in the node environment).
 let focused: unknown = null
@@ -393,5 +393,35 @@ describe('parseCitedAnswer', () => {
   it.each([null, {}, { text: '', citation: { documentId: id, line: 1 } }, { text: 'a' }, { text: 'a', citation: { documentId: 'x', line: 1 } },
     { text: 'a', citation: { documentId: id, line: 0 } }, { text: 'a', citation: { documentId: id, line: 1.5 } }, { text: 1, citation: { documentId: id, line: 1 } }])('rejects %j', v => {
     expect(parseCitedAnswer(v, id)).toBeNull()
+  })
+})
+
+describe('uncertain answer (order 206 field)', () => {
+  const answerCard = async (extra: Record<string, unknown>, lang: Parameters<typeof makeT>[0] = 'en') => {
+    const { c, root } = mount({ t: makeT(lang), answer: (id: string) => ({ text: 'the line', citation: { documentId: id, line: 2 }, ...extra }) })
+    c.show(true); root.button(makeT(lang)('knowledge.pick')).click(); await flush()
+    ;(root.all().find(e => e.tag === 'input') as El).value = 'q'
+    root.button(makeT(lang)('knowledge.ask')).click(); await flush()
+    return root.byClass('knowledge-answers').children[0]
+  }
+
+  it.each(LOCALES)('%s: the mark stands between the line and its citation', async (lang) => {
+    const card = await answerCard({ uncertain: true }, lang)
+    expect(card.children.map(e => e.className || e.tag)).toEqual(['p', 'knowledge-uncertain', 'footer'])
+    const mark = card.children[1].textContent
+    expect(mark).toBe(makeT(lang)('knowledge.uncertain'))
+    expect(mark).not.toBe('knowledge.uncertain')
+    if (lang !== 'en') expect(mark).not.toBe(t('knowledge.uncertain'))
+  })
+
+  it.each([['no field (also an older server)', {}], ['false', { uncertain: false }], ['not a boolean', { uncertain: 'true' }]])(
+    '%s: the card is as before', async (_, extra) => {
+      const card = await answerCard(extra)
+      expect(card.children.map(e => e.tag)).toEqual(['p', 'footer'])
+      expect(card.all().map(e => e.textContent)).not.toContain(t('knowledge.uncertain'))
+    })
+
+  it('says it in the words of the order', () => {
+    expect(t('knowledge.uncertain')).toBe('This line may not answer your question.')
   })
 })

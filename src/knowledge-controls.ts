@@ -236,7 +236,12 @@ export function createKnowledgeControls(o: Opts) {
         const card = el('blockquote', 'knowledge-answer')
         const text = el('p'); text.dir = 'auto'; text.textContent = parsed.text
         const cite = el('footer'); cite.textContent = `${t('knowledge.doc', { n: labels.get(id) ?? 0 })} · ${t('knowledge.line', { n: parsed.line })}`
-        card.append(text, cite)
+        card.append(text)
+        if (parsed.uncertain) {
+          const mark = el('div', 'knowledge-uncertain'); mark.textContent = t('knowledge.uncertain')
+          card.append(mark)
+        }
+        card.append(cite)
         answers.append(card)
       }
       if (v !== version) return
