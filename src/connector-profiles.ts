@@ -1,3 +1,4 @@
+import { getLocale, makeT } from "./i18n";
 import { renderSlack } from "./slack-oauth";
 import { z } from "zod";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
@@ -15,6 +16,8 @@ const installed = z.object({
   revokedAt: z.string().nullable(),
   scopes: z.array(z.string()),
   cachedToolsManifest: z.array(z.object({ name: z.string() })),
+  // A cap marks a connector whose calls cost money. A value that cannot be read still counts as one.
+  spendCapUsd: z.unknown().optional(),
 });
 type Entry = z.infer<typeof installed>;
 type Action = "refresh" | "revoke" | "uninstall";
@@ -127,6 +130,12 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
             names.textContent = row.cachedToolsManifest.filter(t => !row.scopes.length || row.scopes.includes("*") || row.scopes.includes(t.name))
               .map(t => prefix + row.connector.slug + "_" + t.name).join(", ");
             controls.append(names);
+            if (row.spendCapUsd != null && Number(row.spendCapUsd) !== 0) {
+              const bill = document.createElement("p");
+              bill.setAttribute("role", "note");
+              bill.textContent = makeT(getLocale())("connectors.outsideBill");
+              controls.append(bill);
+            }
           }
           offer("uninstall", tr ? "Kaldır" : "Remove", row);
         };

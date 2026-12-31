@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { expect, test } from "vitest";
-import { profileSession } from "../connector-profiles";
+import { afterEach, expect, test, vi } from "vitest";
+import { mountProfiles, profileSession } from "../connector-profiles";
+import { applyLocale, LOCALES, MESSAGES } from "../i18n";
 
 test("desktop pins selection and session through the API transport", async () => {
   const writes: unknown[] = [];
@@ -40,5 +41,58 @@ test("desktop pins selection and session through the API transport", async () =>
     ]);
   } finally {
     server.close();
+  }
+});
+
+// No DOM library in this repository: only the nodes the view touches.
+class Node {
+  children: Node[] = []; textContent = ""; value = ""; open = false; style = {}; disabled = false;
+  onclick?: () => void; onchange?: () => void; ontoggle?: () => void;
+  constructor(readonly tag = "") {}
+  append(...nodes: Node[]) { this.children.push(...nodes); }
+  add(node: Node) { this.children.push(node); }
+  replaceChildren(...nodes: Node[]) { this.children = nodes; }
+  before() {}
+  remove() {}
+  setAttribute() {}
+  find(tag: string): Node | undefined { return this.tag === tag ? this : this.children.map(c => c.find(tag)).find(Boolean); }
+  text(): string { return [this.textContent, ...this.children.map(c => c.text())].join("\n"); }
+}
+
+afterEach(() => { vi.unstubAllGlobals(); applyLocale("en"); });
+
+async function detailsOf(extra: object): Promise<string> {
+  vi.stubGlobal("document", { createElement: (tag: string) => new Node(tag) });
+  vi.stubGlobal("Option", class extends Node { constructor() { super("option"); } });
+  const row = { id: "c1", profile: "work", accountRevision: "1", connector: { slug: "demo" },
+    isEnabled: true, revokedAt: null, scopes: [], cachedToolsManifest: [], ...extra };
+  vi.stubGlobal("fetch", async (url: unknown) => new Response(
+    JSON.stringify(String(url).endsWith("/me") ? { role: "ADMIN" } : [row]), { headers: { "Content-Type": "application/json" } }));
+  const view = mountProfiles({ apiUrl: "http://127.0.0.1:1/api/v1", token: "synthetic" }, () => true, false);
+  const root = view.root as unknown as Node;
+  root.open = true;
+  root.ontoggle!();
+  await vi.waitFor(() => expect(root.find("select")).toBeDefined());
+  const select = root.find("select")!;
+  select.value = "c1";
+  select.onchange!();
+  const text = root.text();
+  view.abort();
+  return text;
+}
+
+test.each(LOCALES)("a paid connector says that the outside service may bill more (%s)", async locale => {
+  applyLocale(locale);
+  const sentence = MESSAGES[locale]["connectors.outsideBill"]!;
+  expect(sentence.length).toBeGreaterThan(20);
+  for (const spendCapUsd of ["4", 4.5]) expect(await detailsOf({ spendCapUsd })).toContain(sentence);
+});
+
+test("no other connector says it", async () => {
+  const sentence = MESSAGES.en["connectors.outsideBill"]!;
+  expect(sentence).toBeDefined();
+  for (const extra of [{}, { spendCapUsd: null }, { spendCapUsd: "0" }, { spendCapUsd: 0 },
+    { spendCapUsd: "4", isEnabled: false }, { spendCapUsd: "4", revokedAt: "2026-01-01T00:00:00Z" }]) {
+    expect(await detailsOf(extra)).not.toContain(sentence);
   }
 });
