@@ -875,6 +875,7 @@
   "inbox.takenBack": "The program took this request back. Nobody decided it.",
   "inbox.notWaiting": "The run is not waiting for an answer right now, for example because it is paused. Nothing was decided; the request still waits.",
   "inbox.unknownKind": "This app does not know this kind of approval, so it cannot be approved here. You can still reject it.",
+  "inbox.site.title": "Permission for a website",
   "inbox.answer": "Your answer to the agent (required)",
   "inbox.answerNeeded": "Write an answer first; nothing was sent.",
   "inbox.place.label": "Runs on",

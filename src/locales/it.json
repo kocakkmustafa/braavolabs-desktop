@@ -900,6 +900,7 @@
   "inbox.takenBack": "Il programma ha ritirato questa richiesta. Nessuno ha deciso.",
   "inbox.notWaiting": "L’esecuzione al momento non attende una risposta, per esempio perché è in pausa. Non è stato deciso nulla; la richiesta è ancora in attesa.",
   "inbox.unknownKind": "Questa app non conosce questo tipo di approvazione, quindi non può essere approvata qui. Puoi comunque rifiutarla.",
+  "inbox.site.title": "Autorizzazione per un sito web",
   "inbox.answer": "La tua risposta all’agente (obbligatoria)",
   "inbox.answerNeeded": "Scrivi prima una risposta; non è stato inviato nulla.",
   "inbox.place.label": "Viene eseguito su",

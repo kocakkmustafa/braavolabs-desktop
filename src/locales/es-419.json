@@ -875,6 +875,7 @@
   "inbox.takenBack": "El programa retiró esta petición. Nadie decidió sobre ella.",
   "inbox.notWaiting": "La ejecución no espera una respuesta ahora, por ejemplo porque está en pausa. No se decidió nada; la petición sigue en espera.",
   "inbox.unknownKind": "Esta app no conoce este tipo de aprobación, por lo que no se puede aprobar aquí. Aun así puedes rechazarla.",
+  "inbox.site.title": "Permiso para un sitio web",
   "inbox.answer": "Tu respuesta al agente (obligatoria)",
   "inbox.answerNeeded": "Primero escribe una respuesta; no se envió nada.",
   "inbox.place.label": "Se ejecuta en",

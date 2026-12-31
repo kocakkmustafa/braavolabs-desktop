@@ -875,6 +875,7 @@
   "inbox.takenBack": "Das Programm hat diese Anfrage zurückgezogen. Niemand hat darüber entschieden.",
   "inbox.notWaiting": "Der Lauf wartet gerade nicht auf eine Antwort, zum Beispiel weil er pausiert ist. Es wurde nichts entschieden; die Anfrage wartet weiter.",
   "inbox.unknownKind": "Diese App kennt diese Art von Genehmigung nicht, deshalb kann sie hier nicht erteilt werden. Ablehnen ist weiterhin möglich.",
+  "inbox.site.title": "Erlaubnis für eine Website",
   "inbox.answer": "Ihre Antwort an den Agenten (erforderlich)",
   "inbox.answerNeeded": "Schreib zuerst eine Antwort; es wurde nichts gesendet.",
   "inbox.place.label": "Läuft auf",
