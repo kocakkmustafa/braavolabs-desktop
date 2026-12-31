@@ -2676,6 +2676,7 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .memory-ask ul { list-style: none; margin: 0; padding: 0; }
 .memory-ask li { gap: 0 12px; min-height: 0; padding-block-end: var(--space-2); }
 .memory-ask li > .company-name { flex: 1 1 120px; white-space: normal; }
+.setup-card.has-question { align-self: flex-start; }
 .memory-ask-said { flex: 1 0 100%; min-height: 1.5em; }
 .memory-ask-said p { margin: 0; }
 .memory-ask-said p:empty { display: none; }

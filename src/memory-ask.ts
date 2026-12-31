@@ -10,8 +10,10 @@ const TIMEOUT_MS = 15_000;
 const POLL_MS = 15_000;
 /** Nothing is asked now, or the run failed: that changes seldom. */
 const SLOW_POLL_MS = 60_000;
-/** After the buttons have moved, a press of the pointer was perhaps meant for another one. */
+/** After buttons have moved, a press of the pointer was perhaps meant for another one. */
 const SETTLE_MS = 800;
+/** What stops something is never held back. */
+const STOPS = ".cc-stop, .kill-btn";
 /** After the button means the other answer, a press was perhaps still meant for the one before: a double click, a yes used just now. */
 const QUIET_MS = 1_000;
 
@@ -52,7 +54,8 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
   let companyId = "";
   let asked: string | undefined; // the status of the run the shown questions belong to
   let mark: string | undefined;
-  let movedAt = -Infinity;
+  let movedAt = -Infinity; // when this section came, changed its size or went: what stands under it moved as well
+  let shiftedAt = -Infinity; // when something beside it did, and moved this section
   let questions = new Map<string, ReturnType<typeof question>>();
 
   const root = make("section", "memory-ask");
@@ -65,8 +68,22 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
   refused.hidden = true;
   const list = make("ul");
   root.append(title, make("p", "company-sub", t("memoryAsk.help")), refused, list);
-  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { movedAt = performance.now(); });
-  sizes?.observe(root);
+  const moved = () => { movedAt = performance.now(); };
+  const watch = (run: () => void) => typeof ResizeObserver === "undefined" ? null : new ResizeObserver(run);
+  const own = watch(moved), around = watch(() => { shiftedAt = performance.now(); });
+  own?.observe(root);
+  const gone = make("span"); // keeps the place of the section for as long as presses under it are held back
+  gone.hidden = true;
+  /** The section stands last where it can; for what still stands under it a press of the pointer waits until it has settled. */
+  function shield(e: MouseEvent) {
+    if (!e.isTrusted || !e.detail || performance.now() - movedAt >= SETTLE_MS) return;
+    const target = e.target as Element, place = root.isConnected ? root : gone;
+    if (!place.parentElement?.parentElement?.contains(target) || place.contains(target) || target.closest(STOPS)) return;
+    if (!(place.compareDocumentPosition(target) & 4)) return; // 4: Node.DOCUMENT_POSITION_FOLLOWING
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  document.addEventListener("click", shield, true);
 
   const holds = () => !!document.activeElement && root.contains(document.activeElement);
   const current = () => !life.signal.aborted && isCurrentSession(cfg, owner) && (d.alive?.() ?? true);
@@ -75,11 +92,16 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     const held = holds();
     life.abort();
     clearTimeout(timer);
-    sizes?.disconnect();
+    own?.disconnect();
+    around?.disconnect();
     for (const q of questions.values()) q.stop();
     questions.clear();
+    if (root.isConnected && !root.hidden) {
+      root.replaceWith(gone);
+      moved();
+    } else root.remove();
     root.hidden = true;
-    root.remove();
+    setTimeout(() => { gone.remove(); document.removeEventListener("click", shield, true); }, SETTLE_MS);
     if (held) d.leave?.();
   }
   /** Every request belongs to the sign-in and the screen the question was made for. */
@@ -171,7 +193,7 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     }
     // Only a press of a person is an answer, and only on the button they saw there.
     button.addEventListener("click", e => {
-      if (!e.isTrusted || performance.now() - turnedAt < QUIET_MS || (e.detail && performance.now() - movedAt < SETTLE_MS)) return;
+      if (!e.isTrusted || performance.now() - turnedAt < QUIET_MS || (e.detail && performance.now() - Math.max(movedAt, shiftedAt) < SETTLE_MS)) return;
       void answer();
     });
     button.addEventListener("keydown", e => { if (e.repeat) e.preventDefault(); }); // a held key is one press
@@ -186,7 +208,11 @@ export function openMemoryAsk(d: MemoryAskDeps): MemoryAsk | null {
     for (const [name, old] of questions) if (!next.has(name)) old.stop();
     const same = [...next.keys()].join() === [...questions.keys()].join();
     questions = next;
-    if (!same) list.replaceChildren(...[...next.values()].map(q => q.row));
+    if (!same) {
+      list.replaceChildren(...[...next.values()].map(q => q.row));
+      moved();
+      if (root.parentElement) around?.observe(root.parentElement);
+    }
     root.hidden = !next.size;
     if (held && root.hidden) d.leave?.();
     else if (held && !holds()) root.focus();

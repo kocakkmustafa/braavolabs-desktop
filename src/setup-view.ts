@@ -387,7 +387,10 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     isRunCostConsentEnabled(deps.storage) ? deps.jobCost : undefined);
 
   let memory: MemoryAsk | null | undefined; // undefined: not asked for yet
-  function endMemory() { memory?.dispose(); memory = undefined; }
+  function endMemory() {
+    if (memory) { memory.dispose(); card.classList.remove("has-question"); }
+    memory = undefined;
+  }
 
   function jobScreen() {
     if (!job) return;
@@ -416,7 +419,8 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       }, true);
       foot.append(submit);
     }
-    card.replaceChildren(title, list, ...(memory ? [memory.element] : []), foot);
+    if (memory) card.classList.add("has-question"); // the card then stands at the top: what comes under its buttons moves none
+    card.replaceChildren(title, list, foot, ...(memory ? [memory.element] : []));
     title.tabIndex = -1;
     title.focus?.();
   }

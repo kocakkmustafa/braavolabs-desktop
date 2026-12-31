@@ -68,8 +68,6 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
         host.append(p);
       }
       line(id + " · " + labels.note);
-      if (memory) host.append(memory.element);
-      held?.focus();
       if (editor.status) line(editor.status);
       if (editor.busy) line("…");
       if (editor.original) {
@@ -93,6 +91,8 @@ export function chatPanel(host: HTMLElement, cfg: Config, save?: (c: Config) => 
         if (editor.next || editor.status === labels.failed) host.append(button(labels.next, () => act("page")));
       }
       if (pictures) host.append(pictures.element);
+      if (memory) host.append(memory.element); // last: it moves no button of a message
+      held?.focus();
     }
     void act("page");
   }

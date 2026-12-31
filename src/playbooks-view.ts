@@ -32,7 +32,6 @@ export function mountPlaybooks(d: {
   let missed = "";
   /** SOH-06: whether the run started last may remember something; kept across a new reading of the list. */
   let memory: MemoryAsk | null = null;
-  let rowsOf: HTMLElement | undefined;
   const savers = new Map<string, HTMLElement>();
   const live = () => !stop.signal.aborted && isCurrentSession(cfg, owner);
   const net = () => ({ cfg, save: d.save, fetchImpl: d.fetchImpl, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
@@ -83,8 +82,7 @@ export function mountPlaybooks(d: {
     const status = text("p", "…");
     status.setAttribute("role", "status");
     const rows = document.createElement("div");
-    rowsOf = rows;
-    root.replaceChildren(text("h3", t("playbook.title")), text("p", t("playbook.note")), button(t("inbox.close"), close), status, ...(memory ? [memory.element] : []), rows);
+    root.replaceChildren(text("h3", t("playbook.title")), text("p", t("playbook.note")), button(t("inbox.close"), close), status, rows, ...(memory ? [memory.element] : []));
     const load = async (cursor?: string) => {
       status.textContent = "…";
       try {
@@ -107,12 +105,12 @@ export function mountPlaybooks(d: {
     await load();
   }
 
-  /** Null without its flag. The closed list asks nothing: the run stands under "My messages". */
+  /** Null without its flag. It stands under the list, so that no start button moves. The closed list asks nothing: the run stands under "My messages". */
   function askMemory(runId: unknown) {
     if (typeof runId !== "string" || !runId) return;
     memory?.dispose();
     memory = openMemoryAsk({ t, cfg, save: d.save, fetchImpl: d.fetchImpl, runId, alive: live });
-    if (memory) rowsOf?.before(memory.element);
+    if (memory) root.append(memory.element);
   }
 
   function row(p: Playbook, status: HTMLElement, shown: () => boolean) {

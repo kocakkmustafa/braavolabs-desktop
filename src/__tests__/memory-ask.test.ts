@@ -62,13 +62,14 @@ function memoryServer() {
 }
 
 let screen: Screen;
-let changed: (() => void)[];
+let watched: { what: Element; run: () => void }[];
+const changed = (what: Element) => { for (const w of watched) if (w.what === what) w.run(); };
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   screen = installScreen();
-  changed = [];
-  vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { changed.push(run); } observe() {} disconnect() {} });
+  watched = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(private run: () => void) {} observe(what: Element) { watched.push({ what, run: this.run }); } disconnect() {} });
   screen.localStorage.setItem(MEMORY_ASK_FLAG_KEY, "1");
   // As in a browser: what is taken out of the page loses the keyboard, also when it is put back.
   const remove = Element.prototype.removeChild;
@@ -76,6 +77,10 @@ beforeEach(() => {
     if (node instanceof Element && node.contains(document.activeElement)) (document as { activeElement: unknown }).activeElement = document.body;
     return remove.call(this, node);
   });
+  (Element.prototype as any).compareDocumentPosition = function (this: Element, other: Element) {
+    const all = screen.body.descendants();
+    return all.includes(other) && all.indexOf(other) > all.indexOf(this) ? 4 : 2;
+  };
 });
 afterEach(() => { vi.restoreAllMocks(); disposeActiveInbox(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
@@ -90,6 +95,15 @@ async function asked(s = memoryServer(), over: Partial<MemoryAskDeps> = {}) {
   const press = async (name: string) => { await vi.advanceTimersByTimeAsync(QUIET); screen.click(name); await flush(); };
   const alerts = () => screen.all("[role=alert]").map(n => n.textContent).filter(Boolean);
   return { s, cfg, ask, leave, press, alerts, shown: () => screen.all(".memory-ask").length > 0 };
+}
+/** A press of the pointer as a browser sends it: the page sees it first and may hold it back. */
+async function point(button: Element, detail = 1) {
+  let held = false;
+  const event = { type: "click", target: button, isTrusted: true, detail, preventDefault() {}, stopImmediatePropagation() { held = true; } };
+  (document as unknown as { run(e: object): void }).run(event);
+  if (!held) button.run(event);
+  await flush();
+  return !held;
 }
 const ALLOW = "Allow once A fact", BACK = "Take back A fact";
 
@@ -302,10 +316,10 @@ it("ends with the sign-in, the screen and its own end: no look and no answer aft
 });
 
 it("a press of the pointer right after the buttons moved is no answer; the keyboard stays with its button", async () => {
-  const { s } = await asked();
+  const { s, ask } = await asked();
   const button = screen.button(ALLOW);
   const pointer = async () => { button.run({ type: "click", isTrusted: true, detail: 1 }); await flush(); };
-  changed.at(-1)!();
+  changed(ask.element as never);
   await pointer();
   await vi.advanceTimersByTimeAsync(799);
   await pointer();
@@ -314,10 +328,46 @@ it("a press of the pointer right after the buttons moved is no answer; the keybo
   await pointer();
   expect(s.writes()).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(QUIET);
-  changed.at(-1)!();
+  changed(screen.root); // something beside it grew and moved it
+  await pointer();
+  expect(s.writes()).toHaveLength(1);
   button.run({ type: "click", isTrusted: true, detail: 0 });
   await flush();
   expect(s.writes()).toHaveLength(2);
+});
+
+it("what stands under the question takes no press of the pointer while it comes, changes or goes", async () => {
+  const s = memoryServer();
+  const box = new Element("div"), above = new Element("button"), under = new Element("button"), stop = new Element("button"), outside = new Element("button");
+  stop.className = "set-btn cc-stop";
+  screen.root.append(above, box, under, stop);
+  screen.body.append(outside);
+  const ask = openMemoryAsk({ t, cfg: config(), fetchImpl: s.fetchImpl, runId: "r1" })!;
+  box.append(ask.element as never);
+  expect(await point(under)).toBe(true); // nothing has moved yet
+  for (const change of [() => {}, () => changed(ask.element as never), () => { s.run.status = "COMPLETED"; }]) {
+    change();
+    if (s.run.status === "COMPLETED") while (screen.all(".memory-ask").length) await vi.advanceTimersByTimeAsync(100);
+    expect(await point(under)).toBe(false);
+    expect(await point(under, 0)).toBe(true); // the keyboard moves with its button
+    for (const free of [above, stop, outside]) expect(await point(free)).toBe(true);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(await point(under)).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await point(under)).toBe(true);
+  }
+  expect(box.childNodes).toEqual([]);
+});
+
+it("does not look while the window is hidden", async () => {
+  const { s } = await asked();
+  const calls = s.calls.length;
+  (document as { hidden: boolean }).hidden = true;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(s.calls).toHaveLength(calls);
+  (document as { hidden: boolean }).hidden = false;
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(s.calls.length).toBeGreaterThan(calls);
 });
 
 it("a double press is one answer; a later one on the same button takes it back", async () => {
@@ -454,6 +504,11 @@ for (const on of [true, false]) {
     expect(screen.text()).toContain(t("playbook.started"));
     expect(screen.all(".memory-ask")).toHaveLength(on ? 1 : 0);
     if (!on) return expect(s.memory()).toEqual([]);
+    const last = () => (books.root as unknown as Element).lastElementChild!.className;
+    expect(last()).toBe("memory-ask"); // under the start buttons
+    screen.click(t("playbook.title"));
+    await flush();
+    expect(last()).toBe("memory-ask"); // also when the list is read again
     books.close();
     const calls = s.calls.length;
     await vi.advanceTimersByTimeAsync(600_000);
@@ -476,11 +531,13 @@ for (const on of [true, false]) {
     await flush();
     expect(screen.all(".memory-ask")).toHaveLength(on ? 1 : 0);
     if (on) screen.button(ALLOW).focus();
+    const last = () => screen.all(".memory-ask")[0]!.nextElementSibling;
     messages({ status: 200, body: { messages: [], nextCursor: null } });
     await flush();
     expect(screen.text()).toContain(t("chat.own.empty"));
     if (!on) return expect(s.calls.map(c => c.path)).toEqual(["/runs?limit=25", "/runs/r1/chat"]);
     expect((document.activeElement as unknown as Element).getAttribute("aria-label")).toBe(ALLOW);
+    expect(last()).toBeNull(); // under the messages
     screen.click(t("chat.own.close"), screen.all(".memory-ask")[0]!.parentNode!);
     const calls = s.calls.length;
     await vi.advanceTimersByTimeAsync(600_000);
@@ -516,7 +573,10 @@ it("the first job of the setup names its run once the server has, and the setup 
   expect(memoryAsk).toHaveBeenCalledOnce();
   expect(memoryAsk.mock.calls[0]![0]).toMatchObject({ runId: id("b"), companyId: id("a") });
   expect(screen.all(".memory-ask")).toHaveLength(1);
+  expect(screen.all(".memory-ask")[0]!.nextElementSibling).toBeNull(); // under the buttons
+  expect(screen.all(".setup-card.has-question")).toHaveLength(1);
   screen.click(t("setup.back"));
+  expect(screen.all(".setup-card.has-question")).toHaveLength(0);
   expect(dispose).toHaveBeenCalledOnce();
   expect(screen.all(".memory-ask")).toHaveLength(0);
 });
