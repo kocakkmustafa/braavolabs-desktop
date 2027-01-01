@@ -18,13 +18,13 @@ const costAttribution = { version: "run-cost-source.v1", status: "observed",
 function fixture() {
   const detail = { id: runId, pipelineId, workspaceId, input: { source: "jobs/start", planHash }, costAttribution };
   const request = vi.fn<(path: string, signal: AbortSignal, body?: object, auditFailed?: () => void) => Promise<unknown>>()
-    .mockResolvedValueOnce([company]).mockResolvedValueOnce({ intent: "job", planHash, card });
+    .mockResolvedValueOnce([company]).mockResolvedValueOnce({ intent: "job", planHash, card }).mockResolvedValueOnce([]);
   let live = true;
   const update = vi.fn();
   const job = firstJob(request, () => live, t);
   const advance = () => job.advance(job.view().action!, update);
   const read = (override = {}) => request.mockResolvedValueOnce({
-    ...detail, idempotencyKey: (request.mock.calls[2][2] as any).idempotencyKey, ...override,
+    ...detail, idempotencyKey: (request.mock.calls[3][2] as any).idempotencyKey, ...override,
   });
   return { job, request, advance, read, update, leave: () => { live = false; } };
 }
@@ -34,19 +34,19 @@ it("requires preview and separate approval, refreshes only the returned run", as
   expect(request).not.toHaveBeenCalled();
   await advance();
   expect(job.view().budget?.usd).toBe(0.1);
-  expect(request.mock.calls.map(c => c[0])).toEqual(["/companies", "/jobs/plan"]);
+  expect(request.mock.calls.map(c => c[0])).toEqual(["/companies", "/jobs/plan", `/companies/${workspaceId}/agents`]);
   request.mockResolvedValueOnce({ runId, pipelineId });
   const pending = advance();
   read({ costAttribution: undefined });
   await advance();
   await pending;
-  expect(request.mock.calls[2][2]).toEqual({ ...request.mock.calls[1][2], workspaceId, planHash, idempotencyKey: expect.any(String) });
+  expect(request.mock.calls[3][2]).toEqual({ ...request.mock.calls[1][2], workspaceId, planHash, idempotencyKey: expect.any(String) });
   expect(job.view().failed).toBe(false);
   expect(job.view().lines).toContain(t("common.unknown"));
   read();
   await advance();
   expect(job.view().lines.join(" ")).toContain("gpt-4o");
-  expect(request.mock.calls.slice(2).map(c => c[0])).toEqual(["/jobs/start", "/runs/" + runId, "/runs/" + runId]);
+  expect(request.mock.calls.slice(3).map(c => c[0])).toEqual(["/jobs/start", "/runs/" + runId, "/runs/" + runId]);
 });
 
 it.each([{ id: workspaceId }, { pipelineId: runId }, { workspaceId: runId }, { idempotencyKey: "other" },
@@ -71,7 +71,7 @@ it.each(["stop", "signout"])("drops a start response after %s", async reason => 
   else leave();
   await pending;
   await advance();
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(4);
   expect(update).not.toHaveBeenCalled();
   expect(job.view().lines.join(" ")).not.toContain(runId);
 });
@@ -83,7 +83,7 @@ it("does not retry an ambiguous start or fetch an unsafe path", async () => {
   await advance();
   await advance();
   expect(job.view().action).toBeUndefined();
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(4);
 });
 
 it.each([{ warnings: ["unknown"] }, { risk: "high" }, { budget: {} }, { steps: [] }])("blocks unsafe preview %j", async change => {
@@ -100,7 +100,7 @@ it("keeps the verified ID after an audit warning, drops it on conflicting readba
   const pending = advance();
   read();
   await pending;
-  const warn = request.mock.calls[2][3]!;
+  const warn = request.mock.calls[3][3]!;
   warn();
   expect(job.view().auditFailed).toBe(true);
   expect(job.view().lines.join(" ")).toContain(runId);
@@ -129,6 +129,7 @@ function costFixture(over: { quote?: object; consentRequired?: boolean; startErr
     calls.push({ path, body });
     if (path === "/companies") return [company];
     if (path === "/jobs/plan") return { intent: "job", planHash, card };
+    if (path.endsWith("/agents")) return [];
     if (path === "/jobs/cost-quote" && box.quoteError) throw box.quoteError;
     if (path === "/jobs/cost-quote") return { quote, consentRequired: required };
     if (path === "/jobs/start") {
@@ -150,11 +151,11 @@ function costFixture(over: { quote?: object; consentRequired?: boolean; startErr
 it("cost flag on: asks for the previewed plan's limit and sends exactly that consent", async () => {
   const f = costFixture();
   await f.advance();
-  expect(f.calls.map(c => c.path)).toEqual(["/companies", "/jobs/plan"]);
+  expect(f.calls.map(c => c.path)).toEqual(["/companies", "/jobs/plan", `/companies/${workspaceId}/agents`]);
   await f.advance();
-  expect(f.calls[2]).toEqual({ path: "/jobs/cost-quote", body: { ...f.calls[1].body, workspaceId, planHash } });
+  expect(f.calls[3]).toEqual({ path: "/jobs/cost-quote", body: { ...f.calls[1].body, workspaceId, planHash } });
   expect(f.starts()).toHaveLength(1);
-  expect(f.starts()[0].body).toEqual({ ...f.calls[2].body, idempotencyKey: expect.any(String), costConsent: { quoteId: "c".repeat(64), upperBoundUsd: "0.100000" } });
+  expect(f.starts()[0].body).toEqual({ ...f.calls[3].body, idempotencyKey: expect.any(String), costConsent: { quoteId: "c".repeat(64), upperBoundUsd: "0.100000" } });
   expect(f.job.view().lines.join(" ")).toContain(runId);
 });
 
@@ -212,4 +213,112 @@ it("cost flag on, server switch off: no question and the old start body", async 
   await f.advance();
   expect(f.ask).not.toHaveBeenCalled();
   expect(Object.keys(f.starts()[0].body).sort()).toEqual(["idempotencyKey", "message", "planHash", "workspaceId"]);
+});
+
+const agent = (name: string, role: string, systemPrompt: string, day: number) =>
+  ({ name, role, systemPrompt, createdAt: `2026-01-0${day}T00:00:00.000Z` });
+
+async function previewed(list: unknown) {
+  const request = vi.fn(async (path: string): Promise<unknown> => {
+    if (path === "/companies") return [company];
+    if (path === "/jobs/plan") return { intent: "job", planHash, card };
+    if (list instanceof Error) throw list;
+    return list;
+  });
+  const job = firstJob(request, () => true, t);
+  await job.advance("plan", vi.fn());
+  return job.view();
+}
+
+it.each([
+  ["the oldest agent has none", [agent("Newer", "writer", "Write.", 2), agent("Ada", "lead", " \n ", 1)], "Ada"],
+  ["another of the same role has none", [agent("Bo", "lead", "", 2), agent("Ada", "lead", "Lead.", 1)], "Bo"],
+])("warns before the start when %s, and the start stays possible", async (_, list, name) => {
+  const view = await previewed(list);
+  expect(view.lines).toContain(t("setup.jobNoInstruction", { name }));
+  expect(view).toMatchObject({ action: "start", failed: false });
+});
+
+it.each([
+  ["every agent of that role has one", [agent("Newer", "writer", "", 2), agent("Ada", "lead", "Lead.", 1)]],
+  ["there is no agent", []],
+  ["the list is not a list", { agents: [] }],
+  ["the list cannot be read", new Error("offline")],
+])("does not warn when %s", async (_, list) => {
+  const view = await previewed(list);
+  expect(view.lines).toHaveLength(1);
+  expect(view).toMatchObject({ action: "start", failed: false, budget: { usd: 0.1 } });
+});
+
+async function summaryOf(over: object) {
+  const { job, request, advance, read } = fixture();
+  await advance();
+  request.mockResolvedValueOnce({ runId, pipelineId });
+  const pending = advance();
+  read(over);
+  await pending;
+  expect(job.view().failed).toBe(false);
+  return job.view().lines.join("\n");
+}
+const row = (stepIndex: number, status: string) => ({ stepIndex, status });
+const steps = [row(0, "COMPLETED"), row(1, "COMPLETED"), row(2, "FAILED")];
+const done = (count: number) => t("setup.run.steps", { done: count, total: 3 });
+const cost = (amount: string) => t("setup.run.cost", { amount });
+
+it("sums up an ended run: state, finished steps and recorded cost", async () => {
+  const text = await summaryOf({ status: "FAILED", costUsd: "0.0125", steps });
+  expect(text).toContain(t("setup.run.state", { state: t("panel.taskStatus.FAILED") }));
+  expect(text).toContain(done(2));
+  expect(text).toContain(cost("$0.0125"));
+});
+
+// The server writes a step's row only when the step starts, and another one when the step runs again.
+it.each([
+  ["a run that failed at its first step", [row(0, "FAILED")], 0],
+  ["a run that goes on after its first step", [row(0, "COMPLETED")], 1],
+  ["a run whose first step has not started", [], 0],
+  ["a step that was run again", [row(0, "COMPLETED"), row(0, "COMPLETED"), row(1, "FAILED"), row(1, "COMPLETED")], 2],
+])("counts the finished steps of the previewed plan for %s", async (_, rows, count) => {
+  expect(await summaryOf({ status: "RUNNING", steps: rows })).toContain(done(count));
+});
+
+it.each([
+  ["the run goes on", { status: "RUNNING", costUsd: "0.0125" }],
+  ["no cost is recorded", { status: "COMPLETED", costUsd: null }],
+  ["the recorded cost is zero", { status: "COMPLETED", costUsd: "0" }],
+  ["the cost is not an amount", { status: "COMPLETED", costUsd: "free" }],
+  ["the cost is not written as a decimal", { status: "COMPLETED", costUsd: "0x10" }],
+  ["the server names no state", { costUsd: "0.0125" }],
+])("says the cost is unknown while %s", async (_, over) => {
+  expect(await summaryOf(over)).toContain(cost(t("common.unknown")));
+});
+
+it("keeps the run verified when a part of it cannot be read", async () => {
+  const text = await summaryOf({ status: "toString", steps: [{ status: "COMPLETED" }], costUsd: {} });
+  expect(text).toContain(runId);
+  expect(text).toContain(t("setup.run.state", { state: t("common.unknown") }));
+  expect(text).not.toContain(done(0));
+  expect(text).not.toContain(done(1));
+});
+
+it("drops the summary with the sources when the setup leaves the run", async () => {
+  const { job, request, advance, read } = fixture();
+  await advance();
+  request.mockResolvedValueOnce({ runId, pipelineId });
+  const pending = advance();
+  read({ status: "COMPLETED", costUsd: "1" });
+  await pending;
+  job.cancel();
+  expect(job.view().lines.join("\n")).not.toContain(t("setup.run.state", { state: t("panel.taskStatus.DONE") }));
+});
+
+it("reads no agents once the setup has ended during the preview", async () => {
+  let live = true;
+  const request = vi.fn(async (path: string): Promise<unknown> => {
+    if (path === "/companies") return [company];
+    live = false;
+    return { intent: "job", planHash, card };
+  });
+  await firstJob(request, () => live, t).advance("plan", vi.fn());
+  expect(request.mock.calls.map(c => c[0])).toEqual(["/companies", "/jobs/plan"]);
 });

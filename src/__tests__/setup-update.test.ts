@@ -814,7 +814,7 @@ describe("security scan (sources)", () => {
 
 describe("i18n (14 languages)", () => {
   const keys = Object.keys(MESSAGES.en).filter(k => /^(setup|update|about)\./.test(k) || k === "settings.page.about");
-  const src = ["../setup-view.ts", "../setup.ts", "../update-view.ts", "../update.ts", "../ui.ts", "../settings-pages.ts"].map(read).join("\n");
+  const src = ["../setup-view.ts", "../first-job.ts", "../setup.ts", "../update-view.ts", "../update.ts", "../ui.ts", "../settings-pages.ts"].map(read).join("\n");
   // Keys built from a state or a step id: `setup.state.${...}`, `setup.step.${...}`, `setup.perm.${id}Why`.
   const families = ["setup.state.", "setup.step.", "setup.perm."];
   it("has every key in all fourteen languages with the same placeholders, translated", () => {
