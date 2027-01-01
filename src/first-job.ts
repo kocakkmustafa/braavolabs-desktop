@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApiError } from "./client";
-import type { Translator } from "./i18n";
+import { formatUsd, type Translator } from "./i18n";
 import { observedSources } from "./run-attribution";
 import { buildConsent, isOfferExpired, parseQuoteAnswer, type Approval, type CostOffer, type RunCostConsent } from "./run-cost-consent";
 
@@ -18,6 +18,40 @@ const plan = z.object({
   }),
 });
 const started = z.object({ runId: id, pipelineId: id });
+const agents = z.array(z.object({ name: z.string(), role: z.string(), systemPrompt: z.string(), createdAt: z.string() }));
+
+/** The server runs this job with the role of the workspace's oldest agent; the name of one such agent without an instruction. */
+function withoutInstruction(raw: unknown): string | undefined {
+  const list = agents.safeParse(raw);
+  if (!list.success || !list.data.length) return undefined;
+  const { role } = list.data.reduce((a, b) => (b.createdAt < a.createdAt ? b : a));
+  return list.data.find(a => a.role === role && !a.systemPrompt.trim())?.name;
+}
+
+// What the server says about the run. Each part may be missing or unreadable by itself.
+const runStates: Record<string, string> = {
+  PENDING: "now.queued", RUNNING: "panel.taskStatus.RUNNING", PAUSED: "company.statePaused",
+  WAITING_APPROVAL: "setup.state.pending", COMPLETED: "panel.taskStatus.DONE",
+  FAILED: "panel.taskStatus.FAILED", CANCELLED: "panel.taskStatus.CANCELLED",
+};
+const ended = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
+const summaryRow = z.object({
+  status: z.string().optional().catch(undefined),
+  // A recorded amount only: zero is also what a run without a price shows.
+  costUsd: z.union([z.number(), z.string().regex(/^\d+(\.\d+)?$/).transform(Number)]).pipe(z.number().finite().positive()).optional().catch(undefined),
+  steps: z.array(z.object({ status: z.string() })).min(1).optional().catch(undefined),
+});
+
+function summary(raw: unknown, t: Translator): string[] {
+  const { status, costUsd, steps } = summaryRow.parse(raw);
+  const state = status && Object.hasOwn(runStates, status) ? runStates[status] : undefined;
+  return [
+    t("setup.run.state", { state: t(state ?? "common.unknown") }),
+    ...(steps ? [t("setup.run.steps", { done: steps.filter(s => s.status === "COMPLETED").length, total: steps.length })] : []),
+    // While the run goes on, the recorded amount is not yet its cost.
+    t("setup.run.cost", { amount: status && ended.has(status) && costUsd !== undefined ? formatUsd(costUsd) : t("common.unknown") }),
+  ];
+}
 
 export type JobRequest = (path: string, signal: AbortSignal, body?: object, auditFailed?: () => void) => Promise<unknown>;
 
@@ -30,11 +64,12 @@ const consentRefused = (e: unknown) => e instanceof ApiError && (e.status === 40
 // Lifetime is exactly one setup mount. An ambiguous POST is never repeated.
 // `askCost` is set only with the run-cost-consent flag on; without it the requests are as before.
 export function firstJob(request: JobRequest, current: () => boolean, t: Translator, askCost?: JobCostAsker) {
-  let preview: { workspaceId: string; planHash: string; name: string; budget: number } | undefined;
+  let preview: { workspaceId: string; planHash: string; name: string; budget: number; unsaid?: string } | undefined;
   let receipt: { runId: string; pipelineId: string; key: string } | undefined;
   let pending: AbortController | undefined;
   let attempted = false;
   let labels: string[] = [];
+  let outcome: string[] = [];
   let failed = false;
   /** Why nothing was started, when that is certain. */
   let notice: string | undefined;
@@ -43,7 +78,8 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
 
   function view() {
     const lines = [message];
-    if (receipt && verified) lines.push(t("usage.runId") + " · " + receipt.runId, ...(labels.length ? labels : [t("common.unknown")]));
+    if (!receipt && preview?.unsaid !== undefined) lines.push(t("setup.jobNoInstruction", { name: preview.unsaid }));
+    if (receipt && verified) lines.push(t("usage.runId") + " · " + receipt.runId, ...(labels.length ? labels : [t("common.unknown")]), ...outcome);
     const action = pending ? "loading" : receipt ? "refresh" :
       attempted ? undefined : preview ? "start" : "plan";
     return { lines, action, failed, notice, auditFailed, budget: preview && { name: preview.name, usd: preview.budget } } as const;
@@ -64,8 +100,11 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
         const [workspace] = z.tuple([company]).parse(await request("/companies", signal));
         if (!live()) return;
         const result = plan.parse(await request("/jobs/plan", signal, { message, workspaceId: workspace.id }));
+        if (!live()) return;
+        // Advice only: a list that cannot be read stops nothing.
+        const unsaid = withoutInstruction(await request(`/companies/${workspace.id}/agents`, signal).catch(() => undefined));
         if (live()) preview = { workspaceId: workspace.id, name: workspace.name,
-          budget: result.card.budget.maxUsd, planHash: result.planHash };
+          budget: result.card.budget.maxUsd, planHash: result.planHash, unsaid };
         return;
       }
       if (!receipt) {
@@ -108,15 +147,17 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
         if (!live()) return;
         receipt = { ...result, key };
       }
+      const raw = await request("/runs/" + receipt.runId, signal);
       const row = z.object({
         id: z.literal(receipt.runId), pipelineId: z.literal(receipt.pipelineId),
         workspaceId: z.literal(preview.workspaceId), idempotencyKey: z.literal(receipt.key),
         input: z.object({ source: z.literal("jobs/start"), planHash: z.literal(preview.planHash) }),
         costAttribution: z.unknown().optional(),
-      }).parse(await request("/runs/" + receipt.runId, signal));
+      }).parse(raw);
       if (live()) {
         verified = true;
         labels = observedSources(row.costAttribution, t);
+        outcome = summary(raw, t);
       }
     } catch {
       if (live()) failed = !notice;
@@ -135,6 +176,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
     pending?.abort();
     pending = undefined;
     labels = [];
+    outcome = [];
     if (attempted && !receipt) failed = true;
     if (!attempted) preview = undefined;
   } };
