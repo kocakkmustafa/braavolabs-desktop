@@ -2845,6 +2845,17 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .owner-enrollment button { white-space: normal; }
 .service-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
+.team-knowledge { padding: var(--space-4); overflow-wrap: anywhere; }
+.team-knowledge > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block-end: var(--space-2); }
+.team-knowledge :is(h3, p, select, article) { flex: 1 0 100%; min-width: 0; max-width: 100%; }
+.team-knowledge [role="status"]:empty { display: none; }
+.team-knowledge > [role="status"] { margin-block: var(--space-2); }
+.team-knowledge select { background: var(--surface); color: inherit; padding: var(--space-2); }
+.team-knowledge-write { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 1 0 100%; }
+.team-knowledge-write :is(h3, p, select, textarea) { flex: 1 0 100%; min-width: 0; max-width: 100%; margin: 0; }
+.team-knowledge-write textarea { background: var(--surface); color: inherit; padding: var(--space-2); resize: vertical; }
+.team-knowledge-write .team-knowledge-text { white-space: pre-wrap; max-height: 40vh; overflow: auto; user-select: text; }
+.team-knowledge article p { margin: 0; white-space: pre-wrap; max-height: 40vh; overflow: auto; user-select: text; }
 .team-library { padding: var(--space-4); overflow-wrap: anywhere; }
 .team-library > div { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-2); }
 .team-library :is(p, input, select, pre) { flex: 1 0 100%; min-width: 0; max-width: 100%; }
