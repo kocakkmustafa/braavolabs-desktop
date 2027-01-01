@@ -1911,7 +1911,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     : undefined;
   // EKP-12: read what the team has approved for a company to remember. Off unless the build asks for it.
   const knowledge = tauriInvoke && cfg.token && import.meta.env.VITE_BRAAVO_EKP12_KNOWLEDGE === "1"
-    ? mountTeamKnowledge({ t, cfg, save: deps.persist, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    ? mountTeamKnowledge({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
     : undefined;
   const abortShared = library || knowledge ? () => { library?.abort(); knowledge?.abort(); } : undefined;
   const teamRoom = tauriInvoke && import.meta.env.VITE_BRAAVO_EKP02_ROOM === "1"

@@ -1,6 +1,7 @@
-// EKP-12: the team reads what it has approved for a company to remember: facts, events and ways of working.
-// It only reads. The server decides on every request who is a member of the company and whether saved entries
-// may be shown (GET /memory/options); nothing here grants anything.
+// EKP-12: the team reads what it has approved for a company to remember (facts, events and ways of working),
+// and whoever the server allows writes an entry down for it. A written entry waits for a review; the yes is for
+// exactly the text on the screen. The server decides on every request who is a member of the company and what
+// is open (GET /memory/options); nothing here grants anything.
 import { z } from "zod";
 import { ApiError, apiFetch, captureSession, isCurrentSession, type RequestOpts } from "./client";
 import type { Config } from "./config";
@@ -11,25 +12,40 @@ const TIMEOUT_MS = 15_000;
 export const SHOWN_AT_MOST = 50;
 export const KINDS = ["SEMANTIC", "EPISODIC", "PROCEDURAL"] as const;
 export type Kind = (typeof KINDS)[number];
+/** As on the web (ui/lib/agent-memory/shape.ts there). */
+export const WRITE_AT_MOST = 8000;
+/** A zero sign, broken halves of a character and marks that turn the reading direction: with them a text does not look like what it is. */
+const HIDDEN = /[\ud800-\udfff\u202a-\u202e\u2066-\u2069]/u;
+/** A text a person may send: readable, not empty and within the limit. It is never cut or trimmed for them. */
+export const sendable = (text: string): boolean => !!text.trim() && !text.includes("\0") && !HIDDEN.test(text) && text.length <= WRITE_AT_MOST;
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const companies = z.array(z.object({ id, name: z.string().min(1) })).max(1000);
 const entries = z
   .array(z.object({ id, type: z.enum(KINDS), content: z.string(), updatedAt: z.string().datetime() }))
   .max(SHOWN_AT_MOST);
+const consent = z.strictObject({
+  version: z.literal("memory-capture.v1"),
+  revision: z.string().uuid().nullable(),
+  state: z.string(),
+  expiresAtMs: z.number().int(),
+});
+const kept = z.object({ memoryId: id, type: z.enum(KINDS), status: z.literal("CANDIDATE") });
 
-/** Only an answer about this very company that says saved entries may be read opens them. */
-export function mayRead(raw: unknown, companyId: string): boolean {
+/** Only an answer about this very company opens anything, and only with an outright yes. */
+export function opened(raw: unknown, companyId: string): { read: boolean; write: boolean } {
   const from = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  return from.version === "memory-options.v1" && from.companyId === companyId && from.read === true;
+  const ours = from.version === "memory-options.v1" && from.companyId === companyId;
+  return { read: ours && from.read === true, write: ours && from.capture === true };
 }
+
+type Ask = (path: string, body?: object) => Promise<unknown>;
 
 export interface TeamKnowledgeDeps {
   t: Translator;
   cfg: Config;
   /** Still the screen and the sign-in the section was made for. */
   current: () => boolean;
-  save?: (c: Config) => void | Promise<void>;
   fetchImpl?: RequestOpts["fetchImpl"];
 }
 
@@ -54,18 +70,23 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
   /** One per read; another company or another kind makes the earlier answer worthless. */
   let asked = 0;
 
-  function button(label: string, action: () => void) {
+  /** A text is on its way to the server: whoever closes now is told that it may have been kept. */
+  let sending = false;
+
+  function button(label: string, action: () => void, into: HTMLElement = body) {
     const b = make("button", label, "set-btn");
     b.type = "button";
     b.addEventListener("click", (e) => {
-      if (!e.isTrusted || !body.contains(b)) return;
+      if (!e.isTrusted || !into.contains(b)) return;
       if (!d.current()) return reset();
       action();
     });
-    body.append(b);
+    into.append(b);
     return b;
   }
   function reset(message = "") {
+    if (sending) message = t("teamKnowledge.writeFailed");
+    sending = false;
     const ending = life;
     life = undefined;
     ending?.abort();
@@ -86,12 +107,13 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
     const here = () => {
       if (mine !== life || !d.current() || !isCurrentSession(cfg, owner)) throw new Error("Inactive view");
     };
-    return async (path: string): Promise<unknown> => {
+    return async (path: string, body?: object): Promise<unknown> => {
       here();
       const answer = await apiFetch(path, {
         cfg,
-        save: d.save,
         fetchImpl: d.fetchImpl,
+        method: body ? "POST" : "GET",
+        body,
         signal: AbortSignal.any([mine.signal, AbortSignal.timeout(TIMEOUT_MS)]),
       });
       here();
@@ -116,7 +138,7 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
     }
   }
 
-  function picker(rows: z.infer<typeof companies>, get: (path: string) => Promise<unknown>) {
+  function picker(rows: z.infer<typeof companies>, get: Ask) {
     const select = (label: string, options: [string, string][]) => {
       const field = make("select");
       field.setAttribute("aria-label", label);
@@ -129,7 +151,8 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
       field.addEventListener("change", () => {
         asked++;
         results.replaceChildren();
-        status.textContent = "";
+        status.textContent = sending ? t("teamKnowledge.writeFailed") : "";
+        sending = false;
       });
       body.append(field);
       return field;
@@ -143,18 +166,21 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
     button(t("teamKnowledge.show"), () => void show(get, company.value, kind.value));
   }
 
-  async function show(get: (path: string) => Promise<unknown>, companyId: string, kind: string) {
+  async function show(get: Ask, companyId: string, kind: string) {
     const mine = life;
     const ticket = ++asked;
+    const interrupted = sending;
+    sending = false;
     const stale = () => mine !== life || ticket !== asked;
     results.replaceChildren();
     status.textContent = t("panel.running");
     const query = "?companyId=" + encodeURIComponent(companyId);
     try {
-      const options = await get("/memory/options" + query);
+      const open = opened(await get("/memory/options" + query), companyId);
       if (stale()) return;
-      if (!mayRead(options, companyId)) {
-        status.textContent = t("teamKnowledge.closed");
+      if (!open.read) {
+        status.textContent = open.write ? "" : t("teamKnowledge.closed");
+        if (open.write) results.append(writing(get, companyId));
         return;
       }
       const rows = entries.parse(await get("/memory" + query + (kind ? "&type=" + kind : "")));
@@ -165,15 +191,94 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
         const item = make("article");
         const text = make("p", row.content);
         text.dir = "auto";
+        // A long entry scrolls in its own box: the keyboard has to get there too.
+        text.tabIndex = 0;
         item.append(make("small", t(`teamKnowledge.${row.type}`) + " · " + day.format(new Date(row.updatedAt))), text);
         results.append(item);
       }
       if (rows.length === SHOWN_AT_MOST) results.append(make("p", t("teamKnowledge.newest", { count: SHOWN_AT_MOST })));
+      if (open.write) results.append(writing(get, companyId));
+      if (interrupted) status.textContent = t("teamKnowledge.writeFailed");
     } catch (error) {
       if (stale()) return;
       // Somebody who is not, or no longer, in the company is told no more than that.
       status.textContent = t(error instanceof ApiError && error.status === 404 ? "teamKnowledge.closed" : "teamKnowledge.failed");
     }
+  }
+
+  /** Write, look at exactly that text, keep it. It belongs to the company it was opened for and goes with it. */
+  function writing(get: Ask, companyId: string) {
+    const box = make("div", "", "team-knowledge-write");
+    const ticket = asked;
+    const mine = life;
+    const stale = () => mine !== life || ticket !== asked;
+
+    function compose(text = "", type: Kind = "SEMANTIC", said?: string) {
+      box.replaceChildren(make("h3", t("teamKnowledge.write")), make("p", t("teamKnowledge.writeHelp")));
+      const kind = make("select");
+      kind.setAttribute("aria-label", t("teamKnowledge.kind"));
+      for (const value of KINDS) {
+        const option = make("option", t(`teamKnowledge.${value}`));
+        option.value = value;
+        kind.append(option);
+      }
+      kind.value = type;
+      const field = make("textarea");
+      field.setAttribute("aria-label", t("teamKnowledge.text"));
+      field.dir = "auto";
+      field.rows = 4;
+      field.value = text;
+      box.append(kind, field);
+      const check = button(t("teamKnowledge.check"), () => {
+        if (sendable(field.value)) confirm(field.value, kind.value as Kind);
+      }, box);
+      check.disabled = !sendable(field.value);
+      field.addEventListener("input", () => {
+        check.disabled = !sendable(field.value);
+        status.textContent = "";
+      });
+      if (said !== undefined) status.textContent = said;
+    }
+
+    function confirm(content: string, type: Kind) {
+      const exact = make("p", content, "team-knowledge-text");
+      exact.dir = "auto";
+      exact.tabIndex = 0;
+      box.replaceChildren(make("p", t("teamKnowledge.confirmText", { type: t(`teamKnowledge.${type}`) })), exact);
+      // The way back stands first, where the press before this one was made.
+      button(t("teamKnowledge.back"), () => compose(content, type, ""), box);
+      button(t("teamKnowledge.save"), () => void keep(content, type), box);
+    }
+
+    async function keep(content: string, type: Kind) {
+      box.replaceChildren();
+      status.textContent = t("teamKnowledge.saving");
+      sending = true;
+      const scope = { version: "memory-capture.v1", companyId, origin: "manual", type };
+      /** Nothing further is sent once the person has left what they said yes on. */
+      const send = async (path: string, body: object) => {
+        if (stale()) throw new Error("Inactive view");
+        return get(path, body);
+      };
+      try {
+        const before = consent.parse(await send("/memory/capture-consent", { ...scope, action: "STATUS" }));
+        const yes = consent.parse(await send("/memory/capture-consent",
+          { ...scope, action: "ACCEPT", confirmed: true, revision: before.revision, candidate: { content } }));
+        if (yes.state !== "ACCEPT" || !yes.revision) throw new Error("Unexpected answer about consent");
+        const stored = kept.parse(await send("/memory", { companyId, type, content, captureRevision: yes.revision }));
+        if (stored.type !== type) throw new Error("Unexpected answer to a new entry");
+        if (stale()) return;
+        sending = false;
+        compose("", type, t("teamKnowledge.written"));
+      } catch {
+        if (stale()) return;
+        sending = false;
+        compose(content, type, t("teamKnowledge.writeFailed"));
+      }
+    }
+
+    compose();
+    return box;
   }
 
   reset();

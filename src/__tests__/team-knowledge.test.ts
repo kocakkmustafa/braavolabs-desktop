@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invalidateSession } from "../client";
 import type { Config } from "../config";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
-import { KINDS, mayRead, mountTeamKnowledge, SHOWN_AT_MOST } from "../team-knowledge";
+import { KINDS, mountTeamKnowledge, opened, sendable, SHOWN_AT_MOST, WRITE_AT_MOST } from "../team-knowledge";
 import { startApp, stopApp } from "./fixtures/journey-app";
 import { Element, installScreen, shown } from "./fixtures/journey-screen";
 
@@ -18,17 +18,23 @@ function server() {
     companies: [{ id: "c1", name: "Alpha" }, { id: "c2", name: "Beta" }] as unknown,
     options: {} as Record<string, unknown>,
     memory: [entry(1), entry(2, "PROCEDURAL", "<img src=x onerror=alert(1)>")] as unknown,
-    calls: [] as { method: string; path: string }[],
+    calls: [] as { method: string; path: string; body?: any; signal?: AbortSignal }[],
+    consent: { version: "memory-capture.v1", revision: null as string | null, state: "NONE", expiresAtMs: 0 },
+    stored: { memoryId: "m9", status: "CANDIDATE" } as Record<string, unknown>,
     /** Answers the next request to this path instead; a promise holds it open. */
     instead: new Map<string, (() => Reply | Promise<Reply>)[]>(),
     once(path: string, ...answers: (() => Reply | Promise<Reply>)[]) { s.instead.set(path, answers); },
     fetchImpl: async (url: string, init: any = {}) => {
       const u = new URL(url);
       const path = u.pathname.replace("/api/v1", "");
-      s.calls.push({ method: init.method ?? "GET", path: path + u.search });
+      const sent = init.body ? JSON.parse(init.body) : undefined;
+      s.calls.push({ method: init.method ?? "GET", path: path + u.search, body: sent, signal: init.signal });
       const instead = s.instead.get(path)?.shift();
       const companyId = u.searchParams.get("companyId");
       const r = instead ? await instead()
+        : init.method === "POST" && path === "/memory/capture-consent"
+          ? { status: 200, body: sent.action === "ACCEPT" ? { ...s.consent, state: "ACCEPT", revision: "00000000-0000-4000-8000-000000000001", expiresAtMs: 1 } : s.consent }
+        : init.method === "POST" && path === "/memory" ? { status: 201, body: { type: sent.type, ...s.stored } }
         : path === "/companies" ? { status: 200, body: s.companies }
           : path === "/memory/options" ? { status: 200, body: { version: "memory-options.v1", companyId, read: true, ...s.options } }
             : path === "/memory" ? { status: 200, body: s.memory }
@@ -284,6 +290,192 @@ it("does nothing for a press the person did not make, or on a button that has go
   expect(f.api.calls).toHaveLength(before);
 });
 
+const field = (f: ReturnType<typeof fixture>) => f.root.querySelector("textarea")!;
+const type = (f: ReturnType<typeof fixture>, text: string) => {
+  field(f).value = text;
+  field(f).run({ type: "input", isTrusted: true });
+};
+/** Opens a company that may be written to and stands before the last press. */
+async function asked(text = "Quotes go out on Monday.\n ") {
+  const f = fixture();
+  f.api.options = { capture: true };
+  await f.open();
+  type(f, text);
+  await f.press(t("teamKnowledge.check"));
+  return f;
+}
+const posts = (f: ReturnType<typeof fixture>) => f.api.calls.filter(c => c.method === "POST");
+
+it("offers no writing where the server does not open it", async () => {
+  const f = fixture();
+  await f.open();
+  expect(f.root.querySelectorAll("textarea")).toEqual([]);
+});
+
+it("offers writing where only writing is open, and reads nothing", async () => {
+  const f = fixture();
+  f.api.options = { read: false, capture: true };
+  await f.open();
+  expect(f.root.querySelectorAll("textarea")).toHaveLength(1);
+  expect(f.status()).toBe("");
+  expect(f.api.paths().some(p => p.startsWith("/memory?"))).toBe(false);
+});
+
+it("sends nothing before the yes, then keeps exactly the text that was shown, once", async () => {
+  const f = await asked();
+  expect(f.root.querySelector(".team-knowledge-text")!.textContent).toBe("Quotes go out on Monday.\n ");
+  expect(posts(f)).toEqual([]);
+  await f.press(t("teamKnowledge.save"));
+  const scope = { version: "memory-capture.v1", companyId: "c1", origin: "manual", type: "SEMANTIC" };
+  expect(posts(f).map(c => [c.path, c.body])).toEqual([
+    ["/memory/capture-consent", { ...scope, action: "STATUS" }],
+    ["/memory/capture-consent", { ...scope, action: "ACCEPT", confirmed: true, revision: null, candidate: { content: "Quotes go out on Monday.\n " } }],
+    ["/memory", { companyId: "c1", type: "SEMANTIC", content: "Quotes go out on Monday.\n ", captureRevision: "00000000-0000-4000-8000-000000000001" }],
+  ]);
+  expect(f.status()).toBe(t("teamKnowledge.written"));
+  expect(field(f).value).toBe("");
+});
+
+it("keeps the chosen kind, and the text on the way back", async () => {
+  const f = fixture();
+  f.api.options = { capture: true };
+  await f.open();
+  const kind = f.root.querySelector(".team-knowledge-write")!.querySelector("select")!;
+  kind.value = "PROCEDURAL";
+  type(f, "Read every number twice.");
+  await f.press(t("teamKnowledge.check"));
+  await f.press(t("teamKnowledge.back"));
+  expect(field(f).value).toBe("Read every number twice.");
+  await f.press(t("teamKnowledge.check"));
+  await f.press(t("teamKnowledge.save"));
+  expect(posts(f).at(-1)!.body.type).toBe("PROCEDURAL");
+});
+
+it("does not go on with a text it may not send", async () => {
+  const f = fixture();
+  f.api.options = { capture: true };
+  await f.open();
+  const check = () => f.root.querySelectorAll("button").find(b => b.textContent === t("teamKnowledge.check"))!;
+  expect(check().disabled).toBe(true);
+  type(f, "a\u202eb");
+  expect(check().disabled).toBe(true);
+  check().run({ type: "click", isTrusted: true });
+  expect(f.root.querySelector(".team-knowledge-text")).toBeNull();
+  type(f, "fine");
+  expect(check().disabled).toBe(false);
+  for (const no of ["", "  \n", "a\u0000", "\ud800", "x".repeat(WRITE_AT_MOST + 1)]) expect(sendable(no)).toBe(false);
+  expect(sendable("x".repeat(WRITE_AT_MOST))).toBe(true);
+});
+
+it.each([
+  ["the server does not take the yes", (f: ReturnType<typeof fixture>) => f.api.once("/memory/capture-consent",
+    () => ({ status: 200, body: f.api.consent }), () => ({ status: 200, body: { ...f.api.consent, state: "REVOKE", revision: "00000000-0000-4000-8000-000000000002" } })), 2],
+  ["the yes has no revision", (f: ReturnType<typeof fixture>) => f.api.once("/memory/capture-consent",
+    () => ({ status: 200, body: f.api.consent }), () => ({ status: 200, body: { ...f.api.consent, state: "ACCEPT" } })), 2],
+  ["the entry does not come back as waiting", (f: ReturnType<typeof fixture>) => { f.api.stored = { memoryId: "m9", status: "APPROVED" }; }, 3],
+  ["another kind comes back", (f: ReturnType<typeof fixture>) => { f.api.stored = { memoryId: "m9", status: "CANDIDATE", type: "EPISODIC" }; }, 3],
+])("says that it is not certain when %s, and keeps the text", async (_name, arrange, sent) => {
+  const f = await asked("keep me");
+  arrange(f);
+  await f.press(t("teamKnowledge.save"));
+  expect(f.status()).toBe(t("teamKnowledge.writeFailed"));
+  expect(field(f).value).toBe("keep me");
+  expect(posts(f)).toHaveLength(sent);
+});
+
+it.each([
+  ["another company is chosen", async (f: ReturnType<typeof fixture>) => f.choose(t("panel.company"), "c2")],
+  ["the section is closed", async (f: ReturnType<typeof fixture>) => { f.root.querySelectorAll("button").filter(b => b.textContent === t("panel.cancel")).at(-1)!.click(); }],
+  ["the list is shown again", (f: ReturnType<typeof fixture>) => f.press(t("teamKnowledge.show"))],
+])("sends nothing further when %s on the way, and says that it is not certain", async (_name, leave) => {
+  const f = await asked("keep me");
+  const late = held();
+  f.api.once("/memory/capture-consent", late.wait);
+  await f.press(t("teamKnowledge.save"));
+  await leave(f);
+  late.answer({ status: 200, body: f.api.consent });
+  await f.settle();
+  expect(posts(f)).toHaveLength(1);
+  expect(f.status()).toBe(t("teamKnowledge.writeFailed"));
+});
+
+it("ends a request that is on its way when the section is closed", async () => {
+  const f = fixture();
+  await f.press(t("teamKnowledge.title"));
+  const late = held();
+  f.api.once("/memory/options", late.wait);
+  await f.press(t("teamKnowledge.show"));
+  const signal = f.api.calls.at(-1)!.signal!;
+  expect(signal.aborted).toBe(false);
+  await f.press(t("panel.cancel"));
+  expect(signal.aborted).toBe(true);
+});
+
+it("says nothing of a company list that fails after it was closed, and does not close the one opened since", async () => {
+  const f = fixture();
+  const late = held();
+  f.api.once("/companies", late.wait);
+  await f.press(t("teamKnowledge.title"));
+  await f.press(t("panel.cancel"));
+  await f.press(t("teamKnowledge.title"));
+  late.answer({ status: 500, body: {} });
+  await f.settle();
+  expect(f.status()).toBe("");
+  expect(f.root.querySelectorAll("select")).toHaveLength(2);
+});
+
+it("does not close on a press the person did not make", async () => {
+  const f = fixture();
+  await f.open();
+  f.buttons().find(b => b.textContent === t("panel.cancel"))!.run({ type: "click", isTrusted: false });
+  expect(f.entries()).toHaveLength(2);
+});
+
+it("lets the keyboard into a long entry", async () => {
+  const f = fixture();
+  await f.open();
+  expect(f.root.querySelector("article")!.querySelector("p")!.getAttribute("tabindex")).toBe("0");
+});
+
+it("is not in a window nobody has signed in to", async () => {
+  vi.useRealTimers();
+  const a = await app(true, { token: "" });
+  a.openSettings("connectors");
+  expect(a.sections()).toEqual([]);
+  stopApp();
+});
+
+it("asks the server nothing while everything is being stopped", async () => {
+  vi.useRealTimers();
+  let stopping = false;
+  const waiting: (() => void)[] = [];
+  const a = await app(true, { held: () => stopping ? new Promise<void>(done => waiting.push(done)) : undefined });
+  a.openSettings("approvals");
+  a.click(t("settings.killBtn"));
+  stopping = true;
+  a.click(t("kill.confirm"), await a.see(".kill-card"));
+  a.openSettings("connectors");
+  const before = a.hostCalls.length;
+  a.click(t("teamKnowledge.title"), a.sections()[0]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(a.hostCalls.slice(before).filter(c => c.args?.req?.path === "/companies")).toEqual([]);
+  expect(a.sections()[0]!.querySelectorAll("select")).toEqual([]);
+  // Stop is let through to its end: the count of running stops belongs to the whole app.
+  stopping = false;
+  for (const done of waiting) done();
+  await a.reads(t("kill.doneApprovals", { n: 0 }));
+  stopApp();
+});
+
+it("is not in a window without the desktop host", async () => {
+  vi.useRealTimers();
+  vi.stubEnv("VITE_BRAAVO_EKP12_KNOWLEDGE", "1");
+  const a = await startApp();
+  a.openSettings("connectors");
+  expect(a.all(".team-knowledge")).toEqual([]);
+  stopApp();
+});
+
 it("gives up on a server that does not answer", async () => {
   // The time limit of a request does not follow the fake clock.
   vi.useRealTimers();
@@ -298,13 +490,15 @@ it("gives up on a server that does not answer", async () => {
   limit.mockRestore();
 });
 
-it("opens saved entries only for its own company and an outright yes", () => {
+it("opens only for its own company and with an outright yes", () => {
   const yes = { version: "memory-options.v1", companyId: "c1", read: true };
-  expect(mayRead(yes, "c1")).toBe(true);
-  for (const no of [null, undefined, "x", { ...yes, read: "true" }, { ...yes, read: undefined }]) expect(mayRead(no, "c1")).toBe(false);
+  expect(opened(yes, "c1")).toEqual({ read: true, write: false });
+  expect(opened({ ...yes, read: false, capture: true }, "c1")).toEqual({ read: false, write: true });
+  for (const no of [null, undefined, "x", { ...yes, read: "true" }, { ...yes, read: undefined, capture: "true" }]) expect(opened(no, "c1")).toEqual({ read: false, write: false });
+  expect(opened({ ...yes, capture: true }, "c2")).toEqual({ read: false, write: false });
 });
 
-const app = async (built: boolean) => {
+const app = async (built: boolean, extra: { token?: string; held?: () => Promise<void> | undefined } = {}) => {
   if (built) vi.stubEnv("VITE_BRAAVO_EKP12_KNOWLEDGE", "1");
   // In the desktop app every request goes through the host.
   const answers: Record<string, unknown> = {
@@ -313,8 +507,9 @@ const app = async (built: boolean) => {
     "/memory": [entry(1)],
   };
   const started = await startApp({
+    token: extra.token,
     host: (cmd, args) => {
-      if (cmd !== "api_request") return undefined;
+      if (cmd !== "api_request") return extra.held?.();
       const body = answers[String(args.req.path).split("?")[0]!];
       return { status: body ? 200 : 404, statusText: "", headers: {}, body: JSON.stringify(body ?? {}) };
     },
@@ -357,7 +552,7 @@ it.each(Object.entries(ends))("is part of the settings of a build that asks for 
 });
 
 it("has its words in every catalogue", () => {
-  const keys = ["title", "intro", "kind", "all", "show", "none", "closed", "newest", "failed", "noCompany", ...KINDS].map(k => `teamKnowledge.${k}`);
+  const keys = ["title", "intro", "kind", "all", "show", "none", "closed", "newest", "failed", "noCompany", "write", "writeHelp", "text", "check", "confirmText", "save", "saving", "written", "writeFailed", "back", ...KINDS].map(k => `teamKnowledge.${k}`);
   for (const locale of LOCALES)
     for (const key of keys) expect(MESSAGES[locale][key as keyof typeof MESSAGES.en], `${locale} ${key}`).toBeTruthy();
 });
