@@ -16,7 +16,7 @@ page and the website privacy policy.
 | Windows | NSIS, current-user install; WebView2 via the Microsoft download bootstrapper when missing (`webviewInstallMode`); no code-signing certificate configured — SmartScreen will warn until one exists |
 | Updates | off in normal builds. Signed release builds can check GitHub Releases from Settings → About (also at start if `bv.flags.updateBanner` is `1`); downloading and restarting are separate clicks (`docs/release-updater.md`) |
 
-A public Windows installer is not part of 2.0.
+Windows is part of 2.0, without a code signature.
 
 ## What leaves the machine
 | Data | Destination | When | Evidence |

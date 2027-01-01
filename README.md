@@ -605,7 +605,7 @@ signature does not identify a new build's source.
 
 | Target | Existing build evidence path | Additional distribution acceptance |
 | --- | --- | --- |
-| Windows x64 | `.github/workflows/ci.yml` defines native tests and NSIS build on `windows-2022`, with a SHA256 receipt and recorded Authenticode status. | Recording a status does not require it to be `Valid`. Verify the intended signer and final installer on Windows, then installation/launch/uninstall and real Credential Manager behavior. The macOS fixture does not cover Windows. |
+| Windows x64 | `.github/workflows/ci.yml` defines native tests and NSIS build on `windows-2022`, with a SHA256 receipt and recorded Authenticode status. It then installs, starts, updates and removes the installer there (`scripts/windows-installer-trial.mjs`): the updater must refuse a file signed with another key or changed after signing. | The installer has no Windows code signature. The runner is not a person's PC: check there what Windows says before it runs the installer, sign-in, and real Credential Manager behavior. The macOS fixture does not cover Windows. |
 | Linux amd64 | `.github/workflows/release-linux.yml` builds `.deb` and AppImage, verifies files/architecture and runs a native Linux smoke. | Bind the selected source and final hashes to installation/launch on the supported host. Store and public-host uploads need a separate destination decision. |
 
 Remote workflows are not a prerequisite for local signing. This repository is

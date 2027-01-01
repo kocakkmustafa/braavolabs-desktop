@@ -36,6 +36,10 @@ Yol A: macOS Developer ID imzalı + notarize, Windows kod imzasız, Linux AppIma
 }
 ```
 
+## Windows dosyaları
+- Güncelleme paketi ve kurulum dosyası aynıdır: `Braavolabs_X.Y.Z_x64-setup.exe` (yanında `.sig`). Web sitesinden indirme için aynı dosyanın `Braavolabs-windows-x64-setup.exe` adlı kopyası kullanılır. Kurulum dosyasında Windows kod imzası yoktur.
+- Her PR'da CI, Windows makinesinde kurar, açar, günceller ve kaldırır (`scripts/windows-installer-trial.mjs`). Güncelleme denemesi yalnız o çalıştırma için üretilen anahtarla yapılır; yayın anahtarı CI'ya girmez. Aynı CI adımı, başka anahtarla imzalanmış ya da imzadan sonra değiştirilmiş dosyanın reddedildiğini de denetler.
+
 ## Linux çıktısını doğrulama (BRA-015)
 `Release (Linux)` iş akışı (`v*` etiketi ya da elle başlatma) `.deb` ve `.AppImage` yanında `SHA256SUMS.txt` üretir, yüklemeden önce `sha256sum -c` ile denetler ve her pakete Sigstore imzalı yapı kökeni kaydı (GitHub artifact attestation) bağlar. İmza anahtarı ya da sır gerekmez.
 - Özet: indirilen dosyaların yanında `sha256sum -c SHA256SUMS.txt` → her satır `OK`.
