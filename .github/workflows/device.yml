@@ -10,6 +10,9 @@ on:
       - .github/workflows/device.yml
       - scripts/smoke-macos-desktop.sh
       - scripts/smoke-linux-desktop.sh
+      - scripts/smoke-linux-desktop.test.sh
+      - src-tauri/Entitlements.plist
+      - src-tauri/Info.plist
 
 permissions:
   contents: read
@@ -92,6 +95,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+      - name: The start check refuses windows that are not the app's
+        run: xvfb-run -a -s '-screen 0 1280x800x24' bash scripts/smoke-linux-desktop.test.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tauri build --bundles deb
       - name: Install the package and start it

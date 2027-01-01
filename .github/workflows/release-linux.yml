@@ -117,7 +117,7 @@ jobs:
           set -euo pipefail
           DEB=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
           test -n "$DEB"
-          sudo apt-get install -y xvfb xdotool dbus-x11 "./$DEB"
+          sudo apt-get install -y xvfb xdotool imagemagick dbus-x11 "./$DEB"
           xvfb-run -a -s '-screen 0 1280x800x24' bash scripts/smoke-linux-desktop.sh
 
       # BRA-015: ship a SHA256SUMS.txt next to the bundles and check it before upload,
