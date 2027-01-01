@@ -23,9 +23,9 @@ The step that adds chats from a file is **off by default**. Where it is off, the
 ## On the new computer
 
 1. Sign in to the same account. Chats are added to the account that is signed in.
-2. Expand **What can I recover?**, choose **Check a transcript file** and pick the file.
+2. Expand **What can I recover?**, choose **Check a chat export file** and pick the file.
 3. Read the comparison: how many chats are here and the same, here but different, and not here.
-4. Use **Add the missing chats**. The app compares again with what is then saved. All chats of the file should be here and the same.
+4. Use **Add missing chats**. The app compares again with what is then saved. All chats of the file should be here and the same.
 
 Checking changes nothing. Adding never changes or removes a chat that is already there. Up to 50 chats are kept; where there is no room, the newest missing chats are added first and the rest are counted as not added. A file entry that is not in the export form is left out and counted. A file can also carry a raw copy of the history; it is not brought back. The app says whether that history was damaged or only shortened to the local limits (50 chats, 200 entries per chat, 4,000 characters per entry); what was cut off does not come over.
 
