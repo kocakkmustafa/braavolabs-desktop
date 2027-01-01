@@ -150,6 +150,35 @@ export type DaemonStopOutcome =
   /** The daemon did not answer within the time limit: the stop may or may not have happened (set by the UI's time limit, not by the client). */
   | { kind: "no-answer" };
 
+/** A question of a coding job that was started from the phone (CLI docs/phone-code.md). It is answered only on this computer. */
+export interface CodeQuestion {
+  id: string;
+  project: string;
+  until: string | null;
+  /** Null: it cannot be shown in full here, so nobody can say yes to it here. */
+  ask: { kind: "change"; path: string; diff: string; review: { verdict: string; reason: string } | null } | { kind: "command"; command: string } | null;
+}
+
+/** Nothing is guessed: a part that is missing or of another kind makes the question one that cannot be shown. */
+export function toCodeQuestions(raw: unknown): CodeQuestion[] {
+  const record = (v: unknown) => (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+  const { questions } = record(raw);
+  if (!Array.isArray(questions)) throw new DaemonError(0, "unknown", "unreadable questions");
+  return questions.map(record).flatMap(({ id, project, until, question }): CodeQuestion[] => {
+    if (typeof id !== "string" || !/^[0-9a-f]{8}$/.test(id)) return []; // no answer could name it
+    const { kind, path, diff, review, command } = record(question), { verdict, reason } = record(review);
+    return [{
+      id, project: text(project) ? project : "?", until: text(until) ? until : null,
+      ask: !text(project) ? null
+        : kind === "command" && text(command) ? { kind, command }
+        : kind !== "change" || !text(path) || !text(diff) ? null
+        : review === undefined ? { kind, path, diff, review: null }
+        : text(verdict) && typeof reason === "string" ? { kind, path, diff, review: { verdict, reason } } : null,
+    }];
+  });
+}
+
 const MAX_CONTENT_CHARS = 100_000;
 
 export function createDaemonClient(transport: DaemonTransport) {
@@ -203,6 +232,8 @@ export function createDaemonClient(transport: DaemonTransport) {
       if (typeof body.gateError === "string") return { kind: "not-blocking", message: `stop gate could not be saved (${body.gateError.slice(0, 200)}); new work is NOT blocked` };
       return { kind: "stopped", runs: typeof body.runs === "number" ? body.runs : 0, approvals: typeof body.approvals === "number" ? body.approvals : 0 };
     },
+    codeQuestions: async () => toCodeQuestions(await call<unknown>("GET", "/v1/code-questions")),
+    answerCodeQuestion: (questionId: string, yes: boolean) => call<unknown>("POST", `/v1/code-questions/${id(questionId)}`, { yes }),
     importConversations: (source: string, conversations: ImportConversation[]) =>
       call<ImportResult>("POST", "/v1/conversations/import", { source, conversations }),
     async search(q: string, limit = 20): Promise<SearchResult[]> {

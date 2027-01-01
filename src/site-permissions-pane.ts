@@ -119,8 +119,8 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
     if (text !== undefined) n.textContent = text;
     return n;
   };
-  const button = (text: string, act: () => unknown) => {
-    const b = el("button", "set-btn", text);
+  const button = (text: string, act: () => unknown, cls = "set-btn") => {
+    const b = el("button", cls, text);
     b.type = "button";
     b.addEventListener("click", () => void act());
     return b;
@@ -149,7 +149,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   lasts.append(option("once", t("sites.once")), option("task", t("sites.task")), option("always", t("sites.always")));
   const askHere = button(t("sites.askHere"), () => ask("desktop"));
   const askPhone = button(t("sites.askPhone"), () => ask("phone"));
-  const cancel = button(t("sites.cancel"), () => waiting?.abort());
+  const cancel = button(t("sites.cancel"), () => waiting?.abort(), "set-btn cc-stop");
   const again = button(t("sites.refresh"), () => refresh());
   const form = el("div", "cp-inline");
   form.append(labelled(t("sites.run"), runPick), labelled(t("sites.agent"), agentPick), labelled(t("sites.site"), site), labelled(t("sites.lasts"), lasts));
@@ -343,7 +343,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       held.append(row(origin, t("sites.once"), button(t("sites.read"), () => read(decisionId))));
     }
     for (const e of entries ?? []) {
-      const end = button(t("sites.end"), () => finish(e.decisionId));
+      const end = button(t("sites.end"), () => finish(e.decisionId), "set-btn cc-stop");
       end.setAttribute("data-end", "");
       if (!e.verified) {
         held.append(row(t("sites.unverified"), t("sites.until", { time: when(e.expiresAt) }), end));
@@ -471,7 +471,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
   const showQuestion = () => redraw(questionRow, () => {
     const q = question;
     if (!q) return;
-    const acts = [button(t("sites.cancel"), () => takeBack(q))];
+    const acts = [button(t("sites.cancel"), () => takeBack(q), "set-btn cc-stop")];
     if (q.surface === "desktop") {
       const answer = button(t("sites.answer"), () => answerHere(q));
       answer.disabled = q.answering;
@@ -643,7 +643,7 @@ export function createSitePermissionsPane(deps: SitePermissionsPaneDeps) {
       shown = now;
       redraw(ownRow, () => {
         if (!got) return;
-        const end = button(t("sites.ownEnd"), endOwn);
+        const end = button(t("sites.ownEnd"), endOwn, "set-btn cc-stop");
         end.setAttribute("data-end", "");
         ownRow.append(row([got.origin, ...got.extra].join(", "), [t("sites.until", { time: when(got.endsAt) }), ...(got.signedIn ? [t("sites.signedIn")] : [])].join(" · "), button(t("sites.ownGo"), () => go(got.origin)), end));
       });

@@ -113,6 +113,11 @@ fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// The id of a coding job's question: eight small hex digits.
+fn valid_question_id(s: &str) -> bool {
+    s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Query strings are built by the TS client with `encodeURIComponent`, so only
 /// unreserved characters, `%XX` escapes and the `&`/`=` separators can appear.
 fn valid_query(query: &str, allowed_keys: &[&str]) -> bool {
@@ -171,6 +176,9 @@ pub fn validate_route(method: &str, path_and_query: &str) -> Result<(), String> 
         ("POST", ["v1", "companies", id, "workers"]) => valid_id(id) && query.is_none(),
         ("GET", ["v1", "companies", id, "approvals"]) => valid_id(id) && query_ok(&["status"]),
         ("POST", ["v1", "approvals", id]) => valid_id(id) && query.is_none(),
+        // Coding jobs from the phone (KOD-02): what they ask, and the answer of the person at this computer.
+        ("GET", ["v1", "code-questions"]) => query.is_none(),
+        ("POST", ["v1", "code-questions", id]) => valid_question_id(id) && query.is_none(),
         ("GET", ["v1", "tasks", id, "events"]) => valid_id(id) && query_ok(&["after"]),
         // Hard Stop (BRA-231 / BRA-260): the desktop kill button reaches the daemon's stop. Only the stop itself:
         // "resume" (which reopens the gate) is deliberately NOT here — a compromised webview must not reopen it.
@@ -965,6 +973,9 @@ mod tests {
             ("GET", "/v1/companies/co_1/approvals?status=pending"),
             ("POST", "/v1/approvals/ap_1"),
             ("GET", "/v1/tasks/tk_1/events?after=3"),
+            // Coding jobs from the phone (KOD-02).
+            ("GET", "/v1/code-questions"),
+            ("POST", "/v1/code-questions/0a1b2c3d"),
             // Hard Stop (BRA-231 / BRA-260): the desktop kill button reaches the daemon's stop.
             ("POST", "/v1/stop"),
             // Models for other tools (EK1-06).
@@ -1001,6 +1012,15 @@ mod tests {
             ("GET", "/v1/approvals/ap_1"),
             ("DELETE", "/v1/approvals/ap_1"),
             ("GET", "/v1/tasks/tk_1/events?x=1"),
+            ("GET", "/v1/code-questions?all=1"),
+            ("POST", "/v1/code-questions"),
+            ("GET", "/v1/code-questions/0a1b2c3d"),
+            ("DELETE", "/v1/code-questions/0a1b2c3d"),
+            ("POST", "/v1/code-questions/0a1b2c3d?yes=1"),
+            ("POST", "/v1/code-questions/0a1b2c3"),
+            ("POST", "/v1/code-questions/0a1b2c3d4"),
+            ("POST", "/v1/code-questions/0A1B2C3D"),
+            ("POST", "/v1/code-questions/0a1b2c3g"),
             ("GET", "/v1/companies/co_1/panel?x=1"),
             ("GET", "/v1/companies/../panel"),
             ("GET", "/v1/companies/co_1/panel/"),
