@@ -56,6 +56,7 @@
   "teamKnowledge.written": "Behalten. Der Eintrag wartet jetzt auf eine Prüfung.",
   "teamKnowledge.writeFailed": "Es ist nicht sicher, ob der Text behalten wurde. Sehen Sie im Web bei den wartenden Einträgen nach, bevor Sie es erneut versuchen.",
   "teamKnowledge.back": "Zurück",
+  "teamKnowledge.kindNew": "Art des neuen Eintrags",
   "library.title": "Teamvorlagen",
   "library.slug": "Vorlagenkürzel",
   "library.vendor": "Herausgeber",

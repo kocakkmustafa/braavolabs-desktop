@@ -2849,6 +2849,7 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .team-knowledge > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block-end: var(--space-2); }
 .team-knowledge :is(h3, p, select, article) { flex: 1 0 100%; min-width: 0; max-width: 100%; }
 .team-knowledge [role="status"]:empty { display: none; }
+.team-knowledge > [role="status"] { margin-block: var(--space-2); }
 .team-knowledge select { background: var(--surface); color: inherit; padding: var(--space-2); }
 .team-knowledge-write { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 1 0 100%; }
 .team-knowledge-write :is(h3, p, select, textarea) { flex: 1 0 100%; min-width: 0; max-width: 100%; margin: 0; }

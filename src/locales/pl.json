@@ -56,6 +56,7 @@
   "teamKnowledge.written": "Zachowano. Wpis czeka teraz na przegląd.",
   "teamKnowledge.writeFailed": "Nie ma pewności, że tekst został zachowany. Zanim spróbujesz ponownie, sprawdź oczekujące wpisy w sieci.",
   "teamKnowledge.back": "Wstecz",
+  "teamKnowledge.kindNew": "Rodzaj nowego wpisu",
   "library.title": "Biblioteka zespołu",
   "library.slug": "Kod szablonu",
   "library.vendor": "Wydawca",

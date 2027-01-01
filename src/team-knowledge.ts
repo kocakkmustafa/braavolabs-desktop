@@ -62,16 +62,38 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
   status.setAttribute("role", "status");
   const body = make("div");
   const results = make("div");
+  /** The form to write an entry, below the list: it stays while the same company is read again. */
+  const desk = make("div");
+  /** Said when the person left a text that was on its way; it stays until they keep another one. */
+  const unsure = make("p");
+  unsure.setAttribute("role", "status");
   const cancel = make("button", t("panel.cancel"), "set-btn");
   cancel.type = "button";
-  root.append(status, body, results, cancel);
+  root.append(status, body, unsure, results, desk, cancel);
   /** One per opening; whatever belongs to an older one draws nothing. */
   let life: AbortController | undefined;
   /** One per read; another company or another kind makes the earlier answer worthless. */
   let asked = 0;
 
-  /** A text is on its way to the server: whoever closes now is told that it may have been kept. */
-  let sending = false;
+  let writer: { companyId: string; box: HTMLElement } | undefined;
+  /** The form whose text is on its way to the server. */
+  let sending: HTMLElement | undefined;
+
+  /** Brought into view: the place where something is said may be far from the press. */
+  function say(where: HTMLElement, words: string) {
+    where.textContent = words;
+    if (words) where.scrollIntoView({ block: "nearest" });
+  }
+  /** Takes the form away. Whoever leaves a text on its way is told that it may have been kept. */
+  function drop() {
+    const left = writer && sending === writer.box;
+    writer = undefined;
+    desk.replaceChildren();
+    if (left) {
+      sending = undefined;
+      say(unsure, t("teamKnowledge.writeFailed"));
+    }
+  }
 
   function button(label: string, action: () => void, into: HTMLElement = body) {
     const b = make("button", label, "set-btn");
@@ -85,8 +107,6 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
     return b;
   }
   function reset(message = "") {
-    if (sending) message = t("teamKnowledge.writeFailed");
-    sending = false;
     const ending = life;
     life = undefined;
     ending?.abort();
@@ -95,6 +115,7 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
     results.replaceChildren();
     cancel.hidden = true;
     status.textContent = message;
+    drop();
     button(t("teamKnowledge.title"), () => void open());
   }
   cancel.addEventListener("click", (e) => {
@@ -139,7 +160,7 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
   }
 
   function picker(rows: z.infer<typeof companies>, get: Ask) {
-    const select = (label: string, options: [string, string][]) => {
+    const select = (label: string, options: [string, string][], changed?: () => void) => {
       const field = make("select");
       field.setAttribute("aria-label", label);
       for (const [value, name] of options) {
@@ -151,14 +172,15 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
       field.addEventListener("change", () => {
         asked++;
         results.replaceChildren();
-        status.textContent = sending ? t("teamKnowledge.writeFailed") : "";
-        sending = false;
+        status.textContent = "";
+        changed?.();
       });
       body.append(field);
       return field;
     };
     body.append(make("h3", t("teamKnowledge.title")), make("p", t("teamKnowledge.intro")));
-    const company = select(t("panel.company"), rows.map((c) => [c.id, c.name]));
+    // A text written for one company does not go to another.
+    const company = select(t("panel.company"), rows.map((c) => [c.id, c.name]), drop);
     const kind = select(t("teamKnowledge.kind"), [
       ["", t("teamKnowledge.all")],
       ...KINDS.map((k): [string, string] => [k, t(`teamKnowledge.${k}`)]),
@@ -169,8 +191,6 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
   async function show(get: Ask, companyId: string, kind: string) {
     const mine = life;
     const ticket = ++asked;
-    const interrupted = sending;
-    sending = false;
     const stale = () => mine !== life || ticket !== asked;
     results.replaceChildren();
     status.textContent = t("panel.running");
@@ -178,9 +198,14 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
     try {
       const open = opened(await get("/memory/options" + query), companyId);
       if (stale()) return;
+      if (!open.write) drop();
+      else if (writer?.companyId !== companyId) {
+        drop();
+        writer = { companyId, box: writing(get, companyId) };
+        desk.append(writer.box);
+      }
       if (!open.read) {
         status.textContent = open.write ? "" : t("teamKnowledge.closed");
-        if (open.write) results.append(writing(get, companyId));
         return;
       }
       const rows = entries.parse(await get("/memory" + query + (kind ? "&type=" + kind : "")));
@@ -197,11 +222,10 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
         results.append(item);
       }
       if (rows.length === SHOWN_AT_MOST) results.append(make("p", t("teamKnowledge.newest", { count: SHOWN_AT_MOST })));
-      if (open.write) results.append(writing(get, companyId));
-      if (interrupted) status.textContent = t("teamKnowledge.writeFailed");
     } catch (error) {
       if (stale()) return;
-      // Somebody who is not, or no longer, in the company is told no more than that.
+      // Somebody who is not, or no longer, in the company is told no more than that, and writes nothing there.
+      if (error instanceof ApiError && error.status === 404) drop();
       status.textContent = t(error instanceof ApiError && error.status === 404 ? "teamKnowledge.closed" : "teamKnowledge.failed");
     }
   }
@@ -209,14 +233,14 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
   /** Write, look at exactly that text, keep it. It belongs to the company it was opened for and goes with it. */
   function writing(get: Ask, companyId: string) {
     const box = make("div", "", "team-knowledge-write");
-    const ticket = asked;
-    const mine = life;
-    const stale = () => mine !== life || ticket !== asked;
+    const said = make("p");
+    said.setAttribute("role", "status");
+    const stale = () => writer?.box !== box;
 
-    function compose(text = "", type: Kind = "SEMANTIC", said?: string) {
+    function compose(text = "", type: Kind = "SEMANTIC", words = "") {
       box.replaceChildren(make("h3", t("teamKnowledge.write")), make("p", t("teamKnowledge.writeHelp")));
       const kind = make("select");
-      kind.setAttribute("aria-label", t("teamKnowledge.kind"));
+      kind.setAttribute("aria-label", t("teamKnowledge.kindNew"));
       for (const value of KINDS) {
         const option = make("option", t(`teamKnowledge.${value}`));
         option.value = value;
@@ -229,15 +253,18 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
       field.rows = 4;
       field.value = text;
       box.append(kind, field);
+      // Filled in below, once it stands in the form: what is said has to be seen.
+      said.textContent = "";
       const check = button(t("teamKnowledge.check"), () => {
         if (sendable(field.value)) confirm(field.value, kind.value as Kind);
       }, box);
       check.disabled = !sendable(field.value);
       field.addEventListener("input", () => {
         check.disabled = !sendable(field.value);
-        status.textContent = "";
+        said.textContent = "";
       });
-      if (said !== undefined) status.textContent = said;
+      box.append(said);
+      say(said, words);
     }
 
     function confirm(content: string, type: Kind) {
@@ -246,14 +273,15 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
       exact.tabIndex = 0;
       box.replaceChildren(make("p", t("teamKnowledge.confirmText", { type: t(`teamKnowledge.${type}`) })), exact);
       // The way back stands first, where the press before this one was made.
-      button(t("teamKnowledge.back"), () => compose(content, type, ""), box);
+      button(t("teamKnowledge.back"), () => compose(content, type), box);
       button(t("teamKnowledge.save"), () => void keep(content, type), box);
     }
 
     async function keep(content: string, type: Kind) {
-      box.replaceChildren();
-      status.textContent = t("teamKnowledge.saving");
-      sending = true;
+      box.replaceChildren(said);
+      unsure.textContent = "";
+      say(said, t("teamKnowledge.saving"));
+      sending = box;
       const scope = { version: "memory-capture.v1", companyId, origin: "manual", type };
       /** Nothing further is sent once the person has left what they said yes on. */
       const send = async (path: string, body: object) => {
@@ -268,11 +296,11 @@ export function mountTeamKnowledge(d: TeamKnowledgeDeps) {
         const stored = kept.parse(await send("/memory", { companyId, type, content, captureRevision: yes.revision }));
         if (stored.type !== type) throw new Error("Unexpected answer to a new entry");
         if (stale()) return;
-        sending = false;
+        sending = undefined;
         compose("", type, t("teamKnowledge.written"));
       } catch {
         if (stale()) return;
-        sending = false;
+        sending = undefined;
         compose(content, type, t("teamKnowledge.writeFailed"));
       }
     }

@@ -56,6 +56,7 @@
   "teamKnowledge.written": "保持しました。この項目は確認待ちです。",
   "teamKnowledge.writeFailed": "保持されたかどうか確認できません。もう一度試す前に、ウェブで確認待ちの項目を見てください。",
   "teamKnowledge.back": "戻る",
+  "teamKnowledge.kindNew": "新しい項目の種類",
   "library.title": "チームライブラリ",
   "library.slug": "テンプレートのスラッグ",
   "library.vendor": "発行者",

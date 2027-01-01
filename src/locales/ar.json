@@ -56,6 +56,7 @@
   "teamKnowledge.written": "تم الاحتفاظ به. الإدخال الآن في انتظار المراجعة.",
   "teamKnowledge.writeFailed": "ليس مؤكدًا أنه تم الاحتفاظ بالنص. راجع الإدخالات المنتظرة على الويب قبل المحاولة مرة أخرى.",
   "teamKnowledge.back": "رجوع",
+  "teamKnowledge.kindNew": "نوع الإدخال الجديد",
   "library.title": "مكتبة الفريق",
   "library.slug": "معرّف القالب",
   "library.vendor": "الناشر",

@@ -56,6 +56,7 @@
   "teamKnowledge.written": "Conservado. La entrada espera ahora una revisión.",
   "teamKnowledge.writeFailed": "No es seguro que se haya conservado. Revisa las entradas pendientes en la web antes de volver a intentarlo.",
   "teamKnowledge.back": "Atrás",
+  "teamKnowledge.kindNew": "Tipo de la nueva entrada",
   "library.title": "Biblioteca del equipo",
   "library.slug": "Código de plantilla",
   "library.vendor": "Editor",

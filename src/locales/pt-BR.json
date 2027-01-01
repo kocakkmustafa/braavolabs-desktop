@@ -56,6 +56,7 @@
   "teamKnowledge.written": "Mantido. A entrada agora aguarda uma revisão.",
   "teamKnowledge.writeFailed": "Não é certo que tenha sido mantido. Confira as entradas pendentes na web antes de tentar novamente.",
   "teamKnowledge.back": "Voltar",
+  "teamKnowledge.kindNew": "Tipo da nova entrada",
   "library.title": "Biblioteca da equipe",
   "library.slug": "Código do modelo",
   "library.vendor": "Editor",

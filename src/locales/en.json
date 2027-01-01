@@ -56,6 +56,7 @@
   "teamKnowledge.written": "Kept. The entry is now waiting for a review.",
   "teamKnowledge.writeFailed": "It is not certain that this was kept. Check the waiting entries on the web before you try again.",
   "teamKnowledge.back": "Back",
+  "teamKnowledge.kindNew": "Kind of the new entry",
   "library.title": "Team template library",
   "library.slug": "Template slug",
   "library.vendor": "Publisher",

@@ -56,6 +56,7 @@
   "teamKnowledge.written": "रख लिया गया। प्रविष्टि अब समीक्षा की प्रतीक्षा में है।",
   "teamKnowledge.writeFailed": "यह पक्का नहीं है कि पाठ रखा गया। दोबारा कोशिश करने से पहले वेब पर प्रतीक्षारत प्रविष्टियाँ देखें।",
   "teamKnowledge.back": "वापस",
+  "teamKnowledge.kindNew": "नई प्रविष्टि का प्रकार",
   "library.title": "टीम लाइब्रेरी",
   "library.slug": "टेम्पलेट कोड",
   "library.vendor": "प्रकाशक",

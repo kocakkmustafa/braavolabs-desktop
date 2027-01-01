@@ -56,6 +56,7 @@
   "teamKnowledge.written": "已保留。该条目正在等待审核。",
   "teamKnowledge.writeFailed": "不确定是否已保留。重试前请在网页上查看待审核的条目。",
   "teamKnowledge.back": "返回",
+  "teamKnowledge.kindNew": "新条目的类型",
   "library.title": "团队模板库",
   "library.slug": "模板短名",
   "library.vendor": "发布者",

@@ -56,6 +56,7 @@
   "teamKnowledge.written": "Conservé. L’entrée attend maintenant un examen.",
   "teamKnowledge.writeFailed": "Il n’est pas certain que le texte ait été conservé. Consultez les entrées en attente sur le web avant de réessayer.",
   "teamKnowledge.back": "Retour",
+  "teamKnowledge.kindNew": "Type de la nouvelle entrée",
   "library.title": "Bibliothèque de modèles",
   "library.slug": "Identifiant du modèle",
   "library.vendor": "Éditeur",
