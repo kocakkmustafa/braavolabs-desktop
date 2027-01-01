@@ -122,7 +122,7 @@ it("makes nothing and sends nothing without the flag", async () => {
 it("without a yes it only looks, and a scripted click is no yes", async () => {
   const { s, shown } = await asked();
   expect(shown()).toBe("question");
-  expect(screen.text()).toContain("Without your yes, nothing is kept.");
+  expect(screen.text()).toContain("Nothing is saved unless you allow it.");
   expect(screen.text()).not.toContain(OVER);
   expect(screen.all(".memory-ask li")).toHaveLength(2);
   const button = screen.button(ALLOW);
@@ -207,7 +207,7 @@ it("an answer that was lost on its way is told as it stands", async () => {
   // Taken back too late: it was used before.
   s.once("/memory/capture-consent", () => { s.set(FACT, "USED"); return { status: 409, body: {} }; });
   await press(BACK);
-  expect(screen.text()).toContain("Used. One entry was kept.");
+  expect(screen.text()).toContain("Used. One entry was saved.");
   expect(alerts()).toEqual([t("memoryAsk.failed")]);
   // Used at once: that yes went through.
   s.once("/memory/capture-consent", () => { s.set(FACT, "USED"); return { status: 500, body: {} }; });
@@ -264,11 +264,11 @@ it("looks again when an agent has worked and when the time of a yes is over", as
   s.set(FACT, "USED");
   s.run.steps = [{ toolCalls: [{ id: "t1", toolName: "store_memory", status: "COMPLETED", error: null }] }];
   await vi.advanceTimersByTimeAsync(15_000);
-  expect(screen.text()).toContain("Used. One entry was kept.");
+  expect(screen.text()).toContain("Used. One entry was saved.");
   await press(ALLOW);
   s.set(FACT, "EXPIRED");
   await vi.advanceTimersByTimeAsync(301_000);
-  expect(screen.text()).toContain("The time is over. Nothing was kept.");
+  expect(screen.text()).toContain("Time ran out. Nothing was saved.");
 });
 
 it("a run that asks nothing for a while says so, looks seldom and can ask again", async () => {
@@ -307,7 +307,7 @@ it("asks a failed run about its hand-over note only, and a finished one nothing"
   s.options.asks = [{ origin: "handoff", type: "EPISODIC" }];
   await vi.advanceTimersByTimeAsync(15_000);
   expect(screen.all(".memory-ask li")).toHaveLength(1);
-  screen.button("Allow once The hand-over note");
+  screen.button("Allow once The handoff note");
   expect((document.activeElement as unknown as Element).className).toBe("memory-ask"); // its button is gone, the keyboard is not
   s.run.status = "COMPLETED";
   await vi.advanceTimersByTimeAsync(60_000);

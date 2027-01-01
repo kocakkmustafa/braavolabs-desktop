@@ -36,8 +36,9 @@ describe("isSpawnVendor / VENDOR_SPECS", () => {
   });
 
   it("carries the per-vendor ToS-risk levels the blueprint mandates (rule f)", () => {
-    expect(VENDOR_SPECS.claude.risk).toContain("SAFE");
-    expect(VENDOR_SPECS.claude.risk.toLowerCase()).toContain("volatile");
+    // No promise about a provider's terms: the line only says who sets them.
+    expect(VENDOR_SPECS.claude.risk).toBe("This runs the CLI you are signed in to yourself. Its provider sets the terms and can change them.");
+    expect(VENDOR_SPECS.claude.risk).not.toMatch(/safe/i);
     // EK4-03: the CLI refuses a codex subscription sign-in (MAL-10), so the card may not call it safe.
     expect(VENDOR_SPECS.codex.risk).not.toContain("SAFE");
     expect(VENDOR_SPECS.codex.risk.toLowerCase()).toContain("no subscription sign-in");
@@ -63,6 +64,13 @@ describe("knownPaths — neutral discovery contract (rule d)", () => {
   it("codex adds .cargo/bin (rust install prefix); claude does not", () => {
     expect(knownPaths("codex", "/home/u")).toContain("/home/u/.cargo/bin/codex");
     expect(knownPaths("claude", "/home/u").some((p) => p.includes(".cargo"))).toBe(false);
+  });
+
+  it("names the system's folders on macOS and Linux, and the person's own everywhere", () => {
+    const own = ["/home/u/.local/bin/codex", "/home/u/.bun/bin/codex", "/home/u/.cargo/bin/codex"];
+    expect(knownPaths("codex", "/home/u")).toEqual(["/opt/homebrew/bin/codex", "/usr/local/bin/codex", ...own]);
+    expect(knownPaths("codex", "/home/u", true)).toEqual(own);
+    expect(knownPaths("gemini", "C:/Users/u", true)).toEqual(["C:/Users/u/.local/bin/gemini", "C:/Users/u/.bun/bin/gemini"]);
   });
 });
 

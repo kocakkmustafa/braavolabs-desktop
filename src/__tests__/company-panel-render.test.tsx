@@ -229,7 +229,7 @@ describe("task events: managed decision source and approval id", () => {
     expect(h).toMatch(/approval <bdi[^>]*>ap_9<\/bdi>/);
     expect(html("en", [{ tool: "e", title: "x", decision: "allow", by: "user", source: "local" }])).toContain("this computer");
     const org = html("tr", [{ tool: "e", title: "x", decision: "allow", by: "user", source: "org:person_0001" }]);
-    expect(org).toContain("kuruluşun imzaladı");
+    expect(org).toContain("kuruluşunuz imzaladı");
     expect(org).not.toContain("person_0001");
     expect(html("tr", [{ tool: "e", title: "x", decision: "reject", by: "timeout", source: "timeout" }])).toContain("Bildirilen kaynak");
   });

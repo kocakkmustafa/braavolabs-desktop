@@ -82,6 +82,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
+import { listOnReturn } from "./list-on-return";
 import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "./daemon-owners";
 import { conversationDisplay, type ChatTurn, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
@@ -167,6 +168,7 @@ import {
   type ChatSession,
   type SessionRole,
 } from "./sessions";
+import { mountTranscriptMove } from "./transcript-move";
 import {
   createDaemonClient,
   resolveDaemonTransport,
@@ -1739,6 +1741,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   fillComposerRow(bottomRow, ta, [enterHint, micBtn, waveBtn, cancelBtn, sendBtn], attachUi?.anchor ?? null);
 
   composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, knowledgeControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
+  mountTranscriptMove(recovery, {
+    t, store: sessionStore,
+    current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner),
+    daemonOnline: () => daemonOnline,
+    onAdded: () => { updateStorageNotice(); refreshSessionList(); },
+  });
   chat.append(chatPresence, scroll, composer);
 
   // Boş sohbet (D5): karşılama + 3 sade öneri. Mesaj gelince kendiliğinden kaybolur.
@@ -2888,6 +2896,18 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       }
     }
   })();
+  // Back from elsewhere, say the terminal: what was made there gets its owner now, before another account can sign in.
+  const stopListOnReturn = listOnReturn(sessionsSec, async () => {
+    const current = () => isCurrentSession(cfg, workspaceOwner);
+    if (!daemon || daemonProbe || !current() || (!daemonOnline && !(await daemon.status()).running)) return false;
+    const mine = await readDaemonConversations(page => daemon.listConversations(page), draftOwner, current);
+    // A daemon that the app has not connected to: only the owners are noted. Connecting can change the chat mode.
+    if (!mine || !daemonOnline) return false;
+    const next = mine.slice(0, 50), drawn = (list: Conversation[]) => JSON.stringify(list.map(c => [c.id, c.title, c.updatedAt]));
+    const changed = drawn(next) !== drawn(daemonConversations);
+    daemonConversations = next;
+    return changed;
+  }, refreshSessionList);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let searchVersion = 0;
   historySearch.addEventListener("input", () => {
@@ -3746,6 +3766,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
     clearTimeout(backTimer);
+    stopListOnReturn();
     clearLocation();
     for (const event of locationEvents) window.removeEventListener(event, invalidateLocation);
     document.removeEventListener("visibilitychange", invalidateLocation);

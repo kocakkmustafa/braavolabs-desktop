@@ -55,6 +55,11 @@ export interface SessionStore {
   clearMemory(): void;
   status(): SessionStatus;
   canMigrate(): boolean;
+  /** Whether chats from another computer can be saved here now. */
+  canAdd(): boolean;
+  /** Adds the chats whose id is not here, newest first, while there is room: nothing here is changed or removed.
+   * Null when nothing could be saved. */
+  addMissing(sessions: readonly ChatSession[]): { added: number; noRoom: number } | null;
   clearImported(snapshots: ReadonlyMap<string, string>): boolean;
   export(): string;
   /** Newest-first. */
@@ -110,6 +115,26 @@ function sanitize(raw: unknown): { sessions: ChatSession[]; changed: boolean } {
       createdAt: finite(row.createdAt) ? row.createdAt : 0, updatedAt: finite(row.updatedAt) ? row.updatedAt : 0, entries });
   }
   return { sessions: out, changed };
+}
+
+/** One chat of an export file, only if every part of it is what this app writes; anything else is not guessed at. */
+export function readSessionRow(row: unknown): ChatSession | undefined {
+  const result = sanitize([row]);
+  const session = result.changed ? undefined : result.sessions[0];
+  if (!session || session.title.length > 200 || session.entries.length > MAX_ENTRIES
+    // A shortened entry carries one mark more than the cap.
+    || session.entries.some(e => e.mode.length > 40 || e.text.length > MAX_ENTRY_CHARS + 1)) return undefined;
+  return session;
+}
+
+/** The raw copy an export carries is there for a damaged history and for a merely shortened one. Damaged is what
+ * the store itself would call damaged on reading it. */
+export function recoveryIsDamaged(raw: unknown): boolean {
+  if (typeof raw !== "string") return true;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return !Array.isArray(parsed) || sanitize(parsed).changed;
+  } catch { return true; }
 }
 
 /** A decoded JWT can propose a local partition label only. It never proves
@@ -203,6 +228,11 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
     try { return storage.getItem(storeKey) === persisted; }
     catch { return false; }
   };
+  const canAdd = () => {
+    if (retired || state.persistence !== "saved") return false;
+    try { return storage.getItem(storeKey) === persisted; }
+    catch { return false; }
+  };
   const save = (sessions: ChatSession[]) => {
     if (retired) return;
     cache = bound(sessions);
@@ -215,6 +245,20 @@ export function createSessionStore(storage: KVStorage, idGen?: () => string, opt
 
   return {
     canMigrate,
+    canAdd,
+    addMissing(sessions) {
+      if (!canAdd()) return null;
+      const held = new Set(cache.map(s => s.id));
+      const fresh = sessions.filter(s => !held.has(s.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+      const taken = fresh.slice(0, Math.max(0, MAX_SESSIONS - cache.length));
+      if (taken.length) {
+        const next = bound([...cache, ...taken.map(s => ({ ...s, entries: s.entries.map(e => ({ ...e })) }))]);
+        try { write(next); }
+        catch { return null; }
+        cache = next;
+      }
+      return { added: taken.length, noRoom: fresh.length - taken.length };
+    },
     clearImported(snapshots) {
       if (!canMigrate()) return false;
       const keep = cache.filter(s => !snapshots.has(s.id));

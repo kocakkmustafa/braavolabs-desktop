@@ -5,7 +5,7 @@
 | Shared bv.sessions.v1 | No authenticated owner. Leave intact for explicit recovery. |
 | Scoped bv.sessions.v2 array | Verified API, tenant and user namespace. Migrate saved, complete, inactive transcripts only. |
 | Malformed rows, duplicate IDs, unsupported envelope, truncated cache, volatile or failed storage | Block automatic migration. Preserve the source for recovery. |
-| Desktop export v1 | User export with optional recovery bytes. Never interpret as the storage array. |
+| Desktop export v1 | User export with optional recovery bytes. Never interpret as the storage array. The optional import (off by default) reads the chats only, never the recovery bytes, and adds only chats whose ID is not here. |
 | Daemon v1 conversations import | Stable desktop-localstorage source and session ID. Only nonblank user and assistant messages transfer. Error-only sessions remain local. |
 
 Migration report v1 is transient. It contains a blocked flag and counts only.
@@ -27,8 +27,11 @@ agent or by an older version) gets its owner when the app sees it first. With on
 account on this computer it is that account's. After another account came, the
 app reads the whole list once: what is there without an owner is nobody's, and
 what appears later is the account's that is signed in then. The list is read when
-the app connects to the daemon and after a turn; what was made elsewhere since
-then and is unread when another account signs in is nobody's. No clock is asked.
+the app connects to the daemon, after a turn and when the window comes back; what
+was made elsewhere and is unread when another account signs in is nobody's. A
+return to the window changes no chat mode and connects nothing: with a daemon
+that the app has not connected to, only the owners are noted. The new list is
+drawn once no pointer and no keyboard focus is on it. No clock is asked.
 A conversation that is nobody's is listed for no account; so is one made under
 an account without a name, or where the record is damaged. Nothing is deleted: it
 stays in the daemon and can be read in the terminal.
