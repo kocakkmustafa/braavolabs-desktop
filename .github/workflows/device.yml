@@ -58,11 +58,14 @@ jobs:
             echo "- $key: present" >> "$GITHUB_STEP_SUMMARY"
           done
           codesign -d --verbose=2 "$app" 2>&1 | grep -E "flags=" >> "$GITHUB_STEP_SUMMARY" || true
-          if codesign -d --entitlements - "$app" 2>/dev/null | grep -q com.apple.security.device.audio-input; then
+          # The hardened runtime gives no microphone without it, whatever the person answers.
+          if codesign -d --entitlements - --xml "$app" 2>/dev/null | tr -d '[:space:]' | grep -qF '<key>com.apple.security.device.audio-input</key><true/>'; then
             echo "- microphone entitlement: present" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "- microphone entitlement: MISSING" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=Microphone::The built app has no audio input entitlement."
+            echo "::error title=Microphone::The built app has no audio input entitlement."
+            codesign -d --entitlements - "$app" || true
+            exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
