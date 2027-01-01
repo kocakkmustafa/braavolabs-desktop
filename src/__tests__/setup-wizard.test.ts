@@ -136,7 +136,7 @@ it("runs the sample task with a warning that can be passed, then shows what came
     if (path.endsWith("/agents")) return [{ name: "Ada", role: "lead", systemPrompt: "", createdAt: "2026-01-01T00:00:00.000Z" }];
     if (path === "/jobs/start") { key = (body as { idempotencyKey: string }).idempotencyKey; return { runId: id("b"), pipelineId: id("d") }; }
     return { id: id("b"), pipelineId: id("d"), workspaceId: id("a"), idempotencyKey: key, input: { source: "jobs/start", planHash },
-      status: "COMPLETED", costUsd: "0.02", steps: [{ status: "COMPLETED" }] };
+      status: "COMPLETED", costUsd: "0.02", steps: [{ stepIndex: 0, status: "COMPLETED" }] };
   };
   for (const flag of ["bv.flags.setup", "bv.flags.runCostSource"]) screen.localStorage.setItem(flag, "1");
   const { closed } = await open({ jobRequest });
@@ -147,6 +147,7 @@ it("runs the sample task with a warning that can be passed, then shows what came
   await press(t("setup.jobStart"));
   expect(screen.text()).not.toContain(t("setup.jobNoInstruction", { name: "Ada" }));
   expect(screen.text()).toContain(t("setup.run.state", { state: t("panel.taskStatus.DONE") }));
+  expect(screen.text()).toContain(t("setup.run.steps", { done: 1, total: 3 }));
   expect(screen.text()).toContain(t("setup.run.cost", { amount: "$0.02" }));
   await press(t("setup.back"));
   await finish(closed);

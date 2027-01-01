@@ -260,14 +260,26 @@ async function summaryOf(over: object) {
   expect(job.view().failed).toBe(false);
   return job.view().lines.join("\n");
 }
-const steps = [{ status: "COMPLETED" }, { status: "COMPLETED" }, { status: "FAILED" }];
+const row = (stepIndex: number, status: string) => ({ stepIndex, status });
+const steps = [row(0, "COMPLETED"), row(1, "COMPLETED"), row(2, "FAILED")];
+const done = (count: number) => t("setup.run.steps", { done: count, total: 3 });
 const cost = (amount: string) => t("setup.run.cost", { amount });
 
 it("sums up an ended run: state, finished steps and recorded cost", async () => {
   const text = await summaryOf({ status: "FAILED", costUsd: "0.0125", steps });
   expect(text).toContain(t("setup.run.state", { state: t("panel.taskStatus.FAILED") }));
-  expect(text).toContain(t("setup.run.steps", { done: 2, total: 3 }));
+  expect(text).toContain(done(2));
   expect(text).toContain(cost("$0.0125"));
+});
+
+// The server writes a step's row only when the step starts, and another one when the step runs again.
+it.each([
+  ["a run that failed at its first step", [row(0, "FAILED")], 0],
+  ["a run that goes on after its first step", [row(0, "COMPLETED")], 1],
+  ["a run whose first step has not started", [], 0],
+  ["a step that was run again", [row(0, "COMPLETED"), row(0, "COMPLETED"), row(1, "FAILED"), row(1, "COMPLETED")], 2],
+])("counts the finished steps of the previewed plan for %s", async (_, rows, count) => {
+  expect(await summaryOf({ status: "RUNNING", steps: rows })).toContain(done(count));
 });
 
 it.each([
@@ -282,10 +294,11 @@ it.each([
 });
 
 it("keeps the run verified when a part of it cannot be read", async () => {
-  const text = await summaryOf({ status: "toString", steps: [], costUsd: {} });
+  const text = await summaryOf({ status: "toString", steps: [{ status: "COMPLETED" }], costUsd: {} });
   expect(text).toContain(runId);
   expect(text).toContain(t("setup.run.state", { state: t("common.unknown") }));
-  expect(text).not.toContain(t("setup.run.steps", { done: 0, total: 0 }));
+  expect(text).not.toContain(done(0));
+  expect(text).not.toContain(done(1));
 });
 
 it("drops the summary with the sources when the setup leaves the run", async () => {

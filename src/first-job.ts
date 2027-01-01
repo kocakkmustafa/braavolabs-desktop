@@ -39,15 +39,17 @@ const summaryRow = z.object({
   status: z.string().optional().catch(undefined),
   // A recorded amount only: zero is also what a run without a price shows.
   costUsd: z.union([z.number(), z.string().regex(/^\d+(\.\d+)?$/).transform(Number)]).pipe(z.number().finite().positive()).optional().catch(undefined),
-  steps: z.array(z.object({ status: z.string() })).min(1).optional().catch(undefined),
+  steps: z.array(z.object({ stepIndex: z.number().int(), status: z.string() })).optional().catch(undefined),
 });
 
-function summary(raw: unknown, t: Translator): string[] {
+/** `total` is the previewed plan's: the server writes a step's row only when the step starts. */
+function summary(raw: unknown, total: number, t: Translator): string[] {
   const { status, costUsd, steps } = summaryRow.parse(raw);
   const state = status && Object.hasOwn(runStates, status) ? runStates[status] : undefined;
   return [
     t("setup.run.state", { state: t(state ?? "common.unknown") }),
-    ...(steps ? [t("setup.run.steps", { done: steps.filter(s => s.status === "COMPLETED").length, total: steps.length })] : []),
+    // A step that was run again has more than one row.
+    ...(steps ? [t("setup.run.steps", { done: new Set(steps.filter(s => s.status === "COMPLETED").map(s => s.stepIndex)).size, total })] : []),
     // While the run goes on, the recorded amount is not yet its cost.
     t("setup.run.cost", { amount: status && ended.has(status) && costUsd !== undefined ? formatUsd(costUsd) : t("common.unknown") }),
   ];
@@ -64,7 +66,7 @@ const consentRefused = (e: unknown) => e instanceof ApiError && (e.status === 40
 // Lifetime is exactly one setup mount. An ambiguous POST is never repeated.
 // `askCost` is set only with the run-cost-consent flag on; without it the requests are as before.
 export function firstJob(request: JobRequest, current: () => boolean, t: Translator, askCost?: JobCostAsker) {
-  let preview: { workspaceId: string; planHash: string; name: string; budget: number; unsaid?: string } | undefined;
+  let preview: { workspaceId: string; planHash: string; name: string; budget: number; steps: number; unsaid?: string } | undefined;
   let receipt: { runId: string; pipelineId: string; key: string } | undefined;
   let pending: AbortController | undefined;
   let attempted = false;
@@ -104,7 +106,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
         // Advice only: a list that cannot be read stops nothing.
         const unsaid = withoutInstruction(await request(`/companies/${workspace.id}/agents`, signal).catch(() => undefined));
         if (live()) preview = { workspaceId: workspace.id, name: workspace.name,
-          budget: result.card.budget.maxUsd, planHash: result.planHash, unsaid };
+          budget: result.card.budget.maxUsd, planHash: result.planHash, steps: result.card.steps.length, unsaid };
         return;
       }
       if (!receipt) {
@@ -157,7 +159,7 @@ export function firstJob(request: JobRequest, current: () => boolean, t: Transla
       if (live()) {
         verified = true;
         labels = observedSources(row.costAttribution, t);
-        outcome = summary(raw, t);
+        outcome = summary(raw, preview.steps, t);
       }
     } catch {
       if (live()) failed = !notice;
