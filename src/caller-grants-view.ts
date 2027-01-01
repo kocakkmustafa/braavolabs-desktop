@@ -59,6 +59,8 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     let busy = false;
     let apps: Installation[] = [];
     let asked: Grant | undefined;
+    /** How often this computer got connected while the page stood open. */
+    let connects = 0;
     /** Only the newest read may draw the list. */
     let reads = 0;
 
@@ -95,7 +97,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     const connect = button(t("callerGrants.connect"), () => void code?.connect(), "set-btn primary");
     const forget = button(t("computer.work.forget"), () => void forgetHere());
     const mineRow = el("div", "scope-stop-row"); mineRow.append(here, connect, forget);
-    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) void changed(); }, failed: () => { if (live()) void afterFailure(); } });
+    code = createEnrollCode({ t, invoke: d.invoke, now, connected: () => { if (live()) { connects++; void changed(); } }, failed: () => { if (live()) void afterFailure(); } });
     function drawHere() {
       here.textContent = t(`callerGrants.${me === "unknown" ? "hereUnknown" : me.id ? "hereConnected" : "hereNot"}`);
       connect.hidden = me !== "unknown" && !!me.id;
@@ -110,11 +112,14 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
       drawHere();
       return true;
     }
-    async function changed() { if (await look()) await refresh(); }
+    /** What was said before this computer changed is not true any more; forgetting writes its own words afterwards. */
+    async function changed() { if (await look()) { status.textContent = ""; await refresh(); } }
     /** A try without a clear answer can have connected this computer all the same: then that is what is said. */
     async function afterFailure() {
       if (!await look() || me === "unknown" || !me.id) return;
+      connects++;
       code?.reset();
+      status.textContent = "";
       await refresh();
       const at = document.activeElement; // the button that was pressed is gone
       if (live() && (!at || at === document.body || at === connect)) again.focus();
@@ -206,7 +211,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
     }
 
     /** One change at a time; its answer stays readable above the new list. */
-    async function change(run: () => Promise<string>, next: HTMLElement, after: () => Promise<void> = refresh) {
+    async function change(run: () => Promise<string | (() => string)>, next: HTMLElement, after: () => Promise<void> = refresh) {
       const controls = [connect, forget, again, yes, no, add, pickApp, pickKind, pickModel, model, voice];
       busy = true;
       for (const n of controls) n.disabled = true;
@@ -216,22 +221,37 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
       for (const n of controls) n.disabled = false;
       await after();
       if (!live()) return;
-      status.textContent = said;
+      status.textContent = typeof said === "function" ? said() : said;
       const at = document.activeElement; // disabling dropped the focus; the user may have moved on meanwhile
-      if (!at || at === document.body || root.contains(at)) next.focus();
+      if (!at || at === document.body || root.contains(at)) {
+        next.focus();
+        status.scrollIntoView?.({ block: "nearest" }); // a long answer is read to its end
+      }
     }
-    const answer = async (result: Promise<GrantResult>) => t(`callerGrants.${await result}`);
+    /** What a sent change came to. A refusal for want of proof is explained by what this computer has when
+     * the words are written; had it connected since the change was sent, they would be about the time before. */
+    async function outcome(send: () => Promise<GrantResult>): Promise<string | (() => string)> {
+      const before = connects;
+      const result = await send();
+      if (result !== "proof") return t(`callerGrants.${result}`);
+      await look(); // a page that is gone writes nothing (change)
+      return () => connects !== before ? t("callerGrants.refused")
+        : me !== "unknown" && me.id ? t("callerGrants.notProved", { forget: t("computer.work.forget") })
+        : t("callerGrants.noKey", { button: t("callerGrants.connect") });
+    }
     async function revoke() {
       const g = asked;
-      if (g) await change(() => answer(api.revoke(g.id)), again);
+      if (g) await change(() => outcome(() => api.revoke(g.id)), again);
     }
     async function grant() {
       const g = newGrant(pickApp.value, kind(), kind() === "FAL" ? pickModel.value : model.value.trim(), voice.value.trim());
       if (!g) { status.textContent = t("callerGrants.incomplete"); return; }
       await change(async () => {
-        const said = await api.add(g);
-        if (said === "added") model.value = voice.value = "";
-        return t(`callerGrants.${said}`);
+        return outcome(async () => {
+          const said = await api.add(g);
+          if (said === "added") model.value = voice.value = "";
+          return said;
+        });
       }, add);
     }
     async function forgetHere() {

@@ -1634,6 +1634,8 @@
   "callerGrants.limit": "Bu uygulama en fazla model sayısına ulaştı. Önce birinin iznini kaldırın.",
   "callerGrants.gone": "Kayıt ya da uygulama artık yok.",
   "callerGrants.refused": "Sunucu bunu reddetti. Hiçbir şey değişmedi.",
+  "callerGrants.noKey": "Hiçbir şey değişmedi: sunucu bunu yalnız bağlı bir bilgisayardan kabul eder. “{button}” seçeneğini kullanın, sonra yeniden deneyin.",
+  "callerGrants.notProved": "Hiçbir şey değişmedi: sunucu bu bilgisayarın kanıtını kabul etmedi. Tarih ve saatini kontrol edip yeniden deneyin. Olmazsa “{forget}” seçeneğini kullanın ve yeniden bağlayın.",
   "callerGrants.unclear": "Net bir yanıt yok: değişiklik yapılmış da olabilir, yapılmamış da. Listeye bakın ya da yeniden yükleyin.",
   "computer.work.code": "Önce bu Mac’in bir kodla bağlanması gerekiyor. Bu Mac’te hiçbir şey yapılmadı. Kodu aşağıya yazın, sonra görevleri denetleyip adımı yeniden başlatın.",
   "paid.before": "Bu istek daha önce bir kez gönderildi ve ücreti alınmış olabilir, ama sonucu artık elde değil. Önce sonucun oluşup oluşmadığına bakın: yeniden başlatmak yeniden ücret doğurabilir.",

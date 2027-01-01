@@ -1659,6 +1659,8 @@
   "callerGrants.limit": "此应用的模型数量已达上限。请先撤销一个。",
   "callerGrants.gone": "该条目或应用已不存在。",
   "callerGrants.refused": "服务器拒绝了此操作。未作任何更改。",
+  "callerGrants.noKey": "未作任何更改：服务器只接受来自已连接电脑的这项操作。请选择“{button}”，然后重试。",
+  "callerGrants.notProved": "未作任何更改：服务器未接受这台电脑的证明。请检查它的日期和时间后重试。如果仍然不行，请选择“{forget}”并重新连接。",
   "callerGrants.unclear": "没有明确的答复：更改可能已生效，也可能没有。请查看列表或重新加载。",
   "computer.work.code": "需要先用验证码连接此 Mac。此 Mac 上未执行任何操作。请在下方输入验证码，然后检查任务并重新启动该步骤。",
   "paid.before": "此请求已发送过一次，可能已经产生费用，但其结果已无法获取。请先查看结果是否存在：重新开始可能会再次产生费用。",

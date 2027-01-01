@@ -1634,6 +1634,8 @@
   "callerGrants.limit": "Diese App hat die Höchstzahl an Modellen erreicht. Entziehe zuerst eines.",
   "callerGrants.gone": "Der Eintrag oder die App existiert nicht mehr.",
   "callerGrants.refused": "Der Server hat das abgelehnt. Es wurde nichts geändert.",
+  "callerGrants.noKey": "Es wurde nichts geändert: Der Server nimmt das nur von einem verbundenen Computer an. Wähle „{button}“ und versuche es erneut.",
+  "callerGrants.notProved": "Es wurde nichts geändert: Der Server hat den Nachweis dieses Computers nicht angenommen. Prüfe Datum und Uhrzeit und versuche es erneut. Hilft das nicht, wähle „{forget}“ und verbinde ihn neu.",
   "callerGrants.unclear": "Keine klare Antwort: Die Änderung ist vielleicht erfolgt, vielleicht nicht. Sieh in der Liste nach oder lade sie neu.",
   "computer.work.code": "Dieser Mac muss zuerst mit einem Code verbunden werden. Auf diesem Mac wurde nichts getan. Gib den Code unten ein, suche dann nach Aufgaben und starte den Schritt erneut.",
   "paid.before": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfe zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",

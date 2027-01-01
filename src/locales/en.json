@@ -1634,6 +1634,8 @@
   "callerGrants.limit": "This app has reached the largest number of models. Revoke one first.",
   "callerGrants.gone": "The entry or the app no longer exists.",
   "callerGrants.refused": "The server refused this. Nothing was changed.",
+  "callerGrants.noKey": "Nothing was changed: the server accepts this only from a connected computer. Choose “{button}”, then try again.",
+  "callerGrants.notProved": "Nothing was changed: the server did not accept the proof from this computer. Check its date and time and try again. If that does not help, choose “{forget}” and connect again.",
   "callerGrants.unclear": "No clear answer: the change may or may not have happened. Look at the list or load it again.",
   "computer.work.code": "This Mac must be connected with a code first. Nothing was done on this Mac. Enter the code below, then check for tasks and start the step again.",
   "paid.before": "This request was already sent once and may have been paid, but its result is no longer available. Look whether it is there first: starting again may cost again.",

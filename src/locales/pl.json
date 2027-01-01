@@ -1659,6 +1659,8 @@
   "callerGrants.limit": "Ta aplikacja osiągnęła największą liczbę modeli. Najpierw cofnij zgodę na jeden z nich.",
   "callerGrants.gone": "Wpis albo aplikacja już nie istnieje.",
   "callerGrants.refused": "Serwer odmówił. Nic nie zostało zmienione.",
+  "callerGrants.noKey": "Nic nie zostało zmienione: serwer przyjmuje to tylko z połączonego komputera. Wybierz „{button}” i spróbuj ponownie.",
+  "callerGrants.notProved": "Nic nie zostało zmienione: serwer nie przyjął potwierdzenia z tego komputera. Sprawdź jego datę i godzinę i spróbuj ponownie. Jeśli to nie pomoże, wybierz „{forget}” i połącz go jeszcze raz.",
   "callerGrants.unclear": "Brak jasnej odpowiedzi: zmiana mogła zostać wprowadzona albo nie. Sprawdź listę lub wczytaj ją ponownie.",
   "computer.work.code": "Najpierw trzeba połączyć tego Maca kodem. Na tym Macu nic nie zrobiono. Wpisz kod poniżej, potem sprawdź zadania i uruchom krok ponownie.",
   "paid.before": "To żądanie zostało już raz wysłane i mogło zostać opłacone, ale jego wynik nie jest już dostępny. Najpierw sprawdź, czy wynik istnieje: ponowne uruchomienie może znów kosztować.",

@@ -1659,6 +1659,8 @@
   "callerGrants.limit": "Aplikasi ini sudah mencapai jumlah model terbanyak. Cabut satu dahulu.",
   "callerGrants.gone": "Entri atau aplikasi itu sudah tidak ada.",
   "callerGrants.refused": "Server menolak. Tidak ada yang diubah.",
+  "callerGrants.noKey": "Tidak ada yang diubah: server hanya menerima ini dari komputer yang terhubung. Pilih “{button}”, lalu coba lagi.",
+  "callerGrants.notProved": "Tidak ada yang diubah: server tidak menerima bukti dari komputer ini. Periksa tanggal dan jamnya lalu coba lagi. Jika belum berhasil, pilih “{forget}” dan hubungkan lagi.",
   "callerGrants.unclear": "Tidak ada jawaban yang jelas: perubahan mungkin terjadi, mungkin tidak. Lihat daftarnya atau muat ulang.",
   "computer.work.code": "Mac ini harus dihubungkan dengan kode terlebih dahulu. Tidak ada yang dilakukan di Mac ini. Masukkan kode di bawah, lalu periksa tugas dan mulai langkah itu lagi.",
   "paid.before": "Permintaan ini sudah pernah dikirim sekali dan mungkin sudah dibayar, tetapi hasilnya tidak tersedia lagi. Periksa dulu apakah hasilnya ada: memulai lagi dapat menimbulkan biaya lagi.",

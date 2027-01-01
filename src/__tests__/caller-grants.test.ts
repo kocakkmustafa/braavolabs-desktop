@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { newGrant } from "../caller-grants";
 import { mountCallerGrants } from "../caller-grants-view";
 import { CONNECT_PROBLEMS } from "../enroll-code";
@@ -19,7 +19,7 @@ function server() {
   ];
   const grants: any[] = [{ id: "g1", applicationId: "app-mac", provider: "FAL", model: "fal/one", voice: null, grantedAt: T0 }];
   type Answer = { status: number; body: any } | "throw";
-  const answer: { list?: Answer; change?: Answer; catalog?: Answer; hold?: Promise<void> } = {};
+  const answer: { list?: Answer; change?: Answer; catalog?: Answer; hold?: Promise<void>; changeHold?: Promise<void> } = {};
   const reply = (status: number, body: unknown) => ({ status, ok: status < 400, statusText: "", json: async () => body, headers: { get: () => null } });
   const say = (a: Answer) => { if (a === "throw") throw new Error("offline"); return reply(a.status, a.body); };
   const fetchImpl = vi.fn(async (url: string, init: any): Promise<any> => {
@@ -31,6 +31,7 @@ function server() {
       await answer.hold;
       return say(answer.list ?? { status: 200, body: path.endsWith("/installations") ? { installations: [...apps] } : { grants: [...grants] } });
     }
+    await answer.changeHold;
     if (answer.change) return say(answer.change);
     if (init.method === "DELETE") { grants.splice(grants.findIndex(g => path.endsWith(`/${g.id}`)), 1); return reply(204, null); }
     const made = { id: `g${log.length}`, voice: null, ...body, grantedAt: T0 };
@@ -332,3 +333,111 @@ it("a try without a clear answer that connected all the same is told as connecte
   expect(x.button("Connect this computer")).toBeUndefined();
   expect((document as any).activeElement).toBe(x.button("Load again"));
 });
+
+const noProof = { status: 403, body: { code: "CALLER_IDENTITY_REQUIRED", error: "Caller identity required" } };
+const asks = {
+  add: async (x: Awaited<ReturnType<typeof view>>) => { await x.click("Add model"); },
+  revoke: async (x: Awaited<ReturnType<typeof view>>) => {
+    await x.click("Revoke");
+    (x.root.find("button").find(b => b.className === "kill-btn")!).fire("click"); await settle();
+  },
+};
+
+it.each(["add", "revoke"] as const)("%s without a connected computer says to connect it", async (ask) => {
+  const x = await view({ native: { computer_executor_caller: () => ({ applicationId: null }) } });
+  x.answer.change = noProof;
+  await asks[ask](x);
+  expect(x.root.textContent).toContain("Nothing was changed: the server accepts this only from a connected computer. Choose “Connect this computer”, then try again.");
+  expect(x.root.textContent).not.toContain("The server refused this.");
+  expect(x.changes()).toHaveLength(1);
+});
+
+it("brings the whole answer into view, and leaves the page alone when the person has moved on", async () => {
+  const seen: string[] = [];
+  vi.stubGlobal("document", { createElement: (tag: string) => Object.assign(new El(tag), { scrollIntoView(this: El, o: unknown) { seen.push(`${this.attrs.role} ${JSON.stringify(o)}`); } }) });
+  const x = await view(); x.answer.change = noProof;
+  await x.click("Add model");
+  expect(seen).toEqual(['status {"block":"nearest"}']);
+  x.button("Add model").fire("click");
+  (document as any).activeElement = new El("input");
+  await settle();
+  expect(seen).toHaveLength(1);
+});
+
+it.each(["add", "revoke"] as const)("%s from a connected computer that the server does not accept says what to try", async (ask) => {
+  const x = await view(); x.answer.change = noProof;
+  await asks[ask](x);
+  expect(x.root.textContent).toContain("Nothing was changed: the server did not accept the proof from this computer. Check its date and time and try again. If that does not help, choose “Forget this Mac” and connect again.");
+  expect(x.root.textContent).not.toContain("The server refused this.");
+  expect(x.changes()).toHaveLength(1);
+});
+
+it.each([["gone", { applicationId: null }, "Choose “Connect this computer”"], ["unknown", "throw", "Choose “Connect this computer”"]] as const)(
+  "asks native again after such a refusal: the key is %s", async (_, later, words) => {
+    let now: any = { applicationId: "app-mac" };
+    const x = await view({ native: { computer_executor_caller: () => { if (now === "throw") throw new Error("store"); return now; } } });
+    now = later; x.answer.change = noProof;
+    await x.click("Add model");
+    expect(x.root.textContent).toContain(words);
+    expect(x.button("Connect this computer")).toBeDefined();
+  });
+
+it.each([[{ status: 403, body: {} }], [{ status: 403, body: { code: "OTHER" } }], [{ status: 409, body: { code: "CALLER_GRANTS_OFF" } }], [{ status: 400, body: { code: "CALLER_IDENTITY_REQUIRED" } }]])(
+  "every other refusal stays as it was: %j", async (change) => {
+    const x = await view(); x.answer.change = change;
+    await x.click("Add model");
+    expect(x.root.textContent).toContain("The server refused this. Nothing was changed.");
+  });
+
+it("has these words in every language", () => {
+  const dir = new URL("../locales/", import.meta.url);
+  const files = readdirSync(dir).filter(f => f.endsWith(".json"));
+  expect(files).toHaveLength(14);
+  for (const f of files) {
+    const words = JSON.parse(readFileSync(new URL(f, dir), "utf8"));
+    expect(words["callerGrants.noKey"], f).toContain("{button}");
+    expect(words["callerGrants.notProved"], f).toContain("{forget}");
+    if (f !== "en.json") for (const k of ["noKey", "notProved"]) expect(words[`callerGrants.${k}`], f).not.toBe(JSON.parse(readFileSync(new URL("en.json", dir), "utf8"))[`callerGrants.${k}`]);
+  }
+});
+
+it.each([["connects", false], ["connects without a clear answer", true]] as const)(
+  "the words asking to connect go once this computer %s", async (_, unclear) => {
+    let id: string | null = null;
+    const x = await view({ native: {
+      computer_executor_caller: () => ({ applicationId: id }),
+      computer_executor_connect: () => { id = "app-mac"; if (unclear) throw "the enrollment result is unknown"; return undefined; },
+    } });
+    x.answer.change = noProof;
+    await x.click("Add model");
+    expect(x.root.textContent).toContain("Choose “Connect this computer”");
+    await x.click("Connect this computer");
+    expect(x.root.textContent).toContain("This computer is connected.");
+    expect(x.root.textContent).not.toContain("Nothing was changed");
+  });
+
+// The connection was started before the change and ends while the change is still being dealt with.
+it.each((["add", "revoke"] as const).flatMap(ask => (["changeHold", "hold"] as const).flatMap(held =>
+  [false, true].map(unclear => ({ ask, held, unclear })))))(
+  "never asks to connect a computer that connected meanwhile: %o", async ({ ask, held, unclear }) => {
+    let id: string | null = null;
+    let connected!: () => void;
+    const connecting = new Promise<void>(r => { connected = r; });
+    const x = await view({ native: {
+      computer_executor_caller: () => ({ applicationId: id }),
+      computer_executor_connect: async () => { await connecting; id = "app-mac"; if (unclear) throw "the enrollment result is unknown"; },
+    } });
+    await x.click("Connect this computer");
+    let go!: () => void;
+    x.answer.change = noProof; x.answer[held] = new Promise<void>(r => { go = r; });
+    await asks[ask](x);
+    connected(); await settle();
+    go(); await settle();
+    expect(x.root.textContent).toContain("This computer is connected.");
+    expect(x.root.textContent).not.toContain("connected computer");
+    expect(x.root.textContent).not.toContain("the proof from this computer");
+    expect(x.root.textContent).toContain("The server refused this. Nothing was changed.");
+    x.answer.change = noProof; x.answer.changeHold = x.answer.hold = undefined;
+    await x.click("Add model"); // a change sent after the connection is explained as usual
+    expect(x.root.textContent).toContain("the proof from this computer");
+  });

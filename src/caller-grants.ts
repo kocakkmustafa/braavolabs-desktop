@@ -9,7 +9,7 @@ export interface Installation { applicationId: string; app: "desktop" | "cli" | 
 export interface Grant { id: string; applicationId: string; provider: string; model: string; voice: string | null; grantedAt: string }
 export interface NewGrant { applicationId: string; provider: Provider; model: string; voice?: string }
 export interface Overview { installations: Installation[]; grants: Grant[]; imageModels: string[] }
-export type GrantResult = "added" | "revoked" | "exists" | "limit" | "gone" | "refused" | "unclear";
+export type GrantResult = "added" | "revoked" | "exists" | "limit" | "gone" | "proof" | "refused" | "unclear";
 
 const text = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const date = (v: unknown): v is string => text(v) && !Number.isNaN(Date.parse(v));
@@ -70,6 +70,7 @@ export function createCallerGrants(o: { cfg: Config; fetchImpl?: RequestOpts["fe
     if (status === 404) return "gone";
     if (said?.code === "CALLER_GRANT_EXISTS") return "exists";
     if (said?.code === "CALLER_GRANT_LIMIT") return "limit";
+    if (status === 403 && said?.code === "CALLER_IDENTITY_REQUIRED") return "proof";
     return status >= 400 && status < 500 && status !== 408 ? "refused" : "unclear";
   }
   return {
