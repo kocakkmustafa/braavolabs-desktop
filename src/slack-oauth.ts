@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getLocale, makeT } from "./i18n";
 
 type Request = (path: string, body?: object) => Promise<unknown>;
 const key = z.string().regex(/^[a-f0-9]{64}$/);
@@ -18,19 +19,20 @@ export async function connectSlack(request: Request, current: () => boolean,
     .parse(await request("/slack/finish", { handle, proof })).status;
 }
 
-export async function renderSlack(root: HTMLElement, request: Request, current: () => boolean, tr: boolean) {
+export async function renderSlack(root: HTMLElement, request: Request, current: () => boolean) {
+  const t = makeT(getLocale());
   const status = document.createElement("p");
   status.setAttribute("role", "status");
   const action = document.createElement("button");
   action.type = "button";
-  const failure = tr ? "Slack durumu doğrulanamadı. Hesapları yeniden açın." : "Slack status unknown. Reopen accounts.";
+  const failure = t("slack.unknown");
   async function refresh(note = "") {
     const row = z.object({ installation: installation.nullable() }).parse(await request("/slack")).installation;
     if (!current()) return;
     status.textContent = row ? [row.teamName, row.teamId, row.scopes.join(", ")].join(" · ") : note;
-    action.textContent = !row ? (tr ? "Slack’e bağlan" : "Connect to Slack")
-      : row.revoking ? (tr ? "Bağlantıyı kesmeyi yeniden dene" : "Retry Slack disconnect")
-      : (tr ? "Slack bağlantısını kes" : "Disconnect Slack");
+    action.textContent = !row ? (t("slack.connect"))
+      : row.revoking ? (t("slack.retry"))
+      : (t("slack.disconnect"));
     action.disabled = false;
     action.onclick = async () => {
       if (!current() || action.disabled) return;
@@ -40,10 +42,10 @@ export async function renderSlack(root: HTMLElement, request: Request, current: 
           await request("/slack/disconnect", { id: row.id });
           if (current()) await refresh();
         } else {
-          status.textContent = tr ? "Tarayıcıda çalışma alanını seçin." : "Select your workspace in the browser.";
+          status.textContent = t("slack.pick");
           const result = await connectSlack(request, current, ticket =>
             (globalThis as any).__TAURI__.core.invoke("open_slack_consent", { ticket }));
-          if (current()) await refresh(result === "denied" ? (tr ? "İzin verilmedi." : "Consent denied.") : failure);
+          if (current()) await refresh(result === "denied" ? (t("slack.denied")) : failure);
         }
       } catch {
         if (current()) {

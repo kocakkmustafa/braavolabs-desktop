@@ -511,3 +511,21 @@ it("appends coverage and match to the run receipt only with the RUN_RECEIPT_USAG
     expect(button.parent!.children[1].textContent).toBe(expected);
   }
 });
+
+it("a paused run says what it waits for where its evidence is read", async () => {
+  const host = stubDom();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/open")) return res(404, { error: "Not found" });
+    if (url.endsWith("/runs/p1")) return res(200, { id: "p1", status: "PAUSED", waitingFor: { kind: "milestone", name: "Draft ready" } });
+    if (url.includes("/runs/p1/")) return res(404, { error: "Not found" });
+    if (url.includes("bucket=stuck")) return res(200, { runs: [{ id: "p1", status: "PAUSED" }], nextCursor: null });
+    if (url.includes("/runs")) return res(200, { runs: [], nextCursor: null });
+    return res(200, []);
+  }));
+  mountInbox(host as any, cfg(), t).open();
+  await flush();
+  const button = host.all().find(e => e.tag === "button" && e.textContent === t("inbox.evidence"))!;
+  await button.handlers.get("click")!();
+  await flush();
+  expect(host.all().some(e => e.textContent.startsWith(t("inbox.waitsMilestone", { name: "" }).trim()) && e.textContent.includes("Draft ready"))).toBe(true);
+});

@@ -147,3 +147,47 @@ describe("locales", () => {
     }
   });
 });
+
+describe("why the recorded cost differs", () => {
+  const parts = { agentId: "a", otherMicroUsd: "0", models: [{ model: "m1", settledMicroUsd: "17", recordedMicroUsd: "20", outsideMicroUsd: "3", shortMicroUsd: "0" }] };
+  const causes = { version: "run-receipt-causes.v1", status: "unexplained", toolMicroUsd: "0", unpricedMicroUsd: "0",
+    unexplainedMicroUsd: "3", modelStatus: "differs", manager: null, agents: [parts] };
+  const differs = { ...match, status: "differs", runRecordedMicroUsd: "20",
+    agents: [{ ...agent, recordedMicroUsd: "20", outsideMicroUsd: "3", matched: false }] };
+  const detail = (over: object, sent: unknown = causes) => ({ id: "r1", receiptUsage: { version: "run-receipts.v1", runId: "r1",
+    pending: 0, cancelled: 0, settled: { calls: 2, totalMicroUsd: "17" }, coverage: { ...cov, covered: false, outsideMicroUsd: "3" },
+    match: differs, causes: sent, ...over } });
+
+  it("names the amount no record explains, and the model", () => {
+    const text = runReceiptExtras("r1", detail({}), t, true);
+    expect(text).toContain("Not explained by any record: USD 0.000003");
+    expect(text).toContain("Model by model: differs");
+    expect(text).toContain("a / m1");
+  });
+  it.each(LOCALES)("says it in %s", locale => {
+    const own = makeT(locale);
+    const text = runReceiptExtras("r1", detail({}), own, true);
+    expect(text).toContain(own("receipt.causes.unexplained", { amount: "USD 0.000003" }));
+    expect(text).toContain(MESSAGES[locale]["receipt.models.differs"]);
+  });
+  it("says nothing about causes when the server sends none", () => {
+    for (const none of [null, undefined]) expect(runReceiptExtras("r1", detail({ causes: none }), t, true)).not.toContain("Model by model");
+  });
+  it("an unreadable block, or one that disagrees with the match, is not known", () => {
+    for (const bad of [{ ...causes, status: "none" }, { ...causes, agents: [{ ...parts, models: [] }] },
+      { ...causes, status: "none", unexplainedMicroUsd: "0", toolMicroUsd: "5" }]) {
+      const text = runReceiptExtras("r1", detail({}, bad), t, true);
+      expect(text).toContain(MESSAGES.en["receipt.causes.unknown"]);
+      expect(text).toContain(MESSAGES.en["receipt.models.unknown"]);
+      expect(text).not.toContain("USD 0.000003 ·");
+      expect(text).not.toContain("Not explained by any record");
+    }
+  });
+  it("a covered run whose causes name a paid tool does not read as covered", () => {
+    const paid = { ...causes, status: "expected", unexplainedMicroUsd: "0", toolMicroUsd: "5", modelStatus: "matched",
+      agents: [{ agentId: "a", otherMicroUsd: "0", models: [{ model: "m1", settledMicroUsd: "17", recordedMicroUsd: "17", outsideMicroUsd: "0", shortMicroUsd: "0" }] }] };
+    const text = runReceiptExtras("r1", detail({ coverage: cov, match }, paid), t, true);
+    expect(text).toContain(MESSAGES.en["receipt.coverage.unavailable"]);
+    expect(text).not.toContain(MESSAGES.en["receipt.coverage.covered"]);
+  });
+});

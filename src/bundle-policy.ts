@@ -123,19 +123,14 @@ export async function readBundlePolicy(
   }
 }
 
-export function policySummary(policy: BundlePolicy, tr: boolean) {
-  const label = (v: string) => v === "deny" ? (tr ? "Engelli" : "Blocked") : (tr ? "Onay gerekir" : "Approval required");
-  if (policy.status === "unavailable") {
-    return tr ? "Ortak politika · Okunamadı. Hiçbir araç için erişim doğrulanmadı."
-      : "Shared policy · Could not be read. No tool access verified.";
-  }
+export function policySummary(policy: BundlePolicy) {
   const t = makeT(getLocale());
+  const label = (v: string) => t(v === "deny" ? "bundlePolicy.deny" : "bundlePolicy.approval");
+  if (policy.status === "unavailable") return t("bundlePolicy.unreadable");
   if (policy.status === "changed") return t("bundlePolicy.changed", { expected: policy.expected, revision: policy.revision });
-  const lines = [tr
-    ? "Ortak politika · Platformun kuruluş yetkisinden okunan kısıtlama. İzin vermez. Kurulum kapalı."
-    : "Shared policy · Restriction read from the platform's organization authority. Grants nothing. Installation disabled."];
+  const lines = [t("bundlePolicy.head")];
   for (const row of policy.tools) lines.push(`  ${row.provider} · ${row.scope} · ${label(row.effective)}`);
-  if (policy.unchecked) lines.push(tr ? `  Sorulmayan araç · ${policy.unchecked}` : `  Tools not checked · ${policy.unchecked}`);
+  if (policy.unchecked) lines.push("  " + t("bundlePolicy.unchecked", { n: policy.unchecked }));
   lines.push("  " + t("bundlePolicy.revision", { revision: policy.revision }));
   return lines.join("\n");
 }

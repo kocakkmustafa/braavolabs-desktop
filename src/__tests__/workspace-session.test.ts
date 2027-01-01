@@ -1359,3 +1359,24 @@ describe("a Stop after an earlier model had answered", () => {
     expect(f.retries).toEqual([expect.any(Function)]);
   });
 });
+
+it("an answer that ended at the length limit still says so when the chat is opened again", async () => {
+  const f = fixture("direct");
+  f.directChat.mockResolvedValue({ content: "Half an ans", model: "synthetic-model", cut: true } as never);
+  await f.run();
+  const [saved] = f.sessionStore.list();
+  expect(saved!.entries.at(-1)).toMatchObject({ role: "assistant", mode: "direct:cut", text: "Half an ans" });
+  f.renderPlainAnswer.mockClear();
+  f.load(saved!.id);
+  expect(f.renderPlainAnswer.mock.calls.map(c => [c[1], c[3]])).toEqual([["Half an ans", true]]);
+});
+
+it("a whole answer opened again carries no such note", async () => {
+  const f = fixture("direct");
+  await f.run();
+  const [saved] = f.sessionStore.list();
+  expect(saved!.entries.at(-1)!.mode).toBe("direct");
+  f.renderPlainAnswer.mockClear();
+  f.load(saved!.id);
+  expect(f.renderPlainAnswer.mock.calls.map(c => c[3])).toEqual([false]);
+});

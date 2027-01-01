@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getLocale, makeT } from "./i18n";
 const invalid = (): never => { throw new Error("Invalid permission manifest"); };
 
 // JSON.parse silently keeps the last duplicate. Count decoded member names
@@ -149,34 +150,25 @@ export function permissionReport(text: string, reviewText?: string) {
     localReview: !!review, scopes, unmatchedDenials, removedScopes: [...previous.values()] } as const;
 }
 
-export function permissionSummary(report: ReturnType<typeof permissionReport>, tr: boolean) {
-  if (report.schemaVersion === "1") return tr ? "v1 · Kapsam bilinmiyor. Yükseltme ve kurulum yok."
-    : "Legacy v1 · Access unknown. No upgrade or installation.";
-  const labels: Record<string, string> = tr
-    ? { skill: "Beceri", plugin: "Eklenti", connector: "Bağlayıcı", agent: "Ajan araçları",
-        unknown: "karşılaştırılmadı", added: "yeni", changed: "değişti", unchanged: "aynı" }
-    : { skill: "Skill", plugin: "Plugin", connector: "Connector", agent: "Agent tools",
-        unknown: "not compared", added: "new", changed: "changed", unchanged: "unchanged" };
-  const title = (row: Scope) => labels[row.kind] + " · " + row.target + (row.version ? "@" + row.version : "");
-  const removed = tr ? "Kaldırılan" : "Removed";
-  const lines = [tr
-    ? "Paketin istediği erişim · Beyanlar doğrulanmadı. Doğrulanmış izin yok. Tercih izin vermez. Kurulum kapalı."
-    : "Requested package access · Unverified declarations. No access granted or verified. Preferences cannot grant access. Installation disabled."];
-  lines.push(report.localReview
-    ? (tr ? "Yerel karşılaştırma · Retler yalnızca seçilen dosyadan." : "Local review · Denials from the selected file only.")
-    : (tr ? "Önceki kapsam ve retler bilinmiyor." : "Previous scope and denials unknown."));
-  if (!report.scopes.length) lines.push(tr ? "Erişim beyan edilmedi." : "No requests declared.");
+export function permissionSummary(report: ReturnType<typeof permissionReport>) {
+  const t = makeT(getLocale());
+  if (report.schemaVersion === "1") return t("permissions.legacy");
+  const title = (row: Scope) => t("permissions." + row.kind) + " · " + row.target + (row.version ? "@" + row.version : "");
+  const removed = t("permissions.removed");
+  const lines = [t("permissions.head")];
+  lines.push(t(report.localReview ? "permissions.localReview" : "permissions.noPrevious"));
+  if (!report.scopes.length) lines.push(t("permissions.noRequests"));
   for (const row of report.scopes) {
-    lines.push(title(row) + " (" + labels[row.change] + ") · " +
-      (row.permissions.join(", ") || (tr ? "Araç beyan edilmedi." : "No tools declared.")));
+    lines.push(title(row) + " (" + t("permissions." + row.change) + ") · " +
+      (row.permissions.join(", ") || t("permissions.noTools")));
     if (row.previousVersion && row.previousVersion !== row.version)
-      lines.push("  " + (tr ? "Önceki sürüm" : "Previous version") + " · " + row.previousVersion);
-    if (row.added.length) lines.push("  " + (tr ? "Eklenen" : "Added") + " · " + row.added.join(", "));
-    if (row.denied.length) lines.push("  " + (tr ? "Yerel ret" : "Locally denied") + " · " + row.denied.join(", "));
+      lines.push("  " + t("permissions.previous") + " · " + row.previousVersion);
+    if (row.added.length) lines.push("  " + t("permissions.addedList") + " · " + row.added.join(", "));
+    if (row.denied.length) lines.push("  " + t("permissions.denied") + " · " + row.denied.join(", "));
     if (row.removed.length) lines.push("  " + removed + " · " + row.removed.join(", "));
   }
   for (const row of report.removedScopes) lines.push(removed + " · " + title(row) + " · " + row.permissions.join(", "));
   for (const row of report.unmatchedDenials)
-    lines.push((tr ? "İstekle eşleşmeyen ret" : "Unmatched denial") + " · " + title(row) + " · " + row.permissions.join(", "));
+    lines.push(t("permissions.unmatched") + " · " + title(row) + " · " + row.permissions.join(", "));
   return lines.join("\n");
 }

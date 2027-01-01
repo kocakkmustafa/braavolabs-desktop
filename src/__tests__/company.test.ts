@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
   companySummary,
@@ -112,4 +113,21 @@ it("does not invent counts/status or replace an explicit zero with a nested nonz
   expect(unknown).toMatchObject({ agentCount: null, pipelineCount: null, status: "", canPause: false, canResume: false });
   expect(zero).toMatchObject({ agentCount: 0, pipelineCount: 0 });
   expect(toCompanyViews([{ id: "i", agentCount: Infinity, pipelineCount: 1.5 }])[0]).toMatchObject({ agentCount: null, pipelineCount: null });
+});
+
+describe("a job the server paused after repeated failures", () => {
+  it("is told apart from one a person paused, and never while it runs", () => {
+    const [failed, byHand, running] = toJobViews([
+      { id: "a", enabled: false, pauseReason: "consecutive_failures" },
+      { id: "b", enabled: false, pauseReason: null },
+      { id: "c", enabled: true, pauseReason: "consecutive_failures" },
+    ]);
+    expect(failed!.pausedByFailures).toBe(true);
+    expect(byHand!.pausedByFailures).toBeUndefined();
+    expect(running!.pausedByFailures).toBeUndefined();
+  });
+  it("is said so in the job list", () => {
+    const ui = readFileSync(new URL("../ui.ts", import.meta.url), "utf8");
+    expect(ui).toContain('t(j.pausedByFailures ? "company.pausedFailures" : "company.statePaused")');
+  });
 });

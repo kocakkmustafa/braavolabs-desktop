@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 import { mountProfiles, profileSession } from "../connector-profiles";
-import { applyLocale, LOCALES, MESSAGES } from "../i18n";
+import { applyLocale, LOCALES, makeT, MESSAGES } from "../i18n";
 
 test("desktop pins selection and session through the API transport", async () => {
   const writes: unknown[] = [];
@@ -63,12 +63,12 @@ afterEach(() => { vi.unstubAllGlobals(); applyLocale("en"); });
 
 async function detailsOf(extra: object): Promise<string> {
   vi.stubGlobal("document", { createElement: (tag: string) => new Node(tag) });
-  vi.stubGlobal("Option", class extends Node { constructor() { super("option"); } });
+  vi.stubGlobal("Option", class extends Node { constructor(text = "") { super("option"); this.textContent = text; } });
   const row = { id: "c1", profile: "work", accountRevision: "1", connector: { slug: "demo" },
     isEnabled: true, revokedAt: null, scopes: [], cachedToolsManifest: [], ...extra };
   vi.stubGlobal("fetch", async (url: unknown) => new Response(
     JSON.stringify(String(url).endsWith("/me") ? { role: "ADMIN" } : [row]), { headers: { "Content-Type": "application/json" } }));
-  const view = mountProfiles({ apiUrl: "http://127.0.0.1:1/api/v1", token: "synthetic" }, () => true, false);
+  const view = mountProfiles({ apiUrl: "http://127.0.0.1:1/api/v1", token: "synthetic" }, () => true);
   const root = view.root as unknown as Node;
   root.open = true;
   root.ontoggle!();
@@ -95,4 +95,12 @@ test("no other connector says it", async () => {
     { spendCapUsd: "4", isEnabled: false }, { spendCapUsd: "4", revokedAt: "2026-01-01T00:00:00Z" }]) {
     expect(await detailsOf(extra)).not.toContain(sentence);
   }
+});
+
+test("the account view speaks the chosen language", async () => {
+  applyLocale("ko");
+  const shown = await detailsOf({});
+  for (const key of ["profiles.title", "profiles.refresh", "profiles.revoke", "profiles.remove"]) expect(shown).toContain(MESSAGES.ko[key]);
+  expect(shown).not.toContain("Refresh");
+  expect(await detailsOf({ isEnabled: false })).toContain(makeT("ko")("profiles.disabled", { name: "demo / work" }));
 });

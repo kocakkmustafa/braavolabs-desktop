@@ -1,3 +1,5 @@
+import { applyLocale, MESSAGES } from "../i18n";
+import { memberKeyMessage } from "../member-provider-keys";
 import { expect, it, vi } from 'vitest'
 import { createMemberProviderKeys, MEMBER_PROVIDER_KEYS_ENABLED, MemberKeyError, memberProviderKeysEnabled, validMemberKey } from '../member-provider-keys'
 
@@ -93,3 +95,11 @@ it('sends nothing after the session changed', async () => {
   await expect(api.set('team1', 'OPENAI', SECRET)).rejects.toMatchObject({ code: 'session' })
   expect(s.fetchImpl).not.toHaveBeenCalled()
 })
+
+it("says its messages in the chosen language", () => {
+  applyLocale("pl");
+  try {
+    for (const [code, key] of [["saved", "saved"], ["disabled", "unavailable"], ["not_member", "notMember"], ["rate_limited", "rateLimited"]] as const)
+      expect(memberKeyMessage(code)).toBe(MESSAGES.pl["memberKeys." + key]);
+  } finally { applyLocale("en"); }
+});

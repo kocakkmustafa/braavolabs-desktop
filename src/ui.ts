@@ -1877,7 +1877,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   });
   const secModels = el("div", "sheet-sec");
   // EKP-03 b: own key for a team; client flag OFF, nothing mounts and nothing is sent while OFF.
-  const memberKeys = cfg.token && memberProviderKeysEnabled() ? mountMemberProviderKeys({ cfg, tr: getLocale() === "tr" }) : undefined;
+  const memberKeys = cfg.token && memberProviderKeysEnabled() ? mountMemberProviderKeys({ cfg }) : undefined;
   // EK1-06: models for other tools; stays hidden while the daemon's own switch is off.
   const localAccess = daemonTransport && daemon
     ? mountLocalAccess({ t, api: createLocalAccess(daemonTransport), models: () => daemon.models(), current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) })
@@ -1894,11 +1894,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   secConn.append(
     setRow(t("settings.hosts"), t("settings.hostsSub")),
     mcpSec,
-    permissionPreview(getLocale() === "tr", cfg.token && import.meta.env.VITE_BRAAVO_EK302_POLICY === "1" ? { cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) } : undefined),
+    permissionPreview(cfg.token && import.meta.env.VITE_BRAAVO_EK302_POLICY === "1" ? { cfg, current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner) } : undefined),
   );
 
   const profiles = tauriInvoke && cfg.token
-    ? mountProfiles(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner), getLocale() === "tr")
+    ? mountProfiles(cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner))
     : undefined;
   activeProfileAbort = profiles?.abort;
   if (profiles) secConn.insertBefore(profiles.root, mcpSec);
@@ -2599,7 +2599,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
             ? t("company.nextRun", { age: relativeAge(j.nextRunAt, now) })
             : t("company.stateScheduled")
           : j.state === "paused"
-            ? t("company.statePaused")
+            ? t(j.pausedByFailures ? "company.pausedFailures" : "company.statePaused")
             : t("company.stateUnscheduled");
       row.append(
         el(
@@ -2968,7 +2968,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     scroll.replaceChildren();
     for (const e of s.entries) {
       if (e.role === "user") scroll.append(el("div", "msg-user", e.text));
-      else if (e.role === "assistant") renderPlainAnswer(scroll, e.text, t);
+      else if (e.role === "assistant") renderPlainAnswer(scroll, e.text, t, e.mode.endsWith(":cut"));
       else renderErrorCard(scroll, e.text); // kayıtlı geçmiş: isteği artık bu oturumun işi değil, yeniden dene yok
     }
     syncChatTotal();
@@ -3024,7 +3024,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     open: (target: "changes" | "detail") => { showTab(target); },
   };
 
-  const record = (role: SessionRole, text: string, entryMode: Mode = mode) => {
+  const record = (role: SessionRole, text: string, entryMode: string = mode) => {
     if (workspaceDisposed || !text) return;
     if (!activeSession) activeSession = sessionStore.create();
     const before = activeSession.title;
@@ -3214,9 +3214,11 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     const voiceAnswer = (answer: string) => {
       if (voiceLive() && ownsRun()) { voiceCurrent = 0; voiceChat?.reply(answer); }
     };
-    const recordRun = (role: SessionRole, text: string) => {
+    // `cut`: the provider stopped at its output limit. Saved as the end of the entry's mode, so that a reopened chat
+    // still says so; not as a new field, because an older app calls a history with an unknown field damaged.
+    const recordRun = (role: SessionRole, text: string, cut = false) => {
       if (role === "assistant") voiceAnswer(text);
-      if (ownsRun()) record(role, text, runMode);
+      if (ownsRun()) record(role, text, cut ? `${runMode}:cut` : runMode);
     };
     hint.style.display = "none";
     dispatching = true;
@@ -3423,7 +3425,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
                 renderPlainAnswer(scroll, res.content, t, res.cut);
                 renderStatusCard(scroll, t, res.model ?? "", seeDetails);
                 renderSourceInspector(inspectorBody, t("chat.directSource", { provider }), res.model, t);
-                recordRun("assistant", res.content);
+                recordRun("assistant", res.content, res.cut);
                 await deps.gov.settle("direct.dispatch", "success", directDetail);
               } catch (e) {
                 if (!ownsRun()) return;

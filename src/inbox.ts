@@ -83,6 +83,8 @@ export interface PlatformApproval {
   createdAt?: string;
   /** Waits until a person decides. Absent on every other card and from an older platform. */
   openEnded?: boolean;
+  /** Why an earlier yes no longer counts, so that the same question stands again. Read by `approval-reading.ts`. */
+  askedAgain?: unknown;
   /** The value of the card as the platform showed it; goes back unchanged before a yes. */
   shown?: string;
 }

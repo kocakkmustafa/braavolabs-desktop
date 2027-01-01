@@ -71,9 +71,7 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
   const button = (key: string, action: () => void) => labeledButton(t(key), action);
   const cancel = () => button("panel.cancel", () => reset());
   const reset = (message?: string) => {
-    if (requesting) message = getLocale() === "tr"
-      ? "İstek doğrulanamadı. Yeniden göndermeden önce telefondaki talepleri kontrol edin."
-      : "Request unconfirmed. Check the phone inbox before sending again.";
+    if (requesting) message = "pair.requestUnconfirmed";
     requesting = false;
     const old = session;
     session = undefined;
@@ -149,17 +147,16 @@ export function mountOwnerEnrollment(t: Translator, invoke: Invoke, current: () 
       button("pair.verify", () => void submit("verify", {}, () => {
         bound = true;
         watch(session!);
-        const tr = getLocale() === "tr";
-        note(tr ? "Bu oturum için eşleme doğrulandı." : "Pair verified for this session.");
+        note(t("pair.verified"));
         note(v.deviceId + " / " + v.keyId);
-        const pipeline = input(tr ? "İş akışı kimliği" : "Pipeline ID");
+        const pipeline = input("pair.pipeline");
         pipeline.maxLength = 200;
-        labeledButton(tr ? "Telefonda inceleme iste" : "Request phone review", () => {
+        button("pair.requestReview", () => {
           if (!/^[A-Za-z0-9_-]{1,200}$/.test(pipeline.value)) return pipeline.focus();
           void submit("requestReview", { pipeline: pipeline.value }, receipt => {
             bound = true;
             watch(session!);
-            note(tr ? "İnceleme istendi. Çalıştırma izni verilmedi." : "Review requested. No execution authorized.");
+            note(t("pair.requested"));
             note(receipt.runId + " / " + receipt.approvalId);
             list();
           });

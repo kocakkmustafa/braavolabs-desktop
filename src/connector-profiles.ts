@@ -60,10 +60,11 @@ export function profileSession(cfg: Config, signal: AbortSignal) {
   };
 }
 
-export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
+export function mountProfiles(cfg: Config, live: () => boolean) {
+  const t = makeT(getLocale());
   const root = document.createElement("details");
   const title = document.createElement("summary");
-  title.textContent = tr ? "Bağlayıcı hesapları" : "Connector accounts";
+  title.textContent = t("profiles.title");
   const panel = document.createElement("fieldset");
   const message = document.createElement("p");
   message.setAttribute("role", "status");
@@ -95,7 +96,7 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
     }
     async function load(write?: () => Promise<void>) {
       panel.disabled = true;
-      message.textContent = tr ? "Kontrol ediliyor…" : "Checking…";
+      message.textContent = t("profiles.checking");
       try {
         await write?.();
         if (!current()) return;
@@ -104,10 +105,10 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
         panel.replaceChildren();
         const select = document.createElement("select");
         select.setAttribute("aria-label", title.textContent!);
-        select.add(new Option(tr ? "Hesap seç" : "Select account", ""));
+        select.add(new Option(t("profiles.select"), ""));
         for (const row of rows) {
-          const state = row.revokedAt || !row.isEnabled ? (tr ? " (kapalı)" : " (disabled)") : "";
-          select.add(new Option(row.connector.slug + " / " + row.profile + state, row.id));
+          const name = row.connector.slug + " / " + row.profile;
+          select.add(new Option(row.revokedAt || !row.isEnabled ? t("profiles.disabled", { name }) : name, row.id));
         }
         const controls = document.createElement("div");
         select.onchange = () => {
@@ -118,26 +119,26 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
             controls.append(button(label, () => {
               const confirm = label + " · " + item.connector.slug + " / " + item.profile;
               controls.replaceChildren(button(confirm, () => void load(() => session.change(item, action))),
-                button(tr ? "Vazgeç" : "Cancel", () => select.dispatchEvent(new Event("change"))));
+                button(t("profiles.cancel"), () => select.dispatchEvent(new Event("change"))));
             }));
           }
           if (!row.revokedAt && row.isEnabled) {
-            offer("refresh", tr ? "Yenile" : "Refresh", row);
-            offer("revoke", tr ? "Yetkiyi iptal et" : "Revoke", row);
+            offer("refresh", t("profiles.refresh"), row);
+            offer("revoke", t("profiles.revoke"), row);
             const names = document.createElement("p");
             names.style.overflowWrap = "anywhere";
             const prefix = row.profile === "default" ? "mcp_" : "mcp_p_" + row.id + "_";
-            names.textContent = row.cachedToolsManifest.filter(t => !row.scopes.length || row.scopes.includes("*") || row.scopes.includes(t.name))
-              .map(t => prefix + row.connector.slug + "_" + t.name).join(", ");
+            names.textContent = row.cachedToolsManifest.filter(tool => !row.scopes.length || row.scopes.includes("*") || row.scopes.includes(tool.name))
+              .map(tool => prefix + row.connector.slug + "_" + tool.name).join(", ");
             controls.append(names);
             if (row.spendCapUsd != null && Number(row.spendCapUsd) !== 0) {
               const bill = document.createElement("p");
               bill.setAttribute("role", "note");
-              bill.textContent = makeT(getLocale())("connectors.outsideBill");
+              bill.textContent = t("connectors.outsideBill");
               controls.append(bill);
             }
           }
-          offer("uninstall", tr ? "Kaldır" : "Remove", row);
+          offer("uninstall", t("profiles.remove"), row);
         };
         panel.append(select, controls);
         function input(label: string, type = "text") {
@@ -149,11 +150,11 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
           panel.append(el);
           return el;
         }
-        const provider = input(tr ? "Bağlayıcı kodu" : "Connector slug");
-        const name = input(tr ? "Yeni profil (ör. is)" : "New profile (e.g. work)");
-        const scopes = input(tr ? "Araçlar (virgülle, boşsa tümü)" : "Tools (comma-separated, blank grants all)");
-        const secret = input(tr ? "API anahtarı veya JSON" : "API key or credentials JSON", "password");
-        panel.append(button(tr ? "Hesap ekle" : "Add account", () => {
+        const provider = input(t("profiles.slug"));
+        const name = input(t("profiles.newName"));
+        const scopes = input(t("profiles.tools"));
+        const secret = input(t("profiles.secret"), "password");
+        panel.append(button(t("profiles.add"), () => {
           const value = secret.value;
           secret.value = "";
           void load(() => session.install(provider.value, name.value, value, scopes.value.split(",").map(x => x.trim()).filter(Boolean)));
@@ -161,15 +162,15 @@ export function mountProfiles(cfg: Config, live: () => boolean, tr: boolean) {
         message.textContent = "";
       } catch {
         if (current()) {
-          panel.replaceChildren(button(tr ? "Listeyi yenile" : "Reload accounts", () => void load()));
-          message.textContent = tr ? "İşlem doğrulanamadı. Hesabı ve yönetici yetkisini kontrol edin." : "Unconfirmed. Check account and admin access.";
+          panel.replaceChildren(button(t("profiles.reload"), () => void load()));
+          message.textContent = t("profiles.unconfirmed");
         }
       } finally {
         if (current()) panel.disabled = false;
       }
     }
     if (cfg.apiUrl === "https://braavolabs.com/api/v1" && hostHoldsCredentials()) {
-      void renderSlack(slack, session.request, current, tr);
+      void renderSlack(slack, session.request, current);
     }
     void load();
   };

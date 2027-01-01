@@ -47,6 +47,8 @@ export interface JobView {
    * scheduler are different failures, and conflating them hides a real bug.
    */
   state: "scheduled" | "paused" | "unscheduled";
+  /** The server paused this job itself, after it failed as often as its owner allows. */
+  pausedByFailures?: boolean;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -112,6 +114,7 @@ export function toJobViews(raw: unknown): JobView[] {
       serverDispatch: serverSchedule(j),
       ...(typeof j.computerRun === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(j.computerRun) ? { computerRun: j.computerRun } : {}),
       enabled,
+      ...(!enabled && j.pauseReason === "consecutive_failures" ? { pausedByFailures: true } : {}),
       nextRunAt,
       lastRunAt: str(j.lastRunAt) || null,
       state: !enabled ? "paused" : nextRunAt ? "scheduled" : "unscheduled",

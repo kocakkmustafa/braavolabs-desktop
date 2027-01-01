@@ -1,4 +1,6 @@
+import { MESSAGES } from "../i18n";
 import { expect, it } from "vitest";
+import { applyLocale } from "../i18n";
 import { permissionReport, permissionSummary } from "../permission-contract";
 
 const item = { name: "demo", version: "1.0.0", permissions: ["mail:read"] };
@@ -19,19 +21,21 @@ it("derives scope and changes from each exact declaration without transferring d
     scopes: [{ ...scope, denied: ["mail:read"], change: "changed", removed: ["old"] },
       { kind: "plugin", change: "changed", denied: [] }, { kind: "connector", change: "added", denied: [] },
       { kind: "agent", permissions: ["list"], denied: [] }], removedScopes: [review.previous[2]] });
-  const summary = permissionSummary(report, false);
+  const summary = permissionSummary(report);
   expect(summary).toContain("Locally denied · mail:read");
   expect(summary).toContain("Removed · Connector · removed");
   expect(summary).not.toContain("Hidden");
   const changed = { ...bundle, skillRequests: [{ ...item, permissions: ["mail:write"] }] };
-  const next = permissionSummary(permissionReport(JSON.stringify(changed), JSON.stringify(review)), true);
+  applyLocale("tr");
+  const next = permissionSummary(permissionReport(JSON.stringify(changed), JSON.stringify(review)));
+  applyLocale("en");
   expect(next).toContain("mail:write");
   expect(next).not.toContain("Yerel ret");
 });
 
 it("distinguishes missing evidence and legacy access", () => {
   const report = permissionReport(JSON.stringify(bundle));
-  expect(permissionSummary(report, false)).toContain("denials unknown");
+  expect(permissionSummary(report)).toContain("denials unknown");
   expect(report).toMatchObject({ localReview: false, verifiedGrant: "missing" });
   expect(permissionReport(JSON.stringify({ ...bundle, schemaVersion: "1", skillRequests: undefined,
     pluginRequests: undefined }))).toEqual({ schemaVersion: "1", authorized: false, access: "unknown" });
@@ -51,7 +55,7 @@ it("rejects duplicate keys, oversized files and embedded decisions", () => {
 it("keeps version-mismatched denials separate and exposes newly requested permissions", () => {
   const text = permissionSummary(permissionReport(JSON.stringify(bundle), JSON.stringify({
     ...review, denied: [{ ...scope, version: "0.8.0" }],
-  })), false);
+  })));
   expect(text).toContain("Unmatched denial · Skill · demo@0.8.0");
   expect(text).not.toContain("Locally denied");
   expect(text).toContain("Previous version · 0.9.0");
@@ -61,5 +65,16 @@ it("keeps version-mismatched denials separate and exposes newly requested permis
 it("supports 200 combined rows and legitimate token counters", () => {
   const previous = Array.from({ length: 200 }, (_, i) => ({ ...scope, target: "item" + i }));
   const data = JSON.stringify({ ...bundle, name: "Token counter", pluginRequests: [{ ...item, name: "token_counter" }] });
-  expect(permissionSummary(permissionReport(data, JSON.stringify({ ...review, previous })), false)).toContain("token_counter");
+  expect(permissionSummary(permissionReport(data, JSON.stringify({ ...review, previous })))).toContain("token_counter");
+});
+
+it("says the requested access in the chosen language, the package's own names unchanged", () => {
+  applyLocale("ja");
+  try {
+    const text = permissionSummary(permissionReport(JSON.stringify(bundle), JSON.stringify({ ...review, denied: [{ ...scope, version: "0.8.0" }] })));
+    for (const key of ["head", "localReview", "skill", "unmatched", "previous"]) expect(text).toContain(MESSAGES.ja["permissions." + key]);
+    expect(text).toContain("demo@0.8.0");
+    expect(text).not.toContain("permissions.");
+    expect(text).not.toContain("Requested package access");
+  } finally { applyLocale("en"); }
 });

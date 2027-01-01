@@ -10,6 +10,7 @@
 // OFF by default (client flag). While OFF no request leaves.
 import { apiFetch, ApiError, captureSession, isCurrentSession, type RequestOpts } from './client'
 import type { Config } from './config'
+import { getLocale, makeT } from './i18n'
 
 export const MEMBER_PROVIDER_KEYS_ENABLED = false
 /** Build-time opt-in for local verification only; the shipped default stays OFF. */
@@ -88,15 +89,8 @@ export function createMemberProviderKeys(o: Opts) {
   }
 }
 
-const MESSAGES: Record<MemberKeyErrorCode | 'saved' | 'removed', { en: string; tr: string }> = {
-  saved: { en: 'Key saved for you in this team. It is never shown again.', tr: 'Anahtar bu ekipte yalnız senin için kaydedildi. Bir daha gösterilmez.' },
-  removed: { en: 'Your key was deleted for this team.', tr: 'Bu ekip için anahtarın silindi.' },
-  disabled: { en: 'Member keys are not available yet.', tr: 'Üye anahtarları henüz kullanılamıyor.' },
-  invalid: { en: 'Check the team and key. Keys have no spaces.', tr: 'Ekibi ve anahtarı kontrol et. Anahtarda boşluk olmaz.' },
-  auth: { en: 'Please sign in again.', tr: 'Lütfen yeniden giriş yap.' },
-  not_member: { en: 'You are not a member of this team, or it does not exist.', tr: 'Bu ekibin üyesi değilsin ya da ekip yok.' },
-  rate_limited: { en: 'Too many attempts. Wait a minute and try again.', tr: 'Çok fazla deneme. Bir dakika bekleyip tekrar dene.' },
-  session: { en: 'Your session changed. Nothing was sent.', tr: 'Oturumun değişti. Hiçbir şey gönderilmedi.' },
-  failed: { en: 'Could not finish. Check the state before retrying.', tr: 'Tamamlanamadı. Yeniden denemeden önce durumu kontrol et.' },
+const MESSAGE_KEYS: Record<MemberKeyErrorCode | 'saved' | 'removed', string> = {
+  saved: 'saved', removed: 'removed', disabled: 'unavailable', invalid: 'invalid', auth: 'auth',
+  not_member: 'notMember', rate_limited: 'rateLimited', session: 'session', failed: 'failed',
 }
-export const memberKeyMessage = (k: keyof typeof MESSAGES, tr: boolean) => MESSAGES[k][tr ? 'tr' : 'en']
+export const memberKeyMessage = (k: keyof typeof MESSAGE_KEYS) => makeT(getLocale())(`memberKeys.${MESSAGE_KEYS[k]}`)
