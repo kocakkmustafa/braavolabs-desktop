@@ -65,12 +65,16 @@ export function mountConnectorCost({ t, send, current }: ConnectorCostDeps) {
   const said = make("p");
   said.setAttribute("role", "status");
   const list = make("ul");
+  // A key held down presses again and again, and the focus moves on to the button that came instead.
+  list.onkeydown = e => { if (e.repeat && e.key === "Enter") e.preventDefault(); };
   root.append(title, make("p", t("connectorCost.intro")), rule, said, list);
 
   let view: View | null | "failed" = null;
   /** The connectors whose mark waits for the second press. */
   const asking = new Set<string>();
   let busy = false;
+  /** An account above is being changed or read: nothing is pressed here until that is over. */
+  let paused = false;
   let buttons: HTMLButtonElement[] = [];
   let drawnAt = 0;
   /** One per read; an older answer draws nothing. */
@@ -160,7 +164,7 @@ export function mountConnectorCost({ t, send, current }: ConnectorCostDeps) {
     (row?.querySelector("button") ?? title).focus({ preventScroll: true });
   }
 
-  /** Nothing can be pressed until the next read: what is shown is about to be another state. */
+  /** Nothing can be pressed: what is shown is about to be another state. */
   function hold() {
     busy = true;
     for (const b of buttons) b.setAttribute("aria-disabled", "true");
@@ -173,7 +177,7 @@ export function mountConnectorCost({ t, send, current }: ConnectorCostDeps) {
     const words = await change;
     const next = await ask().catch(() => "failed" as const);
     if (mine !== turn || !current()) return;
-    busy = false;
+    busy = paused;
     view = next;
     asking.clear();
     draw(at);
@@ -200,5 +204,10 @@ export function mountConnectorCost({ t, send, current }: ConnectorCostDeps) {
     return read(row.id).finally(() => { if (change === mine) change = undefined; });
   }
 
-  return { root, read, hold };
+  return {
+    root,
+    /** The accounts above are about to change; `read` ends it. */
+    hold() { paused = true; hold(); },
+    read() { paused = false; return read(); },
+  };
 }

@@ -225,6 +225,25 @@ it("does not take a double press for the second one", async () => {
   expect(f.api.of("PUT")).toHaveLength(1);
 });
 
+it("takes a held Enter for one press, on whatever button the focus goes to", async () => {
+  const f = await fixture();
+  /** As a browser does: a key that is held sends more of them, and each one presses unless it is refused. */
+  const enter = async (repeat: boolean) => {
+    const event = { type: "keydown", key: "Enter", repeat, isTrusted: true, refused: false, preventDefault() { this.refused = true; } };
+    for (let node: Element | null = f.focused(); node; node = node.parentNode) node.run(event);
+    if (!event.refused) f.focused().click();
+    await f.wait(SETTLED_MS);
+  };
+  await f.press(MARK);
+  f.button(YES).focus();
+  await enter(false);
+  expect(f.focused()).toBe(f.button(UNMARK));
+  await enter(true);
+  expect(f.api.of("PUT")).toHaveLength(1);
+  await enter(false);
+  expect(f.api.of("PUT")).toHaveLength(2);
+});
+
 it("leaves the question of another connector open where it is", async () => {
   const f = await fixture(s => { s.marks.connectors.push(one({ id: "c2", name: "Mail" })); });
   await f.press(MARK);
@@ -349,6 +368,29 @@ it("an account read meanwhile waits for the change that is on its way", async ()
   await f.wait(20);
   expect(f.labels()).toEqual([UNMARK]);
   expect(f.said()).toBe(c("marked", { name: MAPS }));
+});
+
+it("lets nothing be pressed after a saved mark while an account is still being changed", async () => {
+  const f = await fixture();
+  await f.press(MARK);
+  const mark = held(), change = held();
+  f.api.once("PUT /marketplace/free-marks/c1", mark.wait);
+  f.api.once("POST /marketplace/profiles/maps/refresh", change.wait);
+  await f.press(YES);
+  await refresh(f);
+  f.api.marks.connectors[0].state = "free";
+  mark.answer(ok({ success: true }));
+  await f.wait(20);
+  await f.wait(SETTLED_MS);
+  expect(f.button(UNMARK).getAttribute("aria-disabled")).toBe("true");
+  f.button(UNMARK).click();
+  await f.wait();
+  expect(f.api.of("PUT")).toHaveLength(1);
+  change.answer(ok({ success: true }));
+  await f.wait(20);
+  await f.wait(SETTLED_MS);
+  await f.press(UNMARK);
+  expect(f.api.of("PUT")).toHaveLength(2);
 });
 
 it("draws nothing of an older read over a newer one", async () => {
