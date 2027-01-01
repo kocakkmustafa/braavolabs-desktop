@@ -110,7 +110,7 @@ export function mountTranscriptMove(details: HTMLElement, deps: TranscriptMoveDe
   });
   input.addEventListener("change", () => {
     const chosen = input.files?.[0];
-    if (!chosen || !deps.current()) return;
+    if (!chosen) return;
     const mine = ++version;
     void (async () => {
       let read: TranscriptFile | null = null;

@@ -72,7 +72,8 @@ it("keeps the newest of the missing chats when there is no room, and removes non
   for (let i = 0; i < MAX_SESSIONS - 1; i++) chat(to, `here ${i}`, 10 + i);
   const before = to.list().map((s) => s.id);
   const file = readTranscriptExport(old().export())!;
-  expect(to.addMissing(file.sessions)).toEqual({ added: 1, noRoom: 1 });
+  // A file does not have to be in order: the newest goes first all the same.
+  expect(to.addMissing([...file.sessions].reverse())).toEqual({ added: 1, noRoom: 1 });
   expect(to.list()).toHaveLength(MAX_SESSIONS);
   expect(to.list().map((s) => s.id)).toEqual(expect.arrayContaining(before));
   expect(compareTranscript(file.sessions, to).missing.map((s) => s.title)).toEqual(["first"]);
@@ -105,6 +106,7 @@ it("adds nothing to a damaged, temporary, retired or meanwhile changed history",
   const shared = profile();
   const one = store(shared);
   chat(store(shared), "written elsewhere", 10);
+  expect(one.canAdd()).toBe(false);
   expect(one.addMissing(file.sessions)).toBeNull();
   expect(shared.held.get("bv.sessions.v1")).toContain("written elsewhere");
 });
@@ -174,9 +176,9 @@ function mount(into: SessionStore, options: { current?: () => boolean; daemon?: 
   const button = (label: string) => all(details).find((e: any) => e.tagName === "BUTTON" && e.textContent.startsWith(label) && shown(e as Element)) as any;
   const input = () => find((e) => e.tagName === "INPUT");
   const status = () => find((e) => e.attributes?.role === "status");
-  const pick = async (text: string | Uint8Array, size?: number) => {
+  const pick = async (text: string | Uint8Array, size?: number, read: Promise<unknown> = Promise.resolve()) => {
     const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
-    input().files = [{ size: size ?? bytes.length, arrayBuffer: async () => bytes.slice().buffer }];
+    input().files = [{ size: size ?? bytes.length, arrayBuffer: async () => { await read; return bytes.slice().buffer; } }];
     input().dispatchEvent({ type: "change" });
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
@@ -225,7 +227,10 @@ it("keeps the open block from pushing the message box out of the window", () => 
 it("says why a file was not read, and offers nothing", async () => {
   const ui = mount(store(profile()));
   await ui.pick(old().export());
-  for (const [file, size] of [["{broken", undefined], [new Uint8Array([0xff, 0xfe, 0x00]), undefined], [old().export(), MAX_FILE_BYTES + 1]] as const) {
+  // One byte that is no text, inside an otherwise good file: nothing is guessed at.
+  const broken = new TextEncoder().encode(old().export());
+  broken[broken.indexOf("f".charCodeAt(0))] = 0xff;
+  for (const [file, size] of [["{broken", undefined], [broken, undefined], [old().export(), MAX_FILE_BYTES + 1]] as const) {
     await ui.pick(file, size);
     expect(ui.said()).toBe(t("move.bad"));
     expect(ui.button(add())).toBeUndefined();
@@ -279,8 +284,10 @@ it("does nothing for a window that no longer belongs to this account", async () 
 
 it("shows the answer for the file chosen last", async () => {
   const ui = mount(store(profile()));
-  const slow = ui.pick(old().export());
-  const quick = ui.pick("{broken");
-  await Promise.all([slow, quick]);
+  let done = () => {};
+  await ui.pick(old().export(), undefined, new Promise<void>((resolve) => { done = resolve; }));
+  await ui.pick("{broken");
+  done();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
   expect(ui.said()).toBe(t("move.bad"));
 });
