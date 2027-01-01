@@ -8,6 +8,7 @@ import { watchActivity } from "./notification-activity";
 import { mountAuditDownload } from "./audit-download";
 import { mountRoom } from "./team-room-ui";
 import { mountWebhooks } from "./webhooks";
+import { mountTeamKnowledge } from "./team-knowledge";
 import { mountTeamLibrary } from "./team-library-ui";
 import { mountService } from "./background-service";
 import { mountOwnerEnrollment } from "./owner-enrollment";
@@ -1910,13 +1911,19 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const library = tauriInvoke && import.meta.env.VITE_BRAAVO_EKP12_LIBRARY === "1"
     ? mountTeamLibrary(t, cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner))
     : undefined;
+  // EKP-12: read what the team has approved for a company to remember. Off unless the build asks for it.
+  const knowledge = tauriInvoke && cfg.token && import.meta.env.VITE_BRAAVO_EKP12_KNOWLEDGE === "1"
+    ? mountTeamKnowledge({ t, cfg, current: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner) })
+    : undefined;
+  const abortShared = library || knowledge ? () => { library?.abort(); knowledge?.abort(); } : undefined;
   const teamRoom = tauriInvoke && import.meta.env.VITE_BRAAVO_EKP02_ROOM === "1"
     ? mountRoom(t, cfg, () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner))
     : undefined;
   activeRoomAbort = teamRoom?.abort;
   if (teamRoom) secConn.insertBefore(teamRoom.root, mcpSec);
-  activeLibraryAbort = library?.abort;
+  activeLibraryAbort = abortShared;
   if (library) secConn.insertBefore(library.root, mcpSec);
+  if (knowledge) secConn.insertBefore(knowledge.root, mcpSec);
   let inventoryEnabled = false;
   try { inventoryEnabled = localStorage.getItem("bv.flags.agentInventory") === "1"; } catch { /* default off */ }
   if (inventoryEnabled && tauriInvoke) {
@@ -3685,12 +3692,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (activeProfileAbort === profiles?.abort) activeProfileAbort = undefined;
     hooks.abort();
     if (activeWebhookAbort === hooks.abort) activeWebhookAbort = undefined;
-    library?.abort();
+    abortShared?.();
     receipt?.abort();
     if (activeReceiptAbort === receipt?.abort) activeReceiptAbort = undefined;
     teamRoom?.abort();
     if (activeRoomAbort === teamRoom?.abort) activeRoomAbort = undefined;
-    if (activeLibraryAbort === library?.abort) activeLibraryAbort = undefined;
+    if (activeLibraryAbort === abortShared) activeLibraryAbort = undefined;
     retireHistoryWriter(sessionStore);
     releaseWriter?.();
     stopDispatch();
