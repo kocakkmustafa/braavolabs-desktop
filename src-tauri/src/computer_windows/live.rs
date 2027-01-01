@@ -22,10 +22,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Says to this test program which window it is to show: "form" or "cover".
 const ROLE: &str = "BRAAVO_LIVE_WINDOW";
-/// The text field and the password field. Both windows have both.
+/// The text field, the password field and another text field. Both windows have all three.
 const TEXT: i32 = 101;
 const HIDDEN: i32 = 102;
-/// Empty places of the form, from its corner: neither field is there, and the cover lies over both.
+const OTHER: i32 = 103;
+/// Empty places of the form, from its corner: no field is there, and the cover lies over both.
 const HERE: (i64, i64) = (300, 250);
 const BESIDE: (i64, i64) = (380, 270);
 /// The coloured square of the form, in its client area.
@@ -42,6 +43,7 @@ enum Ask {
     CoverAway,
     ToText,
     ToHidden,
+    ToOther,
     Clear,
     OtherPicture,
     NoCaptures,
@@ -51,26 +53,26 @@ enum Ask {
 /// Left, right and double clicks, the wheel down and across, and where the last click was on the screen.
 static SEEN: [AtomicI32; 7] = [const { AtomicI32::new(0) }; 7];
 static COVER: AtomicBool = AtomicBool::new(false);
-static OTHER: AtomicBool = AtomicBool::new(false);
+static CHANGED_PICTURE: AtomicBool = AtomicBool::new(false);
 
 fn field(window: HWND, id: i32) -> HWND {
     // SAFETY: a plain question about a window.
     unsafe { GetDlgItem(Some(window), id) }.unwrap_or_default()
 }
 
-/// The title says all that arrived: the text, how long the password is, and the pointer.
+/// The title says all that arrived: the text, how much is in the other two fields, and the pointer.
 fn tell(window: HWND) {
     let inside = |id| window_title(id_of(field(window, id)));
     let seen = SEEN.each_ref().map(|n| n.load(SeqCst));
     let name = if COVER.load(SeqCst) { "cover" } else { "live" };
     // SAFETY: the text lives through the call.
-    let _ = unsafe { SetWindowTextW(window, &HSTRING::from(format!("{name}:{}|{}|{seen:?}", inside(TEXT), inside(HIDDEN).len()))) };
+    let _ = unsafe { SetWindowTextW(window, &HSTRING::from(format!("{name}:{}|{}|{seen:?}", inside(TEXT), inside(HIDDEN).len() + inside(OTHER).len()))) };
 }
 
 fn obey(window: HWND, ask: usize, cover: HWND) {
     use Ask::*;
     let over = |above, flags| unsafe { SetWindowPos(cover, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | flags) };
-    let Some(ask) = [CoverInFront, CoverOnTop, CoverAway, ToText, ToHidden, Clear, OtherPicture, NoCaptures, Captures].into_iter().find(|a| *a as usize == ask) else { return };
+    let Some(ask) = [CoverInFront, CoverOnTop, CoverAway, ToText, ToHidden, ToOther, Clear, OtherPicture, NoCaptures, Captures].into_iter().find(|a| *a as usize == ask) else { return };
     // SAFETY: plain calls on windows of the test, in the thread that made the form.
     let _ = unsafe {
         match ask {
@@ -79,14 +81,15 @@ fn obey(window: HWND, ask: usize, cover: HWND) {
             CoverAway => over(HWND_NOTOPMOST, SWP_HIDEWINDOW | SWP_NOACTIVATE),
             ToText => SetFocus(Some(field(window, TEXT))).map(|_| ()),
             ToHidden => SetFocus(Some(field(window, HIDDEN))).map(|_| ()),
+            ToOther => SetFocus(Some(field(window, OTHER))).map(|_| ()),
             Clear => {
                 SEEN.iter().for_each(|n| n.store(0, SeqCst));
-                OTHER.store(false, SeqCst);
+                CHANGED_PICTURE.store(false, SeqCst);
                 let _ = InvalidateRect(Some(window), None, true);
-                SetWindowTextW(field(window, HIDDEN), w!("")).and_then(|()| SetWindowTextW(field(window, TEXT), w!("")))
+                [OTHER, HIDDEN, TEXT].into_iter().try_for_each(|id| SetWindowTextW(field(window, id), w!("")))
             }
             OtherPicture => {
-                OTHER.store(true, SeqCst);
+                CHANGED_PICTURE.store(true, SeqCst);
                 RedrawWindow(Some(window), None, None, RDW_INVALIDATE | RDW_UPDATENOW).ok()
             }
             NoCaptures => SetWindowDisplayAffinity(window, WDA_MONITOR),
@@ -97,7 +100,7 @@ fn obey(window: HWND, ask: usize, cover: HWND) {
 }
 
 fn square(dc: HDC) {
-    let [red, green, blue] = if OTHER.load(SeqCst) { [0, 100, 200] } else { COLOUR };
+    let [red, green, blue] = if CHANGED_PICTURE.load(SeqCst) { [0, 100, 200] } else { COLOUR };
     // SAFETY: the brush is made and freed here.
     unsafe {
         let brush = CreateSolidBrush(COLORREF(u32::from_le_bytes([red, green, blue, 0])));
@@ -164,9 +167,9 @@ fn a_window_of_the_test() {
         let class = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(on_message), hbrBackground: GetSysColorBrush(COLOR_WINDOW), lpszClassName: w!("BraavoLive"), ..Default::default() };
         assert_ne!(RegisterClassW(&class), 0);
         let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("BraavoLive"), w!("starts"), WS_OVERLAPPEDWINDOW | shown, x, y, width, height, None, None, None, None).unwrap();
-        for (id, top, hidden) in [(TEXT, 20, 0), (HIDDEN, 60, ES_PASSWORD)] {
+        for (id, top, hidden) in [(TEXT, 20, 0), (HIDDEN, 50, ES_PASSWORD), (OTHER, 80, 0)] {
             let style = WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | WINDOW_STYLE((ES_AUTOHSCROLL | hidden) as u32);
-            CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), style, 20, top, 320, 26, Some(window), Some(HMENU(id as usize as *mut _)), None, None).unwrap();
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), style, 20, top, 320, 24, Some(window), Some(HMENU(id as usize as *mut _)), None, None).unwrap();
         }
         SetTimer(Some(window), 1, 300_000, None);
         let _ = SetFocus(Some(field(window, TEXT)));
@@ -395,6 +398,15 @@ fn desktop() {
     assert!(own_desktop() && !screens().is_empty(), "this machine has no desktop that takes input");
 }
 
+/// Only the script builds the test itself (src-tauri/build.rs). Everything else here is compiled always.
+#[cfg(not(live_test))]
+#[test]
+#[ignore = "types and clicks on this computer: scripts/windows-live-test.sh"]
+fn the_driver_works_in_a_real_window() {
+    panic!("start scripts/windows-live-test.sh");
+}
+
+#[cfg(live_test)]
 #[test]
 #[ignore = "types and clicks on this computer: scripts/windows-live-test.sh"]
 fn the_driver_works_in_a_real_window() {
@@ -415,7 +427,15 @@ fn the_driver_works_in_a_real_window() {
     let id = app_of(form.0.id()).unwrap().0;
     let live = Live { app: app.handle().clone(), id: id.clone(), form: form.1, cover: cover.1 };
     assert!(running_apps().iter().any(|(app, _)| *app == id));
-    assert!(bring_forward(&id) && live.in_front(form.1), "the form comes to the front");
+    if !bring_forward(&id) {
+        // Another program of this machine has the front and Windows lets nobody take it: as a person, by a press.
+        println!("live desktop: the form needed a press to come to the front");
+        let _ = point_at(150.0, 90.0);
+        raw(&[mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0)]);
+    }
+    until("the form in front", || live.in_front(form.1).then_some(()));
+    let held = focused().map(|f| (f.role, f.label, f.password, f.window));
+    println!("live desktop: in front {:?}, the keyboard is in {held:?}", frontmost().map(|(_, name)| name));
 
     step("an app the person has not allowed");
     let policy = crate::computer_policy_path(&live.app).unwrap();
@@ -490,11 +510,15 @@ fn the_driver_works_in_a_real_window() {
     assert_eq!(live.local("type", None, Some("a\tb")), refused);
     live.only(&format!("a{NOTHING}"), "a tab");
 
-    step("the keyboard goes to the password field in between");
-    for way in ["type", "key"] {
+    step("the keyboard goes to another field in between");
+    for (way, to) in [("type", Ask::ToHidden), ("type", Ask::ToOther), ("key", Ask::ToHidden), ("key", Ask::ToOther)] {
         live.again();
-        live.between(way, |me| me.ask(Ask::ToHidden));
-        assert!(live.way(way).is_err() && live.came_between(), "{way}");
+        live.between(way, move |me| me.ask(to));
+        let end = live.way(way).unwrap_err();
+        assert!(live.came_between());
+        if matches!(to, Ask::ToOther) {
+            assert_eq!(end, computer_review::MOVED, "{way}");
+        }
         live.only(&format!("{}{NOTHING}", if way == "type" { FIRST } else { "" }), way);
     }
 

@@ -720,6 +720,7 @@ fn key_in(layout: HKL, c: char) -> Option<u16> {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(live_test), allow(dead_code, unused_imports))]
 #[path = "computer_windows/live.rs"]
 mod live;
 

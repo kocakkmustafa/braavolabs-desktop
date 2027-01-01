@@ -17,6 +17,7 @@ ended() {
 trap ended EXIT
 
 cd "$(dirname "$0")/../src-tauri"
+export BRAAVO_LIVE_TEST=1 # src-tauri/build.rs: this test has the app in it
 cargo test --color never --locked --lib -- --ignored --exact --nocapture computer::host::live::the_driver_works_in_a_real_window 2>&1 | tee "$log"
 # A name that matches no test would pass with nothing run.
 grep -aq '^test result: ok. 1 passed' "$log"
