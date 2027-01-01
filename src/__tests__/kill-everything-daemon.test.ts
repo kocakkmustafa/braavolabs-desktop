@@ -471,6 +471,9 @@ describe("Lane-B card sign-in text (EK4-03)", () => {
   it("offers a subscription sign-in for claude only", async () => {
     const texts = await card("claude");
     expect(texts).toContain("laneB.signIn.subscription");
+    // the risk note comes from the catalogue, never the fixed English line of the vendor table
+    expect(texts).toContain("laneB.risk.subscription");
+    expect(texts.join(" ")).not.toMatch(/ToS risk/);
     expect(texts.some(x => /^laneB\.signIn\.(ownKey|keptKey)/.test(x))).toBe(false);
   });
 
@@ -501,6 +504,7 @@ describe("Lane-B card sign-in text (EK4-03)", () => {
     expect(kept).toBeGreaterThan(-1);
     expect(kept).toBeLessThan(texts.indexOf("laneB.copy"));
     expect(texts).not.toContain("laneB.signIn.subscription");
+    expect(texts).not.toContain("laneB.risk.subscription");
     expect(texts.join(" ")).not.toMatch(/SAFE|lowest risk|ToS risk/);
   });
 });

@@ -76,7 +76,7 @@ export type AgentTool = SpawnVendor | ListedTool;
 export interface VendorSpec {
   /** Executable name as it appears on PATH. */
   bin: string;
-  /** One-line ToS-risk note (rule f). Plain text — the UI paints it steel. */
+  /** One-line ToS-risk note (rule f). The card shows claude's from the catalogue (`laneB.risk.subscription`). */
   risk: string;
   /** Graceful API-key fallback suggestion → Lane-A Direct (rule g). */
   fallback: string;
@@ -124,7 +124,8 @@ export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
  *
  * These are deliberately NOT vendor config dirs — we never look inside
  * ~/.claude or ~/.codex (rule d). `.local/bin`, homebrew, `.bun/bin` and
- * `.cargo/bin` are neutral, tool-agnostic install prefixes.
+ * `.cargo/bin` are neutral, tool-agnostic install prefixes. On Windows the host
+ * looks for `<bin>.exe` and `<bin>.cmd` in these folders and on PATH.
  */
 export function knownPaths(vendor: AgentTool, home: string): string[] {
   const bin = isSpawnVendor(vendor) ? VENDOR_SPECS[vendor].bin : LISTED_SPECS[vendor].bin;
