@@ -110,11 +110,13 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
       drawHere();
       return true;
     }
-    async function changed() { if (await look()) await refresh(); }
+    /** What was said before this computer changed is not true any more; forgetting writes its own words afterwards. */
+    async function changed() { if (await look()) { status.textContent = ""; await refresh(); } }
     /** A try without a clear answer can have connected this computer all the same: then that is what is said. */
     async function afterFailure() {
       if (!await look() || me === "unknown" || !me.id) return;
       code?.reset();
+      status.textContent = "";
       await refresh();
       const at = document.activeElement; // the button that was pressed is gone
       if (live() && (!at || at === document.body || at === connect)) again.focus();

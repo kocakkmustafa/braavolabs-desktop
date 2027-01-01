@@ -399,3 +399,18 @@ it("has these words in every language", () => {
     if (f !== "en.json") for (const k of ["noKey", "notProved"]) expect(words[`callerGrants.${k}`], f).not.toBe(JSON.parse(readFileSync(new URL("en.json", dir), "utf8"))[`callerGrants.${k}`]);
   }
 });
+
+it.each([["connects", false], ["connects without a clear answer", true]] as const)(
+  "the words asking to connect go once this computer %s", async (_, unclear) => {
+    let id: string | null = null;
+    const x = await view({ native: {
+      computer_executor_caller: () => ({ applicationId: id }),
+      computer_executor_connect: () => { id = "app-mac"; if (unclear) throw "the enrollment result is unknown"; return undefined; },
+    } });
+    x.answer.change = noProof;
+    await x.click("Add model");
+    expect(x.root.textContent).toContain("Choose “Connect this computer”");
+    await x.click("Connect this computer");
+    expect(x.root.textContent).toContain("This computer is connected.");
+    expect(x.root.textContent).not.toContain("Nothing was changed");
+  });
