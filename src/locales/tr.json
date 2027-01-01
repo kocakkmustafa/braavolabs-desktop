@@ -139,6 +139,7 @@
   "move.result": "Dosyadaki sohbet: {file}. Burada ve aynı: {same}. Burada ama farklı, olduğu gibi bırakılır: {different}. Burada yok: {missing}.",
   "move.unread": "Dosyada okunamayan ve dışarıda bırakılan kayıt: {n}.",
   "move.damaged": "Dosyada bozuk veri de var. Geri getirilmez; dosyayı saklayın.",
+  "move.shortened": "Geçmişin bir kısmı, dosyayı oluşturan bilgisayarda yerel sınırlara göre kısaltılmış. Kesilen kısımlar gelmez.",
   "move.daemon": "Yerel hizmetin tuttuğu sohbetler bu kontrole girmez.",
   "move.cannot": "Bu pencere şu an geçmişi kaydedemiyor, bu yüzden bir şey eklenemez.",
   "move.bad": "Bu dosya okunabilen bir geçmiş dışa aktarımı değil.",

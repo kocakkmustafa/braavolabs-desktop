@@ -1,7 +1,7 @@
 // A move to a new computer (ILK-09): read the file "Export transcript" wrote, compare it with the local history and
 // add the chats that are not here. Chats that are here are never changed or removed. Off unless switched on.
 import type { FlagStorage } from "./run-cost-consent";
-import { MAX_SESSIONS, readSessionRow, type ChatSession, type SessionStore } from "./sessions";
+import { MAX_ENTRY_CHARS, MAX_SESSIONS, readSessionRow, recoveryIsDamaged, type ChatSession, type SessionStore } from "./sessions";
 
 export const TRANSCRIPT_IMPORT_FLAG_KEY = "bv.flags.transcriptImport";
 /** Only the literal "1" shows the controls, in the build or on this computer. Missing or unreadable storage = off. */
@@ -11,10 +11,11 @@ export function transcriptImportOn(storage?: FlagStorage): boolean {
   catch { return false; }
 }
 
-/** Far above what 50 local chats can hold; a larger file is not read at all. */
-export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+/** Above the largest export this app can write (every chat and entry full, every character escaped); a larger file
+ * is not read at all. */
+export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 
-export interface TranscriptFile { sessions: ChatSession[]; unreadable: number; damaged: boolean }
+export interface TranscriptFile { sessions: ChatSession[]; unreadable: number; damaged: boolean; shortened: boolean }
 
 /** Null when the text is not a transcript export. The raw `recovery` copy of a damaged history is never read. */
 export function readTranscriptExport(text: string): TranscriptFile | null {
@@ -30,7 +31,11 @@ export function readTranscriptExport(text: string): TranscriptFile | null {
     // A chat nothing was said in has nothing to bring.
     if (session.entries.length) sessions.push(session);
   }
-  return { sessions, unreadable, damaged: parsed.recovery !== undefined };
+  const raw = parsed.recovery !== undefined;
+  const damaged = raw && recoveryIsDamaged(parsed.recovery);
+  // A cut entry carries its mark; chats or entries that fell out show only as a raw copy of an undamaged history.
+  const shortened = (raw && !damaged) || sessions.some((s) => s.entries.some((e) => e.text.length > MAX_ENTRY_CHARS));
+  return { sessions, unreadable, damaged, shortened };
 }
 
 const content = (s: ChatSession) =>
@@ -92,6 +97,7 @@ export function mountTranscriptMove(details: HTMLElement, deps: TranscriptMoveDe
     const lines = [...before, t("move.result", { file: found.file, same: found.same, different: found.different, missing })];
     if (file.unreadable) lines.push(t("move.unread", { n: file.unreadable }));
     if (file.damaged) lines.push(t("move.damaged"));
+    if (file.shortened) lines.push(t("move.shortened"));
     if (deps.daemonOnline()) lines.push(t("move.daemon"));
     const offer = missing > 0 && store.canAdd();
     if (missing > 0 && !offer) lines.push(t("move.cannot"));

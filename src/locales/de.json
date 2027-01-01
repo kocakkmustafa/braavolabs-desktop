@@ -139,6 +139,7 @@
   "move.result": "Chats in der Datei: {file}. Hier und gleich: {same}. Hier, aber anders, bleiben unverändert: {different}. Nicht hier: {missing}.",
   "move.unread": "Einträge der Datei, die nicht gelesen werden konnten und ausgelassen werden: {n}.",
   "move.damaged": "Die Datei enthält auch beschädigte Daten. Sie werden nicht zurückgeholt, also die Datei aufbewahren.",
+  "move.shortened": "Ein Teil des Verlaufs wurde auf dem Computer, der die Datei erstellt hat, auf die lokalen Grenzen gekürzt. Das Abgeschnittene kommt nicht mit.",
   "move.daemon": "Chats, die der lokale Dienst speichert, gehören nicht zu dieser Prüfung.",
   "move.cannot": "Dieses Fenster kann den Verlauf gerade nicht speichern, daher kann nichts hinzugefügt werden.",
   "move.bad": "Diese Datei ist kein lesbarer Verlaufsexport.",

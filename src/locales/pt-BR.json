@@ -139,6 +139,7 @@
   "move.result": "Conversas no arquivo: {file}. Aqui e iguais: {same}. Aqui, mas diferentes, ficam como estão: {different}. Não estão aqui: {missing}.",
   "move.unread": "Registros do arquivo que não puderam ser lidos e ficam de fora: {n}.",
   "move.damaged": "O arquivo também contém dados corrompidos. Eles não são recuperados, então guarde o arquivo.",
+  "move.shortened": "Parte do histórico foi encurtada para os limites locais no computador que criou o arquivo. O que foi cortado não é transferido.",
   "move.daemon": "As conversas guardadas pelo serviço local não entram nesta verificação.",
   "move.cannot": "Esta janela não consegue salvar o histórico agora, então nada pode ser adicionado.",
   "move.bad": "Este arquivo não é uma exportação de histórico que possa ser lida.",

@@ -139,6 +139,7 @@
   "move.result": "Chat nel file: {file}. Qui e uguali: {same}. Qui ma diverse, lasciate come sono: {different}. Non presenti qui: {missing}.",
   "move.unread": "Voci del file illeggibili e lasciate fuori: {n}.",
   "move.damaged": "Il file contiene anche dati danneggiati. Non vengono recuperati, quindi conserva il file.",
+  "move.shortened": "Parte della cronologia è stata accorciata ai limiti locali sul computer che ha creato il file. Le parti tagliate non vengono trasferite.",
   "move.daemon": "Le chat conservate dal servizio locale non fanno parte di questo controllo.",
   "move.cannot": "Questa finestra ora non può salvare la cronologia, quindi non si può aggiungere nulla.",
   "move.bad": "Questo file non è un’esportazione della cronologia leggibile.",

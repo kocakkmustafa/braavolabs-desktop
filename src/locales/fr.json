@@ -139,6 +139,7 @@
   "move.result": "Discussions dans le fichier : {file}. Présentes et identiques : {same}. Présentes mais différentes, laissées telles quelles : {different}. Absentes : {missing}.",
   "move.unread": "Entrées du fichier illisibles et laissées de côté : {n}.",
   "move.damaged": "Le fichier contient aussi des données endommagées. Elles ne sont pas restaurées : conservez le fichier.",
+  "move.shortened": "Une partie de l’historique a été raccourcie aux limites locales sur l’ordinateur qui a créé le fichier. Les parties coupées ne sont pas transférées.",
   "move.daemon": "Les discussions gardées par le service local ne font pas partie de cette vérification.",
   "move.cannot": "Cette fenêtre ne peut pas enregistrer l’historique pour le moment : rien ne peut être ajouté.",
   "move.bad": "Ce fichier n’est pas un export d’historique lisible.",

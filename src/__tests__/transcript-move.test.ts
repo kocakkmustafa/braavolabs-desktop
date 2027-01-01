@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LOCALES, makeT, MESSAGES } from "../i18n";
-import { createSessionStore, MAX_ENTRY_CHARS, MAX_SESSIONS, type KVStorage, type SessionStore } from "../sessions";
+import { createSessionStore, MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_SESSIONS, type KVStorage, type SessionStore } from "../sessions";
 import { MAX_FILE_BYTES, TRANSCRIPT_IMPORT_FLAG_KEY, compareTranscript, mountTranscriptMove, readTranscriptExport, transcriptImportOn } from "../transcript-move";
 import { installScreen, shown, type Element } from "./fixtures/journey-screen";
 
@@ -121,6 +121,51 @@ it("a chat that was shortened on the old computer compares as the same", () => {
   expect(compareTranscript(file.sessions, to)).toMatchObject({ same: 1, different: 0 });
 });
 
+it("tells a shortened history from a damaged one, in exports the app wrote itself", () => {
+  const read = (from: SessionStore) => {
+    const { damaged, shortened } = readTranscriptExport(from.export())!;
+    return { damaged, shortened };
+  };
+  expect(read(old())).toEqual({ damaged: false, shortened: false });
+  // One long answer: in the window that wrote it, and after a restart.
+  const storage = profile();
+  const long = store(storage);
+  chat(long, "x".repeat(MAX_ENTRY_CHARS + 50), 10);
+  expect(long.export()).toContain("recovery");
+  expect(read(long)).toEqual({ damaged: false, shortened: true });
+  expect(read(store(storage))).toEqual({ damaged: false, shortened: true });
+  // More chats than are kept, and more entries than a chat keeps: nothing carries a mark, the raw copy tells it.
+  const many = store(profile());
+  for (let i = 0; i <= MAX_SESSIONS; i++) chat(many, `chat ${i}`, 10 + i);
+  expect(read(many)).toEqual({ damaged: false, shortened: true });
+  const deep = store(profile());
+  const id = chat(deep, "start", 10);
+  for (let i = 0; i < MAX_ENTRIES; i++) deep.append(id, { role: "user", mode: "cascade", text: `${i}`, at: 20 + i });
+  expect(read(deep)).toEqual({ damaged: false, shortened: true });
+  // Damaged and shortened at once: the mark on the entry still tells the second.
+  const both = JSON.parse(long.export());
+  expect(readTranscriptExport(JSON.stringify({ ...both, recovery: "{broken" }))).toMatchObject({ damaged: true, shortened: true });
+  // Real damage: not JSON, not a list, or a row the store cannot keep.
+  for (const raw of ["{broken", "{}", JSON.stringify([{ id: "" }])]) {
+    const held = profile();
+    held.held.set("bv.sessions.v1", raw);
+    expect(read(store(held)), raw).toEqual({ damaged: true, shortened: false });
+  }
+});
+
+it("reads any file size the app can export", () => {
+  expect(MAX_FILE_BYTES).toBeGreaterThan(MAX_SESSIONS * MAX_ENTRIES * (MAX_ENTRY_CHARS + 1) * 6);
+});
+
+it("says on the screen that a history was shortened, and does not call it damaged", async () => {
+  const from = store(profile());
+  chat(from, "x".repeat(MAX_ENTRY_CHARS + 50), 10);
+  const ui = mount(store(profile()));
+  await ui.pick(from.export());
+  expect(ui.said()).toContain(t("move.shortened"));
+  expect(ui.said()).not.toContain(t("move.damaged"));
+});
+
 it("reads only a transcript export, and counts what it leaves out", () => {
   for (const bad of ["", "{", "[]", "null", "{\"version\":2,\"sessions\":[]}", "{\"version\":1}", "{\"version\":1,\"sessions\":{}}"])
     expect(readTranscriptExport(bad), bad).toBeNull();
@@ -138,6 +183,7 @@ it("reads only a transcript export, and counts what it leaves out", () => {
     null,
   ];
   const read = readTranscriptExport(JSON.stringify({ version: 1, sessions: rows, recovery: "raw" }))!;
+  expect(read.shortened).toBe(false);
   expect(read.sessions.map((s) => s.id)).toEqual(["a"]);
   expect(read.unreadable).toBe(8);
   expect(read.damaged).toBe(true);

@@ -139,6 +139,7 @@
   "move.result": "Chats in the file: {file}. Here and the same: {same}. Here but different, left as they are: {different}. Not here: {missing}.",
   "move.unread": "Entries in the file that could not be read and are left out: {n}.",
   "move.damaged": "The file also holds damaged data. It is not brought back, so keep the file.",
+  "move.shortened": "Some history was shortened to the local limits on the computer that made the file. The cut parts do not come over.",
   "move.daemon": "Chats kept by the local service are not part of this check.",
   "move.cannot": "This window cannot save history now, so nothing can be added.",
   "move.bad": "This file is not a transcript export that can be read.",

@@ -139,6 +139,7 @@
   "move.result": "Chats en el archivo: {file}. Aquí e iguales: {same}. Aquí pero distintos, se dejan como están: {different}. No están aquí: {missing}.",
   "move.unread": "Registros del archivo que no se pudieron leer y se omiten: {n}.",
   "move.damaged": "El archivo también contiene datos dañados. No se recuperan, así que conserva el archivo.",
+  "move.shortened": "Parte del historial se acortó a los límites locales en la computadora que creó el archivo. Lo recortado no se traslada.",
   "move.daemon": "Los chats que guarda el servicio local no entran en esta revisión.",
   "move.cannot": "Esta ventana no puede guardar el historial ahora, así que no se puede agregar nada.",
   "move.bad": "Este archivo no es una exportación de historial que se pueda leer.",

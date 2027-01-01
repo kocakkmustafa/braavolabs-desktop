@@ -139,6 +139,7 @@
   "move.result": "Czaty w pliku: {file}. Są tutaj i są takie same: {same}. Są tutaj, ale inne, zostają bez zmian: {different}. Nie ma ich tutaj: {missing}.",
   "move.unread": "Wpisy w pliku, których nie udało się odczytać i które pominięto: {n}.",
   "move.damaged": "Plik zawiera też uszkodzone dane. Nie są one przywracane, więc zachowaj plik.",
+  "move.shortened": "Część historii została skrócona do lokalnych limitów na komputerze, który utworzył plik. Obcięte fragmenty nie zostaną przeniesione.",
   "move.daemon": "Czaty przechowywane przez usługę lokalną nie są częścią tego sprawdzenia.",
   "move.cannot": "To okno nie może teraz zapisać historii, więc nie można nic dodać.",
   "move.bad": "Ten plik nie jest czytelnym eksportem historii.",

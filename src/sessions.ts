@@ -127,6 +127,16 @@ export function readSessionRow(row: unknown): ChatSession | undefined {
   return session;
 }
 
+/** The raw copy an export carries is there for a damaged history and for a merely shortened one. Damaged is what
+ * the store itself would call damaged on reading it. */
+export function recoveryIsDamaged(raw: unknown): boolean {
+  if (typeof raw !== "string") return true;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return !Array.isArray(parsed) || sanitize(parsed).changed;
+  } catch { return true; }
+}
+
 /** A decoded JWT can propose a local partition label only. It never proves
  * identity or authorizes disk rehydration. A successful authenticated API reply
  * must bind the label to this exact config/API/token snapshot first. */
