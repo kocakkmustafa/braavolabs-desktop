@@ -532,24 +532,22 @@ fn program_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
     endings.iter().map(|ending| dir.join(format!("{bin}{ending}"))).find(|p| p.is_file())
 }
 
-/// The first folder of a PATH value that holds the program.
+/// The first folder of a PATH value that holds the program. On Windows a folder counts with its full path only, drive
+/// included.
 fn find_in(path_var: &std::ffi::OsStr, bin: &str, windows: bool) -> Option<PathBuf> {
-    std::env::split_paths(path_var).find_map(|dir| program_in(&dir, bin, windows))
+    std::env::split_paths(path_var).filter(|dir| !windows || dir.is_absolute()).find_map(|dir| program_in(&dir, bin, windows))
 }
 
-/// Resolve a bare binary via PATH (the equivalent of `which`). Never a config dir.
-fn find_on_path(bin: &str) -> Option<PathBuf> {
-    find_in(&std::env::var_os("PATH")?, bin, cfg!(windows))
-}
-
-/// Neutral install prefixes to probe when a binary is not on PATH. Deliberately
-/// NOT vendor config/token dirs (rule d) — the exact mirror of TS `knownPaths`.
-fn neutral_prefixes(app: &AppHandle, vendor: &str, bin: &str) -> Vec<PathBuf> {
-    let mut paths = vec![
-        PathBuf::from(format!("/opt/homebrew/bin/{bin}")),
-        PathBuf::from(format!("/usr/local/bin/{bin}")),
-    ];
-    if let Ok(home) = app.path().home_dir() {
+/// Neutral install prefixes to probe when a binary is not on PATH: two folders of the system on macOS and Linux, and
+/// the person's own everywhere. Deliberately NOT vendor config/token dirs (rule d) — the exact mirror of TS
+/// `knownPaths`.
+fn neutral_prefixes(home: Option<&Path>, vendor: &str, bin: &str, windows: bool) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if !windows {
+        paths.push(PathBuf::from(format!("/opt/homebrew/bin/{bin}")));
+        paths.push(PathBuf::from(format!("/usr/local/bin/{bin}")));
+    }
+    if let Some(home) = home {
         paths.push(home.join(".local/bin").join(bin));
         paths.push(home.join(".bun/bin").join(bin));
         if vendor == "codex" {
@@ -564,9 +562,15 @@ fn find_in_prefixes(prefixes: &[PathBuf], bin: &str, windows: bool) -> Option<Pa
     prefixes.iter().find_map(|p| program_in(p.parent()?, bin, windows))
 }
 
-/// A tool on PATH, else in one of the neutral prefixes.
+/// A tool on PATH (the equivalent of `which`), else in one of the neutral prefixes. Never a config dir.
 fn find_tool(app: &AppHandle, vendor: &str, bin: &str) -> Option<PathBuf> {
-    find_on_path(bin).or_else(|| find_in_prefixes(&neutral_prefixes(app, vendor, bin), bin, cfg!(windows)))
+    find_tool_in(std::env::var_os("PATH").as_deref(), app.path().home_dir().ok().as_deref(), vendor, bin)
+}
+
+fn find_tool_in(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>, vendor: &str, bin: &str) -> Option<PathBuf> {
+    path_var
+        .and_then(|path| find_in(path, bin, cfg!(windows)))
+        .or_else(|| find_in_prefixes(&neutral_prefixes(home, vendor, bin, cfg!(windows)), bin, cfg!(windows)))
 }
 
 /// Read a version line from the resolved binary (`<bin> --version`). This reads
@@ -575,9 +579,15 @@ fn find_tool(app: &AppHandle, vendor: &str, bin: &str) -> Option<PathBuf> {
 fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
     let mut cmd = std::process::Command::new(path);
     // MAL-10: codex writes into its home even for `--version`: give it an empty throwaway one, never the person's.
-    let throwaway = if vendor == "codex" { Some(tempfile::tempdir().ok()?) } else { None };
+    // On Windows the look at a version also works in an empty folder of its own.
+    let throwaway = if vendor == "codex" || cfg!(windows) { Some(tempfile::tempdir().ok()?) } else { None };
     if let Some(dir) = &throwaway {
-        cmd.env("CODEX_HOME", dir.path());
+        if vendor == "codex" {
+            cmd.env("CODEX_HOME", dir.path());
+        }
+        if cfg!(windows) {
+            cmd.current_dir(dir.path());
+        }
     }
     // No console window opens for the look at a version (a `.cmd` runs through the command interpreter).
     #[cfg(windows)]
@@ -7980,7 +7990,8 @@ mod listed_tool_tests {
 // "Your CLIs": which file in a folder counts as the installed tool, on Windows and elsewhere.
 #[cfg(test)]
 mod find_program_tests {
-    use super::{find_in, find_in_prefixes, program_in};
+    use super::{find_in, find_in_prefixes, find_tool_in, neutral_prefixes, program_in};
+    use std::{ffi::OsStr, path::{Path, PathBuf}};
 
     #[test]
     fn a_windows_folder_counts_only_its_exe_and_cmd_files() {
@@ -8012,11 +8023,134 @@ mod find_program_tests {
         assert_eq!(find_in_prefixes(&prefixes, "gemini", false), None);
     }
 
+    #[test]
+    fn the_install_folders_of_each_system() {
+        let home = Path::new("/home/u");
+        let under_home = |bin: &str, folders: &[&str]| folders.iter().map(|f| home.join(f).join(bin)).collect::<Vec<_>>();
+        // macOS and Linux: two folders of the system, then the person's own
+        for (vendor, folders) in [
+            ("claude", &[".local/bin", ".bun/bin"][..]),
+            ("codex", &[".local/bin", ".bun/bin", ".cargo/bin"][..]),
+        ] {
+            let system = ["/opt/homebrew/bin/", "/usr/local/bin/"].map(|f| PathBuf::from(format!("{f}{vendor}")));
+            assert_eq!(neutral_prefixes(None, vendor, vendor, false), system);
+            assert_eq!(neutral_prefixes(Some(home), vendor, vendor, false), [&system[..], &under_home(vendor, folders)].concat());
+            // Windows: the person's own only
+            assert_eq!(neutral_prefixes(None, vendor, vendor, true), Vec::<PathBuf>::new());
+            assert_eq!(neutral_prefixes(Some(home), vendor, vendor, true), under_home(vendor, folders));
+        }
+    }
+
+    // Everywhere: PATH first, then the install folders; a folder of PATH is read in its order.
+    #[test]
+    fn path_comes_before_the_install_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let (on_path, home) = (root.path().join("tools"), root.path().join("home"));
+        let own = home.join(".local").join("bin");
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let file = format!("braavo-find-try{}", if cfg!(windows) { ".exe" } else { "" });
+        std::fs::write(on_path.join(&file), "x").unwrap();
+        std::fs::write(own.join(&file), "x").unwrap();
+        let path = std::env::join_paths([&on_path]).unwrap();
+        let find = |path: Option<&OsStr>, home: Option<&Path>| find_tool_in(path, home, "claude", "braavo-find-try");
+        assert_eq!(find(Some(&path), Some(&home)), Some(on_path.join(&file)));
+        assert_eq!(find(None, Some(&home)).map(|p| p.canonicalize().unwrap()), Some(own.join(&file).canonicalize().unwrap()));
+        assert_eq!(find(None, None), None);
+    }
+
+    /// A program of this test in a folder at the root of the current drive; gone again at the end.
+    #[cfg(windows)]
+    struct AtDriveRoot {
+        made: Vec<PathBuf>,
+        file: PathBuf,
+    }
+    #[cfg(windows)]
+    impl AtDriveRoot {
+        fn new(folder: &str, name: &str, script: &str) -> Self {
+            let drive = std::env::current_dir().unwrap().ancestors().last().unwrap().to_path_buf();
+            let (mut made, mut at) = (Vec::new(), drive);
+            for part in folder.split('/').filter(|p| !p.is_empty()) {
+                at.push(part);
+                if std::fs::create_dir(&at).is_ok() {
+                    made.push(at.clone());
+                }
+            }
+            let file = at.join(name);
+            std::fs::write(&file, script).unwrap();
+            Self { made, file }
+        }
+    }
+    #[cfg(windows)]
+    impl Drop for AtDriveRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.file);
+            for folder in self.made.iter().rev() {
+                let _ = std::fs::remove_dir(folder); // stays when something else is in it
+            }
+        }
+    }
+
+    // On Windows a tool is looked for in full paths only: the folders of PATH that name their drive, and the person's own.
+    #[cfg(windows)]
+    #[test]
+    fn windows_looks_in_full_paths_only() {
+        let root = tempfile::tempdir().unwrap();
+        let ran = root.path().join("ran");
+        let script = format!("@echo off\r\necho x> \"{}\"\r\necho 9.9.9\r\n", ran.display());
+        for folder in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let bin = format!("braavo-find-try-{}", std::process::id());
+            let tool = AtDriveRoot::new(folder, &format!("{bin}.cmd"), &script);
+            let probe = |path: Option<&OsStr>| super::probe_tool("claude", |_| find_tool_in(path, Some(root.path()), "claude", &bin));
+            let without_drive = folder.replace('/', "\\");
+            let here = std::env::current_dir().unwrap();
+            let from_here = format!("{}{}", "..\\".repeat(here.ancestors().count() - 1), &without_drive[1..]);
+            assert!(Path::new(&from_here).join(tool.file.file_name().unwrap()).is_file(), "{from_here} leads there");
+            let on_drive = format!("{}{from_here}", &here.to_str().unwrap()[..2]);
+            for path in [None, Some(folder), Some(&without_drive), Some(&from_here), Some(&on_drive)] {
+                let found = probe(path.map(OsStr::new));
+                assert!(!found.installed && found.path.is_none() && found.version.is_none(), "{folder}, PATH {path:?}");
+                assert!(!ran.exists(), "{folder}, PATH {path:?}");
+            }
+            // the same folder with its drive is a folder of PATH like any other
+            let full = tool.file.parent().unwrap().as_os_str();
+            let found = probe(Some(full));
+            assert_eq!(found.path.as_deref(), tool.file.to_str());
+            assert_eq!(found.version.as_deref(), Some("9.9.9"));
+            assert!(ran.exists());
+            std::fs::remove_file(&ran).unwrap();
+        }
+    }
+
     // `cmd` is on the PATH of every Windows computer, only as `cmd.exe`.
     #[cfg(windows)]
     #[test]
     fn the_path_of_this_computer_is_read_the_windows_way() {
-        assert!(super::find_on_path("cmd").is_some());
+        assert!(find_tool_in(std::env::var_os("PATH").as_deref(), None, "claude", "cmd").is_some());
+    }
+
+    // On Windows a tool is asked for its version in an empty folder of its own, not in the one the app works in.
+    #[cfg(windows)]
+    #[test]
+    fn the_version_is_asked_in_an_empty_folder() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let name = format!("braavo-version-try-{}", std::process::id());
+        let here = Gone(std::env::current_dir().unwrap().join(format!("{name}.cmd")));
+        std::fs::write(&here.0, "@echo off\r\necho from here\r\n").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("tool.cmd");
+        std::fs::write(&tool, format!("@echo off\r\ncall {name} 2>nul\r\necho 9.9.9\r\nexit /b 0\r\n")).unwrap();
+        // started in the folder of this test, the tool does take the program that lies there
+        let out = std::process::Command::new(&tool).env_remove("NoDefaultCurrentDirectoryInExePath").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("from here"));
+        for vendor in ["claude", "codex"] {
+            assert_eq!(super::read_version(vendor, &tool).as_deref(), Some("9.9.9"), "{vendor}");
+        }
     }
 
     #[cfg(windows)]
