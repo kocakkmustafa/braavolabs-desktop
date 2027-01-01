@@ -16,10 +16,17 @@ const IMPERATIVE = /(?<![\p{L}])(aç|al|ara|ayarla|bağla|bak|başla|başlat|bek
 
 const lower = (text: string) => text.toLocaleLowerCase("tr");
 
+/** Possessives that only a phrase tells apart from a third person ("its"). */
+const PHRASES = [
+  "ajanlarının onayınızı", "program yanıtını okur", "bilgisayarını kullanmasına", "çalıştırmaların arasında",
+  "yanıtına ihtiyaç", "girdine ihtiyacı", "kararına ihtiyacı", "cihazının apns", "çalıştırmalarını ve onaylarınızı",
+  "anahtarlarını ve yerel", "kuruluşun imzaladı", "^telefonunda$",
+];
+
 function addressesWithSen(text: string): string | undefined {
   const words = lower(text).match(/\p{L}+/gu) ?? [];
   const word = words.find((w) => !NOT_ADDRESS.has(w) && (PRONOUNS.includes(w) || WORDS.includes(w) || ENDINGS.test(w)));
-  return word ?? lower(text).match(IMPERATIVE)?.[0];
+  return word ?? lower(text).match(IMPERATIVE)?.[0] ?? PHRASES.find((p) => new RegExp(p, "u").test(lower(text)));
 }
 
 /** Words that only look like the second person. */
