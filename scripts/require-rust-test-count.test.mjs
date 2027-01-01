@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { evaluate, isMainModule } from "./require-rust-test-count.mjs";
+import { DEFAULT_MIN, evaluate, isMainModule } from "./require-rust-test-count.mjs";
 
 const ok = (n) => `test result: ok. ${n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n`;
 const script = fileURLToPath(new URL("./require-rust-test-count.mjs", import.meta.url));
@@ -43,6 +43,20 @@ test("CLI: exit codes", () => {
   assert.equal(run("not a log").status, 1);
   assert.equal(run(null).status, 1);
   assert.equal(run(ok(250), "abc").status, 1);
+});
+
+test("every call in CI names its own floor; one test below fails, the floor itself passes", () => {
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const calls = ci.match(/run: node scripts\/require-rust-test-count\.mjs .*/g);
+  const floors = calls.map((call) => Number(/cargo-test\.log" (\d+)$/.exec(call)?.[1]));
+  assert.equal(floors.length, 3);
+  assert.equal(Math.min(...floors), DEFAULT_MIN);
+  for (const floor of floors) {
+    assert.equal(run(ok(floor - 1), String(floor)).status, 1);
+    assert.equal(run(ok(floor), String(floor)).status, 0);
+  }
+  assert.equal(run(ok(DEFAULT_MIN - 1)).status, 1);
+  assert.equal(run(ok(DEFAULT_MIN)).status, 0);
 });
 
 // BRA-551: entry guard fail-closed behaviour.
