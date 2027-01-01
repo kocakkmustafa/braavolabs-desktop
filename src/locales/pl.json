@@ -304,7 +304,7 @@
   "laneB.copied": "Skopiowano ✓",
   "laneB.launchHint": "Uruchom w terminalu, aby rozpocząć sesję interaktywną:",
   "laneB.notFound": "Nie znaleziono {bin}",
-  "laneB.risk.subscription": "Ryzyko związane z warunkami usługi: BEZPIECZNE, ale zmienne (zasady mogą się zmienić; uruchamia Twoje własne, uwierzytelnione CLI)",
+  "laneB.risk.subscription": "To uruchamia CLI, w którym sam jesteś zalogowany. Warunki ustala jego dostawca i może je zmieniać.",
   "laneB.signIn.subscription": "Logowanie: własna subskrypcja, przez oficjalny program.",
   "laneB.signIn.ownKey": "Dla tego CLI nie ma tu logowania subskrypcją. Ustaw własny klucz API ({keys}), a potem uruchom polecenie. Model lokalny ma własne polecenie: braavo local.",
   "laneB.signIn.keptKey": "Ekran interaktywny może raz zapytać o klucz. codex przechowuje go potem w folderze ustawień Braavolabs i nadal go używa, nawet po zmianie klucza w Twoim środowisku. Aby użyć nowego klucza, usuń plik {file} przed uruchomieniem.",

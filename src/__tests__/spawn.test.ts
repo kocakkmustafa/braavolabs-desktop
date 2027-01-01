@@ -36,8 +36,9 @@ describe("isSpawnVendor / VENDOR_SPECS", () => {
   });
 
   it("carries the per-vendor ToS-risk levels the blueprint mandates (rule f)", () => {
-    expect(VENDOR_SPECS.claude.risk).toContain("SAFE");
-    expect(VENDOR_SPECS.claude.risk.toLowerCase()).toContain("volatile");
+    // No promise about a provider's terms: the line only says who sets them.
+    expect(VENDOR_SPECS.claude.risk).toBe("This runs the CLI you are signed in to yourself. Its provider sets the terms and can change them.");
+    expect(VENDOR_SPECS.claude.risk).not.toMatch(/safe/i);
     // EK4-03: the CLI refuses a codex subscription sign-in (MAL-10), so the card may not call it safe.
     expect(VENDOR_SPECS.codex.risk).not.toContain("SAFE");
     expect(VENDOR_SPECS.codex.risk.toLowerCase()).toContain("no subscription sign-in");
