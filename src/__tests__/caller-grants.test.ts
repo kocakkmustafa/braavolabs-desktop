@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { newGrant } from "../caller-grants";
 import { mountCallerGrants } from "../caller-grants-view";
 import { CONNECT_PROBLEMS } from "../enroll-code";
@@ -331,4 +331,71 @@ it("a try without a clear answer that connected all the same is told as connecte
   expect(x.root.textContent).not.toContain("There was no clear answer");
   expect(x.button("Connect this computer")).toBeUndefined();
   expect((document as any).activeElement).toBe(x.button("Load again"));
+});
+
+const noProof = { status: 403, body: { code: "CALLER_IDENTITY_REQUIRED", error: "Caller identity required" } };
+const asks = {
+  add: async (x: Awaited<ReturnType<typeof view>>) => { await x.click("Add model"); },
+  revoke: async (x: Awaited<ReturnType<typeof view>>) => {
+    await x.click("Revoke");
+    (x.root.find("button").find(b => b.className === "kill-btn")!).fire("click"); await settle();
+  },
+};
+
+it.each(["add", "revoke"] as const)("%s without a connected computer says to connect it", async (ask) => {
+  const x = await view({ native: { computer_executor_caller: () => ({ applicationId: null }) } });
+  x.answer.change = noProof;
+  await asks[ask](x);
+  expect(x.root.textContent).toContain("Nothing was changed: the server accepts this only from a connected computer. Choose “Connect this computer”, then try again.");
+  expect(x.root.textContent).not.toContain("The server refused this.");
+  expect(x.changes()).toHaveLength(1);
+});
+
+it("brings the whole answer into view, and leaves the page alone when the person has moved on", async () => {
+  const seen: string[] = [];
+  vi.stubGlobal("document", { createElement: (tag: string) => Object.assign(new El(tag), { scrollIntoView(this: El, o: unknown) { seen.push(`${this.attrs.role} ${JSON.stringify(o)}`); } }) });
+  const x = await view(); x.answer.change = noProof;
+  await x.click("Add model");
+  expect(seen).toEqual(['status {"block":"nearest"}']);
+  x.button("Add model").fire("click");
+  (document as any).activeElement = new El("input");
+  await settle();
+  expect(seen).toHaveLength(1);
+});
+
+it.each(["add", "revoke"] as const)("%s from a connected computer that the server does not accept says what to try", async (ask) => {
+  const x = await view(); x.answer.change = noProof;
+  await asks[ask](x);
+  expect(x.root.textContent).toContain("Nothing was changed: the server did not accept the proof from this computer. Check its date and time and try again. If that does not help, choose “Forget this Mac” and connect again.");
+  expect(x.root.textContent).not.toContain("The server refused this.");
+  expect(x.changes()).toHaveLength(1);
+});
+
+it.each([["gone", { applicationId: null }, "Choose “Connect this computer”"], ["unknown", "throw", "Choose “Connect this computer”"]] as const)(
+  "asks native again after such a refusal: the key is %s", async (_, later, words) => {
+    let now: any = { applicationId: "app-mac" };
+    const x = await view({ native: { computer_executor_caller: () => { if (now === "throw") throw new Error("store"); return now; } } });
+    now = later; x.answer.change = noProof;
+    await x.click("Add model");
+    expect(x.root.textContent).toContain(words);
+    expect(x.button("Connect this computer")).toBeDefined();
+  });
+
+it.each([[{ status: 403, body: {} }], [{ status: 403, body: { code: "OTHER" } }], [{ status: 409, body: { code: "CALLER_GRANTS_OFF" } }], [{ status: 400, body: { code: "CALLER_IDENTITY_REQUIRED" } }]])(
+  "every other refusal stays as it was: %j", async (change) => {
+    const x = await view(); x.answer.change = change;
+    await x.click("Add model");
+    expect(x.root.textContent).toContain("The server refused this. Nothing was changed.");
+  });
+
+it("has these words in every language", () => {
+  const dir = new URL("../locales/", import.meta.url);
+  const files = readdirSync(dir).filter(f => f.endsWith(".json"));
+  expect(files).toHaveLength(14);
+  for (const f of files) {
+    const words = JSON.parse(readFileSync(new URL(f, dir), "utf8"));
+    expect(words["callerGrants.noKey"], f).toContain("{button}");
+    expect(words["callerGrants.notProved"], f).toContain("{forget}");
+    if (f !== "en.json") for (const k of ["noKey", "notProved"]) expect(words[`callerGrants.${k}`], f).not.toBe(JSON.parse(readFileSync(new URL("en.json", dir), "utf8"))[`callerGrants.${k}`]);
+  }
 });

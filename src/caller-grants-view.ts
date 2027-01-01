@@ -218,12 +218,22 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
       if (!live()) return;
       status.textContent = said;
       const at = document.activeElement; // disabling dropped the focus; the user may have moved on meanwhile
-      if (!at || at === document.body || root.contains(at)) next.focus();
+      if (!at || at === document.body || root.contains(at)) {
+        next.focus();
+        status.scrollIntoView?.({ block: "nearest" }); // a long answer is read to its end
+      }
     }
-    const answer = async (result: Promise<GrantResult>) => t(`callerGrants.${await result}`);
+    /** A refusal for want of proof is explained by what this computer has now. */
+    async function outcome(result: GrantResult): Promise<string> {
+      if (result !== "proof") return t(`callerGrants.${result}`);
+      await look(); // a page that is gone writes nothing (change)
+      return me !== "unknown" && me.id
+        ? t("callerGrants.notProved", { forget: t("computer.work.forget") })
+        : t("callerGrants.noKey", { button: t("callerGrants.connect") });
+    }
     async function revoke() {
       const g = asked;
-      if (g) await change(() => answer(api.revoke(g.id)), again);
+      if (g) await change(async () => outcome(await api.revoke(g.id)), again);
     }
     async function grant() {
       const g = newGrant(pickApp.value, kind(), kind() === "FAL" ? pickModel.value : model.value.trim(), voice.value.trim());
@@ -231,7 +241,7 @@ export function mountCallerGrants(d: { t: T; cfg: Config; invoke: Invoke; curren
       await change(async () => {
         const said = await api.add(g);
         if (said === "added") model.value = voice.value = "";
-        return t(`callerGrants.${said}`);
+        return outcome(said);
       }, add);
     }
     async function forgetHere() {

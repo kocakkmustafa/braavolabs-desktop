@@ -1621,6 +1621,8 @@
   "callerGrants.limit": "Cette application a atteint le nombre maximal de modèles. Révoquez-en un d’abord.",
   "callerGrants.gone": "L’entrée ou l’application n’existe plus.",
   "callerGrants.refused": "Le serveur a refusé. Rien n’a été modifié.",
+  "callerGrants.noKey": "Rien n’a été modifié : le serveur n’accepte cela que d’un ordinateur connecté. Choisissez « {button} », puis réessayez.",
+  "callerGrants.notProved": "Rien n’a été modifié : le serveur n’a pas accepté la preuve de cet ordinateur. Vérifiez sa date et son heure, puis réessayez. Si cela ne suffit pas, choisissez « {forget} » et connectez-le de nouveau.",
   "callerGrants.unclear": "Pas de réponse claire : la modification a peut-être eu lieu, peut-être pas. Regardez la liste ou rechargez-la.",
   "computer.work.code": "Ce Mac doit d’abord être connecté avec un code. Rien n’a été fait sur ce Mac. Saisissez le code ci-dessous, puis recherchez les tâches et relancez l’étape.",
   "paid.before": "Cette demande a déjà été envoyée une fois et a peut-être été payée, mais son résultat n’est plus disponible. Vérifiez d’abord s’il est présent : la relancer peut coûter à nouveau.",

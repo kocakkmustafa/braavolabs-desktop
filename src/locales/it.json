@@ -1646,6 +1646,8 @@
   "callerGrants.limit": "Questa app ha raggiunto il numero massimo di modelli. Prima revocane uno.",
   "callerGrants.gone": "La voce o l’app non esiste più.",
   "callerGrants.refused": "Il server ha rifiutato. Non è cambiato nulla.",
+  "callerGrants.noKey": "Non è cambiato nulla: il server accetta questa operazione solo da un computer collegato. Scegli “{button}” e riprova.",
+  "callerGrants.notProved": "Non è cambiato nulla: il server non ha accettato la prova di questo computer. Controlla data e ora e riprova. Se non basta, scegli “{forget}” e collegalo di nuovo.",
   "callerGrants.unclear": "Nessuna risposta chiara: la modifica potrebbe essere avvenuta oppure no. Guarda l’elenco o ricaricalo.",
   "computer.work.code": "Prima questo Mac va collegato con un codice. Su questo Mac non è stato fatto nulla. Scrivi il codice qui sotto, poi cerca le attività e avvia di nuovo il passaggio.",
   "paid.before": "Questa richiesta è già stata inviata una volta e potrebbe essere stata pagata, ma il risultato non è più disponibile. Controlla prima se è presente: avviarla di nuovo può avere un altro costo.",
