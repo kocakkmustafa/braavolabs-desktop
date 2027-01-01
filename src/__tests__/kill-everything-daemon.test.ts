@@ -373,7 +373,7 @@ describe("workspace approval lifetime", () => {
     Object.assign(f.ctx, {
       navigator: { clipboard: { writeText } }, ltr: (x: unknown) => x,
       buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
-      VENDOR_SPECS: { fixture: { signIn: "subscription", keyEnv: [] } },
+      VENDOR_SPECS: { fixture: { signIn: "subscription", keyEnv: [] } }, isSpawnVendor: () => true,
       el: () => ({ style: {}, append() {}, setAttribute() {}, removeAttribute() {}, addEventListener(_: string, handler: () => void) { click = handler; } }),
     });
     const spawn = { probeAll: async () => [{ vendor: "fixture", installed: true }] };
@@ -450,19 +450,19 @@ it("passes hard Stop to dispatch and tells the phone about uncertain Compare bef
 
 // EK4-03: the REAL renderLaneBSection of ui.ts, with the real vendor table of spawn.ts: the card follows MAL-10.
 describe("Lane-B card sign-in text (EK4-03)", () => {
-  async function card(vendor: "claude" | "codex") {
-    const { CODEX_KEPT_KEY, VENDOR_SPECS, spawnFallbackMessage } = await import("../spawn");
+  async function card(vendor: "claude" | "codex" | "gemini", installed = true, fails = false) {
+    const { AGENT_TOOLS, CODEX_KEPT_KEY, VENDOR_SPECS, LISTED_SPECS, isSpawnVendor, riskNote, spawnFallbackMessage } = await import("../spawn");
     const f = approvalRace();
     await f.result;
     const texts: string[] = [];
     const node = () => ({ style: {}, append() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {} });
     Object.assign(f.ctx, {
-      CODEX_KEPT_KEY, VENDOR_SPECS, spawnFallbackMessage, SPAWN_VENDORS: ["claude", "codex"], ltr: (x: unknown) => x,
+      AGENT_TOOLS, riskNote, CODEX_KEPT_KEY, VENDOR_SPECS, LISTED_SPECS, isSpawnVendor, spawnFallbackMessage, ltr: (x: unknown) => x,
       buildLaunchCommand: () => ({ cliDelegation: ["fixture"] }),
       el: (_tag: string, _cls?: string, text?: string) => { if (text) texts.push(text); return node(); },
     });
     const t = (key: string, vars?: Record<string, string>) => (vars ? `${key}:${Object.values(vars).join()}` : key);
-    const spawn = { probeAll: async () => [{ vendor: vendor, installed: true, risk: VENDOR_SPECS[vendor].risk }] };
+    const spawn = { probeAll: async () => { if (fails) throw new Error("no host"); return [{ vendor: vendor, installed, risk: riskNote(vendor) }]; } };
     uiFunction("renderLaneBSection", f.ctx)({ ...f.deps, t, spawn }, () => true);
     await vi.waitFor(() => expect(texts.some(x => x.startsWith("laneB.signIn."))).toBe(true));
     return texts;
@@ -472,6 +472,25 @@ describe("Lane-B card sign-in text (EK4-03)", () => {
     const texts = await card("claude");
     expect(texts).toContain("laneB.signIn.subscription");
     expect(texts.some(x => /^laneB\.signIn\.(ownKey|keptKey)/.test(x))).toBe(false);
+  });
+
+  // AJS-07: whatever the probe says, a listed tool gets no command to copy.
+  it.each([true, false])("shows gemini without a launch command (installed %s)", async (installed) => {
+    const texts = await card("gemini", installed);
+    expect(texts).toContain("laneB.signIn.keyOnly:GEMINI_API_KEY / GOOGLE_API_KEY");
+    expect(texts).toContain("laneB.notStartedHere:surface.company");
+    expect(texts).not.toContain("laneB.copy");
+    expect(texts).not.toContain("gov.governedBadge");
+    expect(texts.includes("laneB.notFound:gemini")).toBe(!installed);
+    expect(texts).toContain(installed ? "laneB.installed" : "laneB.notInstalled");
+  });
+
+  it("still names every tool when the host cannot look for them", async () => {
+    const texts = await card("gemini", false, true);
+    await vi.waitFor(() => expect(texts).toContain("laneB.notFound:gemini"));
+    expect(texts).toContain("laneB.notFound:claude");
+    expect(texts).toContain("laneB.notFound:codex");
+    expect(texts).not.toContain("laneB.copy");
   });
 
   it("tells codex needs the customer's own key and never calls it safe", async () => {

@@ -303,6 +303,8 @@
   "laneB.signIn.subscription": "Oturum açma: kendi aboneliğin, resmi program üzerinden.",
   "laneB.signIn.ownKey": "Bu CLI için burada abonelikle oturum açma yok. Kendi API anahtarını ({keys}) ayarla, sonra komutu çalıştır. Yerel modelin kendi komutu var: braavo local.",
   "laneB.signIn.keptKey": "Etkileşimli ekran anahtarı bir kez sorabilir. codex onu bir Braavolabs ayar klasöründe saklar ve ortamdaki anahtar sonradan değişse bile saklananı kullanmayı sürdürür. Yeni bir anahtar için başlatmadan önce {file} dosyası silinmelidir.",
+  "laneB.signIn.keyOnly": "Bu CLI için burada abonelikle oturum açma yok. Kendi API anahtarınla ({keys}) çalışır.",
+  "laneB.notStartedHere": "Braavolabs bu aracı terminalde açmaz. {page} sayfasında CLI çalışanı olarak işe alabilirsin.",
   "mcp.title": "MCP sunucuları",
   "mcp.empty": "MCP sunucusu yok. Araçlarını görmek ve çağırmak için bir tane ekle.",
   "mcp.listFailed": "MCP sunucu listesi yüklenemedi.",

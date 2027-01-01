@@ -81,7 +81,9 @@ desktop/
 - **Left rail** — New chat, session history, connection status, savings and Settings.
   Manage **BYOK keys** under **Settings → Models and keys**.
 - **Code → Your CLIs** — check whether `claude` or `codex` is installed, review
-  the vendor risk note and copy the launch command for your own terminal.
+  the vendor risk note and copy the launch command for your own terminal. `gemini`
+  is listed too (installed or not, own API key); the app does not start it. Hire it as a
+  CLI employee in Company.
 - **Center** — multi-model chat with five modes. Server: **Cascade** (sync
   `/research/cascade`) and **Compare** (async `/research/compare` → poll
   `/research/:id`, ember "N faces thinking" spinner) — each candidate an arc-rim
@@ -220,7 +222,7 @@ read the session output. The implementation in `src/spawn.ts` and
 | a | **No vendor OAuth.** For `claude` you must have logged in with the official binary yourself; `codex` runs on your own API key. | Braavolabs does not sign you in to the vendor. |
 | b | **Only the official binary is a target; launch is an argv ARRAY.** | `buildLaunchCommand` returns `{argv, cliDelegation}` arrays — never a shell string, so `"hi; rm -rf /"` stays one inert element (no injection seam). |
 | c | **A vendor session's stdout/stderr is OPAQUE.** | The desktop never opens a vendor session in-process; the real interactive run is delegated to `braavo spawn`, which uses `stdio:"inherit"` and captures/parses nothing. |
-| d | **Token/cookie files are NEVER touched.** | Detection (`spawn_probe`) probes ONLY `PATH` + neutral bin prefixes (`knownPaths` — homebrew, `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin` for codex). It never reads `~/.claude*`, `~/.codex*`, `auth.json`, or any config dir. Version comes from `<bin> --version` only. |
+| d | **Token/cookie files are NEVER touched.** | Detection (`spawn_probe`) probes ONLY `PATH` + neutral bin prefixes (`knownPaths` — homebrew, `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin` for codex). It never reads `~/.claude*`, `~/.codex*`, `auth.json`, or any config dir. Version comes from `<bin> --version` only; `gemini` is only looked for and never run. |
 | f | **Per-vendor ToS-risk is surfaced.** | `VENDOR_SPECS.risk` — claude = *SAFE, volatile*; codex = own API key or a local model only — shown under **Your CLIs**. |
 | g | **Absent binary degrades to the API-key path.** | `spawnFallbackMessage` → "use API key → Direct" (`braavo direct anthropic\|openai …`); never a fabricated result. |
 

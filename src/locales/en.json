@@ -303,6 +303,8 @@
   "laneB.signIn.subscription": "Sign-in: your own subscription, through the official program.",
   "laneB.signIn.ownKey": "No subscription sign-in for this CLI here. Set your own API key ({keys}), then run the command. A local model has its own command: braavo local.",
   "laneB.signIn.keptKey": "The interactive screen may ask for the key once. codex then keeps it in a Braavolabs settings folder and goes on using it, even after you change the key in your environment. To use a new key, delete the file {file} before the start.",
+  "laneB.signIn.keyOnly": "No subscription sign-in for this CLI here. It works with your own API key ({keys}).",
+  "laneB.notStartedHere": "Braavolabs does not open this tool in a terminal. You can hire it as a CLI employee on the {page} page.",
   "mcp.title": "MCP servers",
   "mcp.empty": "No MCP servers. Add one to browse & call its tools.",
   "mcp.listFailed": "Could not load the MCP server list.",

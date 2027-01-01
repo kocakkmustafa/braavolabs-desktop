@@ -58,6 +58,21 @@ export function isSpawnVendor(v: string): v is SpawnVendor {
   return (SPAWN_VENDORS as readonly string[]).includes(v);
 }
 
+/**
+ * AJS-07: agent tools the "Your CLIs" list names but this app never starts: no launch command, no terminal, no
+ * approval. They are only looked for (the program is not run). Gemini is hired as a CLI employee instead, with the
+ * customer's own key (docs/subscription-policy.md in the CLI repo, `acp:gemini`).
+ */
+export const LISTED_TOOLS = ["gemini"] as const;
+export type ListedTool = (typeof LISTED_TOOLS)[number];
+export const LISTED_SPECS: Record<ListedTool, { bin: string; keyEnv: readonly string[] }> = {
+  gemini: { bin: "gemini", keyEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] },
+};
+
+/** Everything the list shows, in the order shown. */
+export const AGENT_TOOLS = [...SPAWN_VENDORS, ...LISTED_TOOLS] as const;
+export type AgentTool = SpawnVendor | ListedTool;
+
 export interface VendorSpec {
   /** Executable name as it appears on PATH. */
   bin: string;
@@ -111,8 +126,8 @@ export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
  * ~/.claude or ~/.codex (rule d). `.local/bin`, homebrew, `.bun/bin` and
  * `.cargo/bin` are neutral, tool-agnostic install prefixes.
  */
-export function knownPaths(vendor: SpawnVendor, home: string): string[] {
-  const bin = VENDOR_SPECS[vendor].bin;
+export function knownPaths(vendor: AgentTool, home: string): string[] {
+  const bin = isSpawnVendor(vendor) ? VENDOR_SPECS[vendor].bin : LISTED_SPECS[vendor].bin;
   const paths = [
     `/opt/homebrew/bin/${bin}`,
     `/usr/local/bin/${bin}`,
@@ -124,7 +139,7 @@ export function knownPaths(vendor: SpawnVendor, home: string): string[] {
 }
 
 export interface VendorStatus {
-  vendor: SpawnVendor;
+  vendor: AgentTool;
   installed: boolean;
   /** Resolved neutral path if found — never a token/config path. */
   path?: string;
@@ -175,9 +190,14 @@ export function spawnRiskNote(vendor: SpawnVendor): string {
   return VENDOR_SPECS[vendor].risk;
 }
 
+/** A listed tool has no risk note: nothing here starts it. */
+export function riskNote(tool: AgentTool): string {
+  return isSpawnVendor(tool) ? VENDOR_SPECS[tool].risk : "";
+}
+
 /** Pure key-vault-style contract — swap the backend, keep the interface. */
 export interface SpawnProbe {
-  probe(vendor: SpawnVendor): Promise<VendorStatus>;
+  probe(vendor: AgentTool): Promise<VendorStatus>;
   probeAll(): Promise<VendorStatus[]>;
 }
 
@@ -195,7 +215,7 @@ interface RawProbe {
  * host can never inject a bogus risk label.
  */
 export function createTauriSpawnProbe(invoke: Invoke): SpawnProbe {
-  const probe = async (vendor: SpawnVendor): Promise<VendorStatus> => {
+  const probe = async (vendor: AgentTool): Promise<VendorStatus> => {
     // Only the vendor name crosses the boundary — never a path, never a token.
     const raw = (await invoke("spawn_probe", { vendor })) as RawProbe | null;
     return {
@@ -203,13 +223,13 @@ export function createTauriSpawnProbe(invoke: Invoke): SpawnProbe {
       installed: raw?.installed === true,
       path: raw?.path ?? undefined,
       version: raw?.version ?? undefined,
-      risk: VENDOR_SPECS[vendor].risk,
+      risk: riskNote(vendor),
     };
   };
   return {
     probe,
     async probeAll() {
-      return Promise.all(SPAWN_VENDORS.map((v) => probe(v)));
+      return Promise.all(AGENT_TOOLS.map((v) => probe(v)));
     },
   };
 }
@@ -220,22 +240,22 @@ export function createTauriSpawnProbe(invoke: Invoke): SpawnProbe {
  * fixture says otherwise (which drives the honest API-key fallback in dev).
  */
 export function createMemorySpawnProbe(
-  fixtures: Partial<Record<SpawnVendor, { installed: boolean; path?: string; version?: string }>> = {},
+  fixtures: Partial<Record<AgentTool, { installed: boolean; path?: string; version?: string }>> = {},
 ): SpawnProbe {
-  const probe = async (vendor: SpawnVendor): Promise<VendorStatus> => {
+  const probe = async (vendor: AgentTool): Promise<VendorStatus> => {
     const f = fixtures[vendor];
     return {
       vendor,
       installed: f?.installed === true,
       path: f?.path,
       version: f?.version,
-      risk: VENDOR_SPECS[vendor].risk,
+      risk: riskNote(vendor),
     };
   };
   return {
     probe,
     async probeAll() {
-      return Promise.all(SPAWN_VENDORS.map((v) => probe(v)));
+      return Promise.all(AGENT_TOOLS.map((v) => probe(v)));
     },
   };
 }
