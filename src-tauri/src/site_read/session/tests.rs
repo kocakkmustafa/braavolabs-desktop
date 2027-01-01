@@ -479,8 +479,9 @@ fn a_real_browser_has_no_other_way_out() {
     let mut line = String::new();
     std::io::BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let to: SocketAddr = format!("127.0.0.1:{}", line.trim()).parse().unwrap();
-    // Beyond PATIENCE, so that a slow browser is told by its own sentence below.
-    run_within(PATIENCE + Duration::from_secs(60), async {
+    // Beyond both waits of PATIENCE (the start, then the ways out), so that a slow browser is told by
+    // its own sentence below.
+    run_within(PATIENCE * 2 + Duration::from_secs(60), async {
         let mut rig = Rig::new().await;
         rig.dial = Arc::new(move |_| Box::pin(TcpStream::connect(to)));
         let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -488,8 +489,21 @@ fn a_real_browser_has_no_other_way_out() {
         let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trap_port = trap.local_addr().unwrap().port();
         let spawn = |profile: &Path, args: &[String]| {
-            Command::new(&exe).args(["--headless=new", "--disable-gpu", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--disable-popup-blocking"])
-                .args(args).args(browser::launch_args(profile)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())
+            let mut child = Command::new(&exe).args(["--headless=new", "--disable-gpu", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--disable-popup-blocking"])
+                .args(args).args(browser::launch_args(profile)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+            // The app's own wait for the DevTools port is short for a busy runner: the browser is
+            // handed over only once it has written the port.
+            let since = std::time::Instant::now();
+            let port = profile.join("DevToolsActivePort");
+            while !std::fs::read_to_string(&port).is_ok_and(|text| text.contains('\n')) {
+                if since.elapsed() >= PATIENCE {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("the browser did not open its DevTools port".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(child)
         };
         let audit = |_: &str, _: &str| Ok(());
         let host = Host { browser: &rig.browser, root: rig.root.path(), policy: BrowserPolicy::default(), resolver: public(), dial: rig.dial.clone(), spawn: &spawn, revoked: &|_| false, audit: &audit };
@@ -502,7 +516,7 @@ fn a_real_browser_has_no_other_way_out() {
         rig.browser.end_dispatch(flight, false);
         // Then a second connection without request interception: only the proxy stands in the way.
         let profile = rig.browser.0.lock().unwrap().profile.as_ref().unwrap().path().to_owned();
-        let port = browser::wait_devtools_port(&profile, Duration::from_secs(5)).await.unwrap();
+        let port = browser::wait_devtools_port(&profile, PATIENCE).await.unwrap();
         let mut raw = CdpConnection::connect(&browser::discover_ws_endpoint(port).await.unwrap()).await.unwrap();
         raw.eval(&format!("{WAYS}({udp_port}, {trap_port})")).await.unwrap();
         let hosts = ["popup.example.org", "frame.example.org", "socket.example.org", "first.example.org", "install.example.org", "worker.example.org"];
