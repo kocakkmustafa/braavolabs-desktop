@@ -64,6 +64,13 @@ describe("knownPaths — neutral discovery contract (rule d)", () => {
     expect(knownPaths("codex", "/home/u")).toContain("/home/u/.cargo/bin/codex");
     expect(knownPaths("claude", "/home/u").some((p) => p.includes(".cargo"))).toBe(false);
   });
+
+  it("names the system's folders on macOS and Linux, and the person's own everywhere", () => {
+    const own = ["/home/u/.local/bin/codex", "/home/u/.bun/bin/codex", "/home/u/.cargo/bin/codex"];
+    expect(knownPaths("codex", "/home/u")).toEqual(["/opt/homebrew/bin/codex", "/usr/local/bin/codex", ...own]);
+    expect(knownPaths("codex", "/home/u", true)).toEqual(own);
+    expect(knownPaths("gemini", "C:/Users/u", true)).toEqual(["C:/Users/u/.local/bin/gemini", "C:/Users/u/.bun/bin/gemini"]);
+  });
 });
 
 describe("buildLaunchCommand — argv array, no shell string (rule b)", () => {
