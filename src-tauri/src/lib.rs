@@ -579,9 +579,15 @@ fn find_tool_in(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>, vendor:
 fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
     let mut cmd = std::process::Command::new(path);
     // MAL-10: codex writes into its home even for `--version`: give it an empty throwaway one, never the person's.
-    let throwaway = if vendor == "codex" { Some(tempfile::tempdir().ok()?) } else { None };
+    // On Windows the look at a version also works in an empty folder of its own.
+    let throwaway = if vendor == "codex" || cfg!(windows) { Some(tempfile::tempdir().ok()?) } else { None };
     if let Some(dir) = &throwaway {
-        cmd.env("CODEX_HOME", dir.path());
+        if vendor == "codex" {
+            cmd.env("CODEX_HOME", dir.path());
+        }
+        if cfg!(windows) {
+            cmd.current_dir(dir.path());
+        }
     }
     // No console window opens for the look at a version (a `.cmd` runs through the command interpreter).
     #[cfg(windows)]
@@ -8121,6 +8127,30 @@ mod find_program_tests {
     #[test]
     fn the_path_of_this_computer_is_read_the_windows_way() {
         assert!(find_tool_in(std::env::var_os("PATH").as_deref(), None, "claude", "cmd").is_some());
+    }
+
+    // On Windows a tool is asked for its version in an empty folder of its own, not in the one the app works in.
+    #[cfg(windows)]
+    #[test]
+    fn the_version_is_asked_in_an_empty_folder() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let name = format!("braavo-version-try-{}", std::process::id());
+        let here = Gone(std::env::current_dir().unwrap().join(format!("{name}.cmd")));
+        std::fs::write(&here.0, "@echo off\r\necho from here\r\n").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("tool.cmd");
+        std::fs::write(&tool, format!("@echo off\r\ncall {name} 2>nul\r\necho 9.9.9\r\nexit /b 0\r\n")).unwrap();
+        // started in the folder of this test, the tool does take the program that lies there
+        let out = std::process::Command::new(&tool).env_remove("NoDefaultCurrentDirectoryInExePath").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("from here"));
+        for vendor in ["claude", "codex"] {
+            assert_eq!(super::read_version(vendor, &tool).as_deref(), Some("9.9.9"), "{vendor}");
+        }
     }
 
     #[cfg(windows)]
