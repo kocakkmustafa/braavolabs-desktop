@@ -43,6 +43,7 @@ import { HoldRefused, spendHoldsEnabled, spendRefusal, withSpendHold } from "./d
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { askRunCostConsentModal } from "./run-cost-consent-ui";
 import { openMemoryAsk } from "./memory-ask";
+import { mountCodeAsks } from "./code-asks";
 import { mountRunStart } from "./run-start";
 import { scopeStopEnabled } from "./scope-stop";
 import { mountScopeStop } from "./scope-stop-view";
@@ -81,6 +82,7 @@ import {
 import { beginSignIn, performSignOut } from "./session";
 import { dropSecondStep } from "./host-api";
 import { sessionLeft, takeBack, type Draft } from "./ended-draft";
+import { listOnReturn } from "./list-on-return";
 import { daemonConversationsFor, labelDaemonConversations, noteDaemonAccount, readDaemonConversations } from "./daemon-owners";
 import { conversationDisplay, type ChatTurn, createChatConversation, isChatConversationsEnabled } from "./conversation-usage";
 import { isInboxEnabled, loadBuckets } from "./inbox";
@@ -1322,6 +1324,10 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   const panelTransport = resolvePanelTransport();
   const companyPanelHost = el("div", "company-panel-host");
   const cloudBox = el("div", "company-cloud");
+  // KOD-02: what a coding job from the phone asks on this computer. Off without its flag (code-asks.ts).
+  const codeAsks = mountCodeAsks({ t, client: daemon, alive: () => !workspaceDisposed && !stopsRunning && isCurrentSession(cfg, workspaceOwner),
+    changed: () => { if (nowOpen) renderNow(); } });
+  if (codeAsks) companyPane.append(codeAsks.element);
   if (panelTransport) companyPane.append(companyPanelHost, el("div", "rail-section-label cp-cloud-label", t("panel.cloudSection")));
   const builderHost = el("section", "company-panel-host");
   companyPane.append(builderHost, cloudBox);
@@ -1377,6 +1383,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   let companyPanelWanted = false;
   const setCompanyPanelActive = (active: boolean) => {
     companyPanelWanted = active;
+    codeAsks?.setActive(active && !workspaceDisposed);
     if (!panelTransport || workspaceDisposed) return;
     if (companyPanel) { companyPanel.setActive(active); return; }
     if (!active || companyPanelLoading) return;
@@ -2391,6 +2398,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     const rows: HTMLElement[] = [];
     if (dispatching) rows.push(nowRow("run", t("now.chatTurn")));
     if (openApprovals.size) rows.push(nowRow("approval", t("now.localApproval")));
+    for (const name of codeAsks?.waiting() ?? []) rows.push(nowRow("approval", name));
     // Company data is only trustworthy while the panel is live (Company surface); otherwise say where to look.
     const data = surface === "company" ? companyPanel?.state() : undefined;
     if (!data) rows.push(el("div", "now-hint", t("now.companyHint")));
@@ -2500,7 +2508,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       // non-ACTIVE company, resume on a non-PAUSED one) — a button that always
       // fails is worse than no button.
       if (c.canPause || c.canResume) {
-        const btn = el("button", "set-btn", c.canPause ? t("company.pause") : t("company.resume"));
+        const btn = el("button", c.canPause ? "set-btn cc-stop" : "set-btn", c.canPause ? t("company.pause") : t("company.resume"));
         btn.addEventListener("click", async () => {
           if (companyBusy) return;
           companyBusy = true;
@@ -2888,6 +2896,18 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       }
     }
   })();
+  // Back from elsewhere, say the terminal: what was made there gets its owner now, before another account can sign in.
+  const stopListOnReturn = listOnReturn(sessionsSec, async () => {
+    const current = () => isCurrentSession(cfg, workspaceOwner);
+    if (!daemon || daemonProbe || !current() || (!daemonOnline && !(await daemon.status()).running)) return false;
+    const mine = await readDaemonConversations(page => daemon.listConversations(page), draftOwner, current);
+    // A daemon that the app has not connected to: only the owners are noted. Connecting can change the chat mode.
+    if (!mine || !daemonOnline) return false;
+    const next = mine.slice(0, 50), drawn = (list: Conversation[]) => JSON.stringify(list.map(c => [c.id, c.title, c.updatedAt]));
+    const changed = drawn(next) !== drawn(daemonConversations);
+    daemonConversations = next;
+    return changed;
+  }, refreshSessionList);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let searchVersion = 0;
   historySearch.addEventListener("input", () => {
@@ -3734,6 +3754,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     attachTray?.take();
     globalThis.removeEventListener?.("bv:open-settings", onOpenSettings);
     builder.reset();
+    codeAsks?.dispose();
     companyPanel?.unmount();
     companyPanel = null;
     clearCompareOperation();
@@ -3745,6 +3766,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
     clearTimeout(backTimer);
+    stopListOnReturn();
     clearLocation();
     for (const event of locationEvents) window.removeEventListener(event, invalidateLocation);
     document.removeEventListener("visibilitychange", invalidateLocation);

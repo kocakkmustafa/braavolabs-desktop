@@ -362,7 +362,7 @@ export function createComputerPane(deps: ComputerPaneDeps) {
       if (handoffEnabled && s.session.controlId) {
         const controlId = s.session.controlId;
         const originalId = s.session.id;
-        const button = el("button", "set-btn cc-handoff", t(manual ? "computer.return" : "computer.take"));
+        const button = el("button", manual ? "set-btn cc-handoff" : "set-btn cc-handoff cc-stop", t(manual ? "computer.return" : "computer.take"));
         const change = async () => {
           if (disposed || stopping || deps.stopping?.() || handoffPending || state !== s
             || !sessionBox.contains(button) || session.id !== controlId) return;

@@ -397,7 +397,7 @@ function AgentCard({ agent }: { agent: AgentView }) {
             {efforts.map(e => <option key={e ?? "default"} value={e ?? ""}>{e ? t(`panel.effort.${e}`) : t("panel.effortDefault")}</option>)}
           </select>
         </label>}
-        <button className="set-btn" disabled={busy || agent.status === "running"}
+        <button className={`set-btn${agent.status === "paused" ? "" : " cc-stop"}`} disabled={busy || agent.status === "running"}
           onClick={() => void store.getState().updateAgent(agent.id, { status: agent.status === "paused" ? "idle" : "paused" })}>
           {agent.status === "paused" ? t("panel.resume") : t("panel.pause")}
         </button>
@@ -569,12 +569,12 @@ function TaskRow({ task, compact = false }: { task: TaskView; compact?: boolean 
       </div>
       <div className="cp-inline">
         {worker && (task.status === "RUNNING" || (task.status === "OPEN" && pending === worker.id)) ? (
-          <button className="set-btn" disabled={stopping || unavailable} onClick={() => void store.getState().stopWorker(task)}>{t("chat.stop")}</button>
+          <button className="set-btn cc-stop" disabled={stopping || unavailable} onClick={() => void store.getState().stopWorker(task)}>{t("chat.stop")}</button>
         ) : task.status === "OPEN" && (
           <>
             {!review && <button className="set-btn" disabled={busy || stopping || (controls && (unavailable || !assignee?.engineDeclared || (!worker && assignee.engine !== "native"))) || !task.assigneeAgentId || (guide && (!assignee || unavailable))} title={task.assigneeAgentId ? undefined : t("panel.taskNeedsAssignee")}
               onClick={() => guide ? store.getState().reviewTask(task.id) : void store.getState().runTask(task.id)}>{busy ? t("panel.running") : t(guide ? "first.review" : "panel.taskRun")}</button>}
-            <button className="set-btn" disabled={busy || stopping || (controls && unavailable)} onClick={() => void store.getState().setTaskStatus(task.id, "CANCELLED")}>{t("panel.taskCancel")}</button>
+            <button className="set-btn cc-stop" disabled={busy || stopping || (controls && unavailable)} onClick={() => void store.getState().setTaskStatus(task.id, "CANCELLED")}>{t("panel.taskCancel")}</button>
           </>
         )}
         {(task.status === "DONE" || task.status === "FAILED" || task.status === "CANCELLED") && (

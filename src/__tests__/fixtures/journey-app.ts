@@ -24,7 +24,7 @@ export const status = (code: number, body: unknown) => ({ status: code, body, __
 
 let mounted: UiDeps | undefined;
 
-export async function startApp(options: { routes?: Record<string, Route>; flags?: string[]; host?: Host; token?: string } = {}) {
+export async function startApp(options: { routes?: Record<string, Route>; flags?: string[]; host?: Host; token?: string; channel?: boolean } = {}) {
   const screen = installScreen();
   for (const flag of options.flags ?? []) screen.localStorage.setItem(flag, "1");
   const calls: Call[] = [];
@@ -57,7 +57,9 @@ export async function startApp(options: { routes?: Record<string, Route>; flags?
   if (options.host) {
     const host = options.host;
     vi.stubGlobal("__TAURI__", {
-      core: { invoke: async (cmd: string, args: any) => { hostCalls.push({ cmd, args }); return host(cmd, args); } },
+      core: { invoke: async (cmd: string, args: any) => { hostCalls.push({ cmd, args }); return host(cmd, args); },
+        // With it the app can reach the local daemon (`daemon_status`, `daemon_request`).
+        ...(options.channel ? { Channel: class { onmessage = null; } } : {}) },
       event: { listen: async (event: string, on: (e: { payload: unknown }) => void) => { listeners.set(event, on); return () => listeners.delete(event); } },
     });
   }

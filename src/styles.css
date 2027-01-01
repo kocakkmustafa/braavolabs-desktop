@@ -2684,6 +2684,18 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .memory-ask-said { flex: 1 0 100%; min-height: 1.5em; }
 .memory-ask-said p { margin: 0; }
 .memory-ask-said p:empty { display: none; }
+/* KOD-02: the questions of a coding job from the phone. A command is always shown whole; a long change scrolls in its box. */
+.code-asks { margin-block-end: var(--space-5); }
+.code-asks[hidden] { display: none; }
+.code-asks h3, .code-asks p { margin: 0; overflow-wrap: anywhere; }
+.code-asks > p:empty { display: none; }
+.code-ask { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
+.code-ask .company-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
+.code-ask .company-sub { overflow-wrap: anywhere; }
+.code-ask-text { margin: 0; overflow-wrap: anywhere; text-align: left; }
+.code-ask-text.cc-order { direction: ltr; unicode-bidi: isolate-override; }
+.code-ask-diff { max-height: 45vh; overflow: auto; }
+.code-ask button[aria-disabled="true"] { opacity: .55; cursor: default; }
 /* The sign that the question stands further down: beside the Start button, on its line, cut short rather than wrapped. */
 .playbook-line { display: flex; align-items: center; gap: var(--space-2); }
 .playbook-line > button { flex: none; }
