@@ -1152,6 +1152,7 @@
   "publish.stepPush": "브랜치 전송",
   "publish.stepPr": "PR 열기",
   "publish.stateRun": "진행 중",
+  "publish.checking": "GitHub에 이미 무엇이 있는지 확인하는 중…",
   "publish.stateDone": "완료",
   "publish.stateWait": "다음 단계",
   "publish.keepOpen": "전송하는 동안 이 창을 닫지 마세요.",

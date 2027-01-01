@@ -1127,6 +1127,7 @@
   "publish.stepPush": "Dal gönderiliyor",
   "publish.stepPr": "PR açılıyor",
   "publish.stateRun": "Çalışıyor",
+  "publish.checking": "GitHub’a nelerin zaten orada olduğu soruluyor…",
   "publish.stateDone": "Tamam",
   "publish.stateWait": "Sıradaki adım",
   "publish.keepOpen": "Gönderirken lütfen bu pencereyi kapatmayın.",

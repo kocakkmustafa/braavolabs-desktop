@@ -1152,6 +1152,7 @@
   "publish.stepPush": "Kirim branch",
   "publish.stepPr": "Buka PR",
   "publish.stateRun": "Berjalan",
+  "publish.checking": "Menanyakan apa yang sudah ada di GitHub…",
   "publish.stateDone": "Selesai",
   "publish.stateWait": "Langkah berikutnya",
   "publish.keepOpen": "Biarkan jendela ini terbuka saat mengirim.",

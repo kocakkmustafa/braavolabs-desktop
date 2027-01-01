@@ -1127,6 +1127,7 @@
   "publish.stepPush": "Enviar o branch",
   "publish.stepPr": "Abrir o PR",
   "publish.stateRun": "Em andamento",
+  "publish.checking": "Consultando o que já está no GitHub…",
   "publish.stateDone": "Concluído",
   "publish.stateWait": "Próxima etapa",
   "publish.keepOpen": "Mantenha esta janela aberta durante o envio.",

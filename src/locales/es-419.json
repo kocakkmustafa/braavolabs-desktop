@@ -1127,6 +1127,7 @@
   "publish.stepPush": "Enviar la rama",
   "publish.stepPr": "Abrir el PR",
   "publish.stateRun": "En curso",
+  "publish.checking": "Consultando qué hay ya en GitHub…",
   "publish.stateDone": "Hecho",
   "publish.stateWait": "Siguiente paso",
   "publish.keepOpen": "Mantén esta ventana abierta mientras se envía.",

@@ -1152,6 +1152,7 @@
   "publish.stepPush": "ब्रांच भेजें",
   "publish.stepPr": "PR खोलें",
   "publish.stateRun": "चल रहा है",
+  "publish.checking": "GitHub से पूछा जा रहा है कि वहाँ पहले से क्या है…",
   "publish.stateDone": "पूरा",
   "publish.stateWait": "अगला चरण",
   "publish.keepOpen": "भेजते समय कृपया यह विंडो खुली रखें।",

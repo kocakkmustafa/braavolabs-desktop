@@ -1127,6 +1127,7 @@
   "publish.stepPush": "إرسال الفرع",
   "publish.stepPr": "فتح طلب الدمج",
   "publish.stateRun": "قيد التنفيذ",
+  "publish.checking": "جارٍ سؤال GitHub عمّا هو موجود لديه بالفعل…",
   "publish.stateDone": "تم",
   "publish.stateWait": "الخطوة التالية",
   "publish.keepOpen": "يُرجى إبقاء هذه النافذة مفتوحة أثناء الإرسال.",

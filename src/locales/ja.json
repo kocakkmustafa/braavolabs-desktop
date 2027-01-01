@@ -1127,6 +1127,7 @@
   "publish.stepPush": "ブランチを送信",
   "publish.stepPr": "PRを開く",
   "publish.stateRun": "実行中",
+  "publish.checking": "GitHub に何がすでにあるかを確認しています…",
   "publish.stateDone": "完了",
   "publish.stateWait": "次のステップ",
   "publish.keepOpen": "送信中はこのウィンドウを閉じないでください。",

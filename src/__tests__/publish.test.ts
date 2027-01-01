@@ -98,7 +98,7 @@ const reviewOf = (listing: { path: string; status?: string; added?: number; remo
 };
 /** What the host answers about the commits that go out. */
 const outgoingOf = (commits: Outgoing["commits"], known = true): Outgoing => ({ digest: JSON.stringify([commits.map(c => c.id), known]), known, commits, files: commits.reduce((n, c) => n + c.files, 0) });
-const commitOf = (pair: string, title: string, files = 1) => ({ id: pair.repeat(20), title, files });
+const commitOf = (pair: string, title: string, files = 1) => ({ id: pair.repeat(20), title, files, paths: Array.from({ length: files }, (_, i) => `${pair}-${i}.ts`), links: [] as string[] });
 const ONE = [{ path: "a.ts", status: "M", added: 1, removed: 0 }];
 const SHA = "a1".repeat(20);
 
@@ -107,7 +107,7 @@ function host(fail?: { cmd: string; msg: string }, listing: Parameters<typeof re
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
     if (cmd === "git_publish_review") return reviewOf(listing, text); // read-only; not a write, so not recorded in `calls`
-    if (cmd === "git_publish_outgoing") return outgoingOf([{ id: String(args.commit), title: "t", files: 1 }]); // the same
+    if (cmd === "git_publish_outgoing") return outgoingOf([{ id: String(args.commit), title: "t", files: 1, paths: ["a.ts"], links: [] }]); // the same
     calls.push({ cmd, args });
     if (fail && fail.cmd === cmd) throw new Error(fail.msg);
     if (cmd === "git_publish_commit") return SHA;
@@ -261,8 +261,28 @@ describe("the yes to a push covers every commit that goes out", () => {
     expect(await run(createMemoryGovernance(), late, again)).toMatchObject({ ok: false, code: "outgoingChanged" });
     expect((await run(createMemoryGovernance(), late, { ...again, seen: [LATE.id] })).ok).toBe(true);
   });
+  it("names the repository when the host reads, and hands the digest of the approved list to the push", async () => {
+    const reads: unknown[] = [], h = host();
+    const invoke = async (cmd: string, args: Record<string, unknown> = {}) => { if (/review|outgoing/.test(cmd)) reads.push([cmd, args.repo]); return h.invoke(cmd, args); };
+    expect((await run(createMemoryGovernance(), invoke)).ok).toBe(true);
+    expect(reads).toEqual([["git_publish_review", info.repo], ["git_publish_outgoing", info.repo]]);
+    expect(h.calls.find(c => c.cmd === "git_publish_push")!.args.digest).toBe(outgoingOf([{ ...MINE, title: "t" }]).digest);
+  });
+  it("asks for no commit when the push could not go out as it was shown", async () => {
+    const reading = (answer: () => unknown) => { const h = host(); return { calls: h.calls, invoke: async (cmd: string, args: Record<string, unknown> = {}) => (cmd === "git_publish_review" ? answer() : h.invoke(cmd, args)) }; };
+    for (const code of ["remoteMoved", "network", "gitAuth", "unsafeConfig", "originChanged"]) {
+      const { asked, gov } = recording(), h = reading(() => { throw `publish:${code}`; });
+      expect(await run(gov, h.invoke)).toEqual({ ok: false, step: "commit", code });
+      expect([asked, h.calls]).toEqual([[], []]);
+    }
+    const { asked, gov } = recording(), late = reading(() => ({ ...reviewOf(ONE), older: outgoingOf([LATE, OLD]) }));
+    expect(await run(gov, late.invoke, seen(outgoingOf([OLD])))).toEqual({ ok: false, step: "commit", code: "outgoingChanged" });
+    expect([asked, late.calls]).toEqual([[], []]);
+    const fewer = reading(() => ({ ...reviewOf(ONE), older: outgoingOf([]) }));
+    expect((await run(createMemoryGovernance(), fewer.invoke, seen(outgoingOf([OLD])))).ok).toBe(true);
+  });
   it("takes an answer of another shape as no answer", async () => {
-    for (const odd of [undefined, {}, { ...outgoingOf([]), known: undefined }, { ...outgoingOf([]), commits: [{ id: "abc", title: "t", files: 1 }] }])
+    for (const odd of [undefined, {}, { ...outgoingOf([]), known: undefined }, { ...outgoingOf([]), commits: [{ ...MINE, id: "abc" }] }, { ...outgoingOf([]), commits: [{ ...MINE, paths: undefined }] }, { ...outgoingOf([]), commits: [{ ...MINE, links: [1] }] }])
       expect(await run(createMemoryGovernance(), hostWith(odd).invoke)).toMatchObject({ ok: false, step: "push", code: "unknown" });
   });
 });
@@ -362,7 +382,7 @@ describe("the publish screens", () => {
   afterAll(() => { (globalThis as { document?: unknown }).document = saved; });
   const t = makeT("en");
   const mount = (given: Record<string, (args?: Record<string, unknown>) => unknown>, gov: Governance = createMemoryGovernance(), listing: typeof ONE = ONE) => {
-    const answers: typeof given = { git_publish_outgoing: a => outgoingOf([{ id: String(a?.commit), title: "a.ts", files: 1 }]), ...given };
+    const answers: typeof given = { git_publish_outgoing: a => outgoingOf([{ id: String(a?.commit), title: "a.ts", files: 1, paths: ["a.ts"], links: [] }]), ...given };
     const where = { cwd: "/w", listing };
     const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
     const invoke = async (cmd: string, args?: Record<string, unknown>) => { calls.push({ cmd, args }); return answers[cmd]?.(args); };
@@ -436,6 +456,201 @@ describe("the publish screens", () => {
     expect(list.children).toHaveLength(3);
     expect(list.tabIndex).toBe(0);
     await m.press(body, "publish.cancel");
+  });
+  it("names the files of every commit, and every link to another repository in them", async () => {
+    const linked = { ...commitOf("d4", "With a link", 2), paths: ["lib/\u202epart", "x\ny.ts"], links: ["lib/\u202epart"] };
+    const long = { ...commitOf("e5", "Long", 9), paths: ["p0", "p1"] };
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf([linked, long, { ...commitOf("f6", "Nothing in it", 0) }]) }) });
+    await m.publish();
+    const items = body.all().find(n => n.className === "pb-commits")!.children;
+    const named = (i: number) => items[i].all().filter(n => n.className === "pb-names mono").map(n => [n.textContent, n.dir]);
+    expect([0, 1, 2, 3].map(named)).toEqual([[["a.ts", "ltr"]], [["lib/\ufffdpart\nx\ufffdy.ts", "ltr"]], [["p0\np1\n+7", "ltr"]], []]);
+    expect(items[1].children[0]).toMatchObject({ tag: "details", children: [{ tag: "summary" }, {}, { className: "pb-line" }] });
+    expect(items[1].children[0].children[2].textContent).toMatch(/Link to a separate repository[^:]*: \S*lib\/\ufffdpart/);
+    expect(body.all().filter(n => n.className === "pb-line" && /Link to a separate/.test(n.textContent))).toHaveLength(2); // in sight without opening anything
+    expect(items[3].children.map(n => n.tag)).toEqual(["span", "span"]);
+    await m.press(body, "publish.cancel");
+  });
+  /** An answer of the host that comes when the test says so. */
+  const waiting = <T,>() => { const ends: ((v: T) => void)[] = []; return { ends, ask: () => new Promise<T>(r => { ends.push(r); }) }; };
+  const begin = async (m: ReturnType<typeof mount>) => { void (m.ui.button as unknown as FakeNode).on.click(); await settle(); };
+  it("says that GitHub is being asked, and an answer that nobody waits for any more shows nothing", async () => {
+    const late = waiting<PublishReview>();
+    const m = mount({ ...repo, git_publish_review: late.ask });
+    await begin(m);
+    expect(m.panel.text()).toContain(t("publish.checking"));
+    await begin(m);
+    expect(late.ends).toHaveLength(1); // one look at a time
+    await m.press(m.panel, "publish.back");
+    expect(m.panel.hidden).toBe(true);
+    await begin(m);
+    late.ends[0](reviewOf(ONE)); await settle();
+    expect(m.panel.text()).toContain(t("publish.checking")); // the earlier answer neither shows nor closes the later look
+    late.ends[1](reviewOf(ONE)); await settle();
+    expect(m.panel.text()).not.toContain(t("publish.checking"));
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+    await m.press(m.panel, "publish.cancel");
+    await begin(m);
+    m.where.cwd = "/other";
+    late.ends[2](reviewOf(ONE)); await settle();
+    expect(m.panel.hidden).toBe(true);
+  });
+  it("says the same while a failed push is taken up again, and leaving it opens no question later", async () => {
+    const late = waiting<Outgoing>();
+    let first = true;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { throw "publish:network"; },
+      git_publish_outgoing: () => { if (first) { first = false; return outgoingOf([commitOf("a1", "a.ts")]); } return late.ask(); } });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    await m.press(m.panel, "publish.close");
+    const go = async () => { void m.line.all().find(n => n.textContent === t("publish.sendAgain"))!.on.click(); await settle(); };
+    await go();
+    expect(m.line.text()).toContain(t("publish.checking"));
+    m.ui.sync(); await settle();
+    expect(m.line.text()).toContain(t("publish.checking"));
+    late.ends[0](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+    expect(m.line.text()).not.toContain(t("publish.checking"));
+    expect(body.all().some(n => n.className === "pb-commits")).toBe(true);
+    await m.press(body, "publish.cancel");
+    await go();
+    m.where.cwd = "/other";
+    late.ends[1](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+    expect(body.children).toEqual([]); // no question about a folder that is not open any more
+    m.where.cwd = "/w"; m.ui.sync(); await settle();
+    await go();
+    await m.press(m.line, "publish.dismiss");
+    late.ends[2](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+    expect(body.children).toEqual([]);
+    expect(m.line.hidden).toBe(true);
+  });
+  it("a branch that somebody moved on is said before the form, and between the preview and the yes", async () => {
+    let word: string | null = "publish:remoteMoved";
+    const asked: string[] = [], mem = createMemoryGovernance();
+    const gov = { ...mem, request: (kind: string, detail: never) => { asked.push(kind); return mem.request(kind, detail); } } as Governance;
+    const m = mount({ ...repo, ...opened, git_publish_review: () => { if (word) throw word; return reviewOf(ONE); }, git_publish_commit: () => SHA }, gov);
+    await begin(m);
+    expect(m.panel.text()).toContain(t("publish.err.remoteMoved"));
+    await m.press(m.panel, "publish.close");
+    word = null;
+    await m.publish();
+    for (const [code, label] of [["remoteMoved", "publish.retry"], ["originChanged", "publish.sendAgain"]]) {
+      word = `publish:${code}`;
+      await m.press(body, "publish.confirm");
+      expect(m.panel.text()).toContain(t(`publish.err.${code}`));
+      expect(buttons(m.panel)).toEqual([t("publish.close"), t(label)]); // another branch name does not help
+      word = null;
+      if (code === "remoteMoved") { await m.press(m.panel, "publish.close"); await m.publish(); }
+    }
+    expect([asked, m.cmds().filter(c => c === "git_publish_commit")]).toEqual([[], []]);
+    await m.press(m.panel, "publish.sendAgain"); // read and shown anew, not tried blindly
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+  });
+  const taken = async (gov?: Governance, extra: Record<string, (a?: Record<string, unknown>) => unknown> = {}) => {
+    const late = waiting<Outgoing>(); let first = true;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { throw "publish:network"; },
+      git_publish_outgoing: () => { if (first) { first = false; return outgoingOf([commitOf("a1", "a.ts")]); } return late.ask(); }, ...extra }, gov);
+    await m.publish(); await m.press(body, "publish.confirm"); await m.press(m.panel, "publish.close");
+    void m.line.all().find(n => n.textContent === t("publish.sendAgain"))!.on.click(); await settle();
+    return { m, late };
+  };
+  it("asks for a yes after a wait without taking the focus from somebody who types elsewhere", async () => {
+    for (const typing of [true, false]) {
+      const { m, late } = await taken();
+      const elsewhere = new FakeNode("textarea");
+      if (typing) focused = elsewhere; else focused = m.line;
+      late.ends[0](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+      const ok = body.all().find(n => n.tag === "button" && n.textContent === t("publish.sendAgain"));
+      expect(ok).toBeTruthy();
+      expect(focused === ok).toBe(!typing);
+      expect(focused).not.toBe(elsewhere); // the modal has it: nothing typed goes on into the page
+      await m.press(body, "publish.cancel");
+      focused = null;
+    }
+  });
+  it("starts a look in another folder at once, and the old answer neither shows nor blocks", async () => {
+    const { m, late } = await taken();
+    m.where.cwd = "/other"; m.ui.sync(); await settle();
+    await begin(m);
+    expect(m.panel.hidden).toBe(false);
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+    late.ends[0](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+    expect(body.children).toEqual([]);
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+    await m.press(m.panel, "publish.cancel");
+  });
+  it("a first look in another folder is not spoiled by the answer for the earlier one", async () => {
+    const infos = waiting<PublishInfo>();
+    let slow = true;
+    const m = mount({ ...repo, git_publish_info: () => (slow ? infos.ask() : { ...info, repo: "o/new" }), git_publish_review: () => reviewOf(ONE) });
+    await begin(m);
+    m.where.cwd = "/other"; slow = false;
+    await begin(m);
+    infos.ends[0]({ ...info, repo: "o/old" }); await settle();
+    await m.press(m.panel, "publish.continue");
+    expect(body.text()).toContain("o/new");
+    expect(body.text()).not.toContain("o/old");
+    await m.press(body, "publish.cancel");
+  });
+  it("keeps what was typed when the list changed before the commit", async () => {
+    let more = false;
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf(more ? [commitOf("c3", "late")] : []) }), git_publish_commit: () => SHA });
+    await begin(m);
+    const inputs = () => m.panel.all().filter(n => n.tag === "input" || n.tag === "textarea");
+    inputs()[0].value = "my/branch"; inputs()[0].on.input?.(); inputs()[1].value = "My own title"; inputs()[2].value = "My own text";
+    await m.press(m.panel, "publish.continue"); more = true;
+    await m.press(body, "publish.confirm");
+    await m.press(m.panel, "publish.sendAgain");
+    expect(inputs().slice(0, 3).map(n => n.value)).toEqual(["my/branch", "My own title", "My own text"]);
+    inputs()[1].value = "Another"; inputs()[1].on.input?.();
+    expect(inputs()[0].value).toBe("my/branch"); // a name the person typed stays theirs
+    await m.press(m.panel, "publish.cancel");
+    // Another folder by now: what was typed for the first one stays there.
+    more = false;
+    await begin(m);
+    inputs()[1].value = "Typed for the first folder";
+    await m.press(m.panel, "publish.continue"); more = true;
+    await m.press(body, "publish.confirm");
+    m.where.cwd = "/other";
+    await m.press(m.panel, "publish.sendAgain");
+    expect(inputs()[1].value).toBe("a.ts");
+    await m.press(m.panel, "publish.cancel");
+  });
+  it("the panel does not take the focus from somebody who types elsewhere while a step runs", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => new Promise((_, no) => { refuse = no; }) });
+    await m.publish();
+    const elsewhere = new FakeNode("textarea");
+    await m.press(body, "publish.confirm");
+    focused = elsewhere;
+    refuse("publish:network"); await settle();
+    expect(m.panel.text()).toContain(t("publish.err.network"));
+    expect(focused).toBe(elsewhere);
+    focused = null;
+  });
+  it("the list goes once it is sent, and stays while it is not", async () => {
+    let push: (v: unknown) => void = () => {}, pr: (v: unknown) => void = () => {};
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf(OLD) }), git_publish_commit: () => SHA,
+      git_publish_outgoing: () => outgoingOf([commitOf("a1", "a.ts"), ...OLD]), git_publish_push: () => new Promise(r => { push = r; }), github_open_pr: () => new Promise(r => { pr = r; }) });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain("Older one");
+    push(undefined); await settle();
+    expect(m.panel.text()).not.toContain("Older one");
+    pr(opened.github_open_pr()); await settle();
+  });
+  it("after closing, the focus goes to Send again, or else to the line that says there is nothing", async () => {
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { throw "publish:network"; } });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    await m.press(m.panel, "publish.close");
+    expect(focused).toBe(m.line.lastElementChild);
+    const none = mount({ ...repo, git_publish_review: () => reviewOf(ONE) });
+    await none.publish(); await none.press(body, "publish.cancel");
+    none.where.listing = []; none.ui.sync(); await settle();
+    await none.press(none.panel, "publish.cancel");
+    const note = none.ui.note as unknown as FakeNode & { tabIndex: number };
+    expect([focused === note, note.tabIndex]).toEqual([true, -1]);
+    focused = null;
   });
   it("says that it is not known what GitHub has, and never that there are no others", async () => {
     const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf([], false) }) });

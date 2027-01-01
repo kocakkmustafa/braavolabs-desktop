@@ -2781,6 +2781,15 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .pb-commits li { display: flex; flex: none; justify-content: space-between; gap: var(--space-3); }
 .pb-commit { min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .pb-commits .pb-sub { flex: none; }
+.pb-files { flex: 1; min-width: 0; }
+.pb-files > summary { display: flex; gap: var(--space-2); cursor: pointer; list-style: none; border-radius: var(--r-chip); }
+.pb-files > summary::-webkit-details-marker { display: none; }
+.pb-files > summary::before { content: "\25B8"; flex: none; color: var(--text-sub); }
+:root[dir="rtl"] .pb-files:not([open]) > summary::before { content: "\25C2"; }
+.pb-files[open] > summary::before { content: "\25BE"; }
+.pb-files > summary .pb-commit { flex: 1; }
+.pb-files > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.pb-names { padding: var(--space-1) var(--space-4); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
 .pb-copied { font-size: var(--fs-caption); color: var(--text-sub); }
 .pb-steps { display: flex; flex-direction: column; gap: var(--space-2); }
 .pb-step { display: flex; gap: var(--space-3); align-items: center; font-size: var(--fs-small); color: var(--text-1); }

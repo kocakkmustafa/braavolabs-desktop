@@ -1152,6 +1152,7 @@
   "publish.stepPush": "Wyślij gałąź",
   "publish.stepPr": "Otwórz PR",
   "publish.stateRun": "W toku",
+  "publish.checking": "Sprawdzanie, co już jest na GitHubie…",
   "publish.stateDone": "Gotowe",
   "publish.stateWait": "Następny krok",
   "publish.keepOpen": "Nie zamykaj tego okna podczas wysyłania.",

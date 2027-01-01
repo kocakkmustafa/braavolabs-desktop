@@ -97,7 +97,7 @@ function errorKey(code: PublishErrorCode): string {
 /** The access key only plays a part in the PR step (the push signs in with the user's own Git identity), so key actions are offered there only. */
 const KEY_CODES: ReadonlySet<PublishErrorCode> = new Set(["unauthorized", "noWriteAccess", "noPat", "notFound"]);
 /** Another branch name does not help with these. */
-const NOT_THE_NAME: ReadonlySet<PublishErrorCode> = new Set(["cancelled", "identity", "changesChanged", "partlyStaged", "commitFailed", "unsafeConfig", "nothingToPublish", "denied", "approvalExpired", "tooManyCommits", "secretOutgoing", "nestedOnly", "gitTooOld"]);
+const NOT_THE_NAME: ReadonlySet<PublishErrorCode> = new Set(["cancelled", "identity", "changesChanged", "partlyStaged", "commitFailed", "unsafeConfig", "nothingToPublish", "denied", "approvalExpired", "tooManyCommits", "secretOutgoing", "nestedOnly", "gitTooOld", "network", "gitAuth", "remoteMoved", "outgoingChanged", "originChanged"]);
 
 /** What was approved is no longer what is there: the state is read and shown again before anything is asked. */
 const LOOK_AGAIN: ReadonlySet<PublishErrorCode> = new Set(["outgoingChanged", "wrongBranch", "originChanged"]);
@@ -142,7 +142,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   /** The list of the last preview. It stays in sight while the native dialog asks, which names only the first ones. */
   let going: HTMLElement[] = [];
   let keyAsk = 0;
-  let opening = false;
+  /** The look at the folder and at GitHub that runs now; 0: none. Whoever goes away meanwhile ends it: its answer is not shown any more. */
+  let opening = 0, looks = 0, lookingAt = "";
+  /** Says beside what is shown that GitHub is being asked. */
+  let asking: HTMLElement | undefined;
   let folder = "";
   let branchTouched = false;
   let running = false;
@@ -161,9 +164,28 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     if (go) panel.focus();
     return go;
   };
-  const close = () => { if (running) return; panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); restFocus(); };
+  const close = () => { if (running) return; stopLook(); panel.replaceChildren(); panel.hidden = true; deps.setListHidden(false); syncAgain(); restFocus(); };
   /** What had the focus is gone: it goes to the next step there is. */
   const restFocus = () => (!again.hidden ? (again.lastElementChild as HTMLElement) : button.disabled ? note : button).focus();
+
+  function stopLook() { opening = 0; asking?.remove(); asking = undefined; }
+  /** A step runs, or a look at this very folder. One for another folder is stale and holds nothing back. */
+  const busy = () => running || (!!opening && lookingAt === deps.cwd());
+  /** One look at a time. `go` hears from `current` whether its answer is still wanted: nobody left and the folder is the same. */
+  async function look(go: (current: () => boolean) => Promise<void>, closes = false) {
+    if (busy()) return;
+    stopLook();
+    const mine = opening = ++looks, at = lookingAt = deps.cwd();
+    const same = () => deps.cwd() === at;
+    try { await go(() => opening === mine && same()); } finally {
+      if (opening === mine) {
+        stopLook();
+        // Another folder by now: a page that only says "asking" does not stay open over it.
+        if (closes && !same()) close();
+      }
+    }
+  }
+  const lookLine = () => { const line = make("div", "pb-line"); line.setAttribute("role", "status"); line.append(status("run", t("publish.checking"))); return line; };
 
   function sync() {
     const n = deps.views().length;
@@ -182,13 +204,14 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     if (!open) return again.replaceChildren();
     again.replaceChildren(
       make("span", "pb-line", t("publish.unfinished", { title: isolated(visible(open.draft.title.trim())) })),
-      btn("set-btn", t("publish.dismiss"), () => { unfinished.delete(cwd); syncAgain(); restFocus(); }),
+      btn("set-btn", t("publish.dismiss"), () => { stopLook(); unfinished.delete(cwd); syncAgain(); restFocus(); }),
       btn("set-btn primary", t("publish.sendAgain"), () => {
-        if (running || opening) return;
+        if (busy()) return;
         ({ info, draft, sha } = open);
         folder = cwd; review = undefined; seen = undefined;
         void sendAgain(open.step);
       }),
+      ...(asking ? [asking] : []),
     );
   }
 
@@ -210,30 +233,36 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     return h;
   }
 
-  async function open() {
-    if (opening || running) return;
-    opening = true;
-    try { await prepare(); } finally { opening = false; }
-  }
+  /** `kept`: what the person has typed already, for a second reading of the same folder. */
+  const open = (kept?: PublishDraft) => look(current => prepare(current, kept), true);
 
-  async function prepare() {
+  async function prepare(current: () => boolean, kept?: PublishDraft) {
     const cwd = deps.cwd();
     const views = deps.views();
     if (!cwd) return;
     if (views.length === 0) return showError("nothingToPublish", "commit", false);
-    try { info = (await deps.invoke("git_publish_info", { cwd })) as PublishInfo; } catch { info = { branch: null, repo: null, base: "main" }; }
+    let found: PublishInfo;
+    try { found = (await deps.invoke("git_publish_info", { cwd })) as PublishInfo; } catch { found = { branch: null, repo: null, base: "main" }; }
+    if (!current()) return;
+    info = found;
     const sum = publishSummary(views);
     if (!info?.repo) return showError("notGithub", "commit", false);
     if (sum.secrets.length) return showSecrets(sum.secrets);
     const first = views.slice(0, 3).map(v => v.file).join(", ");
-    draft = { branch: suggestBranch(first), title: first, body: "", draft: false };
-    branchTouched = false;
+    const again = kept && folder === cwd ? kept : undefined;
+    draft = again ?? { branch: suggestBranch(first), title: first, body: "", draft: false };
+    branchTouched &&= !!again;
     sha = undefined;
     seen = undefined;
     folder = cwd;
-    // From here on everything shown and approved is this one state, read by the host.
-    try { review = await readReview(deps.invoke, cwd); } catch (e) { review = undefined; return showError(errorCode(e), "commit", false); }
-    showPrepare(review);
+    // From here on everything shown and approved is this one state, read by the host. GitHub is asked too, which can take a while.
+    show(header(t("publish.title"), true), asking = lookLine());
+    let read: PublishReview | undefined, failed: unknown;
+    try { read = await readReview(deps.invoke, cwd, info.repo); } catch (e) { failed = e; }
+    if (!current()) return;
+    review = read;
+    if (!read) return showError(errorCode(failed), "commit", false);
+    showPrepare(read);
   }
 
   function showSecrets(secret: string[]) {
@@ -314,27 +343,40 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     return end;
   }
 
-  /** Every commit by title and number of files, newest first. Short of a screen it scrolls; it can be reached with the keyboard. */
-  function commitList(commits: readonly Omit<OutgoingCommit, "id">[], label: string): HTMLElement {
+  /** A commit as the preview lists it; the one that is not made yet has no id. */
+  type Shown = Omit<OutgoingCommit, "id">;
+  /** Every commit by title and number of files, newest first; opened, each names its files. Short of a screen it scrolls; it can be reached with the keyboard. */
+  function commitList(commits: readonly Shown[], label: string): HTMLElement {
     const list = make("ul", "pb-commits");
     list.tabIndex = 0;
     list.setAttribute("aria-label", label);
     for (const c of commits) {
       const item = make("li"), title = make("span", "pb-commit", visible(c.title));
       title.dir = "auto";
-      item.append(title, make("span", "pb-sub", t("publish.filesChanged", { n: c.files })));
+      const head = [title, make("span", "pb-sub", t("publish.filesChanged", { n: c.files }))];
+      if (c.paths.length) {
+        const fold = make("details", "pb-files"), top = make("summary");
+        top.append(...head);
+        // One name to a line: a new line inside a name is shown as a character, so it cannot look like two.
+        const rest = c.files - c.paths.length;
+        fold.append(top, ltr(make("div", "pb-names mono", c.paths.map(visible).join("\n") + (rest > 0 ? `\n+${rest}` : ""))));
+        if (c.links.length) fold.append(make("div", "pb-line", t("publish.linked", { names: c.links.map(n => isolated(visible(n))).join(", ") })));
+        item.append(fold);
+      } else item.append(...head);
       list.append(item);
     }
     return list;
   }
 
   /** Takes up a commit that is made already: shows what would go out now, then asks anew. */
-  async function sendAgain(step: PublishStep) {
-    if (opening || running) return;
-    opening = true;
+  const sendAgain = (from: PublishStep) => look(async current => {
+    let step = from;
+    asking = lookLine();
+    (panel.hidden ? again : panel).append(asking);
     try {
       const branch = draft.branch.trim();
       const now = (await deps.invoke("git_publish_info", { cwd: folder })) as PublishInfo | null | undefined;
+      if (!current()) return;
       if (!now?.repo) return showError("notGithub", step, true);
       const next: Next = { info, sha, notes: [] };
       if (now.repo !== info.repo) {
@@ -346,9 +388,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
         next.sha = now.commit;
         next.notes.push(t("publish.branchMoved"));
       }
-      confirmDialog(step, step === "push" ? await readOutgoing(deps.invoke, folder, branch, next.sha ?? "") : undefined, next);
-    } catch (e) { showError(errorCode(e), step, true); } finally { opening = false; }
-  }
+      const list = step === "push" ? await readOutgoing(deps.invoke, folder, branch, now.repo, next.sha ?? "") : undefined;
+      if (current()) confirmDialog(step, list, next);
+    } catch (e) { if (current()) showError(errorCode(e), step, true); }
+  });
 
   /** What a yes in the preview is for. It takes the place of the earlier one only with that yes. */
   interface Next { info: PublishInfo; sha?: string; notes: string[] }
@@ -370,14 +413,15 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     if (from === "commit" && review) {
       const sum = reviewCounts(review), { older, leftOut } = review;
       row(t("publish.filesRow"), `${t("publish.filesChanged", { n: sum.files })} · +${sum.added} −${sum.removed}`);
-      const links = review.files.filter(f => f.link).map(f => f.path);
-      if (links.length) line(t("publish.linked", { names: names(links) }));
+      const made: Shown = { title: draft.title.trim(), files: sum.files, paths: review.files.map(f => f.path), links: review.files.filter(f => f.link).map(f => f.path) };
+      outgoing([made, ...older.commits], older.known, older.commits.length);
       if (leftOut.length) line(t("publish.leftOut", { names: names(leftOut) }));
-      outgoing([{ title: draft.title.trim(), files: sum.files }, ...older.commits], older.known, older.commits.length);
     } else if (list) {
       outgoing(list.commits, list.known, list.commits.filter(c => c.id !== next.sha).length, list.files);
     }
-    function outgoing(commits: readonly Omit<OutgoingCommit, "id">[], known: boolean, older: number, files?: number) {
+    function outgoing(commits: readonly Shown[], known: boolean, older: number, files?: number) {
+      const links = [...new Set(commits.flatMap(c => c.links))];
+      if (links.length) line(t("publish.linked", { names: names(links) }));
       const all = t("publish.outgoing", { n: commits.length });
       line(all);
       if (files !== undefined) line(t("publish.outgoingFiles", { n: files }));
@@ -399,8 +443,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     });
     btns.append(cancel, ok);
     card.append(title, chip, intro, kv, ...more, warn, btns);
+    // The answer may have taken long: whoever types elsewhere meanwhile does not get a button under their Enter.
+    const ours = focusIsOurs();
     end = overlay(card, () => {});
-    ok.focus();
+    if (ours) ok.focus();
   }
 
   function connectDialog(then: () => void) {
@@ -531,8 +577,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     // A rule says the same again, and a PR that is there needs no second one: no other try is offered.
     if (retry && code !== "denied" && code !== "prNoLink" && !(at === "commit" && code === "wrongBranch")) {
       // Without `fail` nothing ran: the look itself did not succeed.
-      const look = at !== "commit" && (!fail || LOOK_AGAIN.has(code));
-      actions.append(btn("set-btn primary", LOOK_AGAIN.has(code) ? t("publish.sendAgain") : t("publish.retry"), () => void (code === "changesChanged" ? open() : look ? sendAgain(at) : start(at))));
+      const again = at !== "commit" && (!fail || LOOK_AGAIN.has(code));
+      // Nothing is made yet: everything is read and shown anew.
+      const anew = code === "changesChanged" || (at === "commit" && LOOK_AGAIN.has(code));
+      actions.append(btn("set-btn primary", LOOK_AGAIN.has(code) ? t("publish.sendAgain") : t("publish.retry"), () => void (anew ? open(draft) : again ? sendAgain(at) : start(at))));
     }
     show(header(t("publish.title"), false), card, actions);
   }
