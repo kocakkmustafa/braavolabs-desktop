@@ -4,6 +4,7 @@ import { z } from "zod";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import type { Config } from "./config";
 import { createLibraryFetch, hostHoldsCredentials } from "./host-api";
+import { mountConnectorCost } from "./connector-cost";
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{1,60}[a-z0-9]$/);
 const profile = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/);
@@ -26,17 +27,22 @@ export function profileSession(cfg: Config, signal: AbortSignal) {
   const owner = captureSession(cfg);
   const native = hostHoldsCredentials();
   const pinned = native ? createLibraryFetch(cfg.apiUrl).catch(() => null) : undefined;
+  async function send(path: string, method = "GET", body?: object) {
+    const transport = await pinned;
+    if ((native && !transport) || !isCurrentSession(cfg, owner) || signal.aborted) throw new Error("Inactive view");
+    return await apiFetch(path, { cfg, signal, body, method, fetchImpl: transport ?? undefined });
+  }
   async function request(path: string, body?: object) {
     try {
-      const transport = await pinned;
-      if ((native && !transport) || !isCurrentSession(cfg, owner) || signal.aborted) throw new Error();
-      return await apiFetch(path, { cfg, signal, body, method: body ? "POST" : "GET", fetchImpl: transport ?? undefined });
+      return await send(path, body ? "POST" : "GET", body);
     } catch {
       throw new Error("Check connector status before retrying");
     }
   }
   return {
     request,
+    /** As `request`, with the refusal as it came: for a caller that tells refusals apart and shows no words of the server. */
+    send,
     async list() {
       const me = await request("/users/me");
       if (!["ADMIN", "OWNER"].includes(me?.role)) throw new Error("Administrator required");
@@ -87,6 +93,9 @@ export function mountProfiles(cfg: Config, live: () => boolean) {
     panel.before(slack);
     controller.signal.addEventListener("abort", () => slack.remove(), { once: true });
     const current = () => live() && active === controller && root.open;
+    const cost = mountConnectorCost({ t, send: session.send, current });
+    root.append(cost.root);
+    controller.signal.addEventListener("abort", () => cost.root.remove(), { once: true });
     function button(label: string, action: () => void) {
       const b = document.createElement("button");
       b.type = "button";
@@ -96,6 +105,7 @@ export function mountProfiles(cfg: Config, live: () => boolean) {
     }
     async function load(write?: () => Promise<void>) {
       panel.disabled = true;
+      cost.hold();
       message.textContent = t("profiles.checking");
       try {
         await write?.();
@@ -166,7 +176,11 @@ export function mountProfiles(cfg: Config, live: () => boolean) {
           message.textContent = t("profiles.unconfirmed");
         }
       } finally {
-        if (current()) panel.disabled = false;
+        if (current()) {
+          panel.disabled = false;
+          // After the accounts stand, so that nothing above it moves any more; a changed account may cost something else.
+          void cost.read();
+        }
       }
     }
     if (cfg.apiUrl === "https://braavolabs.com/api/v1" && hostHoldsCredentials()) {
