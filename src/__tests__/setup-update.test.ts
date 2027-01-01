@@ -22,6 +22,9 @@ const mem = (init: Record<string, string> = {}) => {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v); }, m };
 };
 
+const table = vi.hoisted(() => [] as unknown[]);
+vi.mock("../tool-call-table", () => ({ TOOL_CALL_TABLE: table }));
+
 describe("semver and answer validation", () => {
   it("parses and compares versions, pre-releases below their release", () => {
     expect(parseSemver("v1.2.3")).toMatchObject({ major: 1, minor: 2, patch: 3, pre: null });
@@ -1163,6 +1166,23 @@ describe("optional installed model assessment during setup", () => {
     button.click(); button.click();
     expect(onLocalChat).toHaveBeenCalledExactlyOnceWith("tiny:v1");
     expect(isSetupDone(storage)).toBe(true);
+  });
+
+  it("shows a run result only beside the model whose digest was run", async () => {
+    const digest = "a".repeat(64);
+    table.push({ model: "tiny:v1", digest, runtime: "0.0.0", testedOn: "2027-01-01", result: "failed" },
+      { model: "big:v1", digest: "b".repeat(64), runtime: "0.0.0", testedOn: "2027-01-01", result: "passed" });
+    try {
+      const { ui, el, transport } = await start();
+      const answer = transport.getMockImplementation()!;
+      transport.mockImplementation(async (url: string, init: RequestInit) => url.endsWith("/tags")
+        ? reply({ models: [{ name: "tiny:v1", size: 123, digest }, { name: "big:v1", size: 2 ** 33, digest }] })
+        : answer(url, init));
+      el.button(check).click(); await settle();
+      expect(el.text().split(t("models.toolCalls.failed"))).toHaveLength(2);
+      expect(el.text()).not.toContain(t("models.toolCalls.passed"));
+      ui.dispose();
+    } finally { table.length = 0; }
   });
 
   it("leaves ordinary local chat available with the flag off", async () => {

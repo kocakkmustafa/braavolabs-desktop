@@ -4413,8 +4413,8 @@ function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
     // ToS-risk note — plain text, painted steel (rule f).
     // EK4-03: the sign-in route follows the MAL-10 table (spawn.ts VENDOR_SPECS), never a blanket "signed in".
     const spec = VENDOR_SPECS[status.vendor];
-    // The English risk note only where it is true; the own-key route has its translated line below.
-    if (spec.signIn === "subscription") row.append(el("div", "laneb-risk", status.risk));
+    // The risk note only where it is true, in the chosen language; the own-key route has its own line below.
+    if (spec.signIn === "subscription") row.append(el("div", "laneb-risk", t("laneB.risk.subscription")));
     row.append(
       el(
         "div",

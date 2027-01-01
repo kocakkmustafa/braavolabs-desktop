@@ -10,6 +10,7 @@ import type { MemoryAsk } from "./memory-ask";
 import { runSourceEnabled } from "./run-attribution";
 import { isRunCostConsentEnabled } from "./run-cost-consent";
 import { checkModels } from "./model-fit";
+import { toolCallResult } from "./tool-calls";
 import { readStarterDemo, type DemoChoice, type starterSource } from "./starter-demo";
 import type { KeyVault } from "./keyvault";
 import {
@@ -85,7 +86,7 @@ export function mountSetup(deps: SetupDeps): SetupUi {
         (deps.storage ?? globalThis.localStorage)?.getItem("bv.flags.localModels") === "1";
     } catch { return false; }
   };
-  type Report = Awaited<ReturnType<typeof checkModels>>;
+  type Report = Awaited<ReturnType<typeof checkModels>> & { digests: Map<string, unknown> };
   let scan: { task: AbortController; result?: Report | null } | undefined;
   const cancelModels = () => {
     job?.cancel();
@@ -327,10 +328,10 @@ export function mountSetup(deps: SetupDeps): SetupUi {
     const owned = () => scan?.task === task && current() && canCheck();
     draw(true);
     try {
-      const { sizes } = await localModels({ host: modelHost, signal: task.signal, current: owned });
+      const { sizes, digests } = await localModels({ host: modelHost, signal: task.signal, current: owned });
       if (!owned()) return;
       const result = await checkModels(modelHost, sizes, () => deps.invoke!("model_free_bytes"), task.signal, owned);
-      if (owned()) scan.result = result;
+      if (owned()) scan.result = { ...result, digests };
     } catch {
       if (owned()) scan.result = null;
     } finally {
@@ -368,8 +369,9 @@ export function mountSetup(deps: SetupDeps): SetupUi {
       for (const row of result.rows) {
         const item = make("div", "setup-row-text");
         const fit = t(row.fit === "estimated" ? "setup.estimated" : "models.fit." + row.fit);
+        const run = toolCallResult(row.model, result.digests.get(row.model));
         item.append(make("b", undefined, row.model), make("span", "setup-row-desc",
-          [fit, t("models.tools." + row.tools), t("models.ram", { need: mib(row.requiredBytes), free: mib(result.freeBytes) })].join(" · ")));
+          [fit, t("models.tools." + row.tools), ...(run ? [t("models.toolCalls." + run)] : []), t("models.ram", { need: mib(row.requiredBytes), free: mib(result.freeBytes) })].join(" · ")));
         if (row.fit === "estimated") item.append(btn(t("setup.draft", { model: row.model }),
           row.model === result.recommended ? "primary" : "ghost", () => openLocal(row.model)));
         list.append(item);
