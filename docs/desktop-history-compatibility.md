@@ -5,7 +5,7 @@
 | Shared bv.sessions.v1 | No authenticated owner. Leave intact for explicit recovery. |
 | Scoped bv.sessions.v2 array | Verified API, tenant and user namespace. Migrate saved, complete, inactive transcripts only. |
 | Malformed rows, duplicate IDs, unsupported envelope, truncated cache, volatile or failed storage | Block automatic migration. Preserve the source for recovery. |
-| Desktop export v1 | User export with optional recovery bytes. Never interpret as the storage array. |
+| Desktop export v1 | User export with optional recovery bytes. Never interpret as the storage array. The optional import (off by default) reads the chats only, never the recovery bytes, and adds only chats whose ID is not here. |
 | Daemon v1 conversations import | Stable desktop-localstorage source and session ID. Only nonblank user and assistant messages transfer. Error-only sessions remain local. |
 
 Migration report v1 is transient. It contains a blocked flag and counts only.
