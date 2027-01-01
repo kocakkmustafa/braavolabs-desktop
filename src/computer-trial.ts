@@ -51,14 +51,14 @@ export function createTrialScreen(deps: TrialDeps) {
   const running = el("p", "cp-sub");
   const status = el("p", "cp-sub"); status.setAttribute("role", "status");
   const hint = el("p", "cp-hint", t("computer.trial.needSession"));
-  const button = (key: string, act: () => void) => {
-    const b = el("button", "set-btn", t(key));
+  const button = (key: string, act: () => void, cls = "set-btn") => {
+    const b = el("button", cls, t(key));
     b.type = "button";
     b.addEventListener("click", act);
     return b;
   };
   const start = button("computer.trial.start", () => void begin());
-  const stop = button("computer.trial.stop", () => void end());
+  const stop = button("computer.trial.stop", () => void end(), "set-btn cc-stop");
   const network = el("input", ""); network.type = "checkbox";
   const label = el("label", "cp-row-between");
   label.append(el("span", "", t("computer.trial.network")), network);

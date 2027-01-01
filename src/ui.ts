@@ -2500,7 +2500,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
       // non-ACTIVE company, resume on a non-PAUSED one) — a button that always
       // fails is worse than no button.
       if (c.canPause || c.canResume) {
-        const btn = el("button", "set-btn", c.canPause ? t("company.pause") : t("company.resume"));
+        const btn = el("button", c.canPause ? "set-btn cc-stop" : "set-btn", c.canPause ? t("company.pause") : t("company.resume"));
         btn.addEventListener("click", async () => {
           if (companyBusy) return;
           companyBusy = true;

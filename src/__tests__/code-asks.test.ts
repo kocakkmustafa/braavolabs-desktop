@@ -1,6 +1,7 @@
 /** KOD-02: what a coding job from the phone asks is shown and answered on this computer. The daemon is made up; no live service. */
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { changeText, mountCodeAsks, PHONE_CODE_FLAG_KEY, phoneCodeOn, type CodeAsksDeps } from "../code-asks";
+import { changeLines, changeText, mountCodeAsks, PHONE_CODE_FLAG_KEY, phoneCodeOn, type CodeAsksDeps } from "../code-asks";
 import { createDaemonClient, toCodeQuestions, type DaemonReply, type DaemonTransport } from "../daemon-client";
 import { applyLocale, LOCALES, makeT } from "../i18n";
 import { startApp, stopApp } from "./fixtures/journey-app";
@@ -171,7 +172,7 @@ it("after an answer that may have been lost there is only a no", async () => {
   expect(allows()).toBe(0);
   s.questions = s.questions.filter(q => q.id !== A); // the yes did arrive
   await press(REJECT);
-  expect(note()).toContain("shop · package.json · It is not known");
+  expect(note()).toBe(`shop · package.json · ${t("panel.codeLost")}`);
   await press("Reject · shop · b.txt");
   expect(note()).toBe("shop · b.txt · Answered: no.");
   expect(s.answers()).toEqual([post(A, true), post(B, false), post(A, false), post(B, false)]);
@@ -374,14 +375,72 @@ it("a look that fails is said, and what stands there stays", async () => {
 it("every character that shows nothing has its mark, and a text that runs both ways is shown in its own order too", async () => {
   expect(changeText("+\ta\u202e\u200bb\r\n")).toEqual([
     { text: "+\ta", mark: false }, { text: "[U+202E]", mark: true }, { text: "[U+200B]", mark: true }, { text: "b", mark: false }, { text: "[U+000D]", mark: true }, { text: "\n", mark: false }]);
-  const s = daemon(change(A, "a\u202e.txt", { diff: "+x\u202e", review: { verdict: "risky", reason: "r\u2066" } }), command(B, "echo \u05d0 1\u200b"));
+  const s = daemon(change(A, "a\u202e.txt", { diff: "@@ -1,1 +1,1 @@\n-x\n+\u05d0 1\u202e", review: { verdict: "risky", reason: "r\u2066" } }), command(B, "echo \u05d0 1\u200b"));
   await asked(s);
   const text = screen.text();
   for (const sign of ["\u202e", "\u2066", "\u200b"]) expect(text).not.toContain(sign);
   for (const mark of ["[U+202E]", "[U+2066]", "[U+200B]"]) expect(text).toContain(mark);
-  expect(text).not.toContain("lines"); // no "@@" line: nothing is counted
-  expect(screen.all(".cc-order").map(n => n.textContent)).toEqual(["echo \u05d0 1[U+200B]"]);
+  expect(screen.all(".cc-order").map(n => n.textContent)).toEqual(["@@ -1,1 +1,1 @@\n-x\n+\u05d0 1[U+202E]", "echo \u05d0 1[U+200B]"]);
+  expect(screen.all(".code-ask-diff").map(n => n.getAttribute("tabindex"))).toEqual(["0", "0"]); // the keyboard can scroll both
   expect(screen.all(".code-ask-text").every(n => (n as unknown as HTMLElement).dir === "ltr")).toBe(true);
+});
+
+it("says what may have become of an answer nobody heard back from, also when its question goes", async () => {
+  const lost = `shop · package.json · ${t("panel.codeLost")}`;
+  // It arrived, and the list works right after.
+  let s = daemon(change(A));
+  s.instead.POST.push(() => { s.questions = []; throw "daemon-timeout"; });
+  let at = await asked(s);
+  await at.press(ALLOW);
+  expect(at.rows()).toEqual([]);
+  expect(at.note()).toBe(lost);
+  at.asks.dispose();
+  // The question goes only at a later look.
+  s = daemon(change(A));
+  s.instead.POST.push(() => { throw "daemon-timeout"; });
+  at = await asked(s);
+  await at.press(ALLOW);
+  expect(at.note()).toBe(`shop · package.json · ${t("panel.codeUnsure")}`);
+  s.questions = [change(A, "x.txt")]; // the same question with something else in it takes no yes either
+  await wait(5_000);
+  expect(at.rows()).toHaveLength(1);
+  expect(at.allows()).toBe(0);
+  s.questions = [];
+  await wait(5_000);
+  expect(at.note()).toBe(`shop · x.txt · ${t("panel.codeLost")}`);
+});
+
+it("a change of which not every line is there takes only a no", async () => {
+  const head = "--- a/a\n+++ b/a\n";
+  const large = `${head}@@ file too large for an inline diff (6000 \u2192 6001 lines) @@`;
+  const s = daemon(change(A, "package.json", { diff: large }));
+  const { press, allows } = await asked(s);
+  expect(allows()).toBe(0);
+  const text = screen.text();
+  expect(text).toContain("(6000 \u2192 6001 lines)");
+  expect(text).toContain(t("panel.codePart", { command: "braavo code --phone-answer 0a1b2c3d" }));
+  expect(text).not.toContain(t("panel.eventsLines", { added: "0", removed: "0" }));
+  await press(REJECT);
+  expect(s.answers()).toEqual([post(A, false)]);
+
+  expect(changeLines(DIFF)).toEqual({ added: 2, removed: 2 });
+  expect(changeLines(`${head}@@ -1 +1 @@\n-a\n+b\n@@ -9,1 +9,2 @@\n @@ x\n+c`)).toEqual({ added: 2, removed: 1 });
+  expect(changeLines("--- /dev/null\n+++ b/a\n@@ -0,0 +1,1 @@\n+")).toEqual({ added: 1, removed: 0 });
+  for (const part of ["", "+x", "@@ -1,1 +1,2 @@\n a", "@@ -1,2 +1,1 @@\n a", "@@ -1,1 +1,1 @@\n a\n+b", "@@ -1,1 +1,1 @@\n-a\n-b\n+c", "@@ -1,1 +1,1 @@\n-a\n?b", "@@ -1,1 +1,1 @@\n a\n@@ 90 more lines @@", "@@ -1,0 +1,1 @@\n a"])
+    expect(changeLines(head + part), part).toBeNull();
+});
+
+it("every button of the Company screen that stops something has the mark that lets it through", () => {
+  const marked: [string, string][] = [
+    ["company-panel/CompanyPanel.tsx", "stopWorker(task)"], ["company-panel/CompanyPanel.tsx", '"CANCELLED")}'], ["company-panel/CompanyPanel.tsx", 'busy || agent.status === "running"'],
+    ["ui.ts", 't("company.pause")'], ["computer-pane.ts", 't("computer.stop")'], ["computer-pane.ts", '"computer.take"'], ["computer-work.ts", 't("computer.work.cancel")'],
+    ["computer-trial.ts", 'button("computer.trial.stop"'], ["site-permissions-pane.ts", 't("sites.cancel")'], ["site-permissions-pane.ts", 't("sites.end")'], ["site-permissions-pane.ts", 't("sites.ownEnd")'],
+  ];
+  for (const [file, what] of marked) {
+    const lines = readFileSync(new URL(`../${file}`, import.meta.url), "utf8").split("\n").filter(l => l.includes(what) && /button/.test(l));
+    expect(lines.length, what).toBeGreaterThan(0);
+    for (const line of lines) expect(line, what).toContain("cc-stop");
+  }
 });
 
 it("nobody says yes to a question that cannot be read whole", async () => {
@@ -405,10 +464,10 @@ it("nobody says yes to a question that cannot be read whole", async () => {
 
 it.each(LOCALES)("has all its words in %s", async locale => {
   applyLocale(locale);
-  const s = daemon(change(A, "package.json", { review: { verdict: "risky", reason: "r" } }), command(B), { ...change("00000003"), question: {} });
+  const s = daemon(change(A, "package.json", { review: { verdict: "risky", reason: "r" } }), change("00000004", "b", { diff: "@@ x @@" }), command(B), { ...change("00000003"), question: {} });
   await asked(s, { t: makeT(locale) });
   expect(screen.text()).not.toMatch(/panel\.|computer\.|\{\w+\}/);
-  expect(screen.all(".code-ask")).toHaveLength(3);
+  expect(screen.all(".code-ask")).toHaveLength(4);
 });
 
 it("stands on the Company screen of the app and under Now, and goes with it", async () => {

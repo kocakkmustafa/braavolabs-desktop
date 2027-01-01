@@ -95,7 +95,7 @@ export function createWorkScreen(deps: WorkScreenDeps) {
   const say = (content: string, error = false) => { status.textContent = content; status.className = error ? "cp-error" : "cp-sub"; };
 
   const check = button(t("computer.work.check"), () => void refresh());
-  const cancel = button(t("computer.work.cancel"), () => stop());
+  const cancel = button(t("computer.work.cancel"), () => stop(), "set-btn cc-stop");
   const forget = button(t("computer.work.forget"), () => void forgetKey(), "set-btn cc-delete");
   cancel.hidden = true;
   // BIL-07: a step that does not work in the background was not claimed, so the same one can start in front.

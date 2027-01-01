@@ -18,7 +18,7 @@ const POLL_MS = 5_000;
 const SLOW_POLL_MS = 60_000;
 /** After buttons have moved, a press of the pointer was perhaps meant for another one. */
 const SETTLE_MS = 800;
-/** What stops something is never held back. */
+/** What stops something is never held back: every such button of the Company screen has this mark. */
 const STOPS = ".cc-stop, .kill-btn";
 
 /** A change with its line breaks and tabs as they are; every other character that shows nothing gets its mark. */
@@ -34,6 +34,28 @@ export function changeText(value: string): Piece[] {
   }
   if (run) out.push({ text: run, mark: false });
   return out;
+}
+
+/** How many lines a change adds and takes away, or null when not every line of it is there: a file too large for a
+ * comparison comes as one line that names only its size. Each part says how many lines it has; they are counted. */
+export function changeLines(diff: string): { added: number; removed: number } | null {
+  const lines = diff.split("\n");
+  let at = lines.findIndex(l => l.startsWith("@@")), added = 0, removed = 0;
+  if (at < 0) return null;
+  while (at < lines.length) {
+    const head = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(lines[at++]!);
+    if (!head) return null;
+    let before = Number(head[1] ?? 1), after = Number(head[2] ?? 1);
+    while (before > 0 || after > 0) {
+      const sign = lines[at++]?.[0];
+      if (sign === "-") { before--; removed++; }
+      else if (sign === "+") { after--; added++; }
+      else if (sign === " ") { before--; after--; }
+      else break;
+    }
+    if (before || after) return null;
+  }
+  return { added, removed };
 }
 
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => {
@@ -111,6 +133,8 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
     e.preventDefault();
     e.stopImmediatePropagation();
   }
+  /** Why a question is gone: perhaps by the answer from here that nobody heard back from. */
+  const gone = (id: string) => t(onlyNo.has(id) ? "panel.codeLost" : "panel.codeGone");
   const holds = () => root.contains(document.activeElement);
   function say(line: HTMLElement, text: string) {
     if (line.textContent === text) return;
@@ -120,6 +144,18 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
 
   function question(q: CodeQuestion) {
     const { ask } = q;
+    const size = ask?.kind === "change" ? changeLines(ask.diff) : null;
+    const whole = ask?.kind === "command" || !!size; // nobody says yes here to what is not shown in full
+    const command = { command: `braavo code --phone-answer ${q.id}` };
+    const text = (value: string, pieces: Piece[], cls = "") => {
+      const box = exact("pre", `cp-md-pre mono code-ask-text${cls}`, pieces);
+      row.append(box);
+      // Letters of two directions: what is read is not the order that is typed.
+      if (!reordered(value)) return [box];
+      const typed = exact("pre", `cp-md-pre mono code-ask-text${cls} cc-order`, pieces);
+      row.append(make("div", "company-sub", t("computer.work.reviewOrder")), typed);
+      return [box, typed];
+    };
     const path = ask?.kind === "change" ? visible(ask.path, true) : [];
     const name = [plain(visible(q.project, true)), plain(path)].filter(Boolean).join(" · ");
     const row = make("li", "code-ask");
@@ -130,26 +166,23 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
     if (ask?.kind === "change") {
       const where = make("div", "company-sub");
       where.append(exact("bdi", "mono", path));
-      // How much there is to read; the lines above the first "@@" only name the file.
-      const lines = ask.diff.split("\n"), from = lines.findIndex(l => l.startsWith("@@"));
-      const count = (sign: string) => String(lines.slice(from).filter(l => l.startsWith(sign)).length);
-      if (from >= 0) where.append(make("span", "", ` · ${t("panel.eventsLines", { added: count("+"), removed: count("-") })}`));
-      const diff = exact("pre", "cp-md-pre mono code-ask-text code-ask-diff", changeText(ask.diff));
-      diff.tabIndex = 0; // it can be longer than its box, and the keyboard reads it too
-      diff.setAttribute("role", "group");
-      diff.setAttribute("aria-label", plain(path));
-      row.append(where, diff);
+      if (size) where.append(make("span", "", ` · ${t("panel.eventsLines", { added: String(size.added), removed: String(size.removed) })}`));
+      row.append(where);
+      for (const diff of text(ask.diff, changeText(ask.diff), " code-ask-diff")) {
+        diff.tabIndex = 0; // it can be longer than its box, and the keyboard reads it too
+        diff.setAttribute("role", "group");
+        diff.setAttribute("aria-label", plain(path));
+      }
+      if (!size) row.append(make("div", "company-sub", t("panel.codePart", command)));
       if (ask.review) {
         const review = make("div", "company-sub", `${t("panel.codeReview")}: `);
         review.append(exact("bdi", "", visible(`${ask.review.verdict} · ${ask.review.reason}`), "auto"));
         row.append(review);
       }
     } else if (ask) {
-      row.append(exact("pre", "cp-md-pre mono code-ask-text", visible(ask.command)));
-      // Letters of two directions: what is read is not the order that runs.
-      if (reordered(ask.command)) row.append(make("div", "company-sub", t("computer.work.reviewOrder")), exact("pre", "cp-md-pre mono code-ask-text cc-order", visible(ask.command)));
+      text(ask.command, visible(ask.command));
       row.append(make("div", "company-sub", t("panel.codeNoUndo")));
-    } else row.append(make("div", "company-sub", t("panel.codeUnread", { command: `braavo code --phone-answer ${q.id}` })));
+    } else row.append(make("div", "company-sub", t("panel.codeUnread", command)));
     const until = Date.parse(q.until ?? "");
     if (Number.isFinite(until)) row.append(make("div", "company-sub", t("panel.codeUntil", { time: new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" }).format(until) })));
 
@@ -157,7 +190,7 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
     const buttons = make("div", "cp-inline");
     const draw = () => { for (const b of buttons.children) b.setAttribute("aria-disabled", String(busy)); }; // not switched off: the keyboard would lose it
     async function answer(yes: boolean) {
-      if (busy || !active || !alive() || (yes && (!ask || onlyNo.has(q.id)))) return;
+      if (busy || !active || !alive() || (yes && (!whole || onlyNo.has(q.id)))) return;
       const here = visit;
       busy = true;
       sending++;
@@ -170,10 +203,9 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
         said = t(yes ? "panel.codeYes" : "panel.codeNo");
       } catch (error) {
         const { status, code } = errorFromHost(error);
-        if (status === 404 && !onlyNo.has(q.id)) { answered.add(q.id); said = t("panel.codeGone"); }
-        else if (status >= 400 && status < 500 && status !== 404) said = t(`panel.err.${code}`); // the request was refused: the question stands as before
+        if (status === 404) { answered.add(q.id); said = gone(q.id); }
+        else if (status >= 400 && status < 500) said = t(`panel.err.${code}`); // the request was refused: the question stands as before
         else {
-          if (status === 404) answered.add(q.id);
           onlyNo.add(q.id);
           said = t("panel.codeUnsure");
         }
@@ -199,7 +231,7 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
       buttons.append(b);
       return b;
     };
-    const allow = ask && !onlyNo.has(q.id) ? button(true) : null;
+    const allow = whole && !onlyNo.has(q.id) ? button(true) : null;
     button(false);
     row.append(buttons);
     return { q, row, name, key: JSON.stringify(q) };
@@ -219,7 +251,7 @@ export function mountCodeAsks({ t, client, alive, changed }: CodeAsksDeps): Code
       if (next.get(id) === old) continue;
       old.row.remove();
       other = true;
-      if (!next.has(id) && !answered.has(id)) say(note, `${old.name} · ${t("panel.codeGone")}`);
+      if (!next.has(id) && !answered.has(id)) say(note, `${old.name} · ${gone(id)}`);
     }
     rows = next;
     for (const { row } of rows.values()) if (!row.parentElement) { list.append(row); other = true; }
