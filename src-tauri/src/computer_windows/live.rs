@@ -586,7 +586,8 @@ fn the_driver_works_in_a_real_window() {
 
     step("a window that shows itself to no capture");
     live.ask(Ask::NoCaptures);
-    assert!(live.look(&live.session()).is_err() && supervised_frame(id_of(form.1)).is_none());
+    assert_eq!(live.look(&live.session()).err(), Some(format!("no visible window of {} to capture", live.id)));
+    assert!(supervised_frame(id_of(form.1)).is_none());
     live.ask(Ask::Captures);
     live.look(&live.session()).unwrap();
 }
