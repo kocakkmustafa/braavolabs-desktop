@@ -1114,6 +1114,7 @@
   "publish.stepPush": "Push branch",
   "publish.stepPr": "Open PR",
   "publish.stateRun": "Running",
+  "publish.checking": "Asking GitHub what it already has…",
   "publish.stateDone": "Done",
   "publish.stateWait": "Next step",
   "publish.keepOpen": "Please keep this window open while it sends.",

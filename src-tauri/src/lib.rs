@@ -991,11 +991,11 @@ fn publish_state(cwd: &str) -> Result<(String, Vec<String>, publish::Review), pu
 
 /// What the person is shown before anything is asked. Only a state read here can be approved (see `request_action`).
 #[tauri::command]
-async fn git_publish_review(app: AppHandle, cwd: String) -> Result<ShownReview, String> {
+async fn git_publish_review(app: AppHandle, cwd: String, repo: String) -> Result<ShownReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (root, _, review) = publish_state(&cwd).map_err(|e| e.msg())?;
-        // What the push would take along, before anything is asked or written.
-        let older = publish::outgoing(&root, &review.head).map_err(|e| e.msg())?;
+        // What the push would take along, and whether it could go out at all, before anything is asked or written.
+        let older = publish_outgoing(&app, &root, &repo, &review.head).map_err(|e| e.msg())?;
         app.state::<publish::Reviews>().keep(&cwd, &review);
         Ok(ShownReview { review, older })
     })
@@ -1010,18 +1010,26 @@ struct ShownReview {
     older: publish::Outgoing,
 }
 
-/// Every commit a push of `commit` would send. Only a list read here can be approved. A branch that has moved on is said
+/// Asks the repository that the page names what it has, and holds the commits of this folder against that.
+fn publish_outgoing(app: &AppHandle, cwd: &str, repo: &str, commit: &str) -> Result<publish::Outgoing, publish::PubErr> {
+    let (owner, name, https) = publish_target(cwd, repo)?;
+    let tmp_root = config_dir(app).map_err(|_| publish::PubErr::Unknown)?.join("tmp");
+    let tips = publish::remote_tips(cwd, &publish::push_url(&owner, &name, https), &tmp_root)?;
+    publish::outgoing(cwd, commit, &tips)
+}
+
+/// Every commit a push of `commit` to `repo` would send. Only a list read here can be approved. A branch that has moved on is said
 /// here, before a yes is spent on a push that would be refused.
 #[tauri::command]
-async fn git_publish_outgoing(app: AppHandle, cwd: String, branch: String, commit: String) -> Result<publish::Outgoing, String> {
+async fn git_publish_outgoing(app: AppHandle, cwd: String, branch: String, repo: String, commit: String) -> Result<publish::Outgoing, String> {
     tauri::async_runtime::spawn_blocking(move || {
         check_git_cwd(&cwd).map_err(|_| publish::PubErr::Unknown.msg())?;
         publish::fetches_nothing(&cwd).map_err(|e| e.msg())?;
         if publish::current_branch(&cwd).as_deref() != Some(branch.as_str()) || publish::branch_commit(&cwd, &branch).as_deref() != Some(commit.as_str()) {
             return Err(publish::PubErr::WrongBranch.msg());
         }
-        let list = publish::outgoing(&cwd, &commit).map_err(|e| e.msg())?;
-        app.state::<publish::Reviews>().keep_outgoing(&cwd, &list);
+        let list = publish_outgoing(&app, &cwd, &repo, &commit).map_err(|e| e.msg())?;
+        app.state::<publish::Reviews>().keep_outgoing(&cwd, &repo, &list);
         Ok(list)
     })
     .await
@@ -1041,14 +1049,17 @@ fn publish_detail(reviews: &publish::Reviews, kind: &str, detail: &mut ActionDet
         }
         "git.push" if !detail.commit.as_deref().is_some_and(publish::is_commit_id) => return Err(publish::PubErr::WrongBranch.msg()),
         "git.push" => {
-            let list = detail.cwd.as_deref().zip(detail.digest.as_deref()).and_then(|(cwd, digest)| reviews.find_outgoing(cwd, digest))
-                .filter(|l| detail.commit.as_ref() == Some(&l.commit))
-                .ok_or_else(|| publish::PubErr::OutgoingChanged.msg())?;
-            detail.review_lines = list.dialog_lines();
+            detail.review_lines = approved_outgoing(reviews, detail).map_err(|e| e.msg())?.dialog_lines();
         }
         _ => {}
     }
     Ok(())
+}
+
+/// The list that this host has read for exactly this folder, repository, commit and digest.
+fn approved_outgoing(reviews: &publish::Reviews, detail: &ActionDetail) -> Result<publish::Outgoing, publish::PubErr> {
+    let (Some(cwd), Some(repo), Some(digest)) = (&detail.cwd, &detail.repo, &detail.digest) else { return Err(publish::PubErr::OutgoingChanged) };
+    reviews.find_outgoing(cwd, repo, digest).filter(|l| detail.commit.as_ref() == Some(&l.commit)).ok_or(publish::PubErr::OutgoingChanged)
 }
 
 /// Spend the yes for exactly this. `other`: what it means when the yes stands, but for something else.
@@ -1107,8 +1118,9 @@ fn publish_commit_blocking(app: AppHandle, token: String, cwd: String, branch: S
 }
 
 #[tauri::command]
-async fn git_publish_push(app: AppHandle, token: String, cwd: String, branch: String, repo: String, commit: String, ts: Option<u64>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || publish_push_blocking(app, token, cwd, branch, repo, commit, ts.unwrap_or(0)))
+#[allow(clippy::too_many_arguments)]
+async fn git_publish_push(app: AppHandle, token: String, cwd: String, branch: String, repo: String, commit: String, digest: String, ts: Option<u64>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || publish_push_blocking(app, token, cwd, branch, repo, commit, digest, ts.unwrap_or(0)))
         .await
         .map_err(|_| publish::PubErr::PushUnsure.msg())? // it ended in the middle
 }
@@ -1119,7 +1131,8 @@ fn publish_target(cwd: &str, approved: &str) -> Result<(String, String, bool), p
     publish::origin_remote(cwd).filter(|(owner, repo, _)| format!("{owner}/{repo}") == approved).ok_or(publish::PubErr::OriginChanged)
 }
 
-fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: String, repo: String, commit: String, ts: u64) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: String, repo: String, commit: String, digest: String, ts: u64) -> Result<(), String> {
     use publish::PubErr;
     check_git_cwd(&cwd).map_err(|_| PubErr::Unknown.msg())?;
     if !publish::is_valid_branch(&branch) { return Err(PubErr::InvalidBranch.msg()); }
@@ -1133,9 +1146,10 @@ fn publish_push_blocking(app: AppHandle, token: String, cwd: String, branch: Str
     if publish::current_branch(&cwd).as_deref() != Some(branch.as_str()) { return Err(PubErr::WrongBranch.msg()); }
     // Another commit on the branch since the yes: nothing goes out. The commit itself is bound into the token.
     if publish::branch_commit(&cwd, &branch).as_deref() != Some(commit.as_str()) { return Err(PubErr::WrongBranch.msg()); }
-    // Read again: the yes is bound to the list of all commits that go out, not only to the last one.
-    let list = publish::outgoing(&cwd, &commit).map_err(|e| e.msg())?;
-    let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), repo: Some(slug.clone()), commit: Some(commit.clone()), digest: Some(list.digest.clone()), ..Default::default() };
+    // The yes is bound to the list of all commits that go out, not only to the last one. `guarded_push` reads it again and asks
+    // the other side once more: nothing that is not in it goes out.
+    let detail = ActionDetail { cwd: Some(cwd.clone()), branch: Some(branch.clone()), repo: Some(slug.clone()), commit: Some(commit.clone()), digest: Some(digest), ..Default::default() };
+    let list = approved_outgoing(&app.state::<publish::Reviews>(), &detail).map_err(|e| e.msg())?;
     spend_publish_token(&app, &token, "git.push", &detail, ts, &format!("git push {branch} to {slug}: {} commits", list.commits.len()), PubErr::OutgoingChanged)?;
     // Config re-check, push (fresh empty 0700 hooks dir, deleted after) and a post-push config re-check: ONE call.
     let tmp_root = config_dir(&app).map_err(|_| PubErr::Unknown.msg())?.join("tmp");
@@ -5411,6 +5425,21 @@ mod governance_tests {
     }
 
     #[test]
+    fn every_list_is_held_against_the_named_repository_before_anything_is_asked() {
+        // The commands need the whole app, so their order is read from the source.
+        let src = include_str!("lib.rs");
+        let of = |name: &str| { let from = src.find(&format!("fn {name}(")).unwrap(); &src[from..from + src[from..].find("\n}").unwrap()] };
+        let in_order = |name: &str, steps: &[&str]| {
+            let mut rest = of(name);
+            for step in steps { rest = &rest[rest.find(step).unwrap_or_else(|| panic!("{name}: {step}"))..]; }
+        };
+        in_order("publish_outgoing", &["publish_target(cwd, repo)?", "publish::remote_tips(", "publish::outgoing(cwd, commit, &tips)"]);
+        in_order("git_publish_review", &["publish_state(&cwd)", "publish_outgoing(&app, &root, &repo, &review.head)", ".keep(&cwd, &review)"]);
+        in_order("git_publish_outgoing", &["publish_outgoing(&app, &cwd, &repo, &commit)", ".keep_outgoing(&cwd, &repo, &list)"]);
+        in_order("publish_push_blocking", &["publish_target(&cwd, &repo)", "approved_outgoing(", "spend_publish_token(", "publish::guarded_push(&cwd, &url, &list"]);
+    }
+
+    #[test]
     fn a_push_is_asked_about_only_with_a_full_commit_id_and_bound_to_it() {
         let reviews = publish::Reviews::default();
         let push = |commit: Option<&str>| ActionDetail { cwd: Some("/w".into()), branch: Some("braavo/x".into()), repo: Some("o/r".into()), commit: commit.map(String::from), ..Default::default() };
@@ -5420,18 +5449,20 @@ mod governance_tests {
         let (one, two) = ("a1".repeat(20), "b2".repeat(20));
         // The list of the commits comes from this host, and belongs to this commit and folder.
         let list = publish::Outgoing { digest: "d1".into(), known: true, files: 3, commit: one.clone(), commits: vec![
-            publish::OutgoingCommit { id: one.clone(), title: "new".into(), files: 1 }, publish::OutgoingCommit { id: two.clone(), title: "older".into(), files: 2 }] };
+            publish::OutgoingCommit { id: one.clone(), title: "new".into(), files: 1, paths: vec!["a.ts".into()], links: vec![] },
+            publish::OutgoingCommit { id: two.clone(), title: "older".into(), files: 2, paths: vec!["b.ts".into(), "part".into()], links: vec!["part".into()] }] };
         let with = |commit: &str, digest: &str, cwd: &str| ActionDetail { digest: Some(digest.into()), cwd: Some(cwd.into()), review_lines: vec!["nothing older".into()], ..push(Some(commit)) };
         let unread = Err(publish::PubErr::OutgoingChanged.msg());
         assert_eq!(publish_detail(&reviews, "git.push", &mut with(&one, "d1", "/w")), unread, "not read yet");
-        reviews.keep_outgoing("/w", &list);
-        for mut other in [push(Some(&one)), with(&one, "d2", "/w"), with(&two, "d1", "/w"), with(&one, "d1", "/v")] {
+        reviews.keep_outgoing("/w", "o/r", &list);
+        let elsewhere = ActionDetail { repo: Some("o/other".into()), ..with(&one, "d1", "/w") };
+        for mut other in [push(Some(&one)), with(&one, "d2", "/w"), with(&two, "d1", "/w"), with(&one, "d1", "/v"), elsewhere] {
             assert_eq!(publish_detail(&reviews, "git.push", &mut other), unread);
         }
         let mut good = with(&one, "d1", "/w");
         publish_detail(&reviews, "git.push", &mut good).unwrap();
         let shown = good.enforced_dialog_text("git.push");
-        assert!(shown.contains("Commits that would go out: 2\nFiles in these commits: 3\nOlder commits among them: 1\n\u{2013} new (1)\n\u{2013} older (2)\nCommit: a1a1a1a1a1a1"), "{shown}");
+        assert!(shown.contains("Commits that would go out: 2\nFiles in these commits: 3\nFiles: a.ts, b.ts, part\nLink to a separate repository, without its content: part\nOlder commits among them: 1\n\u{2013} new (1)\n\u{2013} older (2)\nCommit: a1a1a1a1a1a1"), "{shown}");
         assert!(!shown.contains("nothing older"), "the page does not word it");
         assert_ne!(good.binding("git.push"), with(&one, "d2", "/w").binding("git.push"));
         assert_ne!(push(Some(&one)).binding("git.push"), push(Some(&two)).binding("git.push"));

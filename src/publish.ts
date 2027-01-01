@@ -113,22 +113,24 @@ type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 /** One state of the files, as the host read it. `status`: A new, D deleted, anything else changed. `link`: a separate git repository, of which only a link goes along. */
 export interface ReviewedFile { path: string; status: string; added: number; removed: number; link?: boolean }
-export interface OutgoingCommit { id: string; title: string; files: number }
-/** Every commit a push would send, newest first. `known: false`: nobody here has looked at what GitHub has, so some may be there already. */
+/** `paths`: the names of its files; fewer than `files` only in a list far too long to read. `links`: those that are a link to a separate repository. */
+export interface OutgoingCommit { id: string; title: string; files: number; paths: string[]; links: string[] }
+/** Every commit a push would send, newest first, held against what GitHub has just said it has. `known: false`: that cannot be told here, so some may be there already. */
 export interface Outgoing { digest: string; known: boolean; commits: OutgoingCommit[]; files: number }
 /** `leftOut`: separate git repositories that stay out. `older`: what would go out below the new commit. */
 export interface PublishReview { digest: string; files: ReviewedFile[]; leftOut: string[]; older: Outgoing }
+const isNames = (n: unknown) => Array.isArray(n) && n.every(s => typeof s === "string");
 const isOutgoing = (o: Outgoing | null | undefined): o is Outgoing => !!o && typeof o.digest === "string" && !!o.digest && typeof o.known === "boolean"
-  && typeof o.files === "number" && Array.isArray(o.commits) && o.commits.every(c => isCommitId(c?.id) && typeof c.title === "string" && typeof c.files === "number");
-/** Reads from the host what a push of `commit` would send right now; it must still be the tip of `branch`. Throws `publish:<code>`. Only a list read here can be approved. */
-export async function readOutgoing(invoke: Invoke, cwd: string, branch: string, commit: string): Promise<Outgoing> {
-  const o = (await invoke("git_publish_outgoing", { cwd, branch, commit })) as Outgoing | null | undefined;
+  && typeof o.files === "number" && Array.isArray(o.commits) && o.commits.every(c => isCommitId(c?.id) && typeof c.title === "string" && typeof c.files === "number" && isNames(c.paths) && isNames(c.links));
+/** Reads from the host what a push of `commit` to `repo` would send right now; the host asks GitHub for that. It must still be the tip of `branch`. Throws `publish:<code>`. Only a list read here can be approved. */
+export async function readOutgoing(invoke: Invoke, cwd: string, branch: string, repo: string, commit: string): Promise<Outgoing> {
+  const o = (await invoke("git_publish_outgoing", { cwd, branch, repo, commit })) as Outgoing | null | undefined;
   if (!isOutgoing(o)) throw new Error("publish:unknown");
   return o;
 }
-/** Reads the state from the host right now. Throws `publish:<code>`; an answer of another shape is "unknown". */
-export async function readReview(invoke: Invoke, cwd: string): Promise<PublishReview> {
-  const r = (await invoke("git_publish_review", { cwd })) as PublishReview | null | undefined;
+/** Reads the state from the host right now, and whether its commits could go out to `repo`. Throws `publish:<code>`; an answer of another shape is "unknown". */
+export async function readReview(invoke: Invoke, cwd: string, repo: string): Promise<PublishReview> {
+  const r = (await invoke("git_publish_review", { cwd, repo })) as PublishReview | null | undefined;
   if (!r || typeof r.digest !== "string" || !r.digest || !Array.isArray(r.files) || !Array.isArray(r.leftOut) || !isOutgoing(r.older)) throw new Error("publish:unknown");
   return r;
 }
@@ -182,7 +184,14 @@ export async function runPublish(deps: RunDeps, input: RunInput): Promise<Publis
   try {
     if (!isValidBranch(branch)) throw new Error("publish:invalidBranch");
     // The state the user confirmed must still be what is on disk, before anything is asked. The host compares again when it commits.
-    if (step === "commit" && (!review || (await readReview(deps.invoke, cwd)).digest !== review.digest)) throw new Error("publish:changesChanged");
+    if (step === "commit") {
+      deps.onStep?.(step, "run");
+      const now = review && await readReview(deps.invoke, cwd, repo);
+      if (!review || now?.digest !== review.digest) throw new Error("publish:changesChanged");
+      // The same for the older commits: a push that would be refused is not worth a yes to the commit.
+      const shown = new Set(review.older.commits.map(c => c.id));
+      if (!now.older.commits.every(c => shown.has(c.id))) throw new Error("publish:outgoingChanged");
+    }
     // A push names the commit that was approved. Without one there is nothing to push.
     if (step === "push" && !isCommitId(sha)) throw new Error("publish:wrongBranch");
     for (const s of ORDER.slice(ORDER.indexOf(step))) {
@@ -195,10 +204,10 @@ export async function runPublish(deps: RunDeps, input: RunInput): Promise<Publis
         if (!isCommitId(made)) throw new Error("publish:unknown");
         sha = made;
       } else if (s === "push") {
-        const list = await readOutgoing(deps.invoke, cwd, branch, sha);
+        const list = await readOutgoing(deps.invoke, cwd, branch, repo, sha);
         const seen = new Set([sha, ...(input.seen ?? review?.older.commits.map(c => c.id) ?? [])]);
         if (!list.commits.every(c => seen.has(c.id))) throw new Error("publish:outgoingChanged");
-        await gated(deps, "git.push", { summary: "git push", cwd, branch, repo, commit: sha, digest: list.digest }, token => deps.invoke("git_publish_push", { token, cwd, branch, repo, commit: sha, ts: Date.now() }).catch(orUnsure("pushUnsure")));
+        await gated(deps, "git.push", { summary: "git push", cwd, branch, repo, commit: sha, digest: list.digest }, token => deps.invoke("git_publish_push", { token, cwd, branch, repo, commit: sha, digest: list.digest, ts: Date.now() }).catch(orUnsure("pushUnsure")));
       } else {
         // Not connected: say so BEFORE the approval dialog, so no approval is spent on a step that cannot run.
         const st = await keyStatus(deps.invoke);

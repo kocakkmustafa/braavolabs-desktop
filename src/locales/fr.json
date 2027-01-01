@@ -1114,6 +1114,7 @@
   "publish.stepPush": "Envoyer la branche",
   "publish.stepPr": "Ouvrir la PR",
   "publish.stateRun": "En cours",
+  "publish.checking": "Vérification de ce que GitHub possède déjà…",
   "publish.stateDone": "Terminé",
   "publish.stateWait": "Étape suivante",
   "publish.keepOpen": "Gardez cette fenêtre ouverte pendant l’envoi.",

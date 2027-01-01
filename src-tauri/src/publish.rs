@@ -590,8 +590,7 @@ impl Drop for TempHooks {
 /// dir under `tmp_root`, deleted afterwards), then re-check that the config did not change during the push. No token is
 /// involved: authentication is the user's own git identity (credential helper or SSH), never prompted for (`GIT_TERMINAL_PROMPT=0`).
 ///
-/// `approved` is the list the person said yes to. It is read again here, and then held against what the other side says it
-/// has: the local notes about the remote may be old, or written by somebody else.
+/// `approved` is the list the person said yes to. The other side is asked again here, and nothing goes out that is not in it.
 ///
 /// `Ok`: the other side took the branch. Every error but `PushUnsure` and `ConfigInPush` proves that it did not.
 pub fn guarded_push(cwd: &str, url: &str, approved: &Outgoing, branch: &str, tmp_root: &Path) -> Result<(), PubErr> {
@@ -622,23 +621,15 @@ fn guarded_push_inner(cwd: &str, url: &str, approved: &Outgoing, branch: &str, t
         return Err(PubErr::WrongBranch);
     }
     let expected = parse_github_remote(url).map(|(o, r, _)| (o, r)).unwrap_or_default();
-    if !push_config_clean(cwd, &expected) || (verify_target && !push_target_matches(cwd, url, &expected)) {
-        return Err(PubErr::UnsafeConfig);
-    }
-    if outgoing(cwd, commit)?.digest != approved.digest {
+    let there = remote_tips_inner(cwd, url, tmp_root, verify_target, timeout)?;
+    // Fewer than approved is fine: somebody may have brought some of them there meanwhile.
+    if outgoing(cwd, commit, &there)?.commits.iter().any(|now| !approved.commits.iter().any(|c| c.id == now.id)) {
         return Err(PubErr::OutgoingChanged);
     }
     let hooks = TempHooks::create(tmp_root)?;
     let args: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
     let ssh = ssh_batch_env(cwd);
     let env: Vec<(&str, &str)> = ssh.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let there = run_git_full(cwd, &["ls-remote", "--heads", "--tags", url], &env, Some(&hooks.0), Some(timeout))?;
-    if !there.ok {
-        return Err(classify_push_failure(&there.stderr)); // no answer, no sign-in: nothing has gone out yet
-    }
-    if not_there(cwd, commit, &there.stdout)?.iter().any(|id| !approved.commits.iter().any(|c| c.id == *id)) {
-        return Err(PubErr::RemoteMoved);
-    }
     let out = run_git_full(cwd, &args, &env, Some(&hooks.0), Some(timeout));
     drop(hooks);
     if !push_config_clean(cwd, &expected) {
@@ -649,6 +640,28 @@ fn guarded_push_inner(cwd: &str, url: &str, approved: &Outgoing, branch: &str, t
         Ok(o) => Err(after_push(&o.stderr)),
         Err(_) => Err(PubErr::PushUnsure),
     }
+}
+
+/// Longest wait for an answer while nothing is sent yet: somebody sits in front of the page.
+const LOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The branches and tags that the repository at `url` has right now (`ls-remote`). Sends nothing of this folder. It signs in
+/// as the push does, with the same checks before it: nothing in the repository's own config can redirect it or run a command.
+pub fn remote_tips(cwd: &str, url: &str, tmp_root: &Path) -> Result<String, PubErr> {
+    remote_tips_inner(cwd, url, tmp_root, true, LOOK_TIMEOUT)
+}
+
+fn remote_tips_inner(cwd: &str, url: &str, tmp_root: &Path, verify_target: bool, timeout: std::time::Duration) -> Result<String, PubErr> {
+    let expected = parse_github_remote(url).map(|(o, r, _)| (o, r)).unwrap_or_default();
+    if !push_config_clean(cwd, &expected) || (verify_target && !push_target_matches(cwd, url, &expected)) {
+        return Err(PubErr::UnsafeConfig);
+    }
+    let hooks = TempHooks::create(tmp_root)?;
+    let ssh = ssh_batch_env(cwd);
+    let env: Vec<(&str, &str)> = ssh.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let there = run_git_full(cwd, &["ls-remote", "--heads", "--tags", url], &env, Some(&hooks.0), Some(timeout))?;
+    // No answer, no sign-in: nothing has gone out.
+    if there.ok { Ok(there.stdout) } else { Err(classify_push_failure(&there.stderr)) }
 }
 
 /// What a push that ran and did not succeed proves. `PushUnsure` unless the other side refused the branch, or the
@@ -877,15 +890,19 @@ pub struct OutgoingCommit {
     pub id: String,
     pub title: String,
     pub files: usize,
+    /// Their names. Fewer than `files` only behind the first `MAX_NAMES` of the whole list.
+    pub paths: Vec<String>,
+    /// Those that are a link to a separate repository, always all of them.
+    pub links: Vec<String>,
 }
 
-/// Every commit that a push of `commit` would send, newest first, as far as this computer knows what GitHub has.
+/// Every commit that a push of `commit` would send, newest first, held against what GitHub has just said it has.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Outgoing {
     /// Over the commit, every id of the list and `known`. The token of `git.push` is bound to it.
     pub digest: String,
-    /// `false`: this computer has never seen what GitHub has. Then this is every commit of the branch, and some of them may
-    /// be there already.
+    /// `false`: GitHub names commits that this computer does not have, and nothing was ever fetched here. Then this is every
+    /// commit of the branch, and some of them may be there already.
     pub known: bool,
     pub commits: Vec<OutgoingCommit>,
     /// Different files in all of them.
@@ -896,12 +913,35 @@ pub struct Outgoing {
 
 /// More than this nobody reads, so nobody can approve it.
 const MAX_OUTGOING: usize = 1000;
+/// So many file names are handed to the page; behind them only the number is given.
+const MAX_NAMES: usize = 20_000;
 const TITLES_IN_DIALOG: usize = 10;
 
 impl Outgoing {
     /// What the native dialog says. Not known is said in words, never as a number of older commits.
     pub fn dialog_lines(&self) -> Vec<String> {
         let mut lines = vec![format!("Commits that would go out: {}", self.commits.len()), format!("Files in these commits: {}", self.files)];
+        let first = |of: fn(&OutgoingCommit) -> &Vec<String>, limit: usize| {
+            let mut out: Vec<&str> = Vec::new();
+            for name in self.commits.iter().flat_map(of) {
+                if out.len() >= limit {
+                    break;
+                }
+                if !out.contains(&name.as_str()) {
+                    out.push(name);
+                }
+            }
+            out
+        };
+        let paths = first(|c| &c.paths, 5);
+        if !paths.is_empty() {
+            let more = self.files.saturating_sub(paths.len());
+            lines.push(format!("Files: {}{}", names(&paths), if more > 0 { format!(" (+{more})") } else { String::new() }));
+        }
+        let links = first(|c| &c.links, usize::MAX);
+        if !links.is_empty() {
+            lines.push(format!("Link to a separate repository, without its content: {}", names(&links)));
+        }
         if self.known {
             lines.push(format!("Older commits among them: {}", self.commits.iter().filter(|c| c.id != self.commit).count()));
         } else {
@@ -924,8 +964,13 @@ fn ids(o: GitOut) -> Result<Vec<String>, PubErr> {
     Ok(all)
 }
 
-/// Reads only. The remote is what `refs/remotes/origin/` says; `guarded_push` asks the other side itself.
-pub fn outgoing(cwd: &str, commit: &str) -> Result<Outgoing, PubErr> {
+/// What a push of `commit` would send to a remote that has `tips` (`remote_tips`). Reads only.
+///
+/// The other side's own word counts, not the local notes about it: what this page has sent before is there, whether anybody
+/// has fetched since or not. Where it names commits that this computer does not have, the notes (`refs/remotes/origin/`) say
+/// whether the list is still whole: when they know more to be there than can be proven now, somebody has moved a branch on,
+/// and that is said here, before anything is asked.
+pub fn outgoing(cwd: &str, commit: &str, tips: &str) -> Result<Outgoing, PubErr> {
     use sha2::{Digest, Sha256};
     fetches_nothing(cwd)?;
     if !exec_config_clean(cwd) {
@@ -934,13 +979,14 @@ pub fn outgoing(cwd: &str, commit: &str) -> Result<Outgoing, PubErr> {
     if !is_commit_id(commit) {
         return Err(PubErr::WrongBranch);
     }
-    let refs = run_git(cwd, &["for-each-ref", "--count=1", "--format=%(objectname)", "refs/remotes/origin/"])?;
-    if !refs.ok {
-        return Err(PubErr::Unknown);
+    let noted = ids(run_git(cwd, &["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"])?)?;
+    let tips: Vec<&str> = tips.lines().filter_map(|l| l.split('\t').next()).filter(|id| is_commit_id(id)).collect();
+    let all_here = all_here(cwd, &tips)?;
+    let list = not_there(cwd, commit, tips.iter().copied())?;
+    if !all_here && not_there(cwd, commit, tips.iter().copied().chain(noted.iter().map(String::as_str)))?.len() != list.len() {
+        return Err(PubErr::RemoteMoved);
     }
-    let known = !refs.stdout.trim().is_empty();
-    let limit = format!("--max-count={}", MAX_OUTGOING + 1);
-    let list = ids(run_git(cwd, &["rev-list", "--topo-order", &limit, commit, "--not", "--remotes=origin"])?)?;
+    let known = all_here || !noted.is_empty();
     if list.len() > MAX_OUTGOING {
         return Err(PubErr::TooManyCommits);
     }
@@ -953,23 +999,41 @@ pub fn outgoing(cwd: &str, commit: &str) -> Result<Outgoing, PubErr> {
 /// Title and files of exactly these commits. A merge counts what it brings to its first parent.
 fn described(cwd: &str, list: &[String]) -> Result<(Vec<OutgoingCommit>, std::collections::HashSet<String>), PubErr> {
     let o = run_git_input(cwd, &["-c", "log.showRoot=true", "log", "--stdin", "--no-walk=unsorted", "--no-show-signature", "--no-color", "--encoding=UTF-8", "--no-ext-diff", "--no-textconv",
-        "--no-renames", "--no-relative", "--ignore-submodules=none", "--diff-merges=first-parent", "--name-status", "-z", "--format=%x01%H%x02%s"], &[], None, None, Some(list.join("\n") + "\n"))?;
+        "--no-renames", "--no-relative", "--ignore-submodules=none", "--diff-merges=first-parent", "--raw", "-z", "--format=%x01%H%x02%s"], &[], None, None, Some(list.join("\n") + "\n"))?;
     if !o.ok {
         return Err(PubErr::Unknown);
     }
     let mut commits: Vec<OutgoingCommit> = Vec::new();
     let mut paths = std::collections::HashSet::new();
-    let mut parts = o.stdout.split('\0').map(|p| p.trim_start_matches('\n')).filter(|p| !p.is_empty());
+    let mut named = 0;
+    let mut parts = o.stdout.split('\0');
     while let Some(part) = parts.next() {
-        if let Some((id, title)) = part.strip_prefix('\u{1}').and_then(|p| p.split_once('\u{2}')) {
-            commits.push(OutgoingCommit { id: id.into(), title: title.into(), files: 0 });
+        let part = part.trim_start_matches('\n');
+        if part.is_empty() {
             continue;
         }
-        let (Some(last), Some(path)) = (commits.last_mut(), parts.next()) else { return Err(PubErr::Unknown) };
-        if part != "D" && is_secret_path(path) {
+        if let Some((id, title)) = part.strip_prefix('\u{1}').and_then(|p| p.split_once('\u{2}')) {
+            commits.push(OutgoingCommit { id: id.into(), title: title.into(), files: 0, paths: Vec::new(), links: Vec::new() });
+            continue;
+        }
+        // `:<mode> <mode> <id> <id> <kind>`, then the name as it is.
+        let (Some(head), Some(last), Some(path)) = (part.strip_prefix(':'), commits.last_mut(), parts.next()) else { return Err(PubErr::Unknown) };
+        let mut fields = head.split(' ');
+        let (Some(mode), Some(kind)) = (fields.nth(1), fields.next_back()) else { return Err(PubErr::Unknown) };
+        if path.is_empty() {
+            return Err(PubErr::Unknown);
+        }
+        if kind != "D" && is_secret_path(path) {
             return Err(PubErr::SecretOutgoing);
         }
         last.files += 1;
+        if mode == "160000" {
+            last.links.push(path.to_string());
+        }
+        if named < MAX_NAMES {
+            named += 1;
+            last.paths.push(path.to_string());
+        }
         paths.insert(path.to_string());
     }
     // A name can hold anything: only the very list that was asked for is an answer.
@@ -979,14 +1043,27 @@ fn described(cwd: &str, list: &[String]) -> Result<(Vec<OutgoingCommit>, std::co
     Ok((commits, paths))
 }
 
-/// The commits a push of `commit` would send to a remote that has `refs` (`ls-remote`). What it names and this computer does
-/// not have cannot be used, so the answer is never too short.
-fn not_there(cwd: &str, commit: &str, refs: &str) -> Result<Vec<String>, PubErr> {
+/// The commits below `commit` that none of `there` reaches, newest first. What this computer does not have cannot be used, so
+/// the answer is never too short.
+fn not_there<'a>(cwd: &str, commit: &str, there: impl Iterator<Item = &'a str>) -> Result<Vec<String>, PubErr> {
     let mut input = format!("{commit}\n");
-    for id in refs.lines().filter_map(|l| l.split('\t').next()).filter(|id| is_commit_id(id)) {
+    for id in there {
         input.push_str(&format!("^{id}\n"));
     }
-    ids(run_git_input(cwd, &["rev-list", "--ignore-missing", "--stdin"], &[], None, None, Some(input))?)
+    ids(run_git_input(cwd, &["rev-list", "--topo-order", "--ignore-missing", "--stdin"], &[], None, None, Some(input))?)
+}
+
+/// Whether this computer has every one of these objects.
+fn all_here(cwd: &str, tips: &[&str]) -> Result<bool, PubErr> {
+    if tips.is_empty() {
+        return Ok(true);
+    }
+    let o = run_git_input(cwd, &["cat-file", "--batch-check=%(objectname)"], &[], None, None, Some(tips.join("\n") + "\n"))?;
+    if !o.ok || o.stdout.lines().count() != tips.len() {
+        return Err(PubErr::Unknown);
+    }
+    // One that is not here is answered with its name and a word more.
+    Ok(o.stdout.lines().all(is_commit_id))
 }
 
 /// Separate repositories that git already knows here and that stand on another commit than the index says, or are gone. A
@@ -1009,7 +1086,7 @@ pub fn moved_links(root: &str) -> Result<Vec<String>, PubErr> {
 /// The states shown last. The gate asks for approval of a commit only for one of these: what the dialog says of the
 /// content comes from here, not from the page. Paths and counts only, no content.
 #[derive(Default)]
-pub struct Reviews(std::sync::Mutex<Vec<(String, Review)>>, std::sync::Mutex<Vec<(String, Outgoing)>>);
+pub struct Reviews(std::sync::Mutex<Vec<(String, Review)>>, std::sync::Mutex<Vec<(String, String, Outgoing)>>);
 impl Reviews {
     const KEPT: usize = 8;
     pub fn keep(&self, cwd: &str, review: &Review) {
@@ -1020,17 +1097,18 @@ impl Reviews {
         }
         all.push((cwd.to_string(), review.clone()));
     }
-    pub fn keep_outgoing(&self, cwd: &str, list: &Outgoing) {
+    /// `repo`: the one the list was held against. For another one it says nothing.
+    pub fn keep_outgoing(&self, cwd: &str, repo: &str, list: &Outgoing) {
         let mut all = self.1.lock().unwrap_or_else(|p| p.into_inner());
-        all.retain(|(c, l)| !(c == cwd && l.digest == list.digest));
+        all.retain(|(c, r, l)| !(c == cwd && r == repo && l.digest == list.digest));
         if all.len() >= Self::KEPT {
             all.remove(0);
         }
-        all.push((cwd.to_string(), list.clone()));
+        all.push((cwd.to_string(), repo.to_string(), list.clone()));
     }
-    pub fn find_outgoing(&self, cwd: &str, digest: &str) -> Option<Outgoing> {
+    pub fn find_outgoing(&self, cwd: &str, repo: &str, digest: &str) -> Option<Outgoing> {
         let all = self.1.lock().unwrap_or_else(|p| p.into_inner());
-        all.iter().find(|(c, l)| c == cwd && l.digest == digest).map(|(_, l)| l.clone())
+        all.iter().find(|(c, r, l)| c == cwd && r == repo && l.digest == digest).map(|(_, _, l)| l.clone())
     }
     pub fn find(&self, cwd: &str, digest: &str) -> Option<Review> {
         let all = self.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -1840,7 +1918,7 @@ mod tests {
         let approved = commit_on_new_branch(cwd, "braavo/p", "t", "", &names(&["a.txt"])).unwrap();
         std::fs::write(work.join("a.txt"), "3\n").unwrap();
         sh(&work, &["commit", "-q", "-am", "added after the yes"]);
-        let list = outgoing(cwd, &approved).unwrap();
+        let list = outgoing(cwd, &approved, "").unwrap();
         assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/p", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::WrongBranch));
         assert_eq!(out(&bare, &["for-each-ref"]), "", "nothing arrived");
         // Even when the branch moves after the last look, the argv itself carries the approved commit and no other.
@@ -1870,41 +1948,169 @@ mod tests {
     fn head(d: &Path) -> String {
         out(d, &["rev-parse", "HEAD"])
     }
+    /// What a remote answers that has these commits, each as a branch.
+    fn tips(all: &[&str]) -> String {
+        all.iter().enumerate().map(|(i, id)| format!("{id}\trefs/heads/b{i}\n")).collect()
+    }
+    /// What the bare repository beside the folder answers now.
+    fn asked(work: &Path, bare: &Path) -> Result<String, PubErr> {
+        remote_tips_inner(work.to_str().unwrap(), bare.to_str().unwrap(), &work.join("../tmp"), false, LOOK_TIMEOUT)
+    }
+    /// A commit that only somebody else has.
+    const ELSEWHERE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 
     #[test]
     fn every_commit_that_would_leave_is_listed_with_title_and_files() {
         let (root, work, _) = with_older("older-list", 2);
         let cwd = work.to_str().unwrap();
         let first = out(&work, &["rev-parse", "HEAD~2"]);
-        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
         std::fs::write(work.join("a.txt"), "2\n").unwrap();
         std::fs::write(work.join("old0.txt"), "y\n").unwrap();
         let commit = commit_on_new_branch(cwd, "braavo/o", "the new one", "", &names(&["a.txt", "old0.txt"])).unwrap();
-        let list = outgoing(cwd, &commit).unwrap();
+        let list = outgoing(cwd, &commit, &tips(&[&first])).unwrap();
         assert!(list.known);
         assert_eq!(list.commits.iter().map(|c| (c.title.as_str(), c.files)).collect::<Vec<_>>(), [("the new one", 2), ("older 1", 1), ("older 0", 1)]);
         assert_eq!(list.files, 3, "a file that is in two commits is one file");
-        assert_eq!(list.dialog_lines(), ["Commits that would go out: 3", "Files in these commits: 3", "Older commits among them: 2", "\u{2013} the new one (2)", "\u{2013} older 1 (1)", "\u{2013} older 0 (1)"]);
+        assert_eq!(list.dialog_lines(), ["Commits that would go out: 3", "Files in these commits: 3", "Files: a.txt, old0.txt, old1.txt", "Older commits among them: 2", "\u{2013} the new one (2)", "\u{2013} older 1 (1)", "\u{2013} older 0 (1)"]);
         // A file that says the commit has another parent hides nothing.
         std::fs::create_dir_all(work.join(".git/info")).unwrap();
         std::fs::write(work.join(".git/info/grafts"), format!("{commit} {first}\n")).unwrap();
-        assert_eq!(outgoing(cwd, &commit).unwrap(), list);
+        assert_eq!(outgoing(cwd, &commit, &tips(&[&first])).unwrap(), list);
         // all of it is there already
-        sh(&work, &["update-ref", "refs/remotes/origin/x", &commit]);
-        assert_eq!(outgoing(cwd, &commit).unwrap().commits, []);
+        assert_eq!(outgoing(cwd, &commit, &tips(&[&first, &commit])).unwrap().commits, []);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_remote_nobody_has_looked_at_is_said_and_never_counted_as_none() {
         let (root, work, _) = with_older("older-unknown", 0);
-        let list = outgoing(work.to_str().unwrap(), &head(&work)).unwrap();
+        let (cwd, commit) = (work.to_str().unwrap(), head(&work));
+        let list = outgoing(cwd, &commit, &tips(&[ELSEWHERE])).unwrap();
         assert!(!list.known);
         assert_eq!(list.commits.len(), 1, "the first commit counts too");
         assert_eq!(list.files, 1);
         let lines = list.dialog_lines();
         assert!(!lines.iter().any(|l| l.starts_with("Older commits")), "{lines:?}");
         assert!(lines.contains(&crate::native_presentation::message("en", "remote_unknown").to_string()));
+        // An empty one, and one whose every branch is here, leave nothing open, though nothing was ever fetched.
+        assert!(outgoing(cwd, &commit, "").is_ok_and(|l| l.known && l.commits.len() == 1));
+        assert!(outgoing(cwd, &commit, &tips(&[&commit])).is_ok_and(|l| l.known && l.commits.is_empty()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_branch_that_somebody_moved_on_is_said_before_anything_is_asked() {
+        let (root, work, bare) = with_older("moved", 2);
+        let (cwd, url) = (work.to_str().unwrap(), bare.to_str().unwrap());
+        sh(&work, &["push", "-q", url, "HEAD:refs/heads/main"]);
+        sh(&work, &["fetch", "-q", url, "+refs/heads/*:refs/remotes/origin/*"]);
+        let commit = head(&work);
+        assert_eq!(outgoing(cwd, &commit, &asked(&work, &bare).unwrap()).unwrap().commits, [], "nothing is left to send");
+        let other = root.join("other");
+        sh(&root, &["clone", "-q", "-b", "main", url, other.to_str().unwrap()]);
+        sh(&other, &["-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", "by somebody else"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        let now = asked(&work, &bare).unwrap();
+        assert_eq!(outgoing(cwd, &commit, &now), Err(PubErr::RemoteMoved));
+        // The remedy that the page names.
+        sh(&work, &["fetch", "-q", "--prune", url, "+refs/heads/*:refs/remotes/origin/*"]);
+        assert_eq!(outgoing(cwd, &commit, &now).unwrap().commits, []);
+        // A branch that somebody took away: everything that is there is here, so the list is exact and needs no fetch.
+        assert_eq!(outgoing(cwd, &commit, &tips(&[&out(&work, &["rev-parse", "HEAD~1"])])).unwrap().commits.len(), 1);
+        assert_eq!(std::fs::read_dir(root.join("tmp")).unwrap().count(), 0, "nothing is left behind by the question");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_was_sent_from_here_is_not_listed_again_though_nobody_fetched() {
+        let (root, work, bare) = with_older("sent-before", 1);
+        let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
+        let first = out(&work, &["rev-parse", "HEAD~1"]);
+        sh(&work, &["push", "-q", url, &format!("{first}:refs/heads/main")]);
+        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
+        sh(&work, &["switch", "-q", "-c", "braavo/s"]);
+        let list = outgoing(cwd, &head(&work), &asked(&work, &bare).unwrap()).unwrap();
+        assert_eq!(list.commits.len(), 1);
+        assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/s", &tmp_root, false, PUSH_TIMEOUT), Ok(()));
+        sh(&work, &["commit", "-q", "--allow-empty", "-m", "on top"]);
+        let next = outgoing(cwd, &head(&work), &asked(&work, &bare).unwrap()).unwrap();
+        assert_eq!(next.commits.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["on top"]);
+        assert!(next.known);
+        assert_eq!(out(&work, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]), format!("refs/remotes/origin/main {first}"), "the person's own notes stay as they are");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_question_to_the_other_side_runs_nothing_that_the_repository_names() {
+        let (root, work, bare) = with_older("ask", 0);
+        let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
+        sh(&work, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        let github = "https://github.com/o/r.git";
+        for (key, value) in [("core.sshCommand", "touch ran"), ("credential.helper", "!touch ran"), ("url.https://example.invalid/.insteadOf", "https://github.com/"), ("http.proxy", "http://127.0.0.1:9")] {
+            sh(&work, &["config", key, value]);
+            assert_eq!(remote_tips(cwd, github, &tmp_root), Err(PubErr::UnsafeConfig), "{key}");
+            sh(&work, &["config", "--unset", key]);
+        }
+        assert!(!work.join("ran").exists() && !tmp_root.exists(), "nothing was asked");
+        // Another place than the one that origin names is not asked either.
+        assert_eq!(remote_tips(cwd, "https://github.com/o/other.git", &tmp_root), Err(PubErr::UnsafeConfig));
+        sh(&work, &["remote", "remove", "origin"]);
+        assert_eq!(remote_tips(cwd, url, &tmp_root), Err(PubErr::UnsafeConfig));
+        // No such place: the words of a push that fails. No answer: not reached, and not for ever.
+        assert_eq!(remote_tips_inner(cwd, root.join("nowhere").to_str().unwrap(), &tmp_root, false, LOOK_TIMEOUT), Err(PubErr::Unknown));
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/o/r.git", silent.local_addr().unwrap().port());
+        let started = std::time::Instant::now();
+        assert_eq!(remote_tips_inner(cwd, &url, &tmp_root, false, std::time::Duration::from_secs(1)), Err(PubErr::Network));
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn older_commits_name_their_files_and_what_is_only_a_link() {
+        let (root, work, _) = with_older("older-names", 0);
+        let (cwd, first) = (work.to_str().unwrap(), head(&work));
+        sh(&work, &["update-index", "--add", "--cacheinfo", &format!("160000,{first},part")]);
+        std::fs::write(work.join("b c.txt"), "b").unwrap();
+        sh(&work, &["add", "b c.txt"]);
+        sh(&work, &["commit", "-q", "-m", "with a link"]);
+        let there = head(&work);
+        sh(&work, &["rm", "-q", "--cached", "part"]);
+        std::fs::write(work.join("a.txt"), "2\n").unwrap();
+        sh(&work, &["commit", "-q", "-am", "link gone"]);
+        let list = outgoing(cwd, &head(&work), &tips(&[&first])).unwrap();
+        let of = |i: usize| (list.commits[i].files, list.commits[i].paths.clone(), list.commits[i].links.clone());
+        assert_eq!(of(0), (2, names(&["a.txt", "part"]), vec![]), "taking a link away sends none");
+        assert_eq!(of(1), (2, names(&["b c.txt", "part"]), names(&["part"])));
+        let lines = list.dialog_lines();
+        assert!(lines.contains(&"Files: a.txt, part, b c.txt".to_string()), "{lines:?}");
+        assert!(lines.contains(&"Link to a separate repository, without its content: part".to_string()), "{lines:?}");
+        assert!(!outgoing(cwd, &head(&work), &tips(&[&there])).unwrap().dialog_lines().iter().any(|l| l.starts_with("Link")));
+        // More than five are counted, and a name that turns the line around is shown as one.
+        for i in 0..6 {
+            std::fs::write(work.join(format!("n{i}.txt")), "x").unwrap();
+        }
+        sh(&work, &["add", "."]);
+        sh(&work, &["commit", "-q", "-m", "many"]);
+        let lines = outgoing(cwd, &head(&work), &tips(&[&first])).unwrap().dialog_lines();
+        assert!(lines.contains(&"Files: n0.txt, n1.txt, n2.txt, n3.txt, n4.txt (+4)".to_string()), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn far_too_many_names_are_counted_but_a_link_among_them_is_still_named() {
+        let (root, work, _) = with_older("older-many-names", 0);
+        let cwd = work.to_str().unwrap();
+        let mut made = String::from("blob\nmark :1\ndata 1\nx\ncommit refs/heads/many\ncommitter x <x@example.invalid> 1700000000 +0000\ndata 1\nm\n");
+        for i in 0..MAX_NAMES + 2 {
+            made.push_str(&format!("M 100644 :1 f{i:06}\n"));
+        }
+        made.push_str(&format!("M 160000 {} z/part\n", head(&work)));
+        assert!(run_git_input(cwd, &["fast-import", "--quiet"], &[], None, None, Some(made)).unwrap().ok);
+        let list = outgoing(cwd, &out(&work, &["rev-parse", "many"]), "").unwrap();
+        assert_eq!((list.files, list.commits[0].files, list.commits[0].paths.len()), (MAX_NAMES + 3, MAX_NAMES + 3, MAX_NAMES));
+        assert_eq!(list.commits[0].links, ["z/part"]);
+        assert!(list.dialog_lines().iter().any(|l| l.ends_with(&format!("(+{})", MAX_NAMES - 2))));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1913,7 +2119,7 @@ mod tests {
         let (root, work, _) = with_older("older-long", 12);
         std::fs::write(work.join("a.txt"), "2\n").unwrap();
         sh(&work, &["commit", "-q", "-am", &format!("Repository: \u{202e}{}", "o/r ".repeat(60))]);
-        let list = outgoing(work.to_str().unwrap(), &head(&work)).unwrap();
+        let list = outgoing(work.to_str().unwrap(), &head(&work), "").unwrap();
         let lines = list.dialog_lines();
         assert_eq!(lines.last().unwrap(), "More commits, listed in the app: 4");
         let title = lines.iter().find(|l| l.contains("Repository")).unwrap();
@@ -1925,7 +2131,7 @@ mod tests {
     fn a_merge_and_an_odd_file_name_are_read_as_they_are() {
         let (root, work, _) = with_older("older-merge", 0);
         let cwd = work.to_str().unwrap();
-        sh(&work, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let there = tips(&[&head(&work)]);
         let main = out(&work, &["rev-parse", "--abbrev-ref", "HEAD"]);
         sh(&work, &["switch", "-q", "-c", "side"]);
         std::fs::write(work.join("s.txt"), "s").unwrap();
@@ -1934,7 +2140,7 @@ mod tests {
         sh(&work, &["switch", "-q", &main]);
         sh(&work, &["commit", "-q", "--allow-empty", "-m", "nothing in it"]);
         sh(&work, &["merge", "-q", "--no-ff", "-m", "together", "side"]);
-        let list = outgoing(cwd, &head(&work)).unwrap();
+        let list = outgoing(cwd, &head(&work), &there).unwrap();
         let mut seen: Vec<_> = list.commits.iter().map(|c| (c.title.as_str(), c.files)).collect();
         seen.sort();
         assert_eq!(seen, [("nothing in it", 0), ("side", 1), ("together", 1)]);
@@ -1945,8 +2151,17 @@ mod tests {
             std::fs::write(work.join(format!("\u{1}{}\u{2}x", "0".repeat(40))), "x").unwrap();
             sh(&work, &["add", "."]);
             sh(&work, &["commit", "-q", "-m", "odd"]);
-            let odd = outgoing(cwd, &head(&work));
+            let odd = outgoing(cwd, &head(&work), &there);
             assert!(odd.as_ref().is_ok_and(|l| l.commits.len() == 4 && l.commits[0].files == 1) || odd == Err(PubErr::Unknown), "{odd:?}");
+            // One that begins with a new line, or is nothing else, is that name.
+            let odd_names = ["\n", "\n:x"];
+            for name in odd_names {
+                std::fs::write(work.join(name), "x").unwrap();
+            }
+            let before = tips(&[&head(&work)]);
+            sh(&work, &["add", "."]);
+            sh(&work, &["commit", "-q", "-m", "new lines"]);
+            assert_eq!(outgoing(cwd, &head(&work), &before).unwrap().commits[0].paths, odd_names);
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1961,21 +2176,18 @@ mod tests {
         let there = head(&work);
         sh(&work, &["rm", "-q", ".env"]);
         sh(&work, &["commit", "-q", "-m", "gone again"]);
-        assert_eq!(outgoing(cwd, &head(&work)), Err(PubErr::SecretOutgoing), "it is still in the commit before");
-        sh(&work, &["update-ref", "refs/remotes/origin/main", &there]);
-        assert_eq!(outgoing(cwd, &head(&work)).unwrap().commits.len(), 1, "taking away a file that is there already is fine");
+        assert_eq!(outgoing(cwd, &head(&work), ""), Err(PubErr::SecretOutgoing), "it is still in the commit before");
+        assert_eq!(outgoing(cwd, &head(&work), &tips(&[&there])).unwrap().commits.len(), 1, "taking away a file that is there already is fine");
         // One more than anybody can approve, and one fewer when the first is there already.
         let mut many = String::new();
         for i in 0..=MAX_OUTGOING {
             many.push_str(&format!("commit refs/heads/many\nmark :{}\ncommitter x <x@example.invalid> {} +0000\ndata 1\nm\n", i + 1, 1_700_000_000 + i));
         }
         assert!(run_git_input(cwd, &["fast-import", "--quiet"], &[], None, None, Some(many)).unwrap().ok);
-        sh(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
         let tip = out(&work, &["rev-parse", "many"]);
-        assert_eq!(outgoing(cwd, &tip), Err(PubErr::TooManyCommits));
+        assert_eq!(outgoing(cwd, &tip, ""), Err(PubErr::TooManyCommits));
         let first = out(&work, &["rev-list", "--max-parents=0", "many"]);
-        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
-        assert_eq!(outgoing(cwd, &tip).unwrap().commits.len(), MAX_OUTGOING);
+        assert_eq!(outgoing(cwd, &tip, &tips(&[&first])).unwrap().commits.len(), MAX_OUTGOING);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1990,21 +2202,18 @@ mod tests {
         let push = |list: &Outgoing| guarded_push_inner(cwd, url, list, "braavo/p", &tmp_root, false, PUSH_TIMEOUT);
         let arrived = || out(&bare, &["for-each-ref", "--format=%(refname)"]);
 
-        // Somebody writes that GitHub has everything but the last commit. The dialog shows one commit; two would go.
+        // Somebody writes that GitHub has everything but the last commit. The list goes by what GitHub says.
         sh(&work, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
-        let short = outgoing(cwd, &commit).unwrap();
+        let all = outgoing(cwd, &commit, &asked(&work, &bare).unwrap()).unwrap();
+        assert_eq!(all.commits.len(), 2);
+
+        // A list that is shorter than what would go out.
+        let short = outgoing(cwd, &commit, &tips(&[&out(&work, &["rev-parse", "HEAD~1"])])).unwrap();
         assert_eq!(short.commits.len(), 1);
-        assert_eq!(push(&short).err(), Some(PubErr::RemoteMoved));
+        assert_eq!(push(&short).err(), Some(PubErr::OutgoingChanged));
         assert_eq!(arrived(), "refs/heads/main", "nothing arrived");
 
-        // The list is another one than at the yes.
-        sh(&work, &["update-ref", "refs/remotes/origin/main", &first]);
-        assert_eq!(push(&short).err(), Some(PubErr::OutgoingChanged));
-        assert_eq!(arrived(), "refs/heads/main");
-
         // The true list.
-        let all = outgoing(cwd, &commit).unwrap();
-        assert_eq!(all.commits.len(), 2);
         // A tag of the person's own, and a setting that takes tags along: it stays here.
         sh(&work, &["tag", "-a", "private-note", "-m", "for me only", &first]);
         sh(&work, &["config", "push.followTags", "true"]);
@@ -2052,10 +2261,10 @@ mod tests {
         sh(&work, &["switch", "-q", "-c", "braavo/v"]);
         std::fs::write(work.join("a.txt"), "2\n").unwrap();
         let files = names(&["a.txt"]);
-        let (list, seen) = (outgoing(cwd, &head(&work)).unwrap(), review(cwd, &files).unwrap());
+        let (list, seen) = (outgoing(cwd, &head(&work), "").unwrap(), review(cwd, &files).unwrap());
         let steps = |want: Option<PubErr>| {
             assert_eq!(review(cwd, &files).err(), want);
-            assert_eq!(outgoing(cwd, &list.commit).err(), want);
+            assert_eq!(outgoing(cwd, &list.commit, "").err(), want);
             assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/v", &tmp_root, false, PUSH_TIMEOUT).err(), want);
         };
         PRETEND_GIT.set(Some((2, 39)));
@@ -2335,7 +2544,7 @@ mod tests {
         let (root, work, bare) = with_older("after-push", 0);
         let (cwd, url, tmp_root) = (work.to_str().unwrap(), bare.to_str().unwrap(), root.join("tmp"));
         sh(&work, &["switch", "-q", "-c", "braavo/p"]);
-        let list = outgoing(cwd, &head(&work)).unwrap();
+        let list = outgoing(cwd, &head(&work), "").unwrap();
         let push = |seconds: u64| guarded_push_inner(cwd, url, &list, "braavo/p", &tmp_root, false, std::time::Duration::from_secs(seconds));
         let arrived = || out(&bare, &["for-each-ref", "--format=%(refname)"]);
 
@@ -2453,7 +2662,7 @@ mod tests {
         let tmp_root = root.join("tmp");
         let (cwd, url) = (work.to_str().unwrap(), bare.to_str().unwrap());
         let id = branch_commit(cwd, "braavo/g").unwrap();
-        let list = outgoing(cwd, &id).unwrap();
+        let list = outgoing(cwd, &id, "").unwrap();
         sh(&work, &["config", "credential.helper", "!echo pwned"]);
         assert_eq!(guarded_push_inner(cwd, url, &list, "braavo/g", &tmp_root, false, PUSH_TIMEOUT).err(), Some(PubErr::UnsafeConfig), "a repo-level credential helper refuses the push");
         sh(&work, &["config", "--unset", "credential.helper"]);

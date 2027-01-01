@@ -1139,6 +1139,7 @@
   "publish.stepPush": "推送分支",
   "publish.stepPr": "创建 PR",
   "publish.stateRun": "进行中",
+  "publish.checking": "正在查询 GitHub 上已有的内容…",
   "publish.stateDone": "完成",
   "publish.stateWait": "下一步",
   "publish.keepOpen": "发送期间请保持此窗口打开。",
