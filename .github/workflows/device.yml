@@ -10,6 +10,7 @@ on:
       - .github/workflows/device.yml
       - scripts/smoke-macos-desktop.sh
       - scripts/smoke-linux-desktop.sh
+      - src-tauri/tauri.conf.json
       - scripts/smoke-linux-desktop.test.sh
       - src-tauri/Entitlements.plist
       - src-tauri/Info.plist
