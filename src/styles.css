@@ -2868,6 +2868,13 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .team-knowledge-write textarea { background: var(--surface); color: inherit; padding: var(--space-2); resize: vertical; }
 .team-knowledge-write .team-knowledge-text { white-space: pre-wrap; max-height: 40vh; overflow: auto; user-select: text; }
 .team-knowledge article p { margin: 0; white-space: pre-wrap; max-height: 40vh; overflow: auto; user-select: text; }
+.connector-cost { padding-block: var(--space-3); overflow-wrap: anywhere; }
+.connector-cost :is(h3, p) { margin: 0 0 var(--space-2); }
+.connector-cost p:empty { display: none; }
+.connector-cost ul { margin: 0; padding: 0; list-style: none; }
+.connector-cost li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding-block: var(--space-3); border-block-start: 1px solid var(--surface-sel); }
+.connector-cost li p { margin: 0; }
+.connector-cost .set-btn[aria-disabled="true"] { opacity: 0.6; }
 .team-library { padding: var(--space-4); overflow-wrap: anywhere; }
 .team-library > div { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-2); }
 .team-library :is(p, input, select, pre) { flex: 1 0 100%; min-width: 0; max-width: 100%; }
