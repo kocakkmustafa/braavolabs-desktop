@@ -8,7 +8,7 @@ Keep the original computer and workspace intact until you have checked what you 
 2. When **Export transcript** appears, save `braavolabs-transcript.json` privately. Open it locally as text and check the conversations you need before closing the window. If a download fails, copy important visible text to a secure location first.
 3. Treat the file like a private conversation. It can contain pasted secrets and raw damaged or truncated data under `recovery`. Keep that original private, even if the sessions list looks empty. Never send the file to support or paste it into an online repair tool.
 
-This is a readable copy only. Desktop cannot import it, sync it or reconstruct missing messages. It excludes daemon history, settings and stored credentials. The local cache is limited to 50 chats, 200 entries per chat and 4,000 characters per entry. Export early.
+This is a readable copy only. Unless the step that adds chats from a file is switched on (off by default, see [moving to a new computer](moving-to-a-new-computer.md)), Desktop cannot import it. It cannot sync it or reconstruct missing messages. It excludes daemon history, settings and stored credentials. The local cache is limited to 50 chats, 200 entries per chat and 4,000 characters per entry. Export early.
 
 ## If chats disappear
 
@@ -24,7 +24,7 @@ Where available, **Background service** is off by default. Starting it allows th
 
 ## Moving a setup
 
-Check which transfer option you have. Neither includes a running session.
+For a new computer, follow [moving to a new computer](moving-to-a-new-computer.md). For roles and definitions, check which transfer option you have. Neither includes a running session.
 
 - **Company template** installation can carry roles, manager relationships, approval settings and schedules into disabled drafts. Check the new manager and step assignments, recreate private instructions and reconnect required tools before enabling anything. Do not expect private memory or past runs to transfer.
 - **Definition files** carry a smaller set of information. Recognized roles and allowed tool names can survive, while custom roles can become numbered placeholders. A supported definition import creates a disabled draft with no executable steps. Rebuild the steps, permissions and triggers yourself. A tool name grants no access.

@@ -2074,6 +2074,8 @@ textarea {
 .locale-picker { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .locale-picker select { max-width: 100%; background: var(--surface-2); color: var(--text-1); border: 0; border-radius: var(--r-ctl); padding: var(--space-2) var(--space-3); }
 .storage-notice { font-size: 0.6875rem; color: var(--text-3); padding: 6px; overflow-wrap: anywhere; }
+/* With the transcript check the open block is long: it scrolls by itself and leaves the message box in the window. */
+details.storage-notice[data-move][open] { max-height: 22vh; overflow-y: auto; flex-shrink: 0; }
 .storage-notice button { margin-inline-start: 8px; border: 0; border-radius: var(--r-ctl); background: var(--surface-2); color: var(--text-1); padding: var(--space-1) var(--space-3); cursor: pointer; }
 pre, code, .mcp-args, .changes-path { direction: ltr; unicode-bidi: isolate; text-align: start; }
 [dir="rtl"] .approve-card, [dir="rtl"] .sheet { text-align: start; }

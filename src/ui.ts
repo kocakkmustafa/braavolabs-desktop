@@ -166,6 +166,7 @@ import {
   type ChatSession,
   type SessionRole,
 } from "./sessions";
+import { mountTranscriptMove } from "./transcript-move";
 import {
   createDaemonClient,
   resolveDaemonTransport,
@@ -1733,6 +1734,12 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   fillComposerRow(bottomRow, ta, [enterHint, micBtn, waveBtn, cancelBtn, sendBtn], attachUi?.anchor ?? null);
 
   composer.append(storageNotice, recovery, hint, ...(vcHost ? [vcHost] : []), ...(attachUi ? [attachUi.noteHost] : []), topRow, ...(localModels ? [localModels.element] : []), ...(localAwake ? [localAwake.element] : []), compareControls.element, knowledgeControls.element, ...(attachUi ? [attachUi.chipsHost] : []), bottomRow);
+  mountTranscriptMove(recovery, {
+    t, store: sessionStore,
+    current: () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner),
+    daemonOnline: () => daemonOnline,
+    onAdded: () => { updateStorageNotice(); refreshSessionList(); },
+  });
   chat.append(chatPresence, scroll, composer);
 
   // Boş sohbet (D5): karşılama + 3 sade öneri. Mesaj gelince kendiliğinden kaybolur.
