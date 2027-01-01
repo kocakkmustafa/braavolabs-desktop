@@ -73,7 +73,7 @@ function fixture() {
   const entries = () => root.querySelectorAll("article").map(a => a.querySelector("p")!.textContent);
   const status = () => root.querySelector('[role="status"]')!.textContent;
   /** What the form itself says, and what is said about a text that was left on its way. */
-  const said = () => root.querySelector(".team-knowledge-write")?.querySelector('[role="status"]')!.textContent;
+  const said = () => root.querySelector(".team-knowledge-write")?.querySelector('[role="status"]')?.textContent;
   const unsure = () => root.querySelectorAll('[role="status"]').filter(n => n.parentNode === root)[1]!.textContent;
   const open = async () => { await press(t("teamKnowledge.title")); await press(t("teamKnowledge.show")); };
   return { api, cfg, life, view, root, press, choose, select, entries, status, said, unsure, open, settle, buttons };
