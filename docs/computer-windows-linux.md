@@ -29,7 +29,7 @@ Known limits, for whoever turns the switch on:
 - On X11 a text can stop in the middle, and what was typed until then stays in the field; the error says so. That happens when the field passes the keyboard on by itself (a code with one box for each digit), when a list of suggestions takes the keyboard or the pointer for itself, or when the person touches a key.
 - An app is known by the path of its program. A copy of a blocked program under another name is not recognized, and a hostile program that already runs as the same person is outside what a driver can hold back.
 - Where logind (`org.freedesktop.login1`) is absent, or says that this app belongs to no session, a lock that holds neither the keyboard nor the pointer is not seen on Linux.
-- A Windows text service (a newer input method, Vietnamese Telex for one) that the system does not name is judged by the keyboard layout alone.
+- A Windows text service (a newer input method, Vietnamese Telex for one) that the system does not name is judged by the keyboard layout alone: a layout of a language that is written with an input method is then refused, any other one is not.
 - A program with a terminal inside it, such as a code editor, is not in the lists.
 
 Before the switch goes on: try on real machines a text service, Caps Lock, a console window, the wheel setting and a password field without an answer, two keyboards with two layouts, a field with a list of suggestions, a large rich text, and typing in a slow app (every character has its own questions).

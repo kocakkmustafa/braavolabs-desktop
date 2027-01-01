@@ -35,9 +35,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, GetKeyState, MapVirtualKeyExW, MAPVK_VK_TO_CHAR,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::Ime::ImmIsIME;
+use windows::Win32::UI::Input::Ime::ImmGetIMEFileNameW;
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE, TF_PROFILETYPE_INPUTPROCESSOR,
+    CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE, TF_PROFILETYPE_KEYBOARDLAYOUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW,
@@ -662,32 +662,43 @@ pub fn scroll(_app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -
 
 // ── keyboard layout ─────────────────────────────────────────────────────────
 
-/// A text service (the newer kind of input method, Vietnamese Telex for one) is the active keyboard.
-/// ImmIsIME does not name those. A system that does not answer is judged by the layout alone.
-fn text_service() -> bool {
+/// The keyboard Windows has active for text services (the newer kind of input method, Vietnamese Telex for
+/// one): what kind it is, and its layout. None when the system does not answer.
+fn active_keyboard() -> Option<(u32, usize)> {
     // The object answers only in a thread with an apartment of its own.
     std::thread::spawn(|| {
         // SAFETY: paired with the end below when it succeeded; nothing made with it outlives the question.
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-        let active = active_text_service();
+        let mut active = TF_INPUTPROCESSORPROFILE::default();
+        // SAFETY: COM is started on this thread and the answer lives through the call.
+        let asked = unsafe {
+            CoCreateInstance::<_, ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
+                .and_then(|p| p.cast::<ITfInputProcessorProfileMgr>())
+                .and_then(|p| p.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active))
+        };
         if com {
             // SAFETY: the matching start succeeded on this thread.
             unsafe { CoUninitialize() };
         }
-        active
+        asked.is_ok().then_some((active.dwProfileType, active.hkl.0 as usize))
     })
     .join()
-    .unwrap_or(true)
+    .unwrap_or(None)
 }
-fn active_text_service() -> bool {
-    let mut active = TF_INPUTPROCESSORPROFILE::default();
-    // SAFETY: COM is started on this thread and the answer lives through the call.
-    let asked = unsafe {
-        CoCreateInstance::<_, ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
-            .and_then(|p| p.cast::<ITfInputProcessorProfileMgr>())
-            .and_then(|p| p.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active))
+
+/// The keys of `layout` write their characters themselves. ImmIsIME does not tell: since Windows Vista it
+/// says yes to every layout. So: no text service is active, and no older input method stands behind the
+/// layout (`file`, or a handle that begins with E). Where the active keyboard is not the one of the window in
+/// front, or not known, a language that is written with an input method counts as one.
+fn writes_itself(layout: usize, file: bool, active: Option<(u32, usize)>) -> bool {
+    // Chinese, Japanese, Korean, Vietnamese, Yi, Amharic and Tigrinya.
+    let composed = matches!(layout & 0x3FF, 0x04 | 0x11 | 0x12 | 0x2A | 0x78 | 0x5E | 0x73);
+    let same = match active {
+        Some((TF_PROFILETYPE_KEYBOARDLAYOUT, of)) => of as u32 == layout as u32,
+        Some(_) => return false,
+        None => false,
     };
-    asked.is_ok() && active.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+    layout != 0 && !file && (layout >> 28) & 0xF != 0xE && (same || !composed)
 }
 
 /// The layout of the window in front; None when an input method is on top of it.
@@ -695,7 +706,7 @@ fn layout() -> Option<HKL> {
     // SAFETY: plain questions; the thread is the one of the window in front.
     unsafe {
         let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
-        (!layout.is_invalid() && !ImmIsIME(layout).as_bool() && !text_service()).then_some(layout)
+        writes_itself(layout.0 as usize, ImmGetIMEFileNameW(layout, None) != 0, active_keyboard()).then_some(layout)
     }
 }
 pub fn plain_layout() -> bool {
@@ -776,6 +787,25 @@ mod tests {
     fn a_window_that_does_not_exist_gives_nothing() {
         assert!(info(hwnd(0)).is_none() && supervised_frame(0).is_none() && window_title(0).is_empty());
         assert!(stretched(hwnd(0)), "unknown is no");
+    }
+
+    #[test]
+    fn a_layout_writes_itself_when_no_input_method_is_active() {
+        const TEXT_SERVICE: u32 = windows::Win32::UI::TextServices::TF_PROFILETYPE_INPUTPROCESSOR;
+        let (english, turkish, japanese) = (0x0409_0409, 0x041F_041F, 0x0411_0411);
+        let keyboard = |of| Some((TF_PROFILETYPE_KEYBOARDLAYOUT, of));
+        for layout in [english, turkish] {
+            assert!(writes_itself(layout, false, keyboard(layout)) && writes_itself(layout, false, None), "{layout:x}");
+            assert!(writes_itself(layout, false, keyboard(japanese)), "another window has another keyboard");
+            assert!(!writes_itself(layout, false, Some((TEXT_SERVICE, 0))), "a text service on top of it");
+            assert!(!writes_itself(layout, true, keyboard(layout)), "an older input method behind it");
+        }
+        assert!(writes_itself(japanese, false, keyboard(japanese)));
+        assert!(!writes_itself(japanese, false, None) && !writes_itself(japanese, false, keyboard(english)), "not known for this window");
+        assert!(!writes_itself(0xE001_0411, false, keyboard(0xE001_0411)) && !writes_itself(0, false, None));
+        // The upper half of a handle can be all ones on 64-bit Windows.
+        assert!(writes_itself(0xFFFF_FFFF_F002_0409, false, keyboard(0xF002_0409)));
+        assert!(writes_itself(0xFFFF_FFFF_F002_0411, false, keyboard(0xF002_0411)));
     }
 
     #[test]

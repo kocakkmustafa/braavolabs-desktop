@@ -436,6 +436,10 @@ fn the_driver_works_in_a_real_window() {
     until("the form in front", || live.in_front(form.1).then_some(()));
     let held = focused().map(|f| (f.role, f.label, f.password, f.window));
     println!("live desktop: in front {:?}, the keyboard is in {held:?}", frontmost().map(|(_, name)| name));
+    // SAFETY: plain questions about the window in front.
+    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(form.1, None)) };
+    println!("live desktop: layout {:x}, active keyboard {:x?}", layout.0 as usize, active_keyboard());
+    assert!(plain_layout(), "a keyboard without an input method");
 
     step("an app the person has not allowed");
     let policy = crate::computer_policy_path(&live.app).unwrap();
