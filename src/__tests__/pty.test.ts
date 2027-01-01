@@ -60,6 +60,8 @@ describe("governance policy for pty.spawn", () => {
       reason: "unknown PTY vendor blocked",
     });
     expect(classifyAction("pty.spawn", { cwd: "/tmp" })).toMatchObject({ decision: "deny" });
+    // AJS-07: listed in "Your CLIs", never started.
+    expect(classifyAction("pty.spawn", { vendor: "gemini", cwd: "/tmp" })).toMatchObject({ decision: "deny" });
   });
 
   it("hard-denies a relative or traversal cwd", () => {

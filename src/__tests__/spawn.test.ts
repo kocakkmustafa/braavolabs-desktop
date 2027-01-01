@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   SPAWN_VENDORS,
+  AGENT_TOOLS,
+  LISTED_SPECS,
   VENDOR_SPECS,
   isSpawnVendor,
   knownPaths,
@@ -157,8 +159,8 @@ describe("createTauriSpawnProbe — thin host delegation (rules b, d)", () => {
       return { installed: false };
     });
     const statuses = await createTauriSpawnProbe(invoke).probeAll();
-    expect(statuses.map((s) => s.vendor).sort()).toEqual(["claude", "codex"]);
-    expect(seen.sort()).toEqual(["claude", "codex"]);
+    expect(statuses.map((s) => s.vendor).sort()).toEqual(["claude", "codex", "gemini"]);
+    expect(seen.sort()).toEqual(["claude", "codex", "gemini"]);
   });
 });
 
@@ -184,6 +186,40 @@ describe("sign-in follows the MAL-10 table", () => {
       expect(j["laneB.signIn.keptKey"], f).toContain("{file}");
       expect(j["settings.vendorCliSub"], f).toMatch(/codex.*API/); // codex: never "your own subscription"
       expect(j["panel.workerHire"], f).not.toContain("Codex"); // cannot be hired yet
+    }
+  });
+});
+
+// AJS-07: the list of the person's agent tools names more than this app starts.
+describe("listed tools are shown, never started", () => {
+  it("lists claude, codex and gemini, and starts only the first two", () => {
+    expect(AGENT_TOOLS).toEqual(["claude", "codex", "gemini"]);
+    expect(SPAWN_VENDORS).toEqual(["claude", "codex"]);
+    expect(isSpawnVendor("gemini")).toBe(false);
+    expect(LISTED_SPECS.gemini.keyEnv).toEqual(["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+  });
+
+  it("asks the host about every listed tool by name, with no risk note for one it does not start", async () => {
+    const calls: unknown[] = [];
+    const all = await createTauriSpawnProbe(async (_cmd, args) => { calls.push(args); return { installed: true }; }).probeAll();
+    expect(calls).toEqual([{ vendor: "claude" }, { vendor: "codex" }, { vendor: "gemini" }]);
+    expect(all.map(s => [s.vendor, s.risk === ""])).toEqual([["claude", false], ["codex", false], ["gemini", true]]);
+    expect((await createMemorySpawnProbe().probeAll()).map(s => s.vendor)).toEqual(["claude", "codex", "gemini"]);
+  });
+
+  it("looks for a listed tool in neutral bin dirs only", () => {
+    const paths = knownPaths("gemini", "/home/u");
+    assertNoTokenAccess(paths);
+    for (const p of paths) expect(p).toMatch(/\/gemini$/);
+    expect(paths.join(" ")).not.toContain(".gemini");
+  });
+
+  it("has the listed-tool lines in all 14 locales with their placeholders", () => {
+    const dir = join(__dirname, "..", "locales");
+    for (const f of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const j = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      expect(j["laneB.signIn.keyOnly"], f).toContain("{keys}");
+      expect(j["laneB.notStartedHere"], f).toContain("{page}");
     }
   });
 });
