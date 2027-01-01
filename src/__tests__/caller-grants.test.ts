@@ -19,7 +19,7 @@ function server() {
   ];
   const grants: any[] = [{ id: "g1", applicationId: "app-mac", provider: "FAL", model: "fal/one", voice: null, grantedAt: T0 }];
   type Answer = { status: number; body: any } | "throw";
-  const answer: { list?: Answer; change?: Answer; catalog?: Answer; hold?: Promise<void> } = {};
+  const answer: { list?: Answer; change?: Answer; catalog?: Answer; hold?: Promise<void>; changeHold?: Promise<void> } = {};
   const reply = (status: number, body: unknown) => ({ status, ok: status < 400, statusText: "", json: async () => body, headers: { get: () => null } });
   const say = (a: Answer) => { if (a === "throw") throw new Error("offline"); return reply(a.status, a.body); };
   const fetchImpl = vi.fn(async (url: string, init: any): Promise<any> => {
@@ -31,6 +31,7 @@ function server() {
       await answer.hold;
       return say(answer.list ?? { status: 200, body: path.endsWith("/installations") ? { installations: [...apps] } : { grants: [...grants] } });
     }
+    await answer.changeHold;
     if (answer.change) return say(answer.change);
     if (init.method === "DELETE") { grants.splice(grants.findIndex(g => path.endsWith(`/${g.id}`)), 1); return reply(204, null); }
     const made = { id: `g${log.length}`, voice: null, ...body, grantedAt: T0 };
@@ -413,4 +414,30 @@ it.each([["connects", false], ["connects without a clear answer", true]] as cons
     await x.click("Connect this computer");
     expect(x.root.textContent).toContain("This computer is connected.");
     expect(x.root.textContent).not.toContain("Nothing was changed");
+  });
+
+// The connection was started before the change and ends while the change is still being dealt with.
+it.each((["add", "revoke"] as const).flatMap(ask => (["changeHold", "hold"] as const).flatMap(held =>
+  [false, true].map(unclear => ({ ask, held, unclear })))))(
+  "never asks to connect a computer that connected meanwhile: %o", async ({ ask, held, unclear }) => {
+    let id: string | null = null;
+    let connected!: () => void;
+    const connecting = new Promise<void>(r => { connected = r; });
+    const x = await view({ native: {
+      computer_executor_caller: () => ({ applicationId: id }),
+      computer_executor_connect: async () => { await connecting; id = "app-mac"; if (unclear) throw "the enrollment result is unknown"; },
+    } });
+    await x.click("Connect this computer");
+    let go!: () => void;
+    x.answer.change = noProof; x.answer[held] = new Promise<void>(r => { go = r; });
+    await asks[ask](x);
+    connected(); await settle();
+    go(); await settle();
+    expect(x.root.textContent).toContain("This computer is connected.");
+    expect(x.root.textContent).not.toContain("connected computer");
+    expect(x.root.textContent).not.toContain("the proof from this computer");
+    expect(x.root.textContent).toContain("The server refused this. Nothing was changed.");
+    x.answer.change = noProof; x.answer.changeHold = x.answer.hold = undefined;
+    await x.click("Add model"); // a change sent after the connection is explained as usual
+    expect(x.root.textContent).toContain("the proof from this computer");
   });
