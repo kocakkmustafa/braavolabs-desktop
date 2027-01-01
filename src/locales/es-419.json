@@ -383,6 +383,8 @@
   "models.tools.declared": "Herramientas declaradas",
   "models.tools.not-declared": "Sin herramientas declaradas",
   "models.tools.unknown": "Herramientas desconocidas",
+  "models.toolCalls.passed": "Superó nuestra prueba de llamadas a herramientas",
+  "models.toolCalls.failed": "No superó nuestra prueba de llamadas a herramientas",
   "models.ram": "RAM necesaria/libre: {need}/{free} MiB",
   "models.manage": "Modelos de Ollama",
   "models.choose": "Elegir modelo instalado",

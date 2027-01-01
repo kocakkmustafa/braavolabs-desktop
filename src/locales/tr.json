@@ -383,6 +383,8 @@
   "models.tools.declared": "Araç desteği beyan edilmiş",
   "models.tools.not-declared": "Araç desteği belirtilmemiş",
   "models.tools.unknown": "Araç desteği bilinmiyor",
+  "models.toolCalls.passed": "Araç çağrısı testimizi geçti",
+  "models.toolCalls.failed": "Araç çağrısı testimizi geçemedi",
   "models.ram": "Gereken/boş RAM: {need}/{free} MiB",
   "models.manage": "Ollama modelleri",
   "models.choose": "Kurulu model seç",

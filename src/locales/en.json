@@ -383,6 +383,8 @@
   "models.tools.declared": "Tools declared",
   "models.tools.not-declared": "Tools not declared",
   "models.tools.unknown": "Tools unknown",
+  "models.toolCalls.passed": "Passed our tool-call test",
+  "models.toolCalls.failed": "Failed our tool-call test",
   "models.ram": "RAM required/free: {need}/{free} MiB",
   "models.manage": "Ollama models",
   "models.choose": "Select installed model",

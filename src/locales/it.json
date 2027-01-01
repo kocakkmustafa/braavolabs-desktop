@@ -383,6 +383,8 @@
   "models.tools.declared": "Strumenti dichiarati",
   "models.tools.not-declared": "Strumenti non dichiarati",
   "models.tools.unknown": "Strumenti ignoti",
+  "models.toolCalls.passed": "Ha superato il nostro test di chiamata degli strumenti",
+  "models.toolCalls.failed": "Non ha superato il nostro test di chiamata degli strumenti",
   "models.ram": "RAM richiesta/libera: {need}/{free} MiB",
   "models.manage": "Modelli Ollama",
   "models.choose": "Seleziona modello installato",

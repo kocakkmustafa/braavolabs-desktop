@@ -383,6 +383,8 @@
   "models.tools.declared": "已声明工具",
   "models.tools.not-declared": "未声明工具",
   "models.tools.unknown": "工具未知",
+  "models.toolCalls.passed": "通过了我们的工具调用测试",
+  "models.toolCalls.failed": "未通过我们的工具调用测试",
   "models.ram": "所需/空闲内存：{need}/{free} MiB",
   "models.manage": "Ollama 模型",
   "models.choose": "选择已安装的模型",

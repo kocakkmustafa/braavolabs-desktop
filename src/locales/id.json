@@ -383,6 +383,8 @@
   "models.tools.declared": "Alat dinyatakan",
   "models.tools.not-declared": "Alat tidak dinyatakan",
   "models.tools.unknown": "Alat tidak diketahui",
+  "models.toolCalls.passed": "Lulus uji pemanggilan alat kami",
+  "models.toolCalls.failed": "Tidak lulus uji pemanggilan alat kami",
   "models.ram": "RAM perlu/bebas: {need}/{free} MiB",
   "models.manage": "Model Ollama",
   "models.choose": "Pilih model terpasang",

@@ -383,6 +383,8 @@
   "models.tools.declared": "도구 지원 표시",
   "models.tools.not-declared": "도구 지원 미표시",
   "models.tools.unknown": "도구 지원 미상",
+  "models.toolCalls.passed": "자체 도구 호출 테스트 통과",
+  "models.toolCalls.failed": "자체 도구 호출 테스트 실패",
   "models.ram": "필요/여유 RAM: {need}/{free} MiB",
   "models.manage": "Ollama 모델",
   "models.choose": "설치된 모델 선택",
