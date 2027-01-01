@@ -31,7 +31,11 @@ const NOT_THE_PERSON = [
 ];
 const FORMAL = /(?<![\p{L}\p{N}])(Sie|Ihr|Ihre[mnrs]?|Ihnen)(?![\p{L}\p{N}])/u;
 const formalIn = (source: string) =>
-  source.split("\n").filter((line) => FORMAL.test(NOT_THE_PERSON.reduce((rest, sentence) => rest.split(sentence).join(""), line)));
+  source.split("\n").filter((line) => {
+    // A written line break or tab stands directly before a word, and its letter would hide the word.
+    const plain = line.replace(/\\[nrt]/g, " ");
+    return FORMAL.test(NOT_THE_PERSON.reduce((rest, sentence) => rest.split(sentence).join(""), plain));
+  });
 
 describe("German address", () => {
   it("no text says Sie to the person", () => {
@@ -44,7 +48,7 @@ describe("German address", () => {
   });
 
   it("knows the formal address when it stands there", () => {
-    const formal = ["Laden Sie die Prüfung erneut.", "Ihre Antwort", "Die Uhr Ihres Telefons", "die Ihnen zugeordneten", "Ihr Konto"];
+    const formal = ["Laden Sie die Prüfung erneut.", "Ihre Antwort", "Die Uhr Ihres Telefons", "die Ihnen zugeordneten", "Ihr Konto", String.raw`Fertig.\nSie warten.`];
     for (const line of formal) expect(formalIn(line), line).toEqual([line]);
     for (const line of ["Lade die Prüfung erneut.", "ihre Antwort", "Siehe oben", "się"]) expect(formalIn(line), line).toEqual([]);
   });
