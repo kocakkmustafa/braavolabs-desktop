@@ -545,6 +545,113 @@ describe("the publish screens", () => {
     await m.press(m.panel, "publish.sendAgain"); // read and shown anew, not tried blindly
     expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
   });
+  const taken = async (gov?: Governance, extra: Record<string, (a?: Record<string, unknown>) => unknown> = {}) => {
+    const late = waiting<Outgoing>(); let first = true;
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { throw "publish:network"; },
+      git_publish_outgoing: () => { if (first) { first = false; return outgoingOf([commitOf("a1", "a.ts")]); } return late.ask(); }, ...extra }, gov);
+    await m.publish(); await m.press(body, "publish.confirm"); await m.press(m.panel, "publish.close");
+    void m.line.all().find(n => n.textContent === t("publish.sendAgain"))!.on.click(); await settle();
+    return { m, late };
+  };
+  it("asks for a yes after a wait without taking the focus from somebody who types elsewhere", async () => {
+    for (const typing of [true, false]) {
+      const { m, late } = await taken();
+      const elsewhere = new FakeNode("textarea");
+      if (typing) focused = elsewhere; else focused = m.line;
+      late.ends[0](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+      const ok = body.all().find(n => n.tag === "button" && n.textContent === t("publish.sendAgain"));
+      expect(ok).toBeTruthy();
+      expect(focused === ok).toBe(!typing);
+      expect(focused).not.toBe(elsewhere); // the modal has it: nothing typed goes on into the page
+      await m.press(body, "publish.cancel");
+      focused = null;
+    }
+  });
+  it("starts a look in another folder at once, and the old answer neither shows nor blocks", async () => {
+    const { m, late } = await taken();
+    m.where.cwd = "/other"; m.ui.sync(); await settle();
+    await begin(m);
+    expect(m.panel.hidden).toBe(false);
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+    late.ends[0](outgoingOf([commitOf("a1", "a.ts")])); await settle();
+    expect(body.children).toEqual([]);
+    expect(m.panel.all().some(n => n.tag === "input")).toBe(true);
+    await m.press(m.panel, "publish.cancel");
+  });
+  it("a first look in another folder is not spoiled by the answer for the earlier one", async () => {
+    const infos = waiting<PublishInfo>();
+    let slow = true;
+    const m = mount({ ...repo, git_publish_info: () => (slow ? infos.ask() : { ...info, repo: "o/new" }), git_publish_review: () => reviewOf(ONE) });
+    await begin(m);
+    m.where.cwd = "/other"; slow = false;
+    await begin(m);
+    infos.ends[0]({ ...info, repo: "o/old" }); await settle();
+    await m.press(m.panel, "publish.continue");
+    expect(body.text()).toContain("o/new");
+    expect(body.text()).not.toContain("o/old");
+    await m.press(body, "publish.cancel");
+  });
+  it("keeps what was typed when the list changed before the commit", async () => {
+    let more = false;
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf(more ? [commitOf("c3", "late")] : []) }), git_publish_commit: () => SHA });
+    await begin(m);
+    const inputs = () => m.panel.all().filter(n => n.tag === "input" || n.tag === "textarea");
+    inputs()[0].value = "my/branch"; inputs()[0].on.input?.(); inputs()[1].value = "My own title"; inputs()[2].value = "My own text";
+    await m.press(m.panel, "publish.continue"); more = true;
+    await m.press(body, "publish.confirm");
+    await m.press(m.panel, "publish.sendAgain");
+    expect(inputs().slice(0, 3).map(n => n.value)).toEqual(["my/branch", "My own title", "My own text"]);
+    inputs()[1].value = "Another"; inputs()[1].on.input?.();
+    expect(inputs()[0].value).toBe("my/branch"); // a name the person typed stays theirs
+    await m.press(m.panel, "publish.cancel");
+    // Another folder by now: what was typed for the first one stays there.
+    more = false;
+    await begin(m);
+    inputs()[1].value = "Typed for the first folder";
+    await m.press(m.panel, "publish.continue"); more = true;
+    await m.press(body, "publish.confirm");
+    m.where.cwd = "/other";
+    await m.press(m.panel, "publish.sendAgain");
+    expect(inputs()[1].value).toBe("a.ts");
+    await m.press(m.panel, "publish.cancel");
+  });
+  it("the panel does not take the focus from somebody who types elsewhere while a step runs", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => new Promise((_, no) => { refuse = no; }) });
+    await m.publish();
+    const elsewhere = new FakeNode("textarea");
+    await m.press(body, "publish.confirm");
+    focused = elsewhere;
+    refuse("publish:network"); await settle();
+    expect(m.panel.text()).toContain(t("publish.err.network"));
+    expect(focused).toBe(elsewhere);
+    focused = null;
+  });
+  it("the list goes once it is sent, and stays while it is not", async () => {
+    let push: (v: unknown) => void = () => {}, pr: (v: unknown) => void = () => {};
+    const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf(OLD) }), git_publish_commit: () => SHA,
+      git_publish_outgoing: () => outgoingOf([commitOf("a1", "a.ts"), ...OLD]), git_publish_push: () => new Promise(r => { push = r; }), github_open_pr: () => new Promise(r => { pr = r; }) });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    expect(m.panel.text()).toContain("Older one");
+    push(undefined); await settle();
+    expect(m.panel.text()).not.toContain("Older one");
+    pr(opened.github_open_pr()); await settle();
+  });
+  it("after closing, the focus goes to Send again, or else to the line that says there is nothing", async () => {
+    const m = mount({ ...repo, git_publish_review: () => reviewOf(ONE), git_publish_commit: () => SHA, git_publish_push: () => { throw "publish:network"; } });
+    await m.publish();
+    await m.press(body, "publish.confirm");
+    await m.press(m.panel, "publish.close");
+    expect(focused).toBe(m.line.lastElementChild);
+    const none = mount({ ...repo, git_publish_review: () => reviewOf(ONE) });
+    await none.publish(); await none.press(body, "publish.cancel");
+    none.where.listing = []; none.ui.sync(); await settle();
+    await none.press(none.panel, "publish.cancel");
+    const note = none.ui.note as unknown as FakeNode & { tabIndex: number };
+    expect([focused === note, note.tabIndex]).toEqual([true, -1]);
+    focused = null;
+  });
   it("says that it is not known what GitHub has, and never that there are no others", async () => {
     const m = mount({ ...repo, git_publish_review: () => ({ ...reviewOf(ONE), older: outgoingOf([], false) }) });
     await m.publish();

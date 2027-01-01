@@ -143,7 +143,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   let going: HTMLElement[] = [];
   let keyAsk = 0;
   /** The look at the folder and at GitHub that runs now; 0: none. Whoever goes away meanwhile ends it: its answer is not shown any more. */
-  let opening = 0, looks = 0;
+  let opening = 0, looks = 0, lookingAt = "";
   /** Says beside what is shown that GitHub is being asked. */
   let asking: HTMLElement | undefined;
   let folder = "";
@@ -169,16 +169,19 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
   const restFocus = () => (!again.hidden ? (again.lastElementChild as HTMLElement) : button.disabled ? note : button).focus();
 
   function stopLook() { opening = 0; asking?.remove(); asking = undefined; }
+  /** A step runs, or a look at this very folder. One for another folder is stale and holds nothing back. */
+  const busy = () => running || (!!opening && lookingAt === deps.cwd());
   /** One look at a time. `go` hears from `current` whether its answer is still wanted: nobody left and the folder is the same. */
-  async function look(go: (current: () => boolean) => Promise<void>) {
-    if (opening || running) return;
-    const mine = opening = ++looks, at = deps.cwd();
+  async function look(go: (current: () => boolean) => Promise<void>, closes = false) {
+    if (busy()) return;
+    stopLook();
+    const mine = opening = ++looks, at = lookingAt = deps.cwd();
     const same = () => deps.cwd() === at;
     try { await go(() => opening === mine && same()); } finally {
       if (opening === mine) {
         stopLook();
         // Another folder by now: a page that only says "asking" does not stay open over it.
-        if (go === prepare && !same()) close();
+        if (closes && !same()) close();
       }
     }
   }
@@ -203,7 +206,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
       make("span", "pb-line", t("publish.unfinished", { title: isolated(visible(open.draft.title.trim())) })),
       btn("set-btn", t("publish.dismiss"), () => { stopLook(); unfinished.delete(cwd); syncAgain(); restFocus(); }),
       btn("set-btn primary", t("publish.sendAgain"), () => {
-        if (running || opening) return;
+        if (busy()) return;
         ({ info, draft, sha } = open);
         folder = cwd; review = undefined; seen = undefined;
         void sendAgain(open.step);
@@ -230,21 +233,25 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     return h;
   }
 
-  const open = () => look(prepare);
+  /** `kept`: what the person has typed already, for a second reading of the same folder. */
+  const open = (kept?: PublishDraft) => look(current => prepare(current, kept), true);
 
-  async function prepare(current: () => boolean) {
+  async function prepare(current: () => boolean, kept?: PublishDraft) {
     const cwd = deps.cwd();
     const views = deps.views();
     if (!cwd) return;
     if (views.length === 0) return showError("nothingToPublish", "commit", false);
-    try { info = (await deps.invoke("git_publish_info", { cwd })) as PublishInfo; } catch { info = { branch: null, repo: null, base: "main" }; }
+    let found: PublishInfo;
+    try { found = (await deps.invoke("git_publish_info", { cwd })) as PublishInfo; } catch { found = { branch: null, repo: null, base: "main" }; }
     if (!current()) return;
+    info = found;
     const sum = publishSummary(views);
     if (!info?.repo) return showError("notGithub", "commit", false);
     if (sum.secrets.length) return showSecrets(sum.secrets);
     const first = views.slice(0, 3).map(v => v.file).join(", ");
-    draft = { branch: suggestBranch(first), title: first, body: "", draft: false };
-    branchTouched = false;
+    const again = kept && folder === cwd ? kept : undefined;
+    draft = again ?? { branch: suggestBranch(first), title: first, body: "", draft: false };
+    branchTouched &&= !!again;
     sha = undefined;
     seen = undefined;
     folder = cwd;
@@ -436,8 +443,10 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
     });
     btns.append(cancel, ok);
     card.append(title, chip, intro, kv, ...more, warn, btns);
+    // The answer may have taken long: whoever types elsewhere meanwhile does not get a button under their Enter.
+    const ours = focusIsOurs();
     end = overlay(card, () => {});
-    ok.focus();
+    if (ours) ok.focus();
   }
 
   function connectDialog(then: () => void) {
@@ -571,7 +580,7 @@ export function createPublishUi(deps: PublishUiDeps): PublishUi {
       const again = at !== "commit" && (!fail || LOOK_AGAIN.has(code));
       // Nothing is made yet: everything is read and shown anew.
       const anew = code === "changesChanged" || (at === "commit" && LOOK_AGAIN.has(code));
-      actions.append(btn("set-btn primary", LOOK_AGAIN.has(code) ? t("publish.sendAgain") : t("publish.retry"), () => void (anew ? open() : again ? sendAgain(at) : start(at))));
+      actions.append(btn("set-btn primary", LOOK_AGAIN.has(code) ? t("publish.sendAgain") : t("publish.retry"), () => void (anew ? open(draft) : again ? sendAgain(at) : start(at))));
     }
     show(header(t("publish.title"), false), card, actions);
   }

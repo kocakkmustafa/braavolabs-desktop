@@ -865,9 +865,22 @@ impl Review {
     }
 }
 
+/// A longer name is cut in a dialog, in the middle: its end says what it is.
+const MAX_NAME_SHOWN: usize = 120;
+
+fn middle_cut(text: &str, limit: usize) -> String {
+    let all: Vec<char> = text.chars().collect();
+    if all.len() <= limit {
+        return text.to_string();
+    }
+    let head = (limit - 1) / 2;
+    let tail = limit - 1 - head;
+    format!("{}\u{2026}{}", all[..head].iter().collect::<String>(), all[all.len() - tail..].iter().collect::<String>())
+}
+
 /// The first five names and how many more there are.
 pub fn names<S: AsRef<str>>(all: &[S]) -> String {
-    let shown: Vec<String> = all.iter().take(5).map(|n| visible(n.as_ref())).collect();
+    let shown: Vec<String> = all.iter().take(5).map(|n| middle_cut(&visible(n.as_ref()), MAX_NAME_SHOWN)).collect();
     let more = if all.len() > 5 { format!(" (+{})", all.len() - 5) } else { String::new() };
     format!("{}{more}", shown.join(", "))
 }
@@ -2233,6 +2246,16 @@ mod tests {
     }
 
     // ── a separate repository, an older git ──────────────────────────────────
+
+    #[test]
+    fn a_very_long_name_is_cut_in_the_middle_so_that_it_keeps_its_end() {
+        let long = format!("{}/end.ts", "a".repeat(2000));
+        let shown = super::names(&[long, "short.ts".to_string()]);
+        assert!(shown.starts_with("aaaa") && shown.contains('\u{2026}') && shown.ends_with("/end.ts, short.ts"), "{shown}");
+        assert!(shown.chars().count() < 140, "{}", shown.chars().count());
+        let fits = "b".repeat(120);
+        assert_eq!(super::names(std::slice::from_ref(&fits)), fits);
+    }
 
     #[test]
     fn a_link_to_another_repository_is_named_as_one() {

@@ -25,8 +25,8 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 - **Shared policy pinned to a revision (BRA-479, EK3-02; OFF).** The pre-install permission preview behind `VITE_BRAAVO_EK302_POLICY=1` shows one policy revision for the whole answer, the same value the CLI prints. A second read of the same package and target must match it, otherwise the panel says that the policy changed and shows no restriction until it is read again. An answer without a revision, or one that moves while several tools are read, is refused. Needs the platform change of the same item.
 - **Site permissions connected to the server (BRA-474, ONY-06 d; OFF).** New `src/site-permissions-client.ts` behind `bv.flags.siteRead`: asks for a permission, waits for the answer, checks it on the server before every read, lists what is held and ends it. One revoke ends all saved permissions of the person here and on the server; one the server did not confirm is repeated before anything saved is used and at the next start. Phone questions need a native sender that does not exist yet. No screen, and the native switch stays off. See `docs/site-read.md`.
 - **Publish page: what is shown before sending (BRA-UI-10; OFF).** Behind `bv.flags.publish` the page asks GitHub which
-  commits it already has before it shows anything, and again before each question. The list holds exactly what would go
-  out, also right after an earlier push. Each commit opens to the names of its files and names every link to a separate
+  commits it already has before it shows anything, and again before each question. The list is held against that
+  answer, so what an earlier push has sent is left out without a fetch. Each commit opens to the names of its files and names every link to a separate
   repository; the native question names them too. When GitHub has moved on, or cannot be reached, the page says so before
   a commit is made. In all 14 languages.
 - **Gemini CLI stands in "Your CLIs" (AJS-07).** The list says whether `gemini` is installed, that it works with your own API key and where to hire it as a CLI employee. The app does not start it, and does not run it to look for it.
