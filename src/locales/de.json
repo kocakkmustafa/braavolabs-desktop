@@ -134,7 +134,7 @@
   "sessions.exportPrivacy": "Der Export kann private Nachrichten und eingefügte Geheimnisse enthalten.",
   "sessions.recoveryTitle": "Was kann ich wiederherstellen?",
   "sessions.recoveryLimits": "Wichtige lokale Chats vor dem Abmelden exportieren und die lesbare JSON-Datei schützen. Sie enthält weder Dienstverlauf noch App-Einstellungen. Kein Import oder Geräteabgleich möglich.",
-  "move.limits": "Wichtige lokale Chats vor dem Abmelden exportieren und die lesbare JSON-Datei schützen. Auf einem anderen Computer mit demselben Konto anmelden und die Datei hier prüfen: Chats, die dort noch fehlen, können hinzugefügt werden. Sie enthält weder Dienstverlauf noch App-Einstellungen, und nichts wird von selbst synchronisiert.",
+  "move.limits": "Wichtige lokale Chats vor dem Abmelden exportieren und die lesbare JSON-Datei schützen. Auf einem anderen Computer mit demselben Konto anmelden und die Datei hier prüfen: Chats, die dort noch fehlen, können hinzugefügt werden. Die Datei enthält weder Dienstverlauf noch App-Einstellungen, und nichts wird von selbst synchronisiert.",
   "move.choose": "Verlaufsdatei prüfen",
   "move.result": "Chats in der Datei: {file}. Hier und gleich: {same}. Hier, aber anders, bleiben unverändert: {different}. Nicht hier: {missing}.",
   "move.unread": "Einträge der Datei, die nicht gelesen werden konnten und ausgelassen werden: {n}.",
