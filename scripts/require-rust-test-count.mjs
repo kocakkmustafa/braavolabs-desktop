@@ -2,12 +2,13 @@
 // BRA-549: `cargo test` exits 0 even when a filter or a cfg change leaves almost no test running. This reads the saved
 // `cargo test` output and fails when the summed `passed` count is below the floor, when any test failed, or when the log is
 // missing, empty or has no `test result:` line (fail-closed; exit 1).
-// Usage: node scripts/require-rust-test-count.mjs <cargo-test.log> [min-passed]   (default floor: RUST_TEST_MIN or 200)
+// Usage: node scripts/require-rust-test-count.mjs <cargo-test.log> [min-passed]   (default floor: RUST_TEST_MIN or DEFAULT_MIN:
+// the lowest floor in .github/workflows/ci.yml, where each system has its own; that file says how they are raised)
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_MIN = 200;
+export const DEFAULT_MIN = 826;
 
 export function evaluate(log, min = DEFAULT_MIN) {
   const rows = [...String(log).matchAll(/^test result: (\w+)\. (\d+) passed; (\d+) failed;/gm)];
