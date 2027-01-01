@@ -387,6 +387,8 @@
   "models.tools.declared": "أدوات معلنة",
   "models.tools.not-declared": "أدوات غير معلنة",
   "models.tools.unknown": "الأدوات مجهولة",
+  "models.toolCalls.passed": "اجتاز اختبارنا لاستدعاء الأدوات",
+  "models.toolCalls.failed": "لم يجتز اختبارنا لاستدعاء الأدوات",
   "models.ram": "الذاكرة المطلوبة/الحرة: {need}/{free} MiB",
   "models.manage": "نماذج Ollama",
   "models.choose": "اختر نموذجًا مثبّتًا",

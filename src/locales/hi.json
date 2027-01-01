@@ -387,6 +387,8 @@
   "models.tools.declared": "टूल घोषित",
   "models.tools.not-declared": "टूल घोषित नहीं",
   "models.tools.unknown": "टूल अज्ञात",
+  "models.toolCalls.passed": "हमारी टूल-कॉल जाँच में सफल",
+  "models.toolCalls.failed": "हमारी टूल-कॉल जाँच में विफल",
   "models.ram": "आवश्यक/खाली RAM: {need}/{free} MiB",
   "models.manage": "Ollama मॉडल",
   "models.choose": "इंस्टॉल किया गया मॉडल चुनें",

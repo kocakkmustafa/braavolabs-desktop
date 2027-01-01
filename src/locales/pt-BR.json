@@ -387,6 +387,8 @@
   "models.tools.declared": "Ferramentas declaradas",
   "models.tools.not-declared": "Ferramentas não declaradas",
   "models.tools.unknown": "Ferramentas desconhecidas",
+  "models.toolCalls.passed": "Passou no nosso teste de chamadas de ferramentas",
+  "models.toolCalls.failed": "Não passou no nosso teste de chamadas de ferramentas",
   "models.ram": "RAM necessária/livre: {need}/{free} MiB",
   "models.manage": "Modelos do Ollama",
   "models.choose": "Escolher modelo instalado",

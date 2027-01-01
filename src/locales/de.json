@@ -387,6 +387,8 @@
   "models.tools.declared": "Tools angegeben",
   "models.tools.not-declared": "Tools nicht angegeben",
   "models.tools.unknown": "Tools unbekannt",
+  "models.toolCalls.passed": "Unseren Test für Werkzeugaufrufe bestanden",
+  "models.toolCalls.failed": "Unseren Test für Werkzeugaufrufe nicht bestanden",
   "models.ram": "RAM benötigt/frei: {need}/{free} MiB",
   "models.manage": "Ollama-Modelle",
   "models.choose": "Installiertes Modell wählen",

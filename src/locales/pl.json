@@ -387,6 +387,8 @@
   "models.tools.declared": "Narzędzia zadeklarowane",
   "models.tools.not-declared": "Narzędzia niezadeklarowane",
   "models.tools.unknown": "Narzędzia nieznane",
+  "models.toolCalls.passed": "Zaliczył nasz test wywoływania narzędzi",
+  "models.toolCalls.failed": "Nie zaliczył naszego testu wywoływania narzędzi",
   "models.ram": "RAM wymagana/wolna: {need}/{free} MiB",
   "models.manage": "Modele Ollama",
   "models.choose": "Wybierz zainstalowany model",

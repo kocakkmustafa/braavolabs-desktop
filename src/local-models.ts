@@ -1,5 +1,6 @@
 import { checkModels } from "./model-fit";
 import type { Translator } from "./i18n";
+import { toolCallResult } from "./tool-calls";
 import { DEFAULT_OLLAMA_HOST, resolveOllamaHost } from "./local";
 import { boundedJson, withinRequestBudget } from "./request-budget";
 
@@ -17,7 +18,7 @@ export function validLocalTag(name: string): boolean {
 
 // Only the local Ollama library. Do not accept registry URLs, credentials,
 // redirects, or a remote build override for a disk-changing operation.
-export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string>; sizes: Map<string, unknown> }> {
+export async function localModels(o: Options, pull?: string): Promise<{ names: string[]; installed: Set<string>; sizes: Map<string, unknown>; digests: Map<string, unknown> }> {
   if (!supportsLocalInventory(o.host)) throw Error("Unsupported host");
   if (pull !== undefined && !validLocalTag(pull)) throw Error("Invalid model tag");
   return withinRequestBudget(async signal => {
@@ -50,10 +51,14 @@ export async function localModels(o: Options, pull?: string): Promise<{ names: s
     }
     const local = new Set(names);
     const sizes = new Map<string, unknown>();
+    const digests = new Map<string, unknown>();
     for (const row of tags.models) {
-      if (local.has(row?.name)) sizes.set(row.name, sizes.has(row.name) ? undefined : row.size);
+      if (!local.has(row?.name)) continue;
+      // Two entries under one name: neither size nor digest can be told apart.
+      digests.set(row.name, sizes.has(row.name) ? undefined : row.digest);
+      sizes.set(row.name, sizes.has(row.name) ? undefined : row.size);
     }
-    return { names: [...local], installed, sizes };
+    return { names: [...local], installed, sizes, digests };
   }, { signal: o.signal, timeoutMs: pull ? 1_800_000 : 10_000 });
 }
 
@@ -97,7 +102,7 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
       if (pull) { status.textContent = t("models.unknown"); root.append(status); }
     }));
     try {
-      const { names, installed, sizes } = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
+      const { names, installed, sizes, digests } = await localModels({ host, signal: operation.signal, current: owned, fetchImpl }, pull);
       if (!owned()) return;
       const select = document.createElement("select");
       select.className = "company-input";
@@ -130,7 +135,9 @@ export function mountLocalModels(t: Translator, input: HTMLInputElement, current
             const option = select.children[i + 1];
             const mib = (bytes?: number) => bytes === undefined ? "?" : Math.ceil(bytes / 2 ** 20);
             const amount = " · " + t("models.ram", { need: mib(row.requiredBytes), free: mib(result.freeBytes) });
-            option.textContent = [row.model, t("models.fit." + row.fit) + amount, t("models.tools." + row.tools)].join(" · ");
+            const run = toolCallResult(row.model, digests.get(row.model));
+            option.textContent = [row.model, t("models.fit." + row.fit) + amount, t("models.tools." + row.tools),
+              ...(run ? [t("models.toolCalls." + run)] : [])].join(" · ");
           });
           status.textContent = (result.recommended ? t("models.best", { model: result.recommended }) + " " : "") +
             t("models.advisory") + " " + t("models.notice");

@@ -387,6 +387,8 @@
   "models.tools.declared": "ツール申告あり",
   "models.tools.not-declared": "ツール申告なし",
   "models.tools.unknown": "ツール不明",
+  "models.toolCalls.passed": "当社のツール呼び出しテストに合格",
+  "models.toolCalls.failed": "当社のツール呼び出しテストに不合格",
   "models.ram": "必要/空き RAM：{need}/{free} MiB",
   "models.manage": "Ollama モデル",
   "models.choose": "インストール済みモデルを選択",

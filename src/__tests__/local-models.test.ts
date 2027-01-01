@@ -3,10 +3,12 @@ import { DEFAULT_OLLAMA_HOST as host, ollamaChat } from "../local";
 import { localModels, mountLocalModels } from "../local-models";
 import { makeT } from "../i18n";
 
+const table = vi.hoisted(() => [] as unknown[]);
+vi.mock("../tool-call-table", () => ({ TOOL_CALL_TABLE: table }));
 const model = "fixture:1.5b";
 const ok = (data: unknown) => ({ ok: true, json: async () => data });
 const options = (fetchImpl = vi.fn()) => ({ host, fetchImpl, signal: new AbortController().signal });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { table.length = 0; vi.unstubAllGlobals(); });
 
 it.each(["https://remote.invalid", "http://localhost:11434@remote.invalid", "http://localhost:8080", "http://localhost:11434/path"])("refuses %s without fetching", async url => {
   const o = options();
@@ -133,4 +135,24 @@ it("checks fit on explicit request only, without selecting a model", async () =>
   expect(root.child("select").children[1].textContent).toContain("Tools declared");
   expect(input.value).toBe("");
   expect(fetchImpl.mock.calls[1][0]).toBe(host + "/api/show");
+});
+
+it.each([
+  ["passed", "a".repeat(64), "a".repeat(64), 1],
+  ["failed", "a".repeat(64), "a".repeat(64), 1],
+  ["passed", "a".repeat(64), "b".repeat(64), 1],
+  ["passed", "a".repeat(64), "a".repeat(64), 2],
+] as const)("shows a run result (%s) only for the one installed model with the run digest", async (result, ran, digest, entries) => {
+  table.push({ model, digest: ran, runtime: "0.0.0", testedOn: "2027-01-01", result });
+  const entry = { name: model, size: 2 ** 30, digest };
+  const fetchImpl = vi.fn().mockResolvedValueOnce(ok({ models: Array(entries).fill(entry) }))
+    .mockResolvedValue(ok({ capabilities: ["completion", "tools"] }));
+  const { root } = panel(fetchImpl, () => true, async () => 2 ** 31);
+  root.child("button").handlers.click();
+  await vi.waitFor(() => expect(root.child("select")).toBeDefined());
+  await root.child("button").handlers.click();
+  const text = root.child("select").children[1].textContent;
+  expect(text).toContain("Tools declared");
+  if (ran === digest && entries === 1) expect(text).toContain(t(`models.toolCalls.${result}`));
+  else expect(text).not.toContain("tool-call test");
 });
