@@ -101,7 +101,7 @@ export const CODEX_KEPT_KEY = "~/.braavo/codex-home/auth.json";
 export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
   claude: {
     bin: "claude",
-    risk: "ToS risk: SAFE — volatile (policy can shift; runs your own authenticated CLI)",
+    risk: "This runs the CLI you are signed in to yourself. Its provider sets the terms and can change them.",
     fallback: 'braavo direct anthropic "<question>"',
     versionArgs: ["--version"],
     signIn: "subscription",

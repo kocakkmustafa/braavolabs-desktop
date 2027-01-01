@@ -304,7 +304,7 @@
   "laneB.copied": "Copié ✓",
   "laneB.launchHint": "Exécutez dans votre terminal pour une session interactive :",
   "laneB.notFound": "{bin} introuvable",
-  "laneB.risk.subscription": "Risque lié aux conditions d’utilisation : SÛR, mais susceptible de changer (la politique peut évoluer ; exécute votre propre CLI authentifiée)",
+  "laneB.risk.subscription": "Ceci exécute la CLI à laquelle vous êtes vous-même connecté. Son fournisseur fixe les conditions et peut les modifier.",
   "laneB.signIn.subscription": "Connexion : votre propre abonnement, via le programme officiel.",
   "laneB.signIn.ownKey": "Pas de connexion par abonnement pour cette CLI ici. Définissez votre propre clé d’API ({keys}), puis exécutez la commande. Un modèle local a sa propre commande : braavo local.",
   "laneB.signIn.keptKey": "L’écran interactif peut demander la clé une fois. codex la conserve ensuite dans un dossier de réglages Braavolabs et continue de l’utiliser, même si vous changez la clé dans votre environnement. Pour utiliser une nouvelle clé, supprimez le fichier {file} avant le démarrage.",

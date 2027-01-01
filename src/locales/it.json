@@ -304,7 +304,7 @@
   "laneB.copied": "Copiato ✓",
   "laneB.launchHint": "Esegui nel terminale per una sessione interattiva:",
   "laneB.notFound": "{bin} non trovato",
-  "laneB.risk.subscription": "Rischio relativo ai termini di servizio: SICURO, ma variabile (la policy può cambiare; esegue la tua CLI autenticata)",
+  "laneB.risk.subscription": "Questo esegue la CLI in cui hai effettuato tu l’accesso. Il fornitore stabilisce le condizioni e può modificarle.",
   "laneB.signIn.subscription": "Accesso: il tuo abbonamento, tramite il programma ufficiale.",
   "laneB.signIn.ownKey": "Qui non c’è l’accesso con abbonamento per questa CLI. Imposta la tua chiave API ({keys}), poi esegui il comando. Un modello locale ha un comando proprio: braavo local.",
   "laneB.signIn.keptKey": "La schermata interattiva può chiedere la chiave una volta. codex la conserva poi in una cartella di impostazioni di Braavolabs e continua a usarla anche dopo che cambi la chiave nel tuo ambiente. Per usare una nuova chiave, elimina il file {file} prima dell’avvio.",
