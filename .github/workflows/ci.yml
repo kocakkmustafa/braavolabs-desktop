@@ -175,6 +175,10 @@ jobs:
       - name: Rust test count floor (BRA-549)
         shell: bash
         run: node scripts/require-rust-test-count.mjs "$RUNNER_TEMP/cargo-test.log" 190
+      # BIL-10: types, clicks and scrolls in windows of its own on this machine's desktop.
+      - name: Windows driver in real windows
+        shell: bash
+        run: bash scripts/windows-live-test.sh
       - name: Build Windows installer
         run: pnpm exec tauri build --bundles nsis
       - name: Verify installer and record signing state

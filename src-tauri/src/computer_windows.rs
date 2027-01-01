@@ -46,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const HELD: &str = "a key or a mouse button is held down; nothing was sent";
+const NO_WHEEL: &str = "Windows does not send the wheel to the window under the pointer; nothing was sent";
 const RIGHTS: &str = "the app runs with more rights than Braavolabs, so Windows lets no input through";
 
 struct Owned(HANDLE);
@@ -563,6 +564,12 @@ fn keyboard(vk: u16, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: unit, dwFlags: flags, ..Default::default() } } }
 }
 
+/// Here something else can come in between. Only the live test uses it; in the app it is nothing.
+#[cfg(not(test))]
+fn meanwhile() {}
+#[cfg(test)]
+use live::meanwhile;
+
 fn point_at(x: f64, y: f64) -> Result<(), String> {
     let mut at = POINT::default();
     // SAFETY: `at` lives through the call.
@@ -582,6 +589,7 @@ pub fn click(_app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Resul
     current()?;
     nothing_held()?;
     point_at(x, y)?;
+    meanwhile();
     for _ in 0..if kind == "double_click" { 2 } else { 1 } {
         current()?;
         nothing_held()?;
@@ -606,11 +614,13 @@ pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String
         go()?;
         send(&events)?;
         std::thread::sleep(Duration::from_millis(if s.chars().any(char::is_control) { 60 } else { 8 }));
+        meanwhile();
         Ok(())
     })
 }
 
 pub fn key(_app: &str, press: &Press, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    meanwhile();
     current()?;
     may_send()?;
     // A thread keeps the state it saw first, so a new one asks. SAFETY: reads the state of a key.
@@ -625,17 +635,22 @@ pub fn key(_app: &str, press: &Press, current: impl Fn() -> Result<(), String>) 
     send(&events)
 }
 
-/// Windows counts in notches of 120; 100 pixels of an approved scroll are one.
-pub fn scroll(_app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
-    // With another setting the wheel goes to whatever has the keyboard. 2: to what is under the pointer.
+/// Where Windows sends the wheel. 2: to what is under the pointer.
+fn wheel_route() -> Option<u32> {
     let mut route = 0u32;
     // SAFETY: this setting is one number.
-    let known = unsafe { SystemParametersInfoW(SPI_GETMOUSEWHEELROUTING, 0, Some((&mut route as *mut u32).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
-    if !known || route != 2 {
-        return Err("Windows does not send the wheel to the window under the pointer; nothing was sent".into());
+    unsafe { SystemParametersInfoW(SPI_GETMOUSEWHEELROUTING, 0, Some((&mut route as *mut u32).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok().then_some(route)
+}
+
+/// Windows counts in notches of 120; 100 pixels of an approved scroll are one.
+pub fn scroll(_app: &str, x: f64, y: f64, dx: i32, dy: i32, current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    // With another setting the wheel goes to whatever has the keyboard.
+    if wheel_route() != Some(2) {
+        return Err(NO_WHEEL.into());
     }
     nothing_held()?;
     point_at(x, y)?;
+    meanwhile();
     current()?;
     nothing_held()?;
     if !is_at(x, y) {
@@ -703,6 +718,10 @@ fn key_in(layout: HKL, c: char) -> Option<u16> {
     // The high byte names the modifiers it needs; -1 is no key at all.
     (found >> 8 == 0).then_some(found as u16 & 0xFF)
 }
+
+#[cfg(test)]
+#[path = "computer_windows/live.rs"]
+mod live;
 
 #[cfg(test)]
 mod tests {

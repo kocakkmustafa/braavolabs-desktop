@@ -1,6 +1,6 @@
 # Computer control on Windows and Linux (BIL-10)
 
-OFF. Only a build made with `BRAAVO_BIL10_DRIVER=1` can control a Windows or an X11 computer; every other build refuses with `computer_platform::unsupported_message`. macOS is unchanged. The switch goes on after the driver was tried on real machines: CI compiles it on every pull request and, for X11, shows that it works against one X server with one window manager.
+OFF. Only a build made with `BRAAVO_BIL10_DRIVER=1` can control a Windows or an X11 computer; every other build refuses with `computer_platform::unsupported_message`. macOS is unchanged. The switch goes on after the driver was tried on real machines: CI compiles it on every pull request and shows that it works on one Windows desktop, and against one X server with one window manager.
 
 The rules of the approval are the same on all systems (`computer.rs`, `computer_dispatch.rs`, `computer_review.rs`); a driver only answers `computer::host`:
 
@@ -34,4 +34,4 @@ Known limits, for whoever turns the switch on:
 
 Before the switch goes on: try on real machines a text service, Caps Lock, a console window, the wheel setting and a password field without an answer, two keyboards with two layouts, a field with a list of suggestions, a large rich text, and typing in a slow app (every character has its own questions).
 
-Tests: `cargo test` covers the rules on every system. `scripts/x11-live-test.sh` runs the X11 driver against Xvfb, openbox and a GTK window; the job `linux-rust` starts it.
+Tests: `cargo test` covers the rules on every system. `scripts/x11-live-test.sh` runs the X11 driver against Xvfb, openbox and a GTK window; the job `linux-rust` starts it. `scripts/windows-live-test.sh` runs the Windows driver in two windows of its own on the desktop of the job `windows-build`, through the same function as an approved step (`native_action`). It types, clicks, moves the pointer and uses the clipboard, so it is only for a machine nobody works at; where no desktop takes input it fails.
