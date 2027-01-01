@@ -13,6 +13,12 @@ for _ in $(seq 1 30); do
   window_id=$(xdotool search --name '^Braavolabs' 2>/dev/null | head -n 1 || true)
   if [[ -n "$window_id" ]]; then
     echo "Native Linux window opened: $(xdotool getwindowname "$window_id")"
+    # A picture of the first screen, when the caller asks for one.
+    if [[ -n "${SMOKE_PICTURE:-}" ]]; then
+      sleep 8
+      kill -0 "$app_pid" 2>/dev/null || { echo 'Braavolabs closed again.' >&2; exit 1; }
+      import -window root "$SMOKE_PICTURE"
+    fi
     exit 0
   fi
 
