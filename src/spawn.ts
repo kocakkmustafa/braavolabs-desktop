@@ -124,14 +124,15 @@ export const VENDOR_SPECS: Record<SpawnVendor, VendorSpec> = {
  *
  * These are deliberately NOT vendor config dirs — we never look inside
  * ~/.claude or ~/.codex (rule d). `.local/bin`, homebrew, `.bun/bin` and
- * `.cargo/bin` are neutral, tool-agnostic install prefixes. On Windows the host
- * looks for `<bin>.exe` and `<bin>.cmd` in these folders and on PATH.
+ * `.cargo/bin` are neutral, tool-agnostic install prefixes. Homebrew's folder and
+ * `/usr/local/bin` belong to macOS and Linux. On Windows the host looks for
+ * `<bin>.exe` and `<bin>.cmd` in the person's own folders and in the folders of
+ * PATH that are written with their full path, drive included.
  */
-export function knownPaths(vendor: AgentTool, home: string): string[] {
+export function knownPaths(vendor: AgentTool, home: string, windows = false): string[] {
   const bin = isSpawnVendor(vendor) ? VENDOR_SPECS[vendor].bin : LISTED_SPECS[vendor].bin;
   const paths = [
-    `/opt/homebrew/bin/${bin}`,
-    `/usr/local/bin/${bin}`,
+    ...(windows ? [] : [`/opt/homebrew/bin/${bin}`, `/usr/local/bin/${bin}`]),
     `${home}/.local/bin/${bin}`,
     `${home}/.bun/bin/${bin}`,
   ];
