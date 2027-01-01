@@ -1,4 +1,6 @@
+import { makeT, MESSAGES } from "../i18n";
 import { expect, it, vi } from "vitest";
+import { applyLocale } from "../i18n";
 import { policySummary, readBundlePolicy, unavailablePolicy } from "../bundle-policy";
 
 const target = { companyId: "c_demo", agentId: "a_demo", installationId: "i_demo" };
@@ -24,7 +26,9 @@ it("asks the platform per tool with ids only and reports a restriction, never a 
     ["mcp_demo_read", "require-approval"], ["mcp_demo_write", "deny"]]);
   expect(send.mock.calls[0][0]).toBe("https://braavolabs.com/api/v1/export/c_demo/micro-app/policy");
   expect(Object.keys(JSON.parse(send.mock.calls[0][1].body)).sort()).toEqual(["agentId", "installationId", "manifest", "toolName"]);
-  expect(policySummary(policy, true)).toContain("demo · write · Engelli");
+  applyLocale("tr");
+  expect(policySummary(policy)).toContain("demo · write · Engelli");
+  applyLocale("en");
 });
 
 it.each([
@@ -62,12 +66,12 @@ it("pins the answer to one revision and says when it changed", async () => {
   const send = serve(answers());
   const first = await readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send });
   expect(first).toMatchObject({ status: "available", revision: GOLDEN, tools: [{ revision: rev }, { revision: null }] });
-  expect(policySummary(first, false)).toContain("Policy revision " + GOLDEN);
+  expect(policySummary(first)).toContain("Policy revision " + GOLDEN);
   await expect(readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send, expected: GOLDEN })).resolves.toEqual(first);
   const other = "b".repeat(64);
   const changed = await readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send, expected: other });
   expect(changed).toEqual({ source: "platform", status: "changed", tools: [], unchecked: 2, expected: other, revision: GOLDEN, authorized: false });
-  expect(policySummary(changed, false)).toBe(`The shared policy changed. Expected revision ${other}, current revision ${GOLDEN}. Read it again before you rely on it.`);
+  expect(policySummary(changed)).toBe(`The shared policy changed. Expected revision ${other}, current revision ${GOLDEN}. Read it again before you rely on it.`);
 });
 
 it("refuses answers that moved while the package was read", async () => {
@@ -75,4 +79,16 @@ it("refuses answers that moved while the package was read", async () => {
   const send = serve(b => answers(++count > 2 ? { mcp_demo_read: "b".repeat(64) } : {})(b));
   await expect(readBundlePolicy({ ...cfg }, manifest, target, connectors, { fetchImpl: send })).resolves.toEqual(unavailablePolicy(2));
   expect(count).toBe(4);
+});
+
+it("says the shared policy in the chosen language", () => {
+  applyLocale("de");
+  try {
+    expect(policySummary(unavailablePolicy())).toBe(MESSAGES.de["bundlePolicy.unreadable"]);
+    const shown = policySummary({ source: "platform", status: "available", unchecked: 2, revision: "r", authorized: false,
+      tools: [{ toolName: "t", provider: "demo", scope: "write", effective: "deny", revision: "r" }] } as any);
+    expect(shown).toContain(MESSAGES.de["bundlePolicy.head"]);
+    expect(shown).toContain("demo · write · " + MESSAGES.de["bundlePolicy.deny"]);
+    expect(shown).toContain(makeT("de")("bundlePolicy.unchecked", { n: 2 }));
+  } finally { applyLocale("en"); }
 });

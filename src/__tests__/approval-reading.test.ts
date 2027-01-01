@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => vi.stubEnv("VITE_BRAAVO_RUN_LOCATION", "1"));
-import { contentCut, hiddenFields, readingLines } from "../approval-reading";
+import { contentCut, hiddenFields, pausedReason, readingLines } from "../approval-reading";
 import { approvalFingerprint, createDecider, type PlatformApproval } from "../inbox";
 import { disposeActiveInbox, mountInbox } from "../inbox-ui";
 import { formatUsd, LOCALES, makeT, MESSAGES } from "../i18n";
@@ -148,5 +148,28 @@ describe("words", () => {
       expect(checkLocationLabel(locale)).not.toBe(checkLocationLabel("en"));
       expect(locationLabel(locale, null, false)).not.toBe(locationLabel("en", null, false));
     }
+  });
+});
+
+describe("why a question or a run waits again", () => {
+  it.each(LOCALES)("says first why an approved question is asked again (%s)", locale => {
+    const own = makeT(locale);
+    expect(readingLines(row({ askedAgain: "approver_right_lost" }), own, formatUsd)[0]).toBe(MESSAGES[locale]["inbox.askedAgain"]);
+  });
+  it("says nothing of it on another card", () => {
+    for (const askedAgain of [undefined, true, "something_else"])
+      expect(readingLines(row({ askedAgain }), t, formatUsd)).not.toContain(MESSAGES.en["inbox.askedAgain"]);
+  });
+  const waits = (name: unknown) => ({ status: "PAUSED", waitingFor: { kind: "milestone", name } });
+  it("names the milestone a paused run waits for, as one line that cannot turn ours", () => {
+    expect(pausedReason(waits("Draft ready"), t)).toContain("Draft ready");
+    expect(pausedReason(waits(null), t)).toBe(MESSAGES.en["inbox.waitsMilestoneUnnamed"]);
+    const hostile = pausedReason(waits("a\nb\u202e" + "x".repeat(400)), t)!;
+    expect(hostile).not.toMatch(/[\n\u202e]/);
+    expect(hostile.length).toBeLessThan(260);
+  });
+  it("names no reason the server did not give", () => {
+    for (const detail of [null, {}, { status: "PAUSED" }, { status: "RUNNING", waitingFor: { kind: "milestone" } }, { status: "PAUSED", waitingFor: { kind: "other" } }])
+      expect(pausedReason(detail, t)).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { runReceiptExtras } from "./receiptCoverage";
 import { chatLabels } from "./run-chat";
 import { formatUsd, getLocale } from "./i18n";
 import { blockedKey } from "./approval-open";
-import { contentCut, controlNotice, controlQuestion, isOutside, jobName, noticeOf, outsideAsk, questionOf, readingLines } from "./approval-reading";
+import { contentCut, controlNotice, controlQuestion, isOutside, jobName, noticeOf, outsideAsk, questionOf, readingLines, pausedReason } from "./approval-reading";
 import { SCHEDULE_LOCATION } from "./scheduleDisclosure";
 import { chatPanel } from "./run-chat-ui";
 /** Minimal jobs inbox panel (BRA-P0-04i). With the inbox disabled only the on-demand chat picker is used. */
@@ -330,11 +330,17 @@ export function mountInbox(host: HTMLElement, cfg: Config, t: Translator, save?:
             button.disabled = true;
             detail.textContent = "…";
             const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
-            const report = await readEvidence(r.id, part => part === "receipt"
-              ? getRunReceipt(cfg, r.id, { save, signal })
-              : apiFetch(`/runs/${encodeURIComponent(r.id)}/evidence`, { cfg, save, signal }), r);
+            const [report, why] = await Promise.all([
+              readEvidence(r.id, part => part === "receipt"
+                ? getRunReceipt(cfg, r.id, { save, signal })
+                : apiFetch(`/runs/${encodeURIComponent(r.id)}/evidence`, { cfg, save, signal }), r),
+              // Only the run's own detail names what a paused run waits for. No answer: no reason is shown.
+              r.status === "PAUSED"
+                ? apiFetch(`/runs/${encodeURIComponent(r.id)}`, { cfg, save, signal }).then(data => pausedReason(data, t), () => null)
+                : null,
+            ]);
             if (disposed) return;
-            detail.textContent = evidenceText(report);
+            detail.textContent = [why, evidenceText(report)].filter(Boolean).join("\n");
             button.disabled = false;
           });
           evidence.append(button, detail);

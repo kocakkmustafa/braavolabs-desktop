@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { PLURAL_MESSAGES } from "../i18n-plurals";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { detectLocale, makeT, LOCALES, MESSAGES, applyLocale, normalizeLocale, saveLocale, getLocale, formatNumber, formatUsd, formatTime } from "../i18n";
@@ -188,5 +188,25 @@ it("formats absent/invalid observations as unknown while retaining zero, negativ
     expect(formatNumber(NaN)).toBe(unknown); expect(formatTime(Infinity)).toBe(unknown); expect(formatTime(1e30)).toBe(unknown);
     for (const n of [0, -1, 1.5, 1000000]) expect(formatNumber(n)).toBe(new Intl.NumberFormat(locale).format(n));
     expect(makeT(locale)("company.counts", { agents: NaN, pipelines: 0 })).toContain(unknown);
+  }
+});
+
+it("no module chooses between Turkish and English by itself: every word comes from the fourteen catalogues", () => {
+  const root = new URL("../", import.meta.url);
+  const offenders = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter(name => /\.tsx?$/.test(name) && !name.includes("__tests__"))
+    .filter(name => /\btr \?|\bd\.tr\b|===\s*["']tr["']/.test(readFileSync(new URL(name.replaceAll("\\", "/"), root), "utf8")
+      // The server takes "tr" or "en" for the language of a new company's texts: a value it is sent, not a word shown.
+      .replace('locale: form.appLocale === "tr" ? "tr" : "en",', "")));
+  expect(offenders).toEqual([]);
+});
+
+it("the team file and phone pairing controls have their words in every catalogue", () => {
+  const keys = ["library.checkDrafts", "library.exportTeam", "library.importTeam", "library.teamFile", "library.preview", "library.willSend",
+    "pair.requestUnconfirmed", "pair.verified", "pair.pipeline", "pair.requestReview", "pair.requested"];
+  const ui = ["team-library-ui.ts", "owner-enrollment.ts"].map(file => readFileSync(new URL("../" + file, import.meta.url), "utf8")).join("\n");
+  for (const key of keys) {
+    expect(ui).toContain(`"${key}"`);
+    for (const locale of LOCALES) expect(MESSAGES[locale][key as keyof typeof MESSAGES.en], `${locale} ${key}`).toBeTruthy();
   }
 });

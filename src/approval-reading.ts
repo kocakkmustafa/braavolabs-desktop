@@ -156,7 +156,17 @@ export function escapeTexts(a: PlatformApproval): { target: string | null; agent
 
 /** The lines below the question, as plain text. */
 export function readingLines(a: PlatformApproval, t: Say, usd: (n: number) => string): string[] {
-  return [...waitingLines(a, t, getLocale()), ...contentLines(a, t, usd)];
+  // Said first: it explains why a question that was answered stands here again. Above the words of an outside program.
+  const again = a.askedAgain === "approver_right_lost" ? [t("inbox.askedAgain")] : [];
+  return [...again, ...waitingLines(a, t, getLocale()), ...contentLines(a, t, usd)];
+}
+
+/** Why a paused run waits, from its detail. Null: the server names no reason this app knows. */
+export function pausedReason(detail: unknown, t: Say): string | null {
+  const wait = isObj(detail) && detail.status === "PAUSED" && isObj(detail.waitingFor) ? detail.waitingFor : null;
+  if (wait?.kind !== "milestone") return null;
+  const name = text(wait.name);
+  return name ? t("inbox.waitsMilestone", { name: isolated(seenLine(name).slice(0, 160)) }) : t("inbox.waitsMilestoneUnnamed");
 }
 function contentLines(a: PlatformApproval, t: Say, usd: (n: number) => string): string[] {
   if (isOutside(a)) {

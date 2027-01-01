@@ -1,5 +1,5 @@
 import { inspectTeamFile, teamFileLimit } from "./team-file";
-import { getLocale, type Translator } from "./i18n";
+import { type Translator } from "./i18n";
 import type { Config } from "./config";
 import { openLibrary, type LibraryInput } from "./team-library";
 
@@ -28,8 +28,7 @@ export function mountTeamLibrary(
   let controller: AbortController | undefined;
   let importing = false;
   const unknownResult = () => importing
-    ? (getLocale() === "tr" ? "Yeniden denemeden önce şirket taslaklarını kontrol edin." :
-      "Check company drafts before retrying.")
+    ? t("library.checkDrafts")
     : t("library.unknown");
   let writing = false;
   let busy = false;
@@ -172,7 +171,6 @@ export function mountTeamLibrary(
   function files(lib: Library) {
     const { exportFile, importFile } = lib;
     if (!exportFile || !importFile) return;
-    const tr = getLocale() === "tr";
     button("library.publish", () => {
       void run(lib.companies, (rows) => {
         if (!rows.length) return reset(t("library.failed"));
@@ -194,14 +192,14 @@ export function mountTeamLibrary(
           });
         });
       });
-    }, tr ? "Ekip dosyasını dışa aktar" : "Export team file");
+    }, t("library.exportTeam"));
     button("library.install", () => {
       clear();
       note(lib.tenant);
       const picker = document.createElement("input");
       picker.type = "file";
       picker.accept = ".json";
-      picker.setAttribute("aria-label", tr ? "Ekip dosyası" : "Team file");
+      picker.setAttribute("aria-label", t("library.teamFile"));
       body.append(picker);
       button("library.review", () => {
         const file = picker.files?.[0];
@@ -210,8 +208,7 @@ export function mountTeamLibrary(
           fatal: true, ignoreBOM: true,
         }).decode(await file.arrayBuffer())), (bytes) => {
           note(lib.tenant);
-          note(tr ? "Dosya sunucuya gönderilecek. Zamanlamalar kapalı kalır." :
-            "This file will be sent to the server. Schedules stay disabled.");
+          note(t("library.willSend"));
           const preview = document.createElement("pre");
           preview.textContent = JSON.stringify(JSON.parse(bytes).snapshot, null, 2);
           body.append(preview);
@@ -220,8 +217,8 @@ export function mountTeamLibrary(
             void run(() => importFile(bytes), () => reset(t("library.draft")));
           });
         });
-      }, tr ? "Önizle" : "Preview");
-    }, tr ? "Ekip dosyasını içe aktar" : "Import team file");
+      }, t("library.preview"));
+    }, t("library.importTeam"));
   }
   function home(lib: Library) {
     note(lib.tenant);

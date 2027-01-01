@@ -145,6 +145,141 @@ export function sessionCoverageLines(c: SessionCoverage | null, t: Translator, t
   ];
 }
 
+export type RunCauses = {
+  status: "none" | "expected" | "unexplained" | "unknown";
+  toolMicroUsd: string | null; unpricedMicroUsd: string | null; unexplainedMicroUsd: string | null;
+  modelStatus: "matched" | "differs" | "unknown";
+  models: (Amounts & { agentId: string; model: string })[];
+  others: { agentId: string; otherMicroUsd: string }[];
+  /** Settled per agent over its models: only checked against the match block, never shown. */
+  settled: Map<string, bigint>;
+  manager: { ownMicroUsd: string; runLevelMicroUsd: string } | null;
+};
+type Amounts = { settledMicroUsd: string; recordedMicroUsd: string; outsideMicroUsd: string; shortMicroUsd: string };
+const model = (x: unknown): x is string => typeof x === "string" && x.length <= 256 && label(x.slice(0, 160)) && label(x.slice(-160));
+
+export function parseRunCauses(x: unknown): RunCauses | null {
+  if (!row(x) || x.version !== "run-receipt-causes.v1" || !maybeMoney(x.toolMicroUsd) || !maybeMoney(x.unpricedMicroUsd) ||
+      !maybeMoney(x.unexplainedMicroUsd) || !Array.isArray(x.agents) || x.agents.length > 1000) return null;
+  const { status, modelStatus } = x;
+  if (status !== "none" && status !== "expected" && status !== "unexplained" && status !== "unknown") return null;
+  if (modelStatus !== "matched" && modelStatus !== "differs" && modelStatus !== "unknown") return null;
+  if ((status === "unknown") !== (x.unexplainedMicroUsd === null)) return null;
+  if ((status === "unexplained") !== (x.unexplainedMicroUsd !== null && x.unexplainedMicroUsd !== "0")) return null;
+  if (status !== "unknown" && (x.toolMicroUsd === null || x.unpricedMicroUsd === null)) return null;
+  // "none" names no amount and "expected" names at least one; anything else explains nothing.
+  if ((status === "none" || status === "expected") &&
+      (status === "none") !== (x.toolMicroUsd === "0" && x.unpricedMicroUsd === "0")) return null;
+  // Cost on no record is cost on no model.
+  if (status === "unexplained" && modelStatus === "matched") return null;
+  const models: RunCauses["models"] = [];
+  const others: RunCauses["others"] = [];
+  const settled = new Map<string, bigint>();
+  const seen = new Set<string>();
+  for (const a of x.agents as unknown[]) {
+    if (!row(a) || !label(a.agentId) || seen.has(a.agentId) || !Array.isArray(a.models) || !maybeMoney(a.otherMicroUsd)) return null;
+    if (modelStatus === "matched" && a.otherMicroUsd === null) return null;
+    seen.add(a.agentId);
+    const names = new Set<string>();
+    let paid = BigInt(0);
+    for (const m of a.models as unknown[]) {
+      if (!row(m) || !model(m.model) || names.has(m.model) || !money(m.settledMicroUsd) || !maybeMoney(m.recordedMicroUsd) ||
+          !maybeMoney(m.outsideMicroUsd) || !maybeMoney(m.shortMicroUsd)) return null;
+      names.add(m.model);
+      paid += BigInt(m.settledMicroUsd);
+      if (m.recordedMicroUsd === null || m.outsideMicroUsd === null || m.shortMicroUsd === null) {
+        if (modelStatus === "matched") return null;
+        continue;
+      }
+      if (BigInt(m.recordedMicroUsd) - BigInt(m.settledMicroUsd) !== BigInt(m.outsideMicroUsd) - BigInt(m.shortMicroUsd)) return null;
+      if (modelStatus === "matched" && (m.outsideMicroUsd !== "0" || m.shortMicroUsd !== "0")) return null;
+      models.push({ agentId: a.agentId, model: m.model, settledMicroUsd: m.settledMicroUsd, recordedMicroUsd: m.recordedMicroUsd,
+        outsideMicroUsd: m.outsideMicroUsd, shortMicroUsd: m.shortMicroUsd });
+    }
+    settled.set(a.agentId, paid);
+    if (a.otherMicroUsd !== null) others.push({ agentId: a.agentId, otherMicroUsd: a.otherMicroUsd });
+  }
+  let manager: RunCauses["manager"] = null;
+  if (x.manager !== null) {
+    const m = x.manager;
+    if (!row(m) || !label(m.agentId) || !maybeMoney(m.ownMicroUsd) || !money(m.runLevelMicroUsd)) return null;
+    if (m.ownMicroUsd !== null) manager = { ownMicroUsd: m.ownMicroUsd, runLevelMicroUsd: m.runLevelMicroUsd };
+  }
+  return { status, toolMicroUsd: x.toolMicroUsd, unpricedMicroUsd: x.unpricedMicroUsd, unexplainedMicroUsd: x.unexplainedMicroUsd,
+    modelStatus, models, others, manager, settled };
+}
+
+/**
+ * Causes are read only beside a finished comparison, and only when they agree with it. Null = nothing usable.
+ * `rounded`: calls without a known price; the estimate of each one can round by one micro.
+ */
+function agreeingCauses(match: RunMatch | null, sent: unknown, rounded: number): RunCauses | null {
+  const causes = parseRunCauses(sent);
+  if (!causes || !match || !("agents" in match)) return null;
+  const paid = new Map(match.agents.map(a => [a.agentId, BigInt(a.settledMicroUsd)]));
+  const agents = new Set([...paid.keys(), ...causes.settled.keys()]);
+  for (const agent of agents) if ((paid.get(agent) ?? BigInt(0)) !== (causes.settled.get(agent) ?? BigInt(0))) return null;
+  // "Matched" leaves no recorded cost unnamed: the models and the cost without a model are the agent's recorded cost.
+  if (causes.modelStatus === "matched") {
+    for (const agent of agents) {
+      const recorded = match.agents.find(a => a.agentId === agent)?.recordedMicroUsd ?? "0";
+      const named = [...causes.models.filter(m => m.agentId === agent).map(m => m.recordedMicroUsd),
+        ...causes.others.filter(o => o.agentId === agent).map(o => o.otherMicroUsd)].reduce((n, v) => n + BigInt(v), BigInt(0));
+      const gap = named - BigInt(recorded);
+      if (gap < BigInt(0) || gap > BigInt(rounded)) return null;
+    }
+  }
+  return causes;
+}
+
+function amountLines(name: string, a: Amounts, t: Translator): string[] {
+  const lines = ["• " + t("receipt.match.agent", { agent: name, settled: usd(a.settledMicroUsd), recorded: usd(a.recordedMicroUsd) })];
+  if (a.outsideMicroUsd !== "0") lines.push("    " + t("receipt.match.outside", { amount: usd(a.outsideMicroUsd) }));
+  if (a.shortMicroUsd !== "0") lines.push("    " + t("receipt.match.short", { amount: usd(a.shortMicroUsd) }));
+  return lines;
+}
+
+/** Why recorded cost is not the receipts, and the same comparison model by model. Null = the server sent something unreadable. */
+export function causeLines(c: RunCauses | null, differs: boolean, t: Translator): string[] {
+  // Without a difference there is no reason to miss.
+  const reason = differs ? [t("receipt.causes.unknown")] : [];
+  if (!c) return [...reason, t("receipt.models.unknown")];
+  const lines: string[] = [];
+  if (c.status === "unknown") lines.push(...(differs ? reason : [t("receipt.causes.unsure")]));
+  if (c.status === "none") lines.push(...reason);
+  // Rounding can leave a priced call beside equal totals: then there is no difference to explain.
+  if (c.status === "expected" && differs) lines.push(t("receipt.causes.expected"));
+  if (c.status === "unexplained" && c.unexplainedMicroUsd !== null) {
+    lines.push(t("receipt.causes.unexplained", { amount: usd(c.unexplainedMicroUsd) }));
+  }
+  if (c.toolMicroUsd !== null && c.toolMicroUsd !== "0") lines.push("  " + t("receipt.causes.tools", { amount: usd(c.toolMicroUsd) }));
+  if (c.unpricedMicroUsd !== null && c.unpricedMicroUsd !== "0") {
+    lines.push("  " + t("receipt.causes.unpriced", { amount: usd(c.unpricedMicroUsd) }));
+  }
+  lines.push(t(`receipt.models.${c.modelStatus}`));
+  if (c.modelStatus !== "matched") {
+    for (const m of c.models) {
+      if (m.outsideMicroUsd !== "0" || m.shortMicroUsd !== "0") lines.push(...amountLines(m.agentId + " / " + m.model, m, t));
+    }
+    for (const o of c.others) {
+      if (o.otherMicroUsd !== "0") lines.push("• " + t("receipt.models.other", { agent: o.agentId, amount: usd(o.otherMicroUsd) }));
+    }
+  }
+  if (c.manager && c.manager.ownMicroUsd !== c.manager.runLevelMicroUsd) {
+    lines.push(t("receipt.models.manager", { own: usd(c.manager.ownMicroUsd), run: usd(c.manager.runLevelMicroUsd) }));
+  }
+  return lines;
+}
+
+/** A covered run was compared, and any cost beyond receipts is a short step's own lost row write (never more than it is short). */
+function deniesCoverage(match: RunMatch, causes: RunCauses | null): boolean {
+  // A paid tool, a call without a price, or a model that cost more than its receipts, is outside them.
+  if (causes && ((causes.toolMicroUsd ?? "0") !== "0" || (causes.unpricedMicroUsd ?? "0") !== "0" || causes.models.some(m => m.outsideMicroUsd !== "0"))) return true;
+  if (!("agents" in match)) return match.status === "pending";
+  const sum = (key: "outsideMicroUsd" | "shortMicroUsd") => match.agents.reduce((n, a) => n + BigInt(a[key]), BigInt(0));
+  return sum("outsideMicroUsd") + BigInt(match.unassignedMicroUsd) > sum("shortMicroUsd");
+}
+
 export function matchLines(m: RunMatch | null, t: Translator): string[] {
   if (!m) return [t("receipt.match.unavailable")];
   if (!("agents" in m)) return [m.status === "pending" ? t("receipt.match.pending") : t("receipt.match.conflict")];
@@ -177,7 +312,13 @@ export function runReceiptExtras(runId: string, detail: unknown, t: Translator, 
   let match = parseRunMatch(usage.match);
   if (match && (settledTotal === null || open === null ||
       ("agents" in match ? match.settledMicroUsd !== settledTotal || open > 0 : false))) match = null;
-  return [...coverageLines(coverage, t), ...matchLines(match, t)].join("\n");
+  if (coverage?.covered && match && deniesCoverage(match, parseRunCauses(usage.causes))) coverage = null;
+  const lines = [...coverageLines(coverage, t), ...matchLines(match, t)];
+  // An older server sends no causes; without a finished comparison there is nothing to explain.
+  if (match && "agents" in match && usage.causes !== undefined && usage.causes !== null) {
+    lines.push(...causeLines(agreeingCauses(match, usage.causes, coverage?.unpricedCalls ?? 0), match.status === "differs", t));
+  }
+  return lines.join("\n");
 }
 
 /** Session lookup: the listed-runs coverage block (never a session total). */

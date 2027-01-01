@@ -209,10 +209,10 @@ it("requests review once with the verified flow and pipeline only", async () => 
   await f.click("inbox.approve");
   await f.click("pair.verify");
   f.root.querySelector("input").value = "pipeline_one";
-  await f.click("Request phone review");
+  await f.click("pair.requestReview");
   expect(f.requests.at(-1)).toEqual({ op: "requestReview", pipeline: "pipeline_one",
     flow: f.requests[0].flow, relay: "relay" });
-  expect(f.root.children.some(n => n.textContent === "Request phone review")).toBe(false);
+  expect(f.root.children.some(n => n.textContent === "pair.requestReview")).toBe(false);
   expect(f.root.children.some(n => n.textContent === "pr16_run / p16_review")).toBe(true);
 });
 
@@ -223,7 +223,7 @@ it("warns on ambiguous delivery without retrying", async () => {
   await f.click("inbox.approve");
   await f.click("pair.verify");
   f.root.querySelector("input").value = "unknown";
-  await f.click("Request phone review");
-  expect(f.root.children[0].textContent).toContain("Check the phone inbox");
+  await f.click("pair.requestReview");
+  expect(f.root.children[0].textContent).toContain("pair.requestUnconfirmed");
   expect(f.requests.filter(r => r.op === "requestReview")).toHaveLength(1);
 });

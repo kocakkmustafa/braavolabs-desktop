@@ -4,17 +4,18 @@
 // team/provider change, and when settings close. Nothing is written anywhere.
 import { listCompanies, isCurrentSession, captureSession, type RequestOpts } from './client'
 import type { Config } from './config'
+import { getLocale, makeT } from './i18n'
 import {
   createMemberProviderKeys, MEMBER_PROVIDERS, MemberKeyError, memberKeyMessage, validMemberKey,
   type MemberProvider,
 } from './member-provider-keys'
 
-type Deps = { cfg: Config; tr: boolean; fetchImpl?: RequestOpts['fetchImpl']; enabled?: () => boolean }
+type Deps = { cfg: Config; fetchImpl?: RequestOpts['fetchImpl']; enabled?: () => boolean }
 
 export function mountMemberProviderKeys(d: Deps) {
   const api = createMemberProviderKeys({ cfg: d.cfg, fetchImpl: d.fetchImpl, enabled: d.enabled })
   const owner = captureSession(d.cfg)
-  const L = (en: string, tr: string) => (d.tr ? tr : en)
+  const t = makeT(getLocale())
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const n = document.createElement(tag)
     if (cls) n.className = cls
@@ -22,19 +23,17 @@ export function mountMemberProviderKeys(d: Deps) {
     return n
   }
   const root = el('div', 'sheet-sec member-keys')
-  root.append(el('div', 'set-row-title', L('My key for a team', 'Ekip için kendi anahtarım')))
-  root.append(el('div', 'set-row-sub', L(
-    'Add your own provider key for one team. Only you can add or delete it; it is never shown again.',
-    'Bir ekip için kendi sağlayıcı anahtarını ekle. Yalnız sen ekleyip silebilirsin; bir daha gösterilmez.')))
+  root.append(el('div', 'set-row-title', t('memberKeys.title')))
+  root.append(el('div', 'set-row-sub', t('memberKeys.intro')))
 
-  const team = el('select'); team.setAttribute('aria-label', L('Team', 'Ekip'))
-  const provider = el('select'); provider.setAttribute('aria-label', L('Provider', 'Sağlayıcı'))
+  const team = el('select'); team.setAttribute('aria-label', t('memberKeys.team'))
+  const provider = el('select'); provider.setAttribute('aria-label', t('memberKeys.provider'))
   for (const p of MEMBER_PROVIDERS) { const o = el('option', undefined, p); o.value = p; provider.append(o) }
   const input = el('input'); input.type = 'password'; input.autocomplete = 'off'; input.spellcheck = false
-  input.setAttribute('aria-label', L('API key', 'API anahtarı'))
+  input.setAttribute('aria-label', t('memberKeys.apiKey'))
   input.setAttribute('data-1p-ignore', 'true')
-  const save = el('button', undefined, L('Save', 'Kaydet')); save.type = 'button'
-  const del = el('button', undefined, L('Delete', 'Sil')); del.type = 'button'
+  const save = el('button', undefined, t('memberKeys.save')); save.type = 'button'
+  const del = el('button', undefined, t('memberKeys.delete')); del.type = 'button'
   const registered = el('div', 'set-row-sub')
   const status = el('div', 'set-row-sub'); status.setAttribute('role', 'status')
   const row = el('div', 'set-row-ctl'); row.append(team, provider, input, save, del)
@@ -42,7 +41,7 @@ export function mountMemberProviderKeys(d: Deps) {
 
   let busy = false
   const clearSecret = () => { input.value = '' }
-  const say = (k: Parameters<typeof memberKeyMessage>[0]) => { status.textContent = memberKeyMessage(k, d.tr) }
+  const say = (k: Parameters<typeof memberKeyMessage>[0]) => { status.textContent = memberKeyMessage(k) }
   const current = () => isCurrentSession(d.cfg, owner)
   const fail = (e: unknown) => say(e instanceof MemberKeyError ? e.code : 'failed')
 
@@ -53,7 +52,7 @@ export function mountMemberProviderKeys(d: Deps) {
     try {
       const have = await api.list(asked)
       if (!current() || team.value !== asked) return
-      registered.textContent = have.length ? L('Registered by you: ', 'Senin kaydettiğin: ') + have.join(', ') : L('You have no key registered for this team.', 'Bu ekip için kayıtlı anahtarın yok.')
+      registered.textContent = have.length ? t('memberKeys.registered', { providers: have.join(', ') }) : t('memberKeys.none')
     } catch (e) { if (current()) fail(e) }
   }
   async function act(kind: 'set' | 'remove') {

@@ -1,3 +1,4 @@
+import { applyLocale, MESSAGES } from "../i18n";
 import { expect, it, vi } from "vitest";
 import { permissionPreview } from "../permission-preview";
 
@@ -15,7 +16,7 @@ class ElementStub {
 it("renders a local manifest, clears failures and ignores late reads", async () => {
   vi.stubGlobal("document", { createElement: () => new ElementStub() });
   try {
-    const panel = permissionPreview(false) as unknown as ElementStub;
+    const panel = permissionPreview() as unknown as ElementStub;
     const input = panel.children[1].children[0];
     const review = panel.children[2].children[0];
     const output = panel.children[3];
@@ -56,9 +57,9 @@ it("reads the shared policy only on request and keeps it a restriction", async (
   vi.stubGlobal("fetch", send);
   try {
     const cfg = { apiUrl: "https://braavolabs.com/api/v1", token: "synthetic" } as any;
-    const without = permissionPreview(false) as unknown as ElementStub;
+    const without = permissionPreview() as unknown as ElementStub;
     expect(without.children).toHaveLength(4);
-    const panel = permissionPreview(false, { cfg, current: () => true }) as unknown as ElementStub;
+    const panel = permissionPreview({ cfg, current: () => true }) as unknown as ElementStub;
     const [, picker, , output, company, agent, installation, button] = panel.children as any[];
     picker.children[0].files = [new Blob([JSON.stringify({
       schemaVersion: "2", name: "Hidden", version: "1.0.0", description: null, syntheticDataRef: null,
@@ -105,4 +106,14 @@ it("reads the shared policy only on request and keeps it a restriction", async (
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("labels the preview in the chosen language", () => {
+  applyLocale("fr");
+  vi.stubGlobal("document", { createElement: () => new ElementStub() });
+  try {
+    const panel = permissionPreview() as unknown as ElementStub;
+    expect(panel.children[0].textContent).toBe(MESSAGES.fr["preview.title"]);
+    expect(panel.children[2].textContent).toBe(MESSAGES.fr["preview.compare"] + " ");
+  } finally { vi.unstubAllGlobals(); applyLocale("en"); }
 });
