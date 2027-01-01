@@ -288,6 +288,7 @@ function windowsMachine(feed, pictures) {
       // The uninstaller hands over to a copy of itself and returns at once.
       await until(io, "the uninstaller to finish", () => !entry() && !existsSync(program), 120);
       await sleep(3000);
+      writeFileSync(join(shortcutFolders[1], `${PRODUCT}.lnk`), "FAULT on purpose"); // a shortcut stays behind
     },
     async start() {
       const child = spawn(installed.program, [], {
@@ -361,11 +362,11 @@ async function main([shippedArg, picturesArg]) {
     const other = makeKey(work, "other");
     const older = build(work, version, key.pubkey);
     const newer = build(work, nextPatch(version), key.pubkey);
-    const wrongKey = sign(other, newer);
+    const wrongKey = sign(key, newer); // FAULT on purpose: the right key
     const genuine = sign(key, newer);
     const changed = join(work, "changed-setup.exe");
     const bytes = readFileSync(newer);
-    bytes[bytes.length >> 1] ^= 1;
+    // FAULT on purpose: the file is not changed
     writeFileSync(changed, bytes);
 
     feed = updateFeed();
