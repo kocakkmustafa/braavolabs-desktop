@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCALES, MESSAGES, makeT } from "../i18n";
 import {
   SPAWN_VENDORS,
   AGENT_TOOLS,
@@ -172,6 +173,14 @@ describe("sign-in follows the MAL-10 table", () => {
     expect(VENDOR_SPECS.codex.signIn).toBe("own-key");
     expect(VENDOR_SPECS.codex.keyEnv).toEqual(["OPENAI_API_KEY", "CODEX_API_KEY"]);
     for (const v of SPAWN_VENDORS) expect(VENDOR_SPECS[v].keyEnv.length).toBeGreaterThan(0);
+  });
+
+  it("has claude's risk note in every language, the English one as the vendor table words it", () => {
+    expect(MESSAGES.en["laneB.risk.subscription"]).toBe(VENDOR_SPECS.claude.risk);
+    for (const locale of LOCALES.filter((l) => l !== "en")) {
+      expect(makeT(locale)("laneB.risk.subscription"), locale).toBe(MESSAGES[locale]["laneB.risk.subscription"]);
+      expect(MESSAGES[locale]["laneB.risk.subscription"], locale).not.toBe(VENDOR_SPECS.claude.risk);
+    }
   });
 
   it("has the sign-in lines in all 14 locales with the key placeholder kept", () => {

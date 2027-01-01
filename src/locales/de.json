@@ -304,6 +304,7 @@
   "laneB.copied": "Kopiert ✓",
   "laneB.launchHint": "Für eine interaktive Sitzung im Terminal ausführen:",
   "laneB.notFound": "{bin} nicht gefunden",
+  "laneB.risk.subscription": "ToS-Risiko: SICHER – veränderlich (die Richtlinie kann sich ändern; führt Ihre eigene angemeldete CLI aus)",
   "laneB.signIn.subscription": "Anmeldung: Ihr eigenes Abonnement über das offizielle Programm.",
   "laneB.signIn.ownKey": "Für diese CLI gibt es hier keine Abo-Anmeldung. Setzen Sie Ihren eigenen API-Schlüssel ({keys}) und führen Sie dann den Befehl aus. Ein lokales Modell hat einen eigenen Befehl: braavo local.",
   "laneB.signIn.keptKey": "Die interaktive Ansicht fragt eventuell einmal nach dem Schlüssel. codex bewahrt ihn dann in einem Braavolabs-Einstellungsordner auf und nutzt ihn weiter, auch wenn Sie den Schlüssel in Ihrer Umgebung ändern. Für einen neuen Schlüssel löschen Sie vor dem Start die Datei {file}.",

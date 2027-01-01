@@ -525,17 +525,21 @@ fn listed_bin(vendor: &str) -> Option<&'static str> {
     }
 }
 
-/// Resolve a bare binary via PATH (the equivalent of `which`), platform-aware.
-/// Returns the first PATH entry that holds an existing file. Never a config dir.
+/// The program that counts as `bin` in one folder. On Windows it is `<bin>.exe` or `<bin>.cmd`: the file without
+/// an ending that an npm install puts beside them is a shell script, which Windows does not start.
+fn program_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
+    let endings: &[&str] = if windows { &[".exe", ".cmd"] } else { &[""] };
+    endings.iter().map(|ending| dir.join(format!("{bin}{ending}"))).find(|p| p.is_file())
+}
+
+/// The first folder of a PATH value that holds the program.
+fn find_in(path_var: &std::ffi::OsStr, bin: &str, windows: bool) -> Option<PathBuf> {
+    std::env::split_paths(path_var).find_map(|dir| program_in(&dir, bin, windows))
+}
+
+/// Resolve a bare binary via PATH (the equivalent of `which`). Never a config dir.
 fn find_on_path(bin: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let cand = dir.join(bin);
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
+    find_in(&std::env::var_os("PATH")?, bin, cfg!(windows))
 }
 
 /// Neutral install prefixes to probe when a binary is not on PATH. Deliberately
@@ -555,6 +559,16 @@ fn neutral_prefixes(app: &AppHandle, vendor: &str, bin: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// The first neutral prefix whose folder holds the program.
+fn find_in_prefixes(prefixes: &[PathBuf], bin: &str, windows: bool) -> Option<PathBuf> {
+    prefixes.iter().find_map(|p| program_in(p.parent()?, bin, windows))
+}
+
+/// A tool on PATH, else in one of the neutral prefixes.
+fn find_tool(app: &AppHandle, vendor: &str, bin: &str) -> Option<PathBuf> {
+    find_on_path(bin).or_else(|| find_in_prefixes(&neutral_prefixes(app, vendor, bin), bin, cfg!(windows)))
+}
+
 /// Read a version line from the resolved binary (`<bin> --version`). This reads
 /// ONLY the binary itself — never a token/login file (rule d). A binary present
 /// but without a working `--version` still counts as installed (version None).
@@ -564,6 +578,12 @@ fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
     let throwaway = if vendor == "codex" { Some(tempfile::tempdir().ok()?) } else { None };
     if let Some(dir) = &throwaway {
         cmd.env("CODEX_HOME", dir.path());
+    }
+    // No console window opens for the look at a version (a `.cmd` runs through the command interpreter).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let out = cmd
         .arg("--version")
@@ -586,13 +606,7 @@ fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
 /// reading a token/cookie file, rule d). An unknown vendor yields not-installed.
 #[tauri::command(async)] // it waits for another program: never on the main thread, which the window and an app trial need
 fn spawn_probe(app: AppHandle, vendor: String) -> Result<VendorProbe, String> {
-    Ok(probe_tool(vendor.trim(), |bin| {
-        find_on_path(bin).or_else(|| {
-            neutral_prefixes(&app, vendor.trim(), bin)
-                .into_iter()
-                .find(|p| p.is_file())
-        })
-    }))
+    Ok(probe_tool(vendor.trim(), |bin| find_tool(&app, vendor.trim(), bin)))
 }
 
 fn probe_tool(vendor: &str, find: impl FnOnce(&str) -> Option<PathBuf>) -> VendorProbe {
@@ -2738,9 +2752,7 @@ fn pty_spawn(
     //     PATH or a neutral prefix (never a token/config dir). "Not installed" is
     //     an availability error (audited), distinct from the unknown-vendor deny.
     let bin = vendor_bin(&vendor).expect("vendor known — checked before token spend");
-    let bin_path = match find_on_path(bin)
-        .or_else(|| neutral_prefixes(&app, &vendor, bin).into_iter().find(|p| p.is_file()))
-    {
+    let bin_path = match find_tool(&app, &vendor, bin) {
         Some(p) => p,
         None => {
             audit_pty("error", "pty: vendor binary not found");
@@ -7962,6 +7974,62 @@ mod listed_tool_tests {
         // the started tools still give their version
         assert_eq!(probe_tool("claude", |_| Some(bin.clone())).version.as_deref(), Some("9.9.9"));
         assert!(ran.exists());
+    }
+}
+
+// "Your CLIs": which file in a folder counts as the installed tool, on Windows and elsewhere.
+#[cfg(test)]
+mod find_program_tests {
+    use super::{find_in, find_in_prefixes, program_in};
+
+    #[test]
+    fn a_windows_folder_counts_only_its_exe_and_cmd_files() {
+        let root = tempfile::tempdir().unwrap();
+        let npm = root.path().join("AppData").join("Roaming").join("npm");
+        let native = root.path().join("Program Files").join("tool");
+        std::fs::create_dir_all(&npm).unwrap();
+        std::fs::create_dir_all(&native).unwrap();
+        // the three files of an npm install, of which Windows starts the `.cmd`
+        for name in ["claude", "claude.cmd", "claude.ps1", "codex"] {
+            std::fs::write(npm.join(name), "x").unwrap();
+        }
+        std::fs::write(native.join("gemini.exe"), "x").unwrap();
+        std::fs::write(native.join("claude.exe"), "x").unwrap();
+        let path = std::env::join_paths([&npm, &native]).unwrap();
+
+        assert_eq!(find_in(&path, "claude", true), Some(npm.join("claude.cmd")), "the first folder wins");
+        assert_eq!(find_in(&path, "gemini", true), Some(native.join("gemini.exe")));
+        assert_eq!(find_in(&path, "codex", true), None, "a file without an ending is no Windows program");
+        assert_eq!(program_in(&native, "claude", true), Some(native.join("claude.exe")));
+        std::fs::write(native.join("claude.cmd"), "x").unwrap();
+        assert_eq!(program_in(&native, "claude", true), Some(native.join("claude.exe")), ".exe before .cmd");
+        // elsewhere the name is the file
+        assert_eq!(find_in(&path, "claude", false), Some(npm.join("claude")));
+        assert_eq!(find_in(&path, "gemini", false), None);
+        // the neutral install folders are read the same way
+        let prefixes = [root.path().join("absent").join("claude"), native.join("gemini")];
+        assert_eq!(find_in_prefixes(&prefixes, "gemini", true), Some(native.join("gemini.exe")));
+        assert_eq!(find_in_prefixes(&prefixes, "gemini", false), None);
+    }
+
+    // `cmd` is on the PATH of every Windows computer, only as `cmd.exe`.
+    #[cfg(windows)]
+    #[test]
+    fn the_path_of_this_computer_is_read_the_windows_way() {
+        assert!(super::find_on_path("cmd").is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_file_gives_its_version() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("npm folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude.cmd"), "@echo off\r\necho 9.9.9\r\n").unwrap();
+        let path = std::env::join_paths([&dir]).unwrap();
+        let found = super::probe_tool("claude", |bin| find_in(&path, bin, true));
+        assert!(found.installed);
+        assert_eq!(found.version.as_deref(), Some("9.9.9"));
     }
 }
 
