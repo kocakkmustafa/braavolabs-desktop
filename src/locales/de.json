@@ -279,6 +279,8 @@
   "laneB.signIn.subscription": "Anmeldung: Ihr eigenes Abonnement über das offizielle Programm.",
   "laneB.signIn.ownKey": "Für diese CLI gibt es hier keine Abo-Anmeldung. Setzen Sie Ihren eigenen API-Schlüssel ({keys}) und führen Sie dann den Befehl aus. Ein lokales Modell hat einen eigenen Befehl: braavo local.",
   "laneB.signIn.keptKey": "Die interaktive Ansicht fragt eventuell einmal nach dem Schlüssel. codex bewahrt ihn dann in einem Braavolabs-Einstellungsordner auf und nutzt ihn weiter, auch wenn Sie den Schlüssel in Ihrer Umgebung ändern. Für einen neuen Schlüssel löschen Sie vor dem Start die Datei {file}.",
+  "laneB.signIn.keyOnly": "Für diese CLI gibt es hier keine Abo-Anmeldung. Sie arbeitet mit Ihrem eigenen API-Schlüssel ({keys}).",
+  "laneB.notStartedHere": "Braavolabs öffnet dieses Werkzeug nicht in einem Terminal. Sie können es auf der Seite „{page}“ als CLI-Mitarbeiter einstellen.",
   "mcp.title": "MCP-Server",
   "mcp.empty": "Keine MCP-Server. Fügen Sie einen hinzu, um Werkzeuge anzuzeigen und aufzurufen.",
   "mcp.listFailed": "Die MCP-Serverliste konnte nicht geladen werden.",

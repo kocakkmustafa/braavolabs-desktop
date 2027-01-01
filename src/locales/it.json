@@ -279,6 +279,8 @@
   "laneB.signIn.subscription": "Accesso: il tuo abbonamento, tramite il programma ufficiale.",
   "laneB.signIn.ownKey": "Qui non c’è l’accesso con abbonamento per questa CLI. Imposta la tua chiave API ({keys}), poi esegui il comando. Un modello locale ha un comando proprio: braavo local.",
   "laneB.signIn.keptKey": "La schermata interattiva può chiedere la chiave una volta. codex la conserva poi in una cartella di impostazioni di Braavolabs e continua a usarla anche dopo che cambi la chiave nel tuo ambiente. Per usare una nuova chiave, elimina il file {file} prima dell’avvio.",
+  "laneB.signIn.keyOnly": "Qui non c’è l’accesso con abbonamento per questa CLI. Funziona con la tua chiave API ({keys}).",
+  "laneB.notStartedHere": "Braavolabs non apre questo strumento in un terminale. Puoi assumerlo come dipendente CLI nella pagina {page}.",
   "mcp.title": "Server MCP",
   "mcp.empty": "Nessun server MCP. Aggiungine uno per esplorare e chiamare i suoi strumenti.",
   "mcp.listFailed": "Impossibile caricare l’elenco dei server MCP.",

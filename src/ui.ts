@@ -110,12 +110,14 @@ import {
 } from "./direct";
 import type { KeyVault } from "./keyvault";
 import {
-  SPAWN_VENDORS,
+  AGENT_TOOLS,
+  isSpawnVendor,
+  LISTED_SPECS,
   CODEX_KEPT_KEY,
   VENDOR_SPECS,
   buildLaunchCommand,
   spawnFallbackMessage,
-  spawnRiskNote,
+  riskNote,
   type SpawnProbe,
   type VendorStatus,
 } from "./spawn";
@@ -4383,6 +4385,15 @@ function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
     head.append(badge);
     row.append(head);
 
+    // AJS-07: a listed tool gets no launch command, whatever the probe says.
+    if (!isSpawnVendor(status.vendor)) {
+      const { bin, keyEnv } = LISTED_SPECS[status.vendor];
+      if (!status.installed) row.append(el("div", "laneb-notfound", t("laneB.notFound", { bin })));
+      row.append(el("div", "laneb-signin", t("laneB.signIn.keyOnly", { keys: keyEnv.join(" / ") })));
+      row.append(el("div", "laneb-signin", t("laneB.notStartedHere", { page: t("surface.company") })));
+      return row;
+    }
+
     if (status.version) row.append(el("div", "laneb-version mono", status.version));
     // ToS-risk note — plain text, painted steel (rule f).
     // EK4-03: the sign-in route follows the MAL-10 table (spawn.ts VENDOR_SPECS), never a blanket "signed in".
@@ -4479,8 +4490,8 @@ function renderLaneBSection(deps: UiDeps, current: () => boolean): HTMLElement {
       if (!current()) return;
       // Detection is best-effort; a probe failure must never break the rail.
       listEl.innerHTML = "";
-      for (const vendor of SPAWN_VENDORS) {
-        listEl.append(renderVendor({ vendor, installed: false, risk: spawnRiskNote(vendor) }));
+      for (const vendor of AGENT_TOOLS) {
+        listEl.append(renderVendor({ vendor, installed: false, risk: riskNote(vendor) }));
       }
     }
   })();

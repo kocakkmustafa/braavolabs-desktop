@@ -516,6 +516,15 @@ fn vendor_bin(vendor: &str) -> Option<&'static str> {
     }
 }
 
+/// AJS-07: tools the "Your CLIs" list names but this host never starts. `vendor_bin` stays the only door to a
+/// terminal; these are looked for and never run, not even for a version.
+fn listed_bin(vendor: &str) -> Option<&'static str> {
+    match vendor {
+        "gemini" => Some("gemini"),
+        _ => None,
+    }
+}
+
 /// Resolve a bare binary via PATH (the equivalent of `which`), platform-aware.
 /// Returns the first PATH entry that holds an existing file. Never a config dir.
 fn find_on_path(bin: &str) -> Option<PathBuf> {
@@ -577,25 +586,29 @@ fn read_version(vendor: &str, path: &std::path::Path) -> Option<String> {
 /// reading a token/cookie file, rule d). An unknown vendor yields not-installed.
 #[tauri::command(async)] // it waits for another program: never on the main thread, which the window and an app trial need
 fn spawn_probe(app: AppHandle, vendor: String) -> Result<VendorProbe, String> {
-    let bin = match vendor_bin(vendor.trim()) {
-        Some(b) => b,
-        None => return Ok(VendorProbe { installed: false, path: None, version: None }),
+    Ok(probe_tool(vendor.trim(), |bin| {
+        find_on_path(bin).or_else(|| {
+            neutral_prefixes(&app, vendor.trim(), bin)
+                .into_iter()
+                .find(|p| p.is_file())
+        })
+    }))
+}
+
+fn probe_tool(vendor: &str, find: impl FnOnce(&str) -> Option<PathBuf>) -> VendorProbe {
+    let missing = VendorProbe { installed: false, path: None, version: None };
+    let (bin, may_run) = match (vendor_bin(vendor), listed_bin(vendor)) {
+        (Some(bin), _) => (bin, true),
+        (None, Some(bin)) => (bin, false),
+        (None, None) => return missing,
     };
-    let resolved = find_on_path(bin).or_else(|| {
-        neutral_prefixes(&app, vendor.trim(), bin)
-            .into_iter()
-            .find(|p| p.is_file())
-    });
-    match resolved {
-        None => Ok(VendorProbe { installed: false, path: None, version: None }),
-        Some(path) => {
-            let version = read_version(vendor.trim(), &path);
-            Ok(VendorProbe {
-                installed: true,
-                path: Some(path.to_string_lossy().into_owned()),
-                version,
-            })
-        }
+    match find(bin) {
+        None => missing,
+        Some(path) => VendorProbe {
+            installed: true,
+            version: if may_run { read_version(vendor, &path) } else { None },
+            path: Some(path.to_string_lossy().into_owned()),
+        },
     }
 }
 
@@ -7921,6 +7934,35 @@ pub fn run() {
 /// quit. Quit in the menu of macOS, Cmd+Q, Quit in the Dock and logging out send only Exit.
 fn app_ends(event: &tauri::RunEvent) -> bool {
     matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit)
+}
+
+// AJS-07: a listed tool is found but never run, and no terminal opens for it.
+#[cfg(all(test, unix))]
+mod listed_tool_tests {
+    use super::{probe_tool, vendor_bin};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_listed_tool_is_looked_for_and_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let bin = dir.path().join("tool");
+        std::fs::write(&bin, format!("#!/bin/sh\ntouch '{}'\necho 9.9.9\n", ran.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let listed = probe_tool("gemini", |name| {
+            assert_eq!(name, "gemini");
+            Some(bin.clone())
+        });
+        assert!(listed.installed);
+        assert_eq!(listed.version, None);
+        assert!(!ran.exists());
+        assert!(!probe_tool("gemini", |_| None).installed);
+        assert!(!probe_tool("other", |_| panic!("an unknown tool is not looked for")).installed);
+        assert_eq!(vendor_bin("gemini"), None);
+        // the started tools still give their version
+        assert_eq!(probe_tool("claude", |_| Some(bin.clone())).version.as_deref(), Some("9.9.9"));
+        assert!(ran.exists());
+    }
 }
 
 #[cfg(test)]
