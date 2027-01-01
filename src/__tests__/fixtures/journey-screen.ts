@@ -316,7 +316,9 @@ export function installScreen() {
     emit(field, "change");
   };
   const press = (field: Element, key: string) => emit(field, "keydown", { key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false });
-  return { root, body, all, text, button, click, type, press, localStorage };
+  /** An event on one element, or on the window without one; pointer and focus events of a list do not travel up. */
+  const fire = (type: string, node?: Element) => { emit(node ?? win, type, {}, false); };
+  return { root, body, all, text, button, click, type, press, fire, localStorage };
 }
 
 export type Screen = ReturnType<typeof installScreen>;
