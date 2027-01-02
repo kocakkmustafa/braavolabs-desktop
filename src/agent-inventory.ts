@@ -79,6 +79,18 @@ const openIds = (): string[] => {
   } catch { return []; }
 };
 const keepIds = (ids: string[]) => { try { sessionStorage.setItem(OPEN_KEY, JSON.stringify(ids)); } catch { /* Stop everything still reaches them */ } };
+/** Kept from the yes until the host names the session: a reload in between must not lose it. */
+const STARTING = "starting";
+
+/**
+ * Once, when the page is loaded and before anything is asked: whatever the page before had open has no screen any more,
+ * so it ends, with every switch off too. The host ends all its sessions, also one whose name never arrived here.
+ */
+export async function endLeftSessions(invoke: ((cmd: string) => Promise<unknown>) | undefined): Promise<void> {
+  if (!invoke || !openIds().length) return;
+  const done = await settleWithin(Promise.resolve().then(() => invoke("invalidate_actions")), STOP_STEP_TIMEOUT_MS);
+  if (done.ok) keepIds([]); // else the next load tries again
+}
 
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const made = document.createElement(tag);
@@ -105,9 +117,6 @@ function agentSessions(t: Translator, deps: SessionDeps, current: () => boolean)
   const open = node("div", "agent-sessions-open");
   element.append(label, said, tools, open);
   let asking = false;
-
-  for (const id of openIds()) void driver.kill(id).catch(() => {});
-  keepIds([]);
 
   const say = (text: string) => { said.textContent = text; if (text) said.scrollIntoView?.({ block: "nearest" }); };
 
@@ -177,6 +186,7 @@ function agentSessions(t: Translator, deps: SessionDeps, current: () => boolean)
   };
 
   const refusal = (reason: string, vendor: SpawnVendor): string => {
+    if (/use your own API key/.test(reason)) return t("laneB.signIn.ownKey", { keys: VENDOR_SPECS[vendor].keyEnv.join(" / ") });
     if (/not found on PATH/.test(reason)) return t("laneB.notFound", { bin: VENDOR_SPECS[vendor].bin });
     if (/allowlist|cwd|directory/i.test(reason)) return t("gov.reason.folder");
     return reason;
@@ -192,6 +202,7 @@ function agentSessions(t: Translator, deps: SessionDeps, current: () => boolean)
     try {
       const terminal = await (deps.terminal ?? loadTerminal)(); // before the question: nothing runs without its screen
       if (!current()) return;
+      keepIds([...openIds(), STARTING]);
       const outcome = await governedPtySpawn({ vendor, cwd, args }, deps.gate, driver, sessions);
       if (!outcome.ok) { if (current()) say(refusal(outcome.reason, vendor)); return; }
       keepIds([...openIds(), outcome.sessionId]);
@@ -205,7 +216,10 @@ function agentSessions(t: Translator, deps: SessionDeps, current: () => boolean)
       }
     } catch (error) {
       if (current()) say(`${t("toast.error")}: ${error instanceof Error ? error.message : String(error)}`);
-    } finally { asking = false; }
+    } finally {
+      asking = false;
+      keepIds(openIds().filter((id) => id !== STARTING));
+    }
   };
 
   return {

@@ -254,7 +254,7 @@ Start button for `claude`, for each `claude` agent (`claude --agent <name>`) and
 `codex`. Each start asks first; a no or no answer starts nothing. The session runs in
 the sandbox, in a terminal below the list (xterm.js, loaded with the first start), and
 goes on until it ends, is stopped there, or **Stop everything**, a sign-out or the end
-of the app stops it. Its output goes to that terminal only: not to a file, the log, the
+of the app stops it; a reload of the page ends it too. Its output goes to that terminal only: not to a file, the log, the
 phone or a server. `codex` runs in its own home and does not know the agents of
 `~/.codex`, so these have no button. `gemini` is only listed.
 

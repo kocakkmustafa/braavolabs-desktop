@@ -11,7 +11,8 @@ pub struct Entry {
 pub struct Inventory {
     agents: BTreeSet<Entry>,
     partial: bool,
-    /// A tool opened here finds the person's own sign-in and agents. Only the macOS sandbox keeps their home folder.
+    /// Whether a tool can be opened from the list. Only the macOS sandbox leaves the tool the person's home folder, and
+    /// with it their agents; what it may open of a saved sign-in is not promised here.
     startable: bool,
 }
 

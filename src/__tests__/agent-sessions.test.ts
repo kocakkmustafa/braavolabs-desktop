@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { agentInventory, type SessionTerminal } from "../agent-inventory";
+import { agentInventory, endLeftSessions, type SessionTerminal } from "../agent-inventory";
 import { createMemoryGovernance } from "../governance";
 import { makeT } from "../i18n";
 import { type GateFn, MAX_RUNNING_SESSIONS, type PtySink } from "../pty";
@@ -148,6 +148,14 @@ describe("starting a listed tool", () => {
     expect(p.screens).toHaveLength(0);
   });
 
+  it("says in the person's language that codex needs their own key, for the host's real words", async () => {
+    const rust = readFileSync(new URL("../../src-tauri/src/pty.rs", import.meta.url), "utf8");
+    const spawnError = rust.match(/Err\("(codex: subscription[\s\S]*?)"/)![1].replace(/\\\n\s*/g, "");
+    const p = await panel({ spawnError });
+    await p.press("Start: codex");
+    expect(p.messages()).toBe(t("laneB.signIn.ownKey", { keys: "OPENAI_API_KEY / CODEX_API_KEY" }));
+  });
+
   it("opens no more than the host allows", async () => {
     const p = await panel();
     for (let i = 0; i <= MAX_RUNNING_SESSIONS; i++) await p.press(WRITER);
@@ -221,7 +229,7 @@ describe("an open session", () => {
     expect(p.driver.kill).not.toHaveBeenCalled();
   });
 
-  it("never goes on unseen: not when its screen fails, not when the page left meanwhile, not after a reload", async () => {
+  it("never goes on unseen: not when its screen fails, and not when the page left meanwhile", async () => {
     const broken = await panel({ broken: true });
     await broken.press(WRITER);
     expect(broken.driver.kill).toHaveBeenCalledExactlyOnceWith("s1");
@@ -234,12 +242,48 @@ describe("an open session", () => {
     await settle();
     expect(left.driver.kill).toHaveBeenCalledExactlyOnceWith("s1");
 
-    store.clear();
-    const first = await panel();
-    await first.press(WRITER); await first.press("Start: codex");
-    first.sinks.get("s1")!.exit(0);
-    const reloaded = await panel();
-    expect(reloaded.driver.kill).toHaveBeenCalledExactlyOnceWith("s2");
+  });
+
+  it("ends with a reload, before anything else of the new page and without a press", async () => {
+    const host = vi.fn(async (_: string) => undefined as unknown);
+    await endLeftSessions(host);
+    expect(host).not.toHaveBeenCalled(); // nothing was open
+    const p = await panel();
+    await p.press(WRITER); await p.press("Start: codex");
+    p.sinks.get("s1")!.exit(0);
+    host.mockRejectedValueOnce(new Error("lost"));
+    await endLeftSessions(host);
+    await endLeftSessions(host); // the first one did not arrive
+    await endLeftSessions(host);
+    expect(host.mock.calls).toEqual([["invalidate_actions"], ["invalidate_actions"]]);
+    p.sinks.get("s2")!.exit(0);
+  });
+
+  it("leaves nothing to end when all had ended themselves", async () => {
+    const host = vi.fn(async () => undefined);
+    const p = await panel();
+    await p.press(WRITER);
+    p.sinks.get("s1")!.exit(0);
+    await endLeftSessions(host);
+    expect(host).not.toHaveBeenCalled();
+  });
+
+  it("ends with a reload also while the host was still starting it, and leaves no mark after a no", async () => {
+    const host = vi.fn(async () => undefined);
+    const p = await panel({ gate: () => new Promise(() => {}) });
+    await p.press(WRITER);
+    await endLeftSessions(host);
+    expect(host).toHaveBeenCalledOnce();
+    const no = await panel({ gate: async () => ({ ok: false, reason: "no" }) });
+    await no.press(WRITER);
+    await endLeftSessions(host);
+    expect(host).toHaveBeenCalledOnce();
+  });
+
+  it("is ended by the page's own start, before the sign-in is read", () => {
+    const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    expect(main.indexOf("await endLeftSessions(")).toBeGreaterThan(0);
+    expect(main.indexOf("await endLeftSessions(")).toBeLessThan(main.indexOf("await hydrateConfig("));
   });
 
   it("puts the screens away with the page", async () => {
