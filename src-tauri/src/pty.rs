@@ -158,10 +158,13 @@ fn type_in_order(mut writer: Box<dyn Write + Send>) -> Sender<Vec<u8>> {
     input
 }
 
-fn end_child(child: Option<Box<dyn Child + Send + Sync>>) {
+/// Ends the program, and only then its input: closing that types Enter and Ctrl-D (`portable-pty`), which would send off
+/// a line the person had typed and not sent.
+fn end_child(child: Option<Box<dyn Child + Send + Sync>>, input: Option<Sender<Vec<u8>>>) {
     if let Some(mut child) = child {
         kill_tree(&mut child);
     }
+    drop(input);
 }
 
 /// MAL-10 / EK4-03: the sign-in route of a vendor program, mirroring the CLI's `subscriptionGate` (docs/subscription-policy.md
@@ -555,12 +558,12 @@ impl PtyHostState {
         let running = map.values().filter(|s| s.state == PtyState::Running).count();
         if running >= MAX_PTY_SESSIONS {
             drop(map);
-            end_child(session.child);
+            end_child(session.child, session.input);
             return Err(format!("session cap reached ({MAX_PTY_SESSIONS})"));
         }
         if map.contains_key(&id) {
             drop(map);
-            end_child(session.child);
+            end_child(session.child, session.input);
             return Err("duplicate session id".into());
         }
         map.insert(id, session);
@@ -621,10 +624,9 @@ impl PtyHostState {
             return Ok(());
         }
         s.state = PtyState::Killed;
-        s.input = None;
-        let child = s.child.take();
+        let (child, input) = (s.child.take(), s.input.take());
         drop(map); // the wait for its end must not hold up its last output or another session
-        end_child(child);
+        end_child(child, input);
         Ok(())
     }
 
@@ -633,15 +635,14 @@ impl PtyHostState {
     /// bwrap does), so without this an orphaned CLI would keep its network + vendor
     /// state-dir access after the window closes. Called from the `run()` exit hook.
     pub fn kill_all(&self) {
-        let mut children = vec![];
+        let mut ended = vec![];
         if let Ok(mut map) = self.0.lock() {
             for s in map.values_mut().filter(|s| s.state == PtyState::Running) {
                 s.state = PtyState::Killed;
-                s.input = None;
-                children.push(s.child.take());
+                ended.push((s.child.take(), s.input.take()));
             }
         }
-        children.into_iter().for_each(end_child);
+        ended.into_iter().for_each(|(child, input)| end_child(child, input));
     }
 
     /// The reader thread hit EOF: reap the child, transition Running→Exited (a
@@ -1623,6 +1624,79 @@ echo END
         assert!(within(5_000, || stopping.is_finished() && ending.is_finished()), "Stop waits for the end");
         assert!(ending.join().unwrap().unwrap().2, "it was stopped, not ended by itself");
         let _ = fs::remove_dir_all(&cwd);
+    }
+
+    /// Writes down when the program has ended and when its input is closed. Ending takes a moment, as with a busy computer.
+    #[cfg(unix)]
+    #[derive(Debug, Clone)]
+    struct Order(Arc<Mutex<Vec<&'static str>>>, bool);
+
+    #[cfg(unix)]
+    impl Order {
+        fn note(&self, what: &'static str) {
+            self.0.lock().unwrap().push(what);
+        }
+    }
+
+    #[cfg(unix)]
+    impl portable_pty::ChildKiller for Order {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Child for Order {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(None)
+        }
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.note("ended");
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[cfg(unix)]
+    impl Write for Order {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Order {
+        fn drop(&mut self) {
+            if self.1 {
+                self.note("input closed");
+            }
+        }
+    }
+
+    /// Closing the input types Enter (`portable-pty`): before the end, Stop would send off a line typed and not sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_closes_the_input_only_after_the_program_has_ended() {
+        for all in [false, true] {
+            let state = PtyHostState::default();
+            let notes = Arc::new(Mutex::new(vec![]));
+            let master = native_pty_system().openpty(PtySize { rows: 5, cols: 20, pixel_width: 0, pixel_height: 0 }).unwrap().master;
+            let (child, writer) = (Order(Arc::clone(&notes), false), Order(Arc::clone(&notes), true));
+            state.register("s".into(), Session::new(Box::new(child), master, Box::new(writer), "claude".into(), "/w".into())).unwrap();
+            state.write_input("s", b"not sent").unwrap();
+            if all { state.kill_all() } else { state.kill("s").unwrap() }
+            assert!(within(5_000, || notes.lock().unwrap().len() == 2), "the writing thread ends too");
+            assert_eq!(*notes.lock().unwrap(), ["ended", "input closed"]);
+        }
     }
 
     /// A child that is already reaped, whose pid the OS has since handed to somebody else: the fake reports `pid`
