@@ -20,8 +20,8 @@
  *      vendor + cwd + byte counts + exit status, never buffer content.
  *
  * The actual PTY driver (Rust host over portable-pty, spending the token
- * host-side via try_consume_token) is INJECTED: real at runtime — a HUMAN-GATE,
- * `cargo tauri dev` — and a fake in tests. Input/resize/kill are lifecycle ops
+ * host-side via try_consume_token) is INJECTED: `createTauriPtyDriver` at
+ * runtime (the inventory panel, agent-inventory.ts, off) and a fake in tests. Input/resize/kill are lifecycle ops
  * on the approved session (no per-keystroke gating: unusable and dishonest —
  * the human WATCHES the live terminal; the governance line is session-open).
  */
@@ -81,6 +81,101 @@ export interface PtyDriver {
   kill(sessionId: string): Promise<void>;
 }
 
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+export type PtyListen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
+
+/** Where the output and the end of one session go. */
+export interface PtySink {
+  output(bytes: Uint8Array): void;
+  exit(code: number | null): void;
+}
+
+export interface TauriPtyDriver extends PtyDriver {
+  /** Hand over what the session printed so far, then everything it prints. Once per session. */
+  attach(sessionId: string, sink: PtySink): void;
+  /** Stop listening. It ends no session. */
+  dispose(): void;
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * The real driver: the Rust host owns the process, this only carries bytes. The host starts to print before its answer
+ * with the session id is here, so what comes early is kept until `attach`. Output goes to the sink and nowhere else.
+ */
+export function createTauriPtyDriver(invoke: Invoke, listen: PtyListen): TauriPtyDriver {
+  const sinks = new Map<string, PtySink>();
+  const early = new Map<string, ((sink: PtySink) => void)[]>();
+  const typed = new Map<string, Promise<void>>();
+  const ended = new Set<string>();
+  let listening: Promise<(() => void)[]> | undefined;
+  let disposed = false;
+
+  const deliver = (payload: unknown, step: (sink: PtySink, data: Record<string, unknown>) => void, last = false) => {
+    const data = payload as Record<string, unknown> | null;
+    const id = data?.sessionId;
+    if (disposed || !data || typeof id !== "string" || ended.has(id)) return;
+    const sink = sinks.get(id);
+    if (sink) {
+      if (last) { sinks.delete(id); typed.delete(id); ended.add(id); }
+      step(sink, data);
+      return;
+    }
+    const waiting = early.get(id) ?? [];
+    waiting.push((to) => step(to, data));
+    early.set(id, waiting);
+    if (last) ended.add(id);
+  };
+  const ensureListening = () => (listening ??= (async () => {
+    const offs: (() => void)[] = [];
+    try {
+      offs.push(await listen("pty://output", (event) => deliver(event.payload, (sink, data) => {
+        if (typeof data.dataB64 === "string") sink.output(Uint8Array.from(atob(data.dataB64), (c) => c.charCodeAt(0)));
+      })));
+      offs.push(await listen("pty://exit", (event) => deliver(event.payload, (sink, data) =>
+        sink.exit(typeof data.code === "number" ? data.code : null), true)));
+      return offs;
+    } catch (error) {
+      for (const off of offs) off();
+      listening = undefined;
+      throw error;
+    }
+  })());
+
+  return {
+    async spawn(req, token) {
+      try {
+        await ensureListening(); // first: a session nobody can see must not start
+        const id = await invoke("pty_spawn", { token, vendor: req.vendor, cwd: req.cwd, args: req.args?.length ? req.args : null, ts: Date.now() });
+        if (typeof id !== "string" || !id) return { ok: false, error: "no session id" };
+        return { ok: true, sessionId: id };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    },
+    attach(sessionId, sink) {
+      const waiting = early.get(sessionId) ?? [];
+      early.delete(sessionId);
+      if (!ended.has(sessionId)) sinks.set(sessionId, sink);
+      for (const step of waiting) step(sink);
+    },
+    // One after the other: two keys must not overtake each other on the way to the host.
+    write(sessionId, data) {
+      const next = (typed.get(sessionId) ?? Promise.resolve()).then(async () => { await invoke("pty_write", { sessionId, data }); });
+      typed.set(sessionId, next.catch(() => {}));
+      return next;
+    },
+    async resize(sessionId, cols, rows) { await invoke("pty_resize", { sessionId, cols, rows }); },
+    async kill(sessionId) { await invoke("pty_kill", { sessionId }); },
+    dispose() {
+      disposed = true;
+      sinks.clear();
+      early.clear();
+      void listening?.then((offs) => { for (const off of offs) off(); }, () => {});
+    },
+  };
+}
+
 // ── governed chokepoint ─────────────────────────────────────────────────────
 
 /** gateForToken-shaped: classify+approve, hand back an UNCONSUMED one-time token. */
@@ -121,7 +216,11 @@ export async function governedPtySpawn(
   const r = await driver.spawn(req, g.token);
   if (!r.ok) return { ok: false, reason: r.error };
   const reg = sessions.register(r.sessionId, req.vendor, req.cwd);
-  if (!reg.ok) return { ok: false, reason: reg.reason };
+  if (!reg.ok) {
+    // Nobody could see or stop it from here: it does not go on.
+    await driver.kill(r.sessionId).catch(() => {});
+    return { ok: false, reason: reg.reason };
+  }
   return { ok: true, sessionId: r.sessionId };
 }
 
