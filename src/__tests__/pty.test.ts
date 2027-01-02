@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  createTauriPtyDriver,
   ptySpawnToGate,
   governedPtySpawn,
   PtySessions,
@@ -204,5 +205,97 @@ describe("PtySessions (registry / redaction)", () => {
     reg.noteOutput("s1", -4999); // malicious relay trying to hide exfil volume
     reg.noteInput("s1", -100);
     expect(reg.get("s1")).toMatchObject({ bytesOut: 5000, bytesIn: 0 }); // negatives ignored
+  });
+});
+
+describe("createTauriPtyDriver (the host's side of a session)", () => {
+  const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+  const text = (parts: Uint8Array[]) => Buffer.concat(parts).toString("utf8");
+  function host(answer: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> = async () => "s1") {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const off = vi.fn();
+    const calls: [string, Record<string, unknown> | undefined][] = [];
+    const listen = vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => { handlers.set(event, handler); return off; });
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => { calls.push([cmd, args]); return answer(cmd, args); });
+    const driver = createTauriPtyDriver(invoke, listen);
+    const out = (sessionId: unknown, said: string) => handlers.get("pty://output")?.({ payload: { sessionId, dataB64: b64(said) } });
+    const exit = (sessionId: string, code: number | null) => handlers.get("pty://exit")?.({ payload: { sessionId, code } });
+    const sink = () => { const parts: Uint8Array[] = []; const ends: (number | null)[] = []; return { parts, ends, output: (b: Uint8Array) => { parts.push(b); }, exit: (c: number | null) => { ends.push(c); } }; };
+    return { driver, listen, invoke, calls, out, exit, off, sink };
+  }
+
+  it("hands the token and exactly the approved vendor, folder and arguments to the host, listening first", async () => {
+    const h = host();
+    h.invoke.mockImplementationOnce(async (cmd, args) => { h.calls.push([cmd, args]); expect(h.listen).toHaveBeenCalledTimes(2); return "s1"; });
+    expect(await h.driver.spawn(req({ args: ["--agent", "writer"] }), "tok")).toEqual({ ok: true, sessionId: "s1" });
+    expect(h.calls[0]).toEqual(["pty_spawn", { token: "tok", vendor: "claude", cwd: "/Users/me/project", args: ["--agent", "writer"], ts: expect.any(Number) }]);
+  });
+
+  it("starts nothing when it cannot listen, and tries again the next time", async () => {
+    const h = host();
+    h.listen.mockRejectedValueOnce(new Error("no events"));
+    expect(await h.driver.spawn(req(), "tok")).toEqual({ ok: false, error: "no events" });
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect((await h.driver.spawn(req(), "tok")).ok).toBe(true);
+  });
+
+  it("keeps what the program prints, and its end, until the session is attached", async () => {
+    const h = host(async () => { h.out("s1", "hel"); h.out("s1", "lo ç"); h.exit("s1", 3); return "s1"; });
+    await h.driver.spawn(req(), "tok");
+    const s = h.sink();
+    h.driver.attach("s1", s);
+    expect(text(s.parts)).toBe("hello ç");
+    expect(s.ends).toEqual([3]);
+  });
+
+  it("gives each session only its own output, and nothing after its end", async () => {
+    const h = host();
+    await h.driver.spawn(req(), "tok");
+    const a = h.sink(), b = h.sink();
+    h.driver.attach("s1", a); h.driver.attach("s2", b);
+    h.out("s1", "one"); h.out("s2", "two"); h.out(7, "bad");
+    h.exit("s1", null); h.out("s1", "late"); h.exit("s1", 0);
+    expect(text(a.parts)).toBe("one"); expect(text(b.parts)).toBe("two");
+    expect(a.ends).toEqual([null]); expect(b.ends).toEqual([]);
+    const again = h.sink();
+    h.driver.attach("s1", again);
+    expect(again.parts).toEqual([]);
+  });
+
+  it("sends keys one after the other, and goes on after one that failed", async () => {
+    const order: string[] = [];
+    let release = () => {};
+    const h = host(async (_cmd, args) => {
+      if (args?.data === "a") await new Promise<void>(r => { release = r; });
+      order.push(String(args?.data));
+      if (args?.data === "a") throw new Error("lost");
+    });
+    const first = h.driver.write("s1", "a"), second = h.driver.write("s1", "b");
+    await new Promise(r => setTimeout(r, 0));
+    expect(order).toEqual([]);
+    release();
+    await expect(first).rejects.toThrow("lost");
+    await second;
+    expect(order).toEqual(["a", "b"]);
+  });
+
+  it("stops listening when the page goes", async () => {
+    const h = host();
+    await h.driver.spawn(req(), "tok");
+    const s = h.sink();
+    h.driver.attach("s1", s);
+    h.driver.dispose();
+    await Promise.resolve();
+    h.out("s1", "late");
+    expect(s.parts).toEqual([]);
+    expect(h.off).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends a session that could not be taken into the list", async () => {
+    const sessions = new PtySessions();
+    sessions.register("s1", "claude", "/Users/me/project");
+    const driver = okDriver();
+    expect(await governedPtySpawn(req(), async () => ({ ok: true, token: "t" }), driver, sessions)).toEqual({ ok: false, reason: "duplicate session id" });
+    expect(driver.kill).toHaveBeenCalledWith("s1");
   });
 });

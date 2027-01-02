@@ -27,6 +27,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
 
 // `Child` and `MasterPty` are named as trait-object types below; the other
@@ -55,9 +56,11 @@ pub enum PtyState {
 /// quantitative audit signal a redacted session has — buffer content is never
 /// stored here.
 pub struct Session {
-    child: Box<dyn Child + Send + Sync>,
+    /// Taken out by whoever ends the session, so that ending it does not hold the registry.
+    child: Option<Box<dyn Child + Send + Sync>>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// To the thread that writes (`type_in_order`). None once the session has ended.
+    input: Option<Sender<Vec<u8>>>,
     vendor: String,
     cwd: String,
     bytes_in: u64,
@@ -80,9 +83,9 @@ impl Session {
         cwd: String,
     ) -> Self {
         Session {
-            child,
+            child: Some(child),
             master,
-            writer,
+            input: Some(type_in_order(writer)),
             vendor,
             cwd,
             bytes_in: 0,
@@ -138,6 +141,30 @@ fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Input is written by a thread of its own, one piece after the other. A write waits as long as the program does not read;
+/// neither the page, nor the program's output, nor Stop waits with it. The thread ends with the session; where the
+/// system leaves a write hanging after the program is gone, it sleeps until the app ends.
+fn type_in_order(mut writer: Box<dyn Write + Send>) -> Sender<Vec<u8>> {
+    let (input, pieces) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for piece in pieces {
+            if writer.write_all(&piece).and_then(|()| writer.flush()).is_err() {
+                break; // the program is gone
+            }
+        }
+    });
+    input
+}
+
+/// Ends the program, and only then its input: closing that types Enter and Ctrl-D (`portable-pty`), which would send off
+/// a line the person had typed and not sent.
+fn end_child(child: Option<Box<dyn Child + Send + Sync>>, input: Option<Sender<Vec<u8>>>) {
+    if let Some(mut child) = child {
+        kill_tree(&mut child);
+    }
+    drop(input);
 }
 
 /// MAL-10 / EK4-03: the sign-in route of a vendor program, mirroring the CLI's `subscriptionGate` (docs/subscription-policy.md
@@ -395,6 +422,28 @@ pub fn codex_session_tmp(own: &Path) -> PathBuf {
     own.join("session-tmp")
 }
 
+/// The settings of a terminal (raw mode, size), `/dev/tty` and `/dev/null`: no program with a screen of its own starts
+/// without them. Only this session's terminal, see `codex_start_rights`.
+fn own_terminal_rights() -> String {
+    format!(
+        r##"(allow file-ioctl (literal "/dev/tty") (literal "{SESSION_TTY}"))
+(allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
+"##
+    )
+}
+
+/// The one right a claude session gets beyond the profile, behind the rules of `guard_session`. macOS only.
+pub fn allow_own_terminal(wrapped: &mut [String]) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    if !is_seatbelt(wrapped) {
+        return Err("unexpected sandbox command".into());
+    }
+    wrapped[2].push_str(&own_terminal_rights());
+    Ok(())
+}
+
 /// What codex 0.169.0 needs on macOS to start at all, measured under this profile with a made-up home: to look at (not
 /// list or read) the folders above the granted ones, because it resolves `CODEX_HOME`; the settings of its terminal;
 /// `/dev/null`; and its own managed-preferences domain, without which it stops after the sign-in.
@@ -409,12 +458,11 @@ fn codex_start_rights(granted: &[&Path]) -> String {
     let above = above.iter().map(|p| format!("(literal {})", sbpl_path(p))).collect::<Vec<_>>().join(" ");
     format!(
         r##"(allow file-read-metadata {above})
-(allow file-ioctl (literal "/dev/tty") (literal "{SESSION_TTY}"))
-(allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
-(allow user-preference-read (preference-domain "com.openai.codex"))
+{}(allow user-preference-read (preference-domain "com.openai.codex"))
 (allow mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
 (allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
-"##
+"##,
+        own_terminal_rights()
     )
 }
 
@@ -505,15 +553,17 @@ impl PtyHostState {
     /// rejection the just-spawned child is TORN DOWN here — dropping a
     /// `portable_pty` Child does NOT kill the process, so a lost cap race would
     /// otherwise leak a live vendor CLI.
-    pub fn register(&self, id: String, mut session: Session) -> Result<(), String> {
+    pub fn register(&self, id: String, session: Session) -> Result<(), String> {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let running = map.values().filter(|s| s.state == PtyState::Running).count();
         if running >= MAX_PTY_SESSIONS {
-            kill_tree(&mut session.child);
+            drop(map);
+            end_child(session.child, session.input);
             return Err(format!("session cap reached ({MAX_PTY_SESSIONS})"));
         }
         if map.contains_key(&id) {
-            kill_tree(&mut session.child);
+            drop(map);
+            end_child(session.child, session.input);
             return Err("duplicate session id".into());
         }
         map.insert(id, session);
@@ -538,16 +588,13 @@ impl PtyHostState {
         self.0.lock().is_ok_and(|map| map.values().any(|s| s.state == PtyState::Running && s.printed.is_some_and(|at| at.elapsed() < span)))
     }
 
-    /// Write user keystrokes into a running session + count INPUT bytes. Content
-    /// is never stored; a non-running session is an honest error.
+    /// Hand user keystrokes to a running session + count INPUT bytes. Content
+    /// is never stored; a non-running session is an honest error. Returns at once.
     pub fn write_input(&self, id: &str, data: &[u8]) -> Result<(), String> {
         let mut map = self.0.lock().map_err(|_| "pty state poisoned".to_string())?;
         let s = map.get_mut(id).ok_or_else(|| format!("no such PTY session: {id}"))?;
-        if s.state != PtyState::Running {
-            return Err("PTY session is not running".into());
-        }
-        s.writer.write_all(data).map_err(|e| e.to_string())?;
-        let _ = s.writer.flush();
+        let input = s.input.as_ref().filter(|_| s.state == PtyState::Running).ok_or("PTY session is not running")?;
+        input.send(data.to_vec()).map_err(|_| "PTY session takes no more input")?;
         s.bytes_in += data.len() as u64;
         Ok(())
     }
@@ -576,8 +623,10 @@ impl PtyHostState {
         if s.state != PtyState::Running {
             return Ok(());
         }
-        kill_tree(&mut s.child);
         s.state = PtyState::Killed;
+        let (child, input) = (s.child.take(), s.input.take());
+        drop(map); // the wait for its end must not hold up its last output or another session
+        end_child(child, input);
         Ok(())
     }
 
@@ -586,14 +635,14 @@ impl PtyHostState {
     /// bwrap does), so without this an orphaned CLI would keep its network + vendor
     /// state-dir access after the window closes. Called from the `run()` exit hook.
     pub fn kill_all(&self) {
+        let mut ended = vec![];
         if let Ok(mut map) = self.0.lock() {
-            for s in map.values_mut() {
-                if s.state == PtyState::Running {
-                    kill_tree(&mut s.child);
-                    s.state = PtyState::Killed;
-                }
+            for s in map.values_mut().filter(|s| s.state == PtyState::Running) {
+                s.state = PtyState::Killed;
+                ended.push((s.child.take(), s.input.take()));
             }
         }
+        ended.into_iter().for_each(|(child, input)| end_child(child, input));
     }
 
     /// The reader thread hit EOF: reap the child, transition Running→Exited (a
@@ -602,17 +651,28 @@ impl PtyHostState {
     /// emit the exit event and append the settle line. Returns None if the session
     /// vanished.
     pub fn mark_exited(&self, id: &str) -> Option<(Option<i32>, String, bool)> {
-        let mut map = self.0.lock().ok()?;
-        let s = map.get_mut(id)?;
-        let killed = s.state == PtyState::Killed;
-        if s.state == PtyState::Running {
-            // EOF on the master means every slave fd is closed → the child has
-            // exited, so this wait() returns promptly (no lock-held stall).
-            let code = s.child.wait().ok().map(|st| st.exit_code() as i32);
-            s.state = PtyState::Exited;
-            s.exit_code = code;
+        loop {
+            let mut map = self.0.lock().ok()?;
+            let s = map.get_mut(id)?;
+            if s.state == PtyState::Running {
+                // EOF: every slave fd is closed, so the child has exited or is about to. One that closed its terminal
+                // and runs on is asked again, with the registry free, so that it can still be stopped.
+                let code = match s.child.as_mut().map(|c| c.try_wait()) {
+                    Some(Ok(None)) => {
+                        drop(map);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        continue;
+                    }
+                    Some(Ok(Some(status))) => Some(status.exit_code() as i32),
+                    _ => None,
+                };
+                s.child = None; // reaped: its pid is free from here on
+                s.state = PtyState::Exited;
+                s.input = None;
+                s.exit_code = code;
+            }
+            return Some((s.exit_code, s.audit_summary(), s.state == PtyState::Killed));
         }
-        Some((s.exit_code, s.audit_summary(), killed))
     }
 }
 
@@ -808,6 +868,8 @@ pub fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::sync::Arc;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1123,6 +1185,53 @@ echo END
         assert_eq!(out.matches("shut:").count(), 7, "{out}");
     }
 
+    /// A claude session may set its own terminal, and no other one. Without the rule not even its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandboxed_claude_sets_its_own_terminal_only() {
+        use super::super::sandbox;
+        let real = PathBuf::from(std::env::var("HOME").expect("HOME set on macOS"));
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = real.join(format!("braavo-pty-tty-{n}-{}", std::process::id()));
+        let (cwd, state) = (base.join("work"), base.join(".claude"));
+        for d in [&cwd, &state] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let script = r#"
+try() { if eval "$2"; then echo "OPEN:$1"; else echo "shut:$1"; fi; }
+try own "stty raw -echo && stty -raw echo"
+try tty "stty -echo < /dev/tty && stty echo < /dev/tty"
+try null "echo x > /dev/null"
+try other "stty -echo < $O"
+echo END
+"#;
+        let other = native_pty_system().openpty(PtySize { rows: 5, cols: 20, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let resolved = sandbox::resolve_policy(&pty_policy(&cwd, Some(&state))).unwrap();
+        let env = [
+            ("PATH", "/usr/bin:/bin".to_string()),
+            ("O", other.master.tty_name().unwrap().to_string_lossy().into_owned()),
+        ]
+        .map(|(k, v)| (k.to_string(), v));
+        let run = |allowed: bool| {
+            let mut wrapped = sandbox::wrap_command(&["/bin/sh", "-c", script].map(String::from), &resolved).unwrap();
+            guard_session(&mut wrapped, &resolved.write_roots).unwrap();
+            if allowed {
+                allow_own_terminal(&mut wrapped).unwrap();
+            }
+            let mut bundle = open_pty_child(&wrapped, &cwd, &env, 200, 50).unwrap();
+            let out = read_to_end(&mut bundle.reader);
+            let _ = bundle.child.wait();
+            out
+        };
+        let (with, without) = (run(true), run(false));
+        let _ = fs::remove_dir_all(&base);
+        for name in ["own", "tty", "null"] {
+            assert!(with.contains(&format!("OPEN:{name}")), "{name}: {with}");
+        }
+        assert!(with.contains("shut:other") && with.contains("END"), "{with}");
+        assert!(without.contains("shut:own") && without.contains("END"), "the rule is not needed: {without}");
+    }
+
     #[test]
     fn an_unknown_vendor_is_refused() {
         assert!(own_key_route("gemini", &env_of(&[("GEMINI_API_KEY", "x")])).is_err());
@@ -1418,6 +1527,177 @@ echo END
         state.kill("s").unwrap();
         assert!(gone_within(descendant, 3_000), "the vendor CLI's descendant must die with it (process group kill)");
         let _ = fs::remove_dir_all(&cwd);
+    }
+
+    /// A session of `script` in raw mode, drained as `spawn_pty_reader` does it. Hands back the bytes printed after READY.
+    #[cfg(unix)]
+    fn raw_session(state: &Arc<PtyHostState>, cwd: &Path, then: &str) -> Arc<std::sync::atomic::AtomicUsize> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let script = format!("stty raw -echo; echo READY; {then}");
+        let bundle = open_pty_child(&["/bin/sh".into(), "-c".into(), script], cwd, &[("PATH".into(), "/usr/bin:/bin".into())], 80, 24).unwrap();
+        let PtyChild { child, master, writer, mut reader } = bundle;
+        state.register("s".into(), Session::new(child, master, writer, "claude".into(), "/w".into())).unwrap();
+        let mut seen = Vec::new();
+        while !seen.ends_with(b"READY\n") {
+            let mut byte = [0u8; 1];
+            assert_eq!(reader.read(&mut byte).unwrap(), 1);
+            seen.push(byte[0]);
+        }
+        let printed = Arc::new(AtomicUsize::new(0));
+        let (state, count) = (Arc::clone(state), Arc::clone(&printed));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                state.note_output("s", n);
+                count.fetch_add(n, Ordering::SeqCst);
+            }
+        });
+        printed
+    }
+
+    #[cfg(unix)]
+    fn within(ms: u64, mut done: impl FnMut() -> bool) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while !done() {
+            if std::time::Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_paste_goes_through_while_the_program_answers() {
+        let state = Arc::new(PtyHostState::default());
+        let cwd = unique_tmpdir();
+        let printed = raw_session(&state, &cwd, "exec cat");
+        let writing = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || (0..30).for_each(|_| state.write_input("s", &[b'x'; 10_000]).unwrap()))
+        };
+        assert!(within(5_000, || writing.is_finished()), "typing waits for the program");
+        assert!(within(20_000, || printed.load(std::sync::atomic::Ordering::SeqCst) == 300_000), "all of it arrives");
+        state.kill("s").unwrap();
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_program_does_not_read_can_be_stopped() {
+        for all in [false, true] {
+            let state = Arc::new(PtyHostState::default());
+            let cwd = unique_tmpdir();
+            raw_session(&state, &cwd, "exec sleep 300");
+            let writing = {
+                let state = Arc::clone(&state);
+                std::thread::spawn(move || (0..30).for_each(|_| state.write_input("s", &[b'x'; 10_000]).unwrap()))
+            };
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let stopping = {
+                let state = Arc::clone(&state);
+                std::thread::spawn(move || if all { state.kill_all() } else { state.kill("s").unwrap() })
+            };
+            assert!(within(5_000, || stopping.is_finished()), "Stop waits for the paste");
+            assert_eq!(state.running_count(), 0);
+            assert!(writing.is_finished(), "typing waits for the program");
+            assert!(state.write_input("s", b"x").is_err(), "nothing is typed after the end");
+            let _ = fs::remove_dir_all(&cwd);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_closed_its_terminal_can_still_be_stopped() {
+        let state = Arc::new(PtyHostState::default());
+        let cwd = unique_tmpdir();
+        raw_session(&state, &cwd, "trap '' HUP; exec sleep 300 </dev/null >/dev/null 2>&1");
+        let ending = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.mark_exited("s"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let stopping = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.kill("s").unwrap())
+        };
+        assert!(within(5_000, || stopping.is_finished() && ending.is_finished()), "Stop waits for the end");
+        assert!(ending.join().unwrap().unwrap().2, "it was stopped, not ended by itself");
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
+    /// Writes down when the program has ended and when its input is closed. Ending takes a moment, as with a busy computer.
+    #[cfg(unix)]
+    #[derive(Debug, Clone)]
+    struct Order(Arc<Mutex<Vec<&'static str>>>, bool);
+
+    #[cfg(unix)]
+    impl Order {
+        fn note(&self, what: &'static str) {
+            self.0.lock().unwrap().push(what);
+        }
+    }
+
+    #[cfg(unix)]
+    impl portable_pty::ChildKiller for Order {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Child for Order {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(None)
+        }
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.note("ended");
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[cfg(unix)]
+    impl Write for Order {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Order {
+        fn drop(&mut self) {
+            if self.1 {
+                self.note("input closed");
+            }
+        }
+    }
+
+    /// Closing the input types Enter (`portable-pty`): before the end, Stop would send off a line typed and not sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_closes_the_input_only_after_the_program_has_ended() {
+        for all in [false, true] {
+            let state = PtyHostState::default();
+            let notes = Arc::new(Mutex::new(vec![]));
+            let master = native_pty_system().openpty(PtySize { rows: 5, cols: 20, pixel_width: 0, pixel_height: 0 }).unwrap().master;
+            let (child, writer) = (Order(Arc::clone(&notes), false), Order(Arc::clone(&notes), true));
+            state.register("s".into(), Session::new(Box::new(child), master, Box::new(writer), "claude".into(), "/w".into())).unwrap();
+            state.write_input("s", b"not sent").unwrap();
+            if all { state.kill_all() } else { state.kill("s").unwrap() }
+            assert!(within(5_000, || notes.lock().unwrap().len() == 2), "the writing thread ends too");
+            assert_eq!(*notes.lock().unwrap(), ["ended", "input closed"]);
+        }
     }
 
     /// A child that is already reaped, whose pid the OS has since handed to somebody else: the fake reports `pid`

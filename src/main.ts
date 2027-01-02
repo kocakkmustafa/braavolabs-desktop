@@ -19,11 +19,13 @@ import { onAccountClosed, onSessionEnded, verifyHistoryIdentity } from "./client
 import { performSignOut, retrySignOutClear } from "./session";
 import { endAccessOnSignOut, payOwedEnd } from "./local-access";
 import { clearAllSessions } from "./sessions";
+import { endLeftSessions } from "./agent-inventory";
 
 async function boot(): Promise<void> {
   resolveTheme();
   const root = document.getElementById("app");
   if (!root) return;
+  await endLeftSessions((globalThis as Record<string, any>).__TAURI__?.core?.invoke);
 
   const store = resolveStore();
   const cfg: Config = { apiUrl: loadApiUrl(DEFAULT_API, { production: isReleaseBuild() }) };

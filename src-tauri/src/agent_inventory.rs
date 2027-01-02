@@ -11,6 +11,9 @@ pub struct Entry {
 pub struct Inventory {
     agents: BTreeSet<Entry>,
     partial: bool,
+    /// Whether a tool can be opened from the list. Only the macOS sandbox leaves the tool the person's home folder, and
+    /// with it their agents; what it may open of a saved sign-in is not promised here.
+    startable: bool,
 }
 
 fn directory(path: &Path) -> std::io::Result<bool> {
@@ -26,7 +29,10 @@ fn directory(path: &Path) -> std::io::Result<bool> {
 }
 
 fn scan(home: &Path) -> Inventory {
-    let mut result = Inventory::default();
+    let mut result = Inventory {
+        startable: cfg!(target_os = "macos"),
+        ..Inventory::default()
+    };
     for (folder, command, extension) in [
         (".claude", "claude", "md"),
         (".codex", "codex", "toml"),
@@ -129,6 +135,7 @@ mod tests {
         }
         let result = scan(d.path());
         assert!(result.partial);
+        assert_eq!(result.startable, cfg!(target_os = "macos"));
         assert_eq!(
             serde_json::to_value(result.agents).unwrap(),
             serde_json::json!([

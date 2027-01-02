@@ -2847,6 +2847,8 @@ fn pty_spawn(
         pty::guard_session(&mut w, &resolved.write_roots)?;
         if let Some(h) = &codex_home {
             pty::guard_codex_session(&mut w, h, &resolved.write_roots[0], bin_path.parent().unwrap_or(h))?;
+        } else {
+            pty::allow_own_terminal(&mut w)?;
         }
         Ok(w)
     }) {
@@ -2914,7 +2916,7 @@ fn pty_spawn(
 }
 
 /// Write user keystrokes into a running session (lifecycle op — no gate; the
-/// session was already approved at open).
+/// session was already approved at open). Returns at once, see `pty::type_in_order`.
 #[tauri::command]
 fn pty_write(state: State<'_, pty::PtyHostState>, session_id: String, data: String) -> Result<(), String> {
     state.write_input(&session_id, data.as_bytes())
@@ -2926,8 +2928,9 @@ fn pty_resize(state: State<'_, pty::PtyHostState>, session_id: String, cols: u16
     state.resize(&session_id, cols, rows)
 }
 
-/// Terminate the session (safe direction — stopping needs no approval).
-#[tauri::command]
+/// Terminate the session (safe direction — stopping needs no approval). It waits
+/// for the end of the program, so not on the main thread either.
+#[tauri::command(async)]
 fn pty_kill(state: State<'_, pty::PtyHostState>, session_id: String) -> Result<(), String> {
     state.kill(&session_id)
 }

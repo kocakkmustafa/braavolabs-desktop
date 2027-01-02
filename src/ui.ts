@@ -112,6 +112,7 @@ import {
   DirectApiError,
 } from "./direct";
 import type { KeyVault } from "./keyvault";
+import { createTauriPtyDriver, type PtyListen } from "./pty";
 import {
   AGENT_TOOLS,
   isSpawnVendor,
@@ -1939,10 +1940,21 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
   if (library) secConn.insertBefore(library.root, mcpSec);
   if (knowledge) secConn.insertBefore(knowledge.root, mcpSec);
   let inventoryEnabled = false;
+  let disposeInventory: (() => void) | undefined;
   try { inventoryEnabled = localStorage.getItem("bv.flags.agentInventory") === "1"; } catch { /* default off */ }
   if (inventoryEnabled && tauriInvoke) {
-    secConn.insertBefore(agentInventory(t, tauriInvoke, () =>
-      !workspaceDisposed && isCurrentSession(cfg, workspaceOwner)), mcpSec);
+    // EKP-06: start and stop from the list. A switch of its own, off; the host asks and checks whatever this page says.
+    let startEnabled = false;
+    try { startEnabled = localStorage.getItem("bv.flags.agentSessions") === "1"; } catch { /* default off */ }
+    const listen = (globalThis as Record<string, any>).__TAURI__?.event?.listen as PtyListen | undefined;
+    const inventory = agentInventory(t, tauriInvoke, () =>
+      !workspaceDisposed && isCurrentSession(cfg, workspaceOwner), startEnabled && listen ? {
+        gate: (kind, detail) => gateForToken(deps, kind, detail, undefined, stopEpoch, () => !workspaceDisposed && isCurrentSession(cfg, workspaceOwner)),
+        driver: createTauriPtyDriver(tauriInvoke, listen),
+        folder: () => changesPathInput.value.trim(),
+      } : undefined);
+    disposeInventory = inventory.dispose;
+    secConn.insertBefore(inventory, mcpSec);
   }
   let scopeEnabled = false;
   try { scopeEnabled = localStorage.getItem("bv.flags.sandboxStatus") === "1"; } catch { /* default off */ }
@@ -3747,6 +3759,7 @@ function mountWorkspace(deps: UiDeps, sessionStore: ReturnType<typeof resolveSes
     if (activeComputerStop === computerPane?.stop) activeComputerStop = null;
     computerPane?.dispose();
     mcpSec.dispose();
+    disposeInventory?.();
     update?.dispose();
     setupUi?.dispose();
     voiceChat?.dismiss();
