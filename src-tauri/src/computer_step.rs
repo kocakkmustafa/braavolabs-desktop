@@ -261,9 +261,13 @@ mod tests {
         let (before, after) = linux.split_once("go().map_err(|why| rest_refused(sent.get(), &why))?;\n").expect("asked for every character");
         assert!(before.split_once("for c in part.chars() {").unwrap().1.contains("here.still()"));
         assert!(after.trim_start().starts_with("x.alone(|| {"));
+        // `type_each` asks for every character: still, go, send (its own tests, computer.rs).
         let windows = body(include_str!("computer_windows.rs"));
-        let (before, after) = windows.split_once("go()?;\n").expect("asked for every part");
-        assert!(before.contains("may_send()?;") && after.trim_start().starts_with("send(&events)?;"));
+        assert!(windows.contains("super::type_each(text, keyboard_place, current, still_at, go, |c| {"));
+        assert_eq!((windows.matches("send(&events)?;").count(), windows.matches("SendInput").count()), (1, 0));
+        let asks = include_str!("computer_windows.rs").replace("\r\n", "\n").split_once("\nfn still_at(").unwrap().1.split_once("\n}\n").unwrap().0.to_string();
+        let order = ["may_send()?;", "focused().ok_or(MOVED)?;", "Err(PASSWORD.into())", "GetForegroundWindow()", "nothing_held()"].map(|s| asks.find(s).expect(s));
+        assert!(order.windows(2).all(|two| two[0] < two[1]), "{order:?}");
     }
 
     /// The trial app is noted before anything that can be slow, in both ways to act.

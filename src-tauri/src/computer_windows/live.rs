@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::computer::EffectPermit;
-use crate::computer_review::{self, CHANGED, COVERED, PASSWORD};
+use crate::computer_review::{self, CHANGED, COVERED, MOVED, PART_SENT, PASSWORD};
 use crate::{native_action, ComputerOut, ComputerState, Started};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
@@ -44,6 +44,8 @@ enum Ask {
     ToText,
     ToHidden,
     ToOther,
+    /// From now on the text field gives the keyboard to the other one by itself, after `FIRST`.
+    PassesOn,
     Clear,
     OtherPicture,
     NoCaptures,
@@ -54,6 +56,7 @@ enum Ask {
 static SEEN: [AtomicI32; 7] = [const { AtomicI32::new(0) }; 7];
 static COVER: AtomicBool = AtomicBool::new(false);
 static CHANGED_PICTURE: AtomicBool = AtomicBool::new(false);
+static PASSES_ON: AtomicBool = AtomicBool::new(false);
 
 fn field(window: HWND, id: i32) -> HWND {
     // SAFETY: a plain question about a window.
@@ -72,7 +75,7 @@ fn tell(window: HWND) {
 fn obey(window: HWND, ask: usize, cover: HWND) {
     use Ask::*;
     let over = |above, flags| unsafe { SetWindowPos(cover, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | flags) };
-    let Some(ask) = [CoverInFront, CoverOnTop, CoverAway, ToText, ToHidden, ToOther, Clear, OtherPicture, NoCaptures, Captures].into_iter().find(|a| *a as usize == ask) else { return };
+    let Some(ask) = [CoverInFront, CoverOnTop, CoverAway, ToText, ToHidden, ToOther, PassesOn, Clear, OtherPicture, NoCaptures, Captures].into_iter().find(|a| *a as usize == ask) else { return };
     // SAFETY: plain calls on windows of the test, in the thread that made the form.
     let _ = unsafe {
         match ask {
@@ -82,7 +85,12 @@ fn obey(window: HWND, ask: usize, cover: HWND) {
             ToText => SetFocus(Some(field(window, TEXT))).map(|_| ()),
             ToHidden => SetFocus(Some(field(window, HIDDEN))).map(|_| ()),
             ToOther => SetFocus(Some(field(window, OTHER))).map(|_| ()),
+            PassesOn => {
+                PASSES_ON.store(true, SeqCst);
+                Ok(())
+            }
             Clear => {
+                PASSES_ON.store(false, SeqCst);
                 SEEN.iter().for_each(|n| n.store(0, SeqCst));
                 CHANGED_PICTURE.store(false, SeqCst);
                 let _ = InvalidateRect(Some(window), None, true);
@@ -129,7 +137,13 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, a: WPARAM, b: L
         WM_LBUTTONDBLCLK => clicked(2),
         WM_MOUSEWHEEL => count(3, i32::from((a.0 >> 16) as u16 as i16)),
         WM_MOUSEHWHEEL => count(4, i32::from((a.0 >> 16) as u16 as i16)),
-        WM_COMMAND if (a.0 >> 16) as u32 == EN_CHANGE => tell(window),
+        WM_COMMAND if (a.0 >> 16) as u32 == EN_CHANGE => {
+            if PASSES_ON.load(SeqCst) && window_title(id_of(field(window, TEXT))) == FIRST {
+                // SAFETY: a field of this window. Before the title says what arrived.
+                let _ = unsafe { SetFocus(Some(field(window, OTHER))) };
+            }
+            tell(window);
+        }
         WM_ACTIVATE if a.0 & 0xFFFF != 0 => {
             // SAFETY: a field of this window.
             let _ = unsafe { SetFocus(Some(field(window, TEXT))) };
@@ -187,13 +201,20 @@ fn a_window_of_the_test() {
 // ── between the last look and the input ─────────────────────────────────────
 
 type Event = Box<dyn FnOnce() + Send>;
-static BETWEEN: Mutex<Option<Event>> = Mutex::new(None);
+/// What happens, and at which call.
+static BETWEEN: Mutex<Option<(usize, Event)>> = Mutex::new(None);
 
 /// The driver calls it where the person or another program can come in between: after the pointer moved,
-/// before a key, and after a part of a text.
+/// before a key, and after each character of a text.
 pub(super) fn meanwhile() {
-    let event = BETWEEN.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(event) = event {
+    let event = {
+        let mut next = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((calls, _)) = next.as_mut() {
+            *calls -= 1;
+        }
+        next.take_if(|(calls, _)| *calls == 0)
+    };
+    if let Some((_, event)) = event {
         event();
     }
 }
@@ -276,9 +297,9 @@ impl Drop for Wheel {
 
 const NOTHING: &str = "|0|[0, 0, 0, 0, 0, 0, 0]";
 const WAYS: [&str; 4] = ["type", "key", "click", "scroll"];
-/// Longer than one part. The first part has 16 letters.
+/// A text, and what of it has arrived when something comes in between.
 const LONG: &str = "abcdefghijklmnopqrstuvwxyz";
-const FIRST: &str = "abcdefghijklmnop";
+const FIRST: &str = "abcde";
 
 struct Live {
     app: AppHandle,
@@ -370,21 +391,22 @@ impl Live {
         self.look(&session)?;
         self.native(&session, None, op, at, value.map(String::from)).map(|_| ())
     }
-    /// `event` happens in the next step of this kind, before the last look of the driver; in a text after its
-    /// first part has arrived.
+    /// `event` happens in the next step of this kind, before the last look of the driver; in a text after
+    /// `FIRST` has arrived.
     fn between(&self, way: &str, event: impl FnOnce(Live) + Send + 'static) {
         struct Carried(Live);
         // SAFETY: two window handles and a handle of the app; every thread may use them.
         unsafe impl Send for Carried {}
         let me = Carried(Live { app: self.app.clone(), id: self.id.clone(), form: self.form, cover: self.cover });
         let typed = way == "type";
-        *BETWEEN.lock().unwrap() = Some(Box::new(move || {
+        let calls = if typed { FIRST.len() } else { 1 };
+        *BETWEEN.lock().unwrap() = Some((calls, Box::new(move || {
             let me = me;
             if typed {
                 me.0.says(&format!("{FIRST}{NOTHING}"));
             }
             event(me.0);
-        }));
+        })));
     }
     fn came_between(&self) -> bool {
         BETWEEN.lock().unwrap().is_none()
@@ -511,8 +533,20 @@ fn the_driver_works_in_a_real_window() {
     live.only(NOTHING, "a text at the computer");
     live.again();
     // The Tab takes the keyboard there, and nothing follows it.
-    assert_eq!(live.local("type", None, Some("a\tb")), refused);
+    assert_eq!(live.local("type", None, Some("a\tb")), Err(format!("{PART_SENT}typing into a password field is refused")));
     live.only(&format!("a{NOTHING}"), "a tab");
+
+    step("the field passes the keyboard on by itself");
+    let rest_moved = format!("{PART_SENT}{MOVED}");
+    for signed in [true, false] {
+        live.again();
+        live.ask(Ask::PassesOn);
+        live.between("type", |_| ()); // the text has arrived, so the keyboard has moved
+        let end = if signed { live.signed("type", LONG) } else { live.local("type", None, Some(LONG)) };
+        assert!(live.came_between());
+        assert_eq!(end, Err(rest_moved.clone()), "signed: {signed}");
+        live.only(&format!("{FIRST}{NOTHING}"), "passed on");
+    }
 
     step("the keyboard goes to another field in between");
     for (way, to) in [("type", Ask::ToHidden), ("type", Ask::ToOther), ("key", Ask::ToHidden), ("key", Ask::ToOther)] {
@@ -521,7 +555,7 @@ fn the_driver_works_in_a_real_window() {
         let end = live.way(way).unwrap_err();
         assert!(live.came_between());
         if matches!(to, Ask::ToOther) {
-            assert_eq!(end, computer_review::MOVED, "{way}");
+            assert_eq!(end, if way == "type" { rest_moved.clone() } else { MOVED.into() }, "{way}");
         }
         live.only(&format!("{}{NOTHING}", if way == "type" { FIRST } else { "" }), way);
     }
@@ -537,13 +571,13 @@ fn the_driver_works_in_a_real_window() {
         });
         let end = live.way(way).unwrap_err();
         assert!(live.came_between());
-        assert_eq!(end, if way == "click" { COVERED.to_string() } else { format!("{} is no longer in front", live.id) }, "{way}");
+        assert_eq!(end, match way { "click" => COVERED.to_string(), "type" => rest_moved.clone(), _ => format!("{} is no longer in front", live.id) }, "{way}");
         live.only(&sent, way);
 
         step(&format!("a stop in between: {way}"));
         live.again();
         live.between(way, |me| _ = me.state().stop());
-        assert_eq!(live.way(way), Err("computer-control session ended".into()), "{way}");
+        assert_eq!(live.way(way), Err(format!("{}computer-control session ended", if way == "type" { PART_SENT } else { "" })), "{way}");
         live.only(&sent, way);
 
         step(&format!("a held key: {way}"));

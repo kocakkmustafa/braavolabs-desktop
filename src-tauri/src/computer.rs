@@ -998,6 +998,162 @@ pub(crate) fn type_chunks(text: &str, current: impl Fn() -> Result<(), String>, 
     Ok(())
 }
 
+/// Longer than this without the questions of the caller, and they are asked within a part too.
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) const ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A text one character at a time, for a system that cannot be held still (Windows). `note` names where the
+/// keyboard is before `current` judges that place; `still` asks for every character whether it is there yet,
+/// and `go` is the last question, right before `send`. So a focus the app itself moves ends the text, and
+/// only a Tab or a line end of the text may move it: the place behind it is noted and judged again.
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn type_each<P>(
+    text: &str,
+    note: impl Fn() -> Option<P>,
+    current: impl Fn() -> Result<(), String>,
+    still: impl Fn(&P) -> Result<(), String>,
+    go: impl Fn() -> Result<(), String>,
+    send: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::computer_review::{rest_refused, NO_FIELD};
+    let (place, sent) = (std::cell::RefCell::new(None), std::cell::Cell::new(false));
+    let current = || {
+        if place.borrow().is_none() {
+            *place.borrow_mut() = note();
+        }
+        current()
+    };
+    let one = |c: &str| -> Result<(), String> {
+        still(place.borrow().as_ref().ok_or(NO_FIELD)?)?;
+        go()?;
+        send(c)?;
+        sent.set(true);
+        Ok(())
+    };
+    type_chunks(text, current, |part| {
+        if part.chars().any(char::is_control) {
+            one(part)?; // a line end of two characters is one key
+            *place.borrow_mut() = None;
+            return Ok(());
+        }
+        let mut asked = std::time::Instant::now();
+        for c in part.chars() {
+            if asked.elapsed() > ASK_AGAIN {
+                current()?;
+                asked = std::time::Instant::now();
+            }
+            one(c.encode_utf8(&mut [0; 4]))?;
+        }
+        Ok(())
+    })
+    .map_err(|why| rest_refused(sent.get(), &why))
+}
+
+#[cfg(test)]
+mod type_each_tests {
+    use super::{type_each, ASK_AGAIN};
+    use crate::computer_review::{rest_refused, MOVED, NO_FIELD, PART_SENT};
+    use std::cell::{Cell, RefCell};
+
+    /// A window with fields: where the keyboard is, and what each field got.
+    #[derive(Default)]
+    struct Window {
+        at: Cell<usize>,
+        got: RefCell<[String; 2]>,
+        asked: RefCell<Vec<&'static str>>,
+        stopped: Cell<bool>,
+    }
+    impl Window {
+        /// `then` is what the app does with a character that arrived.
+        fn types(&self, text: &str, then: impl Fn(&str)) -> Result<(), String> {
+            let asks = |what| self.asked.borrow_mut().push(what);
+            type_each(
+                text,
+                || { asks("note"); Some(self.at.get()) },
+                || { asks("current"); Ok(()) },
+                |was| { asks("still"); if self.at.get() == *was { Ok(()) } else { Err(MOVED.into()) } },
+                || { asks("go"); if self.stopped.get() { Err("stopped; nothing was sent".into()) } else { Ok(()) } },
+                |c| {
+                    asks("send");
+                    self.got.borrow_mut()[self.at.get()].push_str(c);
+                    then(c);
+                    Ok(())
+                },
+            )
+        }
+        fn has(&self) -> [String; 2] {
+            self.got.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn a_focus_the_app_moves_ends_the_text() {
+        // In the middle of a part, at its end, and after the first character of the next one.
+        for (after, first) in [("c", "abc"), ("p", "abcdefghijklmnop"), ("q", "abcdefghijklmnopq")] {
+            let window = Window::default();
+            let end = window.types("abcdefghijklmnopqrstuvwxyz", |c| if c == after { window.at.set(1) });
+            assert_eq!(end, Err(format!("{PART_SENT}{MOVED}")), "{after}");
+            assert_eq!(window.has(), [first.to_string(), String::new()], "{after}");
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_the_text_at_the_next_character() {
+        let window = Window::default();
+        let end = window.types("abcdefgh", |c| window.stopped.set(c == "c"));
+        assert_eq!(end, Err(format!("{PART_SENT}stopped")));
+        assert_eq!(window.has()[0], "abc");
+        window.stopped.set(true);
+        assert_eq!(window.types("x", |_| ()), Err("stopped; nothing was sent".into()), "nothing went out");
+        assert_eq!(window.has()[0], "abc");
+    }
+
+    #[test]
+    fn every_character_is_sent_whole_with_its_own_questions() {
+        let window = Window::default();
+        let text = format!("a{}é\r\nb", "😀".repeat(9));
+        let sent = RefCell::new(Vec::new());
+        window.types(&text, |c| sent.borrow_mut().push(c.to_string())).unwrap();
+        assert_eq!(window.has()[0], text);
+        let mut whole = vec!["a"];
+        whole.extend(["😀"; 9]);
+        whole.extend(["é", "\r\n", "b"]);
+        assert_eq!(*sent.borrow(), whole);
+        let asked = window.asked.borrow();
+        for (at, _) in asked.iter().enumerate().filter(|(_, what)| **what == "send") {
+            assert_eq!(asked[at - 2..at], ["still", "go"]);
+        }
+        assert_eq!(asked[..2], ["note", "current"], "noted before it is judged");
+    }
+
+    #[test]
+    fn only_a_tab_or_a_line_end_of_the_text_may_move_the_keyboard() {
+        for key in ["\t", "\n"] {
+            let window = Window::default();
+            window.types(&format!("name{key}more"), |c| if c == key { window.at.set(1) }).unwrap();
+            assert_eq!(window.has(), [format!("name{key}"), "more".into()]);
+            let asked = window.asked.borrow();
+            assert!(asked.windows(2).filter(|two| *two == ["note", "current"]).count() == 2, "the place behind it is judged too");
+        }
+    }
+
+    #[test]
+    fn a_place_nobody_names_gets_nothing() {
+        let end = type_each("a", || None::<()>, || Ok(()), |_| Ok(()), || Ok(()), |_| panic!("nothing to send"));
+        assert_eq!(end, Err(NO_FIELD.into()));
+    }
+
+    #[test]
+    fn slow_answers_bring_the_questions_of_the_caller_back_within_a_part() {
+        let asked = Cell::new(0);
+        let slow = Cell::new(true);
+        let current = || { asked.set(asked.get() + 1); if asked.get() > 1 { Err("gone".into()) } else { Ok(()) } };
+        let got = RefCell::new(String::new());
+        let end = type_each("abc", || Some(()), current, |_| { if slow.take() { std::thread::sleep(ASK_AGAIN + ASK_AGAIN / 10); } Ok(()) }, || Ok(()), |c| { got.borrow_mut().push_str(c); Ok(()) });
+        assert_eq!((end, got.borrow().as_str()), (Err(rest_refused(true, "gone")), "a"));
+    }
+}
+
 #[test]
 fn a_tab_or_a_line_end_is_a_part_of_its_own() {
     let mut sent = Vec::new();

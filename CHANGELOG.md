@@ -12,6 +12,7 @@ append-only audit ledger. PR numbers refer to `kocakkmustafa/braavolabs-desktop`
 ## [Unreleased]
 
 ### Changed
+- **On Windows computer control types one character at a time (BIL-10; OFF).** The window in front, the field and a stop are asked before every character, as on X11. When the keyboard goes elsewhere or the person stops, the rest of the text is not sent, and the message says that a part of it was. See `docs/computer-windows-linux.md`.
 - **The card for a site question has its own title in every language** instead of the server's English line.
 - **The inbox and "My messages" work with the keyboard.** The dialog takes the keyboard when it opens, keeps Tab inside, closes on Escape and gives the keyboard back. The page behind takes no press while it is open. A message being written is still there when the dialog is opened again after Escape. Escape ends what was opened last inside (a cost question, a list, messages) and only that. This holds in whichever order they were opened. The command palette does not open while this or another dialog is open.
 - **The system notification for a site question shows the card's title** in the chosen language.
