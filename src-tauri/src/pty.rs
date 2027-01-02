@@ -868,6 +868,7 @@ pub fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::Arc;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
