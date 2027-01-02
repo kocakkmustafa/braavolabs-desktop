@@ -19,7 +19,7 @@ use super::{authorize_point, pick_window, ScreenRect, WindowInfo};
 use crate::computer_atspi as tree;
 use crate::computer_board::{agreed, Board, Kind, Press, Row, ALT, CONTROL, SHIFT};
 use crate::computer_platform::{current_os, Os};
-use crate::computer_review::{Element, COVERED, NO_KEY};
+use crate::computer_review::{rest_refused, Element, COVERED, NO_KEY};
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::{composite, randr, res, screensaver, xinput, xkb, xproto::*, xtest};
@@ -692,19 +692,8 @@ fn keys_of(board: &Board, c: char) -> Option<Press> {
     }
 }
 
-/// Why the rest of a text was refused. What went out before it is in the field, so it never says that nothing did.
-fn rest_refused(sent: bool, why: &str) -> String {
-    if !sent {
-        return why.to_string();
-    }
-    format!("{}{}", crate::computer_review::PART_SENT, why.trim_end_matches("; nothing was sent"))
-}
-
 /// An answer about the field that is older than this is not used.
 const FRESH: Duration = Duration::from_millis(250);
-
-/// Longer than this without the questions of the caller, and they are asked within a part too.
-const ASK_AGAIN: Duration = Duration::from_millis(500);
 
 /// The window and the field with the keyboard are noted before `current` judges them. The window must be the
 /// same when the server is held. The app cannot answer while it is, so the field is asked just before that,
@@ -738,7 +727,7 @@ pub fn type_text(app: &str, text: &str, current: impl Fn() -> Result<(), String>
         };
         let part = if part == "\r\n" { "\n" } else { part };
         for c in part.chars() {
-            if asked.elapsed() > ASK_AGAIN {
+            if asked.elapsed() > super::ASK_AGAIN {
                 current()?;
                 asked = Instant::now();
             }

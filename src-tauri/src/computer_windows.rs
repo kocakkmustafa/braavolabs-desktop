@@ -601,19 +601,45 @@ pub fn click(_app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Resul
     Ok(())
 }
 
+fn front_window() -> u32 {
+    // SAFETY: no arguments; null when no window is in front.
+    id_of(unsafe { GetForegroundWindow() })
+}
+
+/// The keyboard is still there, for the next character. The held keys are asked last, behind the slow answer.
+fn still_at(was: &Focused) -> Result<(), String> {
+    use crate::computer_review::{MOVED, PASSWORD};
+    // A locked screen also takes the focus from the field: it is named first.
+    may_send()?;
+    let now = focused().ok_or(MOVED)?;
+    if now.password == Some(true) {
+        return Err(PASSWORD.into());
+    }
+    if now.element != was.element || now.pid != was.pid || now.password != was.password {
+        return Err(MOVED.into());
+    }
+    nothing_held()
+}
+
+/// Every character has its own questions (`type_each`). Windows cannot be held meanwhile: the one that is
+/// sent while the focus moves can still land in the next field.
 pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String>, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
-    super::type_chunks(text, current, |s| {
-        may_send()?;
-        let events: Vec<INPUT> = match s {
+    // All of it or nothing: a text with a character no key gives is not begun.
+    if text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return Err("the text has a character no key gives".into());
+    }
+    // Kept for the whole text, so that not every question starts it again.
+    let _com = Com::start();
+    super::type_each(text, front_window, focused, current, still_at, go, |c| {
+        let events: Vec<INPUT> = match c {
             "\t" => vec![keyboard(0x09, 0, KEYBD_EVENT_FLAGS(0)), keyboard(0x09, 0, KEYEVENTF_KEYUP)],
             "\n" | "\r" | "\r\n" => vec![keyboard(0x0D, 0, KEYBD_EVENT_FLAGS(0)), keyboard(0x0D, 0, KEYEVENTF_KEYUP)],
-            _ if s.chars().any(char::is_control) => return Err("the text has a character no key gives".into()),
-            // The characters themselves, whatever keyboard layout is active.
-            _ => s.encode_utf16().flat_map(|unit| [keyboard(0, unit, KEYEVENTF_UNICODE), keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect(),
+            // The character itself, whatever keyboard layout is active, both halves of a pair in one call.
+            _ => c.encode_utf16().flat_map(|unit| [keyboard(0, unit, KEYEVENTF_UNICODE), keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect(),
         };
-        go()?;
         send(&events)?;
-        std::thread::sleep(Duration::from_millis(if s.chars().any(char::is_control) { 60 } else { 8 }));
+        // Time for the app to take it, and to move the keyboard if it does that.
+        std::thread::sleep(Duration::from_millis(if c.chars().any(char::is_control) { 60 } else { 12 }));
         meanwhile();
         Ok(())
     })

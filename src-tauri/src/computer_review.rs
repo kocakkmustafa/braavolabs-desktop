@@ -25,6 +25,15 @@ pub const NO_KEY: &str = "this keyboard has no key for the approved combination"
 /// Nothing is typed into one: it could make other characters of the approved ones.
 pub const INPUT_METHOD: &str = "an input method is active, or macOS does not name the keyboard";
 
+/// Why the rest of a text was refused. What went out before it is in the field, so it never says that nothing did.
+#[cfg(any(test, not(target_os = "macos")))]
+pub fn rest_refused(sent: bool, why: &str) -> String {
+    if !sent {
+        return why.to_string();
+    }
+    format!("{PART_SENT}{}", why.trim_end_matches("; nothing was sent"))
+}
+
 /// BIL-07: a step in the background is written down before it is done, or it is not done.
 pub const NO_LINE: &str = "the step could not be written to the audit log";
 
