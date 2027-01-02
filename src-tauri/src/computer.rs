@@ -1005,17 +1005,20 @@ pub(crate) const ASK_AGAIN: std::time::Duration = std::time::Duration::from_mill
 /// A text one character at a time, for a system that cannot be held still (Windows). `note` names where the
 /// keyboard is before `current` judges that place; `still` asks for every character whether it is there yet,
 /// and `go` is the last question, right before `send`. So a focus the app itself moves ends the text, and
-/// only a Tab or a line end of the text may move it: the place behind it is noted and judged again.
+/// only a Tab or a line end of the text may move it: the place behind it is noted and judged again. The
+/// window in front (`front`) stays the one of the beginning, whatever moves the keyboard.
 #[cfg(any(test, target_os = "windows"))]
-pub(crate) fn type_each<P>(
+pub(crate) fn type_each<P, W: PartialEq>(
     text: &str,
+    front: impl Fn() -> W,
     note: impl Fn() -> Option<P>,
     current: impl Fn() -> Result<(), String>,
     still: impl Fn(&P) -> Result<(), String>,
     go: impl Fn() -> Result<(), String>,
     send: impl Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::computer_review::{rest_refused, NO_FIELD};
+    use crate::computer_review::{rest_refused, MOVED, NO_FIELD};
+    let window = front();
     let (place, sent) = (std::cell::RefCell::new(None), std::cell::Cell::new(false));
     let current = || {
         if place.borrow().is_none() {
@@ -1025,6 +1028,9 @@ pub(crate) fn type_each<P>(
     };
     let one = |c: &str| -> Result<(), String> {
         still(place.borrow().as_ref().ok_or(NO_FIELD)?)?;
+        if front() != window {
+            return Err(MOVED.into());
+        }
         go()?;
         send(c)?;
         sent.set(true);
@@ -1058,6 +1064,7 @@ mod type_each_tests {
     /// A window with fields: where the keyboard is, and what each field got.
     #[derive(Default)]
     struct Window {
+        front: Cell<usize>,
         at: Cell<usize>,
         got: RefCell<[String; 2]>,
         asked: RefCell<Vec<&'static str>>,
@@ -1069,6 +1076,7 @@ mod type_each_tests {
             let asks = |what| self.asked.borrow_mut().push(what);
             type_each(
                 text,
+                || self.front.get(),
                 || { asks("note"); Some(self.at.get()) },
                 || { asks("current"); Ok(()) },
                 |was| { asks("still"); if self.at.get() == *was { Ok(()) } else { Err(MOVED.into()) } },
@@ -1138,8 +1146,19 @@ mod type_each_tests {
     }
 
     #[test]
+    fn a_line_end_or_a_tab_that_opens_another_window_ends_the_text() {
+        for key in ["\n", "\r\n", "\t", "e"] {
+            let window = Window::default();
+            let end = window.types(&format!("name{key}more"), |c| if c == key { window.front.set(1) });
+            assert_eq!(end, Err(format!("{PART_SENT}{MOVED}")), "{key:?}");
+            let sent = if key == "e" { "name".to_string() } else { format!("name{key}") };
+            assert_eq!(window.has()[0], sent, "{key:?}");
+        }
+    }
+
+    #[test]
     fn a_place_nobody_names_gets_nothing() {
-        let end = type_each("a", || None::<()>, || Ok(()), |_| Ok(()), || Ok(()), |_| panic!("nothing to send"));
+        let end = type_each("a", || (), || None::<()>, || Ok(()), |_| Ok(()), || Ok(()), |_| panic!("nothing to send"));
         assert_eq!(end, Err(NO_FIELD.into()));
     }
 
@@ -1149,7 +1168,7 @@ mod type_each_tests {
         let slow = Cell::new(true);
         let current = || { asked.set(asked.get() + 1); if asked.get() > 1 { Err("gone".into()) } else { Ok(()) } };
         let got = RefCell::new(String::new());
-        let end = type_each("abc", || Some(()), current, |_| { if slow.take() { std::thread::sleep(ASK_AGAIN + ASK_AGAIN / 10); } Ok(()) }, || Ok(()), |c| { got.borrow_mut().push_str(c); Ok(()) });
+        let end = type_each("abc", || (), || Some(()), current, |_| { if slow.take() { std::thread::sleep(ASK_AGAIN + ASK_AGAIN / 10); } Ok(()) }, || Ok(()), |c| { got.borrow_mut().push_str(c); Ok(()) });
         assert_eq!((end, got.borrow().as_str()), (Err(rest_refused(true, "gone")), "a"));
     }
 }

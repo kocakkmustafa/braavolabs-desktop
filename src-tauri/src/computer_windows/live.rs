@@ -8,7 +8,7 @@ use crate::computer::EffectPermit;
 use crate::computer_review::{self, CHANGED, COVERED, MOVED, PART_SENT, PASSWORD};
 use crate::{native_action, ComputerOut, ComputerState, Started};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::SeqCst};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use windows::core::{w, HSTRING};
@@ -46,6 +46,8 @@ enum Ask {
     ToOther,
     /// From now on the text field gives the keyboard to the other one by itself, after `FIRST`.
     PassesOn,
+    /// The next Enter in the form opens a second window of the same app, with the keyboard.
+    OpensOne,
     Clear,
     OtherPicture,
     NoCaptures,
@@ -57,25 +59,30 @@ static SEEN: [AtomicI32; 7] = [const { AtomicI32::new(0) }; 7];
 static COVER: AtomicBool = AtomicBool::new(false);
 static CHANGED_PICTURE: AtomicBool = AtomicBool::new(false);
 static PASSES_ON: AtomicBool = AtomicBool::new(false);
+static OPENS_ONE: AtomicBool = AtomicBool::new(false);
+/// The second window of the form, 0 when there is none.
+static SECOND: AtomicU32 = AtomicU32::new(0);
 
 fn field(window: HWND, id: i32) -> HWND {
     // SAFETY: a plain question about a window.
     unsafe { GetDlgItem(Some(window), id) }.unwrap_or_default()
 }
 
-/// The title says all that arrived: the text, how much is in the other two fields, and the pointer.
+/// The title says all that arrived: the text, how much is in the other two fields and the second window, and
+/// the pointer.
 fn tell(window: HWND) {
     let inside = |id| window_title(id_of(field(window, id)));
     let seen = SEEN.each_ref().map(|n| n.load(SeqCst));
+    let second = match SECOND.load(SeqCst) { 0 => 0, id => window_title(id).len() };
     let name = if COVER.load(SeqCst) { "cover" } else { "live" };
     // SAFETY: the text lives through the call.
-    let _ = unsafe { SetWindowTextW(window, &HSTRING::from(format!("{name}:{}|{}|{seen:?}", inside(TEXT), inside(HIDDEN).len() + inside(OTHER).len()))) };
+    let _ = unsafe { SetWindowTextW(window, &HSTRING::from(format!("{name}:{}|{}|{seen:?}", inside(TEXT), inside(HIDDEN).len() + inside(OTHER).len() + second))) };
 }
 
 fn obey(window: HWND, ask: usize, cover: HWND) {
     use Ask::*;
     let over = |above, flags| unsafe { SetWindowPos(cover, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | flags) };
-    let Some(ask) = [CoverInFront, CoverOnTop, CoverAway, ToText, ToHidden, ToOther, PassesOn, Clear, OtherPicture, NoCaptures, Captures].into_iter().find(|a| *a as usize == ask) else { return };
+    let Some(ask) = [CoverInFront, CoverOnTop, CoverAway, ToText, ToHidden, ToOther, PassesOn, OpensOne, Clear, OtherPicture, NoCaptures, Captures].into_iter().find(|a| *a as usize == ask) else { return };
     // SAFETY: plain calls on windows of the test, in the thread that made the form.
     let _ = unsafe {
         match ask {
@@ -89,8 +96,16 @@ fn obey(window: HWND, ask: usize, cover: HWND) {
                 PASSES_ON.store(true, SeqCst);
                 Ok(())
             }
+            OpensOne => {
+                OPENS_ONE.store(true, SeqCst);
+                Ok(())
+            }
             Clear => {
                 PASSES_ON.store(false, SeqCst);
+                OPENS_ONE.store(false, SeqCst);
+                if let id @ 1.. = SECOND.swap(0, SeqCst) {
+                    let _ = DestroyWindow(hwnd(id)); // the form, its owner, is in front again
+                }
                 SEEN.iter().for_each(|n| n.store(0, SeqCst));
                 CHANGED_PICTURE.store(false, SeqCst);
                 let _ = InvalidateRect(Some(window), None, true);
@@ -141,6 +156,17 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, a: WPARAM, b: L
             if PASSES_ON.load(SeqCst) && window_title(id_of(field(window, TEXT))) == FIRST {
                 // SAFETY: a field of this window. Before the title says what arrived.
                 let _ = unsafe { SetFocus(Some(field(window, OTHER))) };
+            }
+            tell(window);
+        }
+        // What Enter sends in a window with fields.
+        WM_COMMAND if a.0 == 1 && OPENS_ONE.swap(false, SeqCst) => {
+            // SAFETY: a text field that is a window itself, of this thread; the form owns it.
+            unsafe {
+                let second = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 160, 300, 120, Some(window), None, None, None).unwrap();
+                SECOND.store(id_of(second), SeqCst);
+                let _ = SetForegroundWindow(second);
+                let _ = SetFocus(Some(second));
             }
             tell(window);
         }
@@ -546,6 +572,30 @@ fn the_driver_works_in_a_real_window() {
         assert!(live.came_between());
         assert_eq!(end, Err(rest_moved.clone()), "signed: {signed}");
         live.only(&format!("{FIRST}{NOTHING}"), "passed on");
+    }
+
+    step("a line end opens another window of the same app");
+    for signed in [true, false] {
+        live.again();
+        live.ask(Ask::OpensOne);
+        let (app, first) = (pid_of(form.1), id_of(form.1));
+        // After the line end, the second thing that is sent.
+        *BETWEEN.lock().unwrap() = Some((2, Box::new(move || {
+            until("the second window in front", || {
+                // SAFETY: no arguments.
+                let front = unsafe { GetForegroundWindow() };
+                (pid_of(front) == app && id_of(front) != first).then_some(())
+            });
+        })));
+        let end = if signed { live.signed("type", "a\nbc") } else { live.local("type", None, Some("a\nbc")) };
+        assert!(live.came_between());
+        let end = end.expect_err("the rest is not sent");
+        assert!(end.starts_with(PART_SENT), "signed: {signed}: {end}");
+        if !signed {
+            assert_eq!(end, rest_moved);
+        }
+        live.ask(Ask::CoverAway); // the title says it anew
+        live.only(&format!("a{NOTHING}"), "a second window");
     }
 
     step("the keyboard goes to another field in between");

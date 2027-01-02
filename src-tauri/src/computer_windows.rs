@@ -601,15 +601,13 @@ pub fn click(_app: &str, x: f64, y: f64, kind: &str, current: impl Fn() -> Resul
     Ok(())
 }
 
-/// Where the keyboard is: the window in front and the element with the focus.
-fn keyboard_place() -> Option<(u32, Focused)> {
+fn front_window() -> u32 {
     // SAFETY: no arguments; null when no window is in front.
-    let front = id_of(unsafe { GetForegroundWindow() });
-    Some((front, focused()?))
+    id_of(unsafe { GetForegroundWindow() })
 }
 
-/// The keyboard is still there, for the next character. The window and the held keys are asked last, behind the slow answer.
-fn still_at((front, was): &(u32, Focused)) -> Result<(), String> {
+/// The keyboard is still there, for the next character. The held keys are asked last, behind the slow answer.
+fn still_at(was: &Focused) -> Result<(), String> {
     use crate::computer_review::{MOVED, PASSWORD};
     // A locked screen also takes the focus from the field: it is named first.
     may_send()?;
@@ -617,8 +615,7 @@ fn still_at((front, was): &(u32, Focused)) -> Result<(), String> {
     if now.password == Some(true) {
         return Err(PASSWORD.into());
     }
-    // SAFETY: no arguments.
-    if now.element != was.element || now.pid != was.pid || now.password != was.password || id_of(unsafe { GetForegroundWindow() }) != *front {
+    if now.element != was.element || now.pid != was.pid || now.password != was.password {
         return Err(MOVED.into());
     }
     nothing_held()
@@ -633,7 +630,7 @@ pub fn type_text(_app: &str, text: &str, current: impl Fn() -> Result<(), String
     }
     // Kept for the whole text, so that not every question starts it again.
     let _com = Com::start();
-    super::type_each(text, keyboard_place, current, still_at, go, |c| {
+    super::type_each(text, front_window, focused, current, still_at, go, |c| {
         let events: Vec<INPUT> = match c {
             "\t" => vec![keyboard(0x09, 0, KEYBD_EVENT_FLAGS(0)), keyboard(0x09, 0, KEYEVENTF_KEYUP)],
             "\n" | "\r" | "\r\n" => vec![keyboard(0x0D, 0, KEYBD_EVENT_FLAGS(0)), keyboard(0x0D, 0, KEYEVENTF_KEYUP)],
