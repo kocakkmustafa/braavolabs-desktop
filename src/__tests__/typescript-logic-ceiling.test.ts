@@ -1,7 +1,7 @@
 /**
  * New logic that phone, desktop and command line share belongs in the shared Rust core. This test keeps
- * the TypeScript logic from growing unnoticed. A logic file is every TypeScript file under `src/` that is
- * not a test, a type declaration, a component (`.tsx`) or a screen named in the list.
+ * the TypeScript logic from growing unnoticed. A logic file is every TypeScript (or JavaScript) file under `src/` that is
+ * not a test, a type declaration, a component (`.tsx`, `.jsx`) or a screen named in the list.
  *
  * `screens` and `ceilings` in the list are the state at the start and are pinned by a digest: they are
  * never edited, also not when a file shrinks or goes away. Everything later goes into `exceptions`.
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import list from "./typescript-logic-ceilings.json";
 
 const START_DIGEST =
-  "59dfb7a327235cd7e1aa66c5c761777d2c69766f49c69208aa4624b2a61b4c77";
+  "d97bc080b7d1950b856b467df0b03882d0df8a657f9ec36d11235d38bf7842b6";
 
 interface Exception {
   lines: number;
@@ -55,6 +55,16 @@ function problems(sources: Sources, rules: List, start: string): string[] {
   return found;
 }
 
+/** Lines as the ceilings count them: any line end, also a last line without one; 200 characters are one line. */
+function size(text: string): number {
+  const lines = text.split(/\r\n|[\n\r\u2028\u2029]/);
+  if (lines.at(-1) === "") lines.pop();
+  return lines.reduce(
+    (sum, line) => sum + Math.max(1, Math.ceil(line.length / 200)),
+    0,
+  );
+}
+
 const WHAT_TO_DO =
   "Write this logic in the shared Rust core, or leave `screens` and `ceilings` as they are and name the " +
   "file in `exceptions` of src/__tests__/typescript-logic-ceilings.json with its line count, the order " +
@@ -66,13 +76,10 @@ const sources: Sources = Object.fromEntries(
     .map((found) => relative(src, join(src, found)).split(sep).join("/"))
     .filter(
       (path) =>
-        /\.(ts|mts|cts)$/.test(path) &&
+        /\.(ts|mts|cts|js|mjs|cjs)$/.test(path) &&
         !/(^|\/)__tests__\/|\.test\.|\.d\.[mc]?ts$/.test(path),
     )
-    .map((path) => [
-      path,
-      readFileSync(join(src, path), "utf8").split("\n").length - 1,
-    ]),
+    .map((path) => [path, size(readFileSync(join(src, path), "utf8"))]),
 );
 
 describe("TypeScript logic under src/", () => {
@@ -134,5 +141,15 @@ describe("TypeScript logic under src/", () => {
     expect(
       check({ "new.ts": 2 }, { exceptions: { "new.ts": why } }),
     ).not.toEqual([]);
+  });
+
+  it("counts a last line without a newline, every kind of line end and a very long line", () => {
+    expect(size("")).toBe(0);
+    expect(size("a\nb\n")).toBe(2);
+    expect(size("a\nb")).toBe(2);
+    expect(size("a\r\nb\r\n")).toBe(2);
+    expect(size("a\rb\u2028c\u2029d")).toBe(4);
+    expect(size("x".repeat(200))).toBe(1);
+    expect(size("x".repeat(401))).toBe(3);
   });
 });
