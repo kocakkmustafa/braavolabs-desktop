@@ -47,7 +47,7 @@ async function bootFixture(blockRotationWrite = false, verify = async (_cfg: Con
     onAccountClosed, onSessionEnded, endAccessOnSignOut: () => endAccessOnSignOut({ request: daemon }),
     performSignOut: (c: Parameters<typeof performSignOut>[0], d: Parameters<typeof performSignOut>[1], logoutCall = revoke) => performSignOut(c, d, logoutCall),
     renderWorkspace: (value: typeof deps) => { deps = value; }, renderLogin,
-    clearAllSessions, verifyHistoryIdentity: vi.fn(verify),
+    endLeftSessions: vi.fn(async () => {}), clearAllSessions, verifyHistoryIdentity: vi.fn(verify),
   }) as () => Promise<void>;
   await boot();
   return { deps, state: () => ({ ...state }), writeStarted, writeRelease, renderLogin, revoke, clearAllSessions, daemon };

@@ -2891,3 +2891,11 @@ button.company-sub { border: 0; border-radius: var(--r-ctl); background: var(--s
 .team-library :is(p, input, select, pre) { flex: 1 0 100%; min-width: 0; max-width: 100%; }
 .team-library pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; user-select: text; }
 .team-library select { background: var(--surface); color: inherit; padding: var(--space-2); }
+.agent-sessions, .agent-sessions-open { display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-sessions-open:not(:empty) { margin-block-start: var(--space-2); }
+.agent-sessions .laneb-gate-err:empty { margin: 0; }
+.agent-sessions .laneb-name { overflow-wrap: anywhere; min-width: 0; }
+.agent-sessions .laneb-head { flex-wrap: wrap; }
+.agent-sessions .set-btn[aria-disabled="true"] { opacity: 0.6; }
+.agent-key { margin-inline-start: var(--space-2); font: inherit; font-size: 0.625rem; color: var(--text-sub); }
+.agent-terminal { overflow-x: auto; padding: var(--space-2); background: #000; border-radius: var(--r-ctl); }
