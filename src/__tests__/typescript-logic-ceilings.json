@@ -182,5 +182,21 @@
     "voice.ts": 154,
     "webhooks.ts": 137
   },
-  "exceptions": {}
+  "exceptions": {
+    "agent-inventory.ts": {
+      "lines": 314,
+      "order": "ORD-BRAAVOLABS-168",
+      "reason": "Panel of this window: Start, Stop and the terminal on screen. Starting, the sandbox and ending are in the Rust host."
+    },
+    "main.ts": {
+      "lines": 117,
+      "order": "ORD-BRAAVOLABS-168",
+      "reason": "The start of the page asks the Rust host to end the sessions of the page before."
+    },
+    "pty.ts": {
+      "lines": 327,
+      "order": "ORD-BRAAVOLABS-168",
+      "reason": "Adapter between the page and the session commands of the Rust host; holds no rule of its own."
+    }
+  }
 }

@@ -49,7 +49,7 @@ desktop/
 │   │                       Rust-host session / memory-mirror fallback. Tested.
 │   ├── i18n.ts             14 catalogues (`src/locales/*.json`), explicit locale preference, Intl and RTL.
 │   ├── sandbox.ts          pure sandbox policy model (mirrored by `src-tauri/src/sandbox.rs`).
-│   ├── pty.ts              pure PTY gate mapping + session registry (host: `src-tauri/src/pty.rs`).
+│   ├── pty.ts              PTY gate mapping, session registry, driver (host: `src-tauri/src/pty.rs`).
 │   ├── ui.ts               DOM shell (3-pane + keys + Lane-B + approval modal);
 │   │                       source-executing handler regression tests.
 │   ├── main.ts             entry: hydrate → login or workspace.
@@ -244,9 +244,19 @@ The Rust host additionally contains a real PTY implementation (`pty_spawn`,
 `portable-pty` crate, session registry in `src-tauri/src/pty.rs`). A session opens
 only on a one-time governance token the host spends, and the vendor CLI is always
 wrapped in the OS sandbox described below (`pty_policy` → `sandbox::wrap_command`);
-it is never spawned bare. The webview side (`src/pty.ts`: gate mapping and session
-registry) is covered by tests, but no UI code calls these PTY commands yet, so an
-in-window terminal is not user-reachable in this version.
+it is never spawned bare. The webview side is `src/pty.ts` (gate mapping, session
+registry, driver).
+
+One screen uses it, **off by default**: Settings > Connectors, the list of local agent
+definitions (`src/agent-inventory.ts`, `bv.flags.agentInventory`). With
+`bv.flags.agentSessions` as well, and on macOS only, the list has a working folder and a
+Start button for `claude`, for each `claude` agent (`claude --agent <name>`) and for
+`codex`. Each start asks first; a no or no answer starts nothing. The session runs in
+the sandbox, in a terminal below the list (xterm.js, loaded with the first start), and
+goes on until it ends, is stopped there, or **Stop everything**, a sign-out or the end
+of the app stops it; a reload of the page ends it too. Its output goes to that terminal only: not to a file, the log, the
+phone or a server. `codex` runs in its own home and does not know the agents of
+`~/.codex`, so these have no button. `gemini` is only listed.
 
 ---
 
